@@ -283,6 +283,7 @@ export class JobNotifierService {
     // 免去二次 job_read。读取失败降级为纯状态通知——读失败绝不能变成通知丢失。
     let outputSection = "";
     let outputTruncated = false;
+    let readFailureHint = "";
     try {
       const { output } = await this.registry.read(
         job.id,
@@ -299,12 +300,19 @@ export class JobNotifierService {
       this.logger.warn(
         `通知读取作业输出失败，降级为纯状态 (${job.id}): ${error?.message ?? error}`,
       );
+      // 记录可能已被 TTL/重启清掉。subagent 的确定性 id 仍能经无状态恢复读回；
+      // 其他 kind 直接指到磁盘日志，避免给一个必然失败的 job_read 指引。
+      if (job.kind === "subagent") {
+        readFailureHint = `\nThe job record has expired; job_read ${job.id} still resolves the sub-agent's latest output.`;
+      } else if (job.logFilePath) {
+        readFailureHint = `\nRead the log file directly: ${job.logFilePath}`;
+      }
     }
     const jobsVisible = await this.isJobsToolkitVisible(job.sessionId);
     let readHint = "";
     if (jobsVisible) {
       if (!outputSection) {
-        readHint = `\nUse job_read ${job.id} to read the output.`;
+        readHint = readFailureHint || `\nUse job_read ${job.id} to read the output.`;
       } else if (outputTruncated) {
         readHint = `\nUse job_read ${job.id} to read earlier output beyond this tail.`;
       } else {

@@ -204,7 +204,7 @@ describe("SubAgentManager workflow 子代理生命周期", () => {
     expect(after.closeReason).toBe("completed");
   });
 
-  it("spawn 前台完成时按 toolCallId 即时发 subagent_status（不等整批工具结果）", async () => {
+  it("spawn 前台完成只发 subagent_link：工具行终态由通用 tool_call_result 负责", async () => {
     stubStream(workflowResult());
     const streams: any[] = [];
     const ctx = parentContext();
@@ -227,15 +227,11 @@ describe("SubAgentManager workflow 子代理生命周期", () => {
       toolCallId: "tc-status-1",
       subSessionId: result.subSessionId,
     });
-    expect(streams.find((s) => s.type === "subagent_status")).toMatchObject({
-      type: "subagent_status",
-      toolCallId: "tc-status-1",
-      subSessionId: result.subSessionId,
-      status: "completed",
-    });
+    // 子代理专用状态事件已移除：工具行在工具返回时即终态，后台运行态由胶囊表达
+    expect(streams.find((s) => s.type === "subagent_status")).toBeUndefined();
   });
 
-  it("spawn 前台失败时即时发 error 状态", async () => {
+  it("spawn 前台失败不再发专用状态事件（失败由工具结果承载）", async () => {
     stubStream(
       workflowResult({
         status: "error",
@@ -260,12 +256,10 @@ describe("SubAgentManager workflow 子代理生命周期", () => {
       "foreground",
     );
 
-    expect(streams.find((s) => s.type === "subagent_status")).toMatchObject({
+    expect(streams.find((s) => s.type === "subagent_link")).toMatchObject({
       toolCallId: "tc-status-2",
-      status: "error",
-      stopReason: "error",
-      error: "boom",
     });
+    expect(streams.find((s) => s.type === "subagent_status")).toBeUndefined();
   });
 });
 
@@ -414,17 +408,13 @@ describe("SubAgentManager 以末轮裁决成败", () => {
     expect((manager as any).resolveFinalVerdict("sub-none", snapshot)).toBe(snapshot);
   });
 
-  it("结算时用末轮裁决，并把 subagent_status 发成 completed（不再整行报错）", async () => {
+  it("结算时用末轮裁决修正结果（handoff 首轮 + stop 末轮 → completed）", async () => {
     const subSessionId = "sub-settle-verdict";
     const lifecycle = (manager as any).createLifecycle(subSessionId);
     (manager as any).states.set(PARENT, {
       running: new Set([subSessionId]),
       completed: [],
       completers: [],
-    });
-    (manager as any).toolLinks.set(subSessionId, {
-      parentContext: { publishStream: async (chunk: any) => streams.push(chunk) },
-      toolCallId: "tc-verdict",
     });
     // 首轮快照因 handoff 被判 error，末轮正常收尾
     emitTurnFinished(subSessionId, "stop");
@@ -443,12 +433,10 @@ describe("SubAgentManager 以末轮裁决成败", () => {
       lifecycle,
     );
 
-    const event = streams.find((s) => s.type === "subagent_status");
-    expect(event).toMatchObject({
-      toolCallId: "tc-verdict",
-      status: "completed",
-      stopReason: "completed",
-    });
+    // 工具行的终态不再由子代理状态事件表达；末轮裁决落在入队的 completed 结果上
+    const entries = (manager as any).states.get(PARENT).completed as any[];
+    expect(entries).toHaveLength(1);
+    expect(entries[0].result).toMatchObject({ stopReason: "completed" });
     // settle 收口后清理末轮表
     (manager as any).releaseLifecycle(subSessionId, lifecycle);
     expect((manager as any).lastTurnReason.has(subSessionId)).toBe(false);

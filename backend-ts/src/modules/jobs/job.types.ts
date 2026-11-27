@@ -99,6 +99,32 @@ export const JOB_MAX_CONCURRENT_PER_SESSION = 10;
 export const JOB_TERMINAL_TTL_MS = 10 * 60 * 1000;
 
 /**
+ * 内存文本类 kind（subagent/workflow/scheduler）的终态保留时间。
+ *
+ * 这类 job 的“输出”是每次读取重新生成的（subagent 读子会话 JSONL，workflow/scheduler
+ * 读各自存储），记录本身只占一份元数据，没有字节日志 —— 10 分钟 TTL 会让模型手里的
+ * job id 在长回合里迅速失效。保留 24 小时作为硬上限，实际清理仍以会话销毁为主。
+ */
+export const JOB_MEMORY_TEXT_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 未上报（reported=false）且需要通知的终态 job 的兜底上限。
+ *
+ * 正常路径：完成通知投递成功 → markReported → 按 kind 的 retention 计时。
+ * 兜底路径：父会话长时间没有 step 边界/正常收尾（长工具阻塞），通知一直 pending。
+ * 这类记录不能按 10 分钟删（会连通知带结果一起丢），但也不能无限留 —— 24 小时后
+ * 硬删，此时确定性 id / 子会话 transcript 仍可恢复结果。
+ */
+export const JOB_UNREPORTED_MAX_MS = 24 * 60 * 60 * 1000;
+
+/** 终态保留时长：字节日志类跟日志文件走短 TTL；内存文本类保留到会话销毁（硬上限 24h）。 */
+export function terminalRetentionMs(kind: JobKind): number {
+  return isByteLogJobKind(kind)
+    ? JOB_TERMINAL_TTL_MS
+    : JOB_MEMORY_TEXT_RETENTION_MS;
+}
+
+/**
  * 取消看门狗：kill() 只把状态置 stopping，终态由执行器的 done 结算。
  * 执行器若漏掉 done（cancel 成功但进程/流永不收尾），记录会永久停在 stopping，
  * 既占每会话配额，又让 1s 快照 ticker 常驻。到期仍未结算则兜底按 killed 收尾。
@@ -161,6 +187,15 @@ export interface JobStartSpec {
   kind: JobKind;
   label: string;
   sessionId: string;
+  /**
+   * 显式作业 id（可选）。缺省由 registry 随机铸造（`job-<uuid>`）。
+   *
+   * 目前只有 subagent 使用确定性地址 `job-<subSessionId>`：子会话 id 全局唯一且持久，
+   * 记录被 TTL/重启清掉后仍可从 id 解析回子会话，读回结果与续聊（无状态恢复）。
+   * 其他 kind 不要传——shell/remote 的进程已死、workflow 的快照在内存，确定性 id
+   * 只会增加陈旧 id 误命中的风险。
+   */
+  id?: JobId;
   /** 执行器句柄：本地 processId / 远程 r:conn:pid / 子会话 id / runId */
   handle?: string;
   /** 日志文件路径（可选；远程为远端路径） */

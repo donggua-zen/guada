@@ -217,4 +217,49 @@ describe("ToolExecutor 批量执行的中止契约（结果数组不留空洞）
       expect(requests.some((req) => req.id === res.toolCallId)).toBe(true);
     }
   });
+
+  it("逐工具结算回调：每请求恰一次，快工具先回调，结果数组仍与请求同序", async () => {
+    const executor = makeExecutor(1);
+    const session = makeSession(tmpRoot, async (args: any) => {
+      const delay = Number(args?.delay ?? 0);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      return { content: `done-${delay}` };
+    });
+    const settled: string[] = [];
+    const requests = [
+      { id: "tc-slow", name: "todo", arguments: { delay: 40 } },
+      { id: "tc-fast", name: "todo", arguments: { delay: 1 } },
+    ];
+
+    const responses = await executor.executeBatch(
+      requests,
+      session,
+      undefined,
+      (response) => {
+        settled.push(response.toolCallId);
+      },
+    );
+
+    // 单工具完成事件按真实完成顺序到达（前端据此逐个收敛）
+    expect(settled).toEqual(["tc-fast", "tc-slow"]);
+    expect(settled).toHaveLength(requests.length);
+    // 结果数组不受完成顺序影响
+    expect(responses.map((r) => r.toolCallId)).toEqual(["tc-slow", "tc-fast"]);
+  });
+
+  it("结算回调抛错不影响工具批次（实时通知失败必须 fail-soft）", async () => {
+    const executor = makeExecutor(1);
+    const session = makeSession(tmpRoot, async () => ({ content: "ok" }));
+
+    const responses = await executor.executeBatch(
+      [{ id: "tc-1", name: "todo", arguments: {} }],
+      session,
+      undefined,
+      () => {
+        throw new Error("publish boom");
+      },
+    );
+
+    expect(responses[0]).toMatchObject({ toolCallId: "tc-1", content: "ok" });
+  });
 });

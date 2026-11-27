@@ -114,10 +114,33 @@ export class ToolExecutor {
     requests: ToolCallRequest[],
     session: ISessionContext,
     abortSignal?: AbortSignal,
+    /**
+     * 逐工具结算回调：每个请求的结果落定后立即调用（含 skipped / 执行抛错 / abort 空洞）。
+     * 调用方据此发布「单工具完成」实时事件——并发批次不再等最慢的 tool。
+     * 回调异常在此吞掉：实时通知失败不能影响工具批次本身。
+     */
+    onSettled?: (
+      response: ToolCallResponse,
+      index: number,
+    ) => void | Promise<void>,
   ): Promise<ToolCallResponse[]> {
     const responses: ToolCallResponse[] = new Array(requests.length);
     const MAX_CONCURRENCY = 10;
     let nextIndex = 0;
+
+    const settle = async (
+      index: number,
+      response: ToolCallResponse,
+    ): Promise<void> => {
+      responses[index] = response;
+      try {
+        await onSettled?.(response, index);
+      } catch (error: unknown) {
+        this.logger.warn(
+          `onSettled failed tool=${response.name || "(no-name)"} id=${response.toolCallId || "(no-id)"}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    };
 
     const worker = async () => {
       while (nextIndex < requests.length) {
@@ -127,30 +150,33 @@ export class ToolExecutor {
         // 兜底：参数不完整的调用绝不执行（半截 JSON 可能"可解析但残缺"）。
         // agent-engine 已在批量执行前过滤，这里防御未来新增调用路径绕过。
         if (req.argumentsComplete === false) {
-          responses[index] = {
+          await settle(index, {
             toolCallId: req.id,
             name: req.name,
             content: "工具参数不完整（上游流被截断），本次未执行。",
             isError: true,
             outcome: "skipped",
-          };
+          });
           continue;
         }
         try {
-          responses[index] = await this.executeTool(
-            req.name,
-            req.arguments,
-            req.id,
-            session,
-            abortSignal,
+          await settle(
+            index,
+            await this.executeTool(
+              req.name,
+              req.arguments,
+              req.id,
+              session,
+              abortSignal,
+            ),
           );
         } catch (error: any) {
-          responses[index] = {
+          await settle(index, {
             toolCallId: req.id,
             name: req.name,
             content: `Error: ${error.message || String(error)}`,
             isError: true,
-          };
+          });
         }
       }
     };
@@ -168,14 +194,14 @@ export class ToolExecutor {
     for (let index = 0; index < requests.length; index += 1) {
       if (responses[index]) continue;
       const request = requests[index];
-      responses[index] = {
+      await settle(index, {
         toolCallId: request.id,
         name: request.name,
         content:
           "Error: tool call not executed (request aborted before dispatch). Retry only read-only/idempotent operations.",
         isError: true,
         outcome: "error",
-      };
+      });
     }
 
     return responses;

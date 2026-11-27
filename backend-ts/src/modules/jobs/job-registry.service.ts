@@ -13,10 +13,11 @@ import {
   JOB_READ_DEFAULT_MAX_BYTES,
   JOB_READ_MAX_MAX_BYTES,
   JOB_READ_MIN_MAX_BYTES,
-  JOB_TERMINAL_TTL_MS,
+  JOB_UNREPORTED_MAX_MS,
   defaultJobNotify,
   isByteLogJobKind,
   isJobTerminalStatus,
+  terminalRetentionMs,
   type JobId,
   type JobListSnapshot,
   type JobOutcome,
@@ -145,7 +146,19 @@ export class JobRegistryService
       );
     }
 
-    const id = mintId("job-") as JobId;
+    // 显式 id：subagent 用确定性地址 `job-<subSessionId>`（子会话全局唯一）。
+    // 同 id 重建只允许在旧记录已终态时发生——续聊/重启恢复会复用同一地址，
+    // 此时旧记录的状态/通知都已结清，可以安全移除后重建。
+    const id = input.id ?? (mintId("job-") as JobId);
+    this.assertExplicitJobId(id, input.id !== undefined);
+    const existing = this.jobs.get(id);
+    if (existing) {
+      if (existing.status === "running" || existing.status === "stopping") {
+        throw new Error(`job ${id} is still running`);
+      }
+      this.removeRecord(existing);
+    }
+
     let settledResolve!: () => void;
     const settledPromise = new Promise<void>((resolve) => {
       settledResolve = resolve;
@@ -172,10 +185,12 @@ export class JobRegistryService
     ids.add(id);
 
     // 生产者的 done 必须被消费；reject 视为 failed，不能让 job 永久停在 running。
+    // 关键：绑定**记录对象**而不是回查 id —— 确定性 id 被复用时，旧 run 迟到的
+    // done 只能结算它自己那条记录，绝不能结算后来重建的新记录。
     void spec.done.then(
-      (outcome) => this.settle(id, outcome),
+      (outcome) => this.settleRecord(record, outcome),
       (error: unknown) =>
-        this.settle(id, {
+        this.settleRecord(record, {
           status: "failed",
           detail: String(error instanceof Error ? error.message : error),
         }),
@@ -189,7 +204,18 @@ export class JobRegistryService
   /** 执行器结算入口；first-wins，重复调用无副作用。 */
   settle(id: JobId, outcome: JobOutcome): void {
     const record = this.jobs.get(id);
-    if (!record || record.settled) return;
+    if (!record) return;
+    this.settleRecord(record, outcome);
+  }
+
+  /**
+   * 按记录身份结算（确定性 id 复用时的安全边界）。
+   *
+   * 同一 id 会被同一子会话的下一轮 run 复用；旧 run 的 done 可能在重建之后才到达。
+   * 若按 id 回查再结算，旧结果会覆盖新记录。这里要求记录仍是表里那一条，否则丢弃。
+   */
+  private settleRecord(record: JobRecord, outcome: JobOutcome): void {
+    if (this.jobs.get(record.id) !== record || record.settled) return;
 
     // 运行时守卫：outcome 来自异步执行器（done 通道），非终态会让记录"已结算却仍算 running"，
     // 后果是永久占用每会话配额、1s 快照 ticker 停不下来、job_list 永不消失。统一按 failed 收敛。
@@ -198,7 +224,7 @@ export class JobRegistryService
     if (!isJobTerminalStatus(status)) {
       const invalid = String(outcome.status);
       this.logger.warn(
-        `job ${id} settled with non-terminal status "${invalid}"; coerced to failed`,
+        `job ${record.id} settled with non-terminal status "${invalid}"; coerced to failed`,
       );
       status = "failed";
       detail = detail
@@ -214,7 +240,7 @@ export class JobRegistryService
     record.finishedAt = Date.now();
     this.clearCancelTimer(record);
     // 有等待者时，结算后的输出由等待者读取；先置 reported，避免同时再发通知。
-    if (record.waiters > 0) this.markReported(id);
+    if (record.waiters > 0) this.markReported(record.id);
     record.settledResolve();
 
     this.scheduleCleanup(record);
@@ -494,6 +520,8 @@ export class JobRegistryService
     if (!record || record.reported) return;
     record.reported = true;
     this.invokeHook(record.spec.onReported, `onReported(${id})`);
+    // reported 后按 kind 的正常 retention 重新计时（覆盖“未上报兜底 24h”的长定时器）。
+    if (record.settled) this.scheduleCleanup(record);
   }
 
   /**
@@ -636,15 +664,46 @@ export class JobRegistryService
     });
   }
 
+  /**
+   * 终态记录的清理计时。
+   *
+   * 旧实现无条件 10 分钟 removeRecord：父会话被长工具阻塞、完成通知一直 pending 时，
+   * 记录会被静默删掉，pending 通知随记录消失，模型手里的 job id 也永久失效
+   * （2026-11-27 session-ea8e339a 实测）。现在分三档：
+   * - 未上报且需要通知：24h 兜底，等通知投递/读取后的 markReported 再重排；
+   * - 字节日志类：10 分钟（输出在磁盘日志里，记录只是索引）；
+   * - 内存文本类（subagent 等）：24h，实际以 disposeSession 为主。
+   */
   private scheduleCleanup(record: JobRecord): void {
     if (record.cleanupTimer) clearTimeout(record.cleanupTimer);
+    const needsNotice = record.spec.notify !== false && !record.reported;
+    const ttl = needsNotice
+      ? JOB_UNREPORTED_MAX_MS
+      : terminalRetentionMs(record.spec.kind);
     record.cleanupTimer = setTimeout(() => {
       record.cleanupTimer = undefined;
       if (!record.settled) return;
       this.removeRecord(record);
       this.bumpRevision(record.spec.sessionId);
-    }, JOB_TERMINAL_TTL_MS);
+    }, ttl);
     record.cleanupTimer.unref?.();
+  }
+
+  /**
+   * 显式 id 校验（仅内部调用方使用）。
+   *
+   * 字符集与长度限制是为了让 id 安全地进入 REST 路径段、前端 tab key 与日志：
+   * 铸造的 `session-<uuid>` 天然满足，但显式/导入的 session id 可能含空格等字符。
+   */
+  private assertExplicitJobId(id: JobId, explicit: boolean): void {
+    if (!explicit) return;
+    if (
+      !id.startsWith("job-") ||
+      id.length > 128 ||
+      /[\s\\/:*?"<>|]/.test(id)
+    ) {
+      throw new Error(`invalid explicit job id: ${JSON.stringify(id)}`);
+    }
   }
 
   /**

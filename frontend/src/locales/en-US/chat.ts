@@ -524,6 +524,7 @@
     wfRunning: 'Running',
     wfCompleted: 'Completed',
     wfFailed: 'Failed',
+    wfInterrupted: 'Interrupted',
     wfCancelled: 'Cancelled',
     wfStarting: 'Starting',
     processes: 'Background Processes',

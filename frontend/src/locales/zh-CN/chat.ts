@@ -524,6 +524,7 @@ export default {
     wfRunning: '运行中',
     wfCompleted: '已完成',
     wfFailed: '失败',
+    wfInterrupted: '已中断',
     wfCancelled: '已取消',
     wfStarting: '启动中',
     processes: '后台进程',

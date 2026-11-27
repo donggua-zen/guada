@@ -25,13 +25,14 @@ describe("buildSubagentItems", () => {
     expect(items.map((i) => i.id)).toEqual(["plain"]);
   });
 
-  it("运行状态映射：running / error / 其余一律 completed", () => {
+  it("运行状态映射：running / error / 无终态的已结束视为 interrupted", () => {
     const items = buildSubagentItems(
       [sub({ id: "a" }), sub({ id: "b" }), sub({ id: "c" })],
       peekFrom({ a: "running", b: "error" }),
       "子代理",
     );
-    expect(items.map((i) => i.status)).toEqual(["running", "error", "completed"]);
+    // c 既无活跃流、也无 closedAt/closeReason：运行中被重启中断，不能谎报已完成
+    expect(items.map((i) => i.status)).toEqual(["running", "error", "interrupted"]);
   });
 
   it("无活跃流即已结束；标题回落 fallbackTitle；头像取 agent.avatarUrl", () => {
@@ -71,6 +72,15 @@ describe("buildSubagentItems", () => {
     );
     expect(items.map((i) => i.status)).toEqual(["stopped", "error"]);
     expect(items[0]!.ended).toBe(true);
+  });
+
+  it("实时 stopped（handleSubAgentEnded 把流状态写成 error）仍按 closeReason 显示为 stopped", () => {
+    const items = buildSubagentItems(
+      [sub({ id: "stopped-live", closeReason: "stopped" })],
+      peekFrom({ "stopped-live": "error" }),
+      "子代理",
+    );
+    expect(items[0]!.status).toBe("stopped");
   });
 });
 

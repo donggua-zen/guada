@@ -149,6 +149,31 @@ export interface ToolCallsResponseEvent {
   }>;
 }
 
+/**
+ * 单工具结算（引擎级实时事件）：并发批次里某个工具一返回就发，不等整批。
+ *
+ * 为什么必须有：executeBatch 是 10 并发池，结果只在 Promise.all 结束后才汇总成一条
+ * tool_calls_response。前端因此无法判断「同批中哪个工具先完成」，只能让所有行陪跑到
+ * 最慢的工具——历史上前台/后台子代理行被迫用 subagent_status 打补丁。
+ *
+ * 与 tool_calls_response 的分工：
+ * - 本事件：只负责「这次调用已返回」的终态信号（outcome + 正文 + meta），live-only，
+ *   不落 JSONL；刷新/重连由 eventBuffer 补发，历史回放由逐条 tool/result 收敛。
+ * - tool_calls_response：整批内容的最终权威（messageId / images 物化结果 / 完整 meta），
+ *   到达后按 toolCallId 幂等补全，不覆盖已落定的 outcome。
+ */
+export interface ToolCallResultEvent {
+  type: "tool_call_result";
+  turnId?: string;
+  toolCallId: string;
+  name: string;
+  /** 已做 spill/截断后的工具正文（与批量事件同口径） */
+  content: string;
+  outcome: "success" | "error" | "rejected" | "skipped";
+  /** UI 元数据（meta.link / meta.jobId / meta.stopReason 等） */
+  meta?: Record<string, any>;
+}
+
 /** 上下文压缩开始（引擎级：压缩是同步阻塞操作，期间前端可展示"压缩中"） */
 export interface CompressionStartEvent {
   type: "compression_start";
@@ -303,26 +328,6 @@ export interface SubAgentLinkEvent {
 }
 
 /**
- * 子代理状态变更：完成/失败即时通知（按 toolCallId 定位工具行）。
- *
- * 为什么不能只靠 tool_calls_response：同一 assistant 消息里的多个 subagent_spawn 由
- * executeBatch 并发执行，但结果事件要等整批工具全部返回后才发布一条；先完成的子代理
- * 会一直显示运行中，直到最慢的那个结束。本事件在 settle() 结算点单独发出，前端收到
- * 即转完成/失败态，工具结果随后到达时照常补全正文与失败原因。
- */
-export interface SubAgentStatusEvent {
-  type: "subagent_status";
-  /** 派生子代理的那次工具调用 id */
-  toolCallId: string;
-  subSessionId: string;
-  status: "completed" | "error";
-  /** 结构化停止原因（completed/aborted/error/max_tokens/refusal/stopped） */
-  stopReason?: string;
-  /** 错误摘要（status=error 时可能有值） */
-  error?: string;
-}
-
-/**
  * 消息级流事件 = 规范 StreamChunk 直通 + 消息关联字段。
  * block_start/text_delta/reasoning_delta/tool_call_delta/block_end/usage/finish
  * 全部按 messageId 归属到同一条 assistant 消息（消息 id = messageId，与落库一致）。
@@ -374,6 +379,7 @@ export type SessionStreamEvent =
   | UserMessageEvent
   | RetryEvent
   | ToolCallsResponseEvent
+  | ToolCallResultEvent
   | CompressionStartEvent
   | CompressionErrorEvent
   | CompressionEndEvent
@@ -383,7 +389,6 @@ export type SessionStreamEvent =
   | AskResolvedEvent
   | WorkflowEvent
   | SubAgentLinkEvent
-  | SubAgentStatusEvent
   | PlanModeChangedEvent
   | ToolImagePruneEvent
   | MessageChunkEvent;

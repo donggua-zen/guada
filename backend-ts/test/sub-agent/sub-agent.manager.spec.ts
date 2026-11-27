@@ -9,6 +9,7 @@
 import { Logger } from "@nestjs/common";
 import { SubAgentManager } from "../../src/modules/sub-agent/sub-agent.manager";
 import { JobRegistryService } from "../../src/modules/jobs/job-registry.service";
+import { JobRecoveryService } from "../../src/modules/jobs/job-recovery.service";
 import type { JobOutcome } from "../../src/modules/jobs/job.types";
 import {
   FakeAgentFileStore,
@@ -33,6 +34,7 @@ function setup(options: { withRegistry?: boolean } = {}) {
     ? new JobRegistryService(eventBus as any)
     : undefined;
   const userInputQueue = new FakeUserInputQueue();
+  const jobRecovery = new JobRecoveryService();
   activeRegistry = registry;
   const manager = new SubAgentManager(
     sessionStore as any,
@@ -42,7 +44,9 @@ function setup(options: { withRegistry?: boolean } = {}) {
     messageStore as any,
     registry,
     userInputQueue as any,
+    jobRecovery,
   );
+  manager.onModuleInit();
   return {
     manager,
     sessionStore,
@@ -52,6 +56,7 @@ function setup(options: { withRegistry?: boolean } = {}) {
     messageStore,
     registry,
     userInputQueue,
+    jobRecovery,
   };
 }
 
@@ -1483,5 +1488,80 @@ describe("SubAgentManager", () => {
       expect(chatRunner.enqueued).toHaveLength(0);
       expect(registry!.list("parent-1")).toHaveLength(10);
     });
+  });
+});
+
+describe("确定性 job id 与无状态恢复", () => {
+  it("后台 spawn 使用 job-<subSessionId>；记录被清理后仍能读回最后结果", async () => {
+    const ctx = setup({ withRegistry: true });
+    completesImmediately(ctx.chatRunner);
+    ctx.messageStore.messages.set("sub-1", [assistantMessage("最终结果")]);
+
+    const result = await ctx.manager.spawn(
+      { parentContext: createFakeParentContext(), name: "recoverable", task: "t" },
+      "background",
+    );
+    const jobId = result.jobId!;
+    expect(jobId).toBe(`job-${result.subSessionId}`);
+    await ctx.registry!.wait(jobId, "parent-1", 2000);
+
+    // 模拟 TTL/进程重启：内存记录被清掉
+    await ctx.registry!.disposeSession("parent-1");
+    expect(ctx.registry!.has(jobId)).toBe(false);
+
+    const handler = ctx.jobRecovery.resolve(jobId);
+    expect(handler).toBeTruthy();
+    const read = await handler!.read(jobId, "parent-1", {});
+    expect(read.output.text).toBe("最终结果");
+    expect(read.job).toMatchObject({
+      id: jobId,
+      kind: "subagent",
+      sessionId: "parent-1",
+      handle: result.subSessionId,
+      status: "completed",
+    });
+  });
+
+  it("恢复读取强制校验归属：跨父会话一律拒绝", async () => {
+    const ctx = setup({ withRegistry: true });
+    completesImmediately(ctx.chatRunner);
+    ctx.messageStore.messages.set("sub-1", [assistantMessage("secret")]);
+
+    const result = await ctx.manager.spawn(
+      { parentContext: createFakeParentContext(), name: "owned", task: "t" },
+      "background",
+    );
+    const jobId = result.jobId!;
+    await ctx.registry!.wait(jobId, "parent-1", 2000);
+    await ctx.registry!.disposeSession("parent-1");
+
+    const handler = ctx.jobRecovery.resolve(jobId)!;
+    await expect(handler.read(jobId, "other-parent", {})).rejects.toThrow(
+      "belongs to another session",
+    );
+    await expect(
+      handler.send(jobId, "other-parent", "继续"),
+    ).rejects.toThrow("belongs to another session");
+  });
+
+  it("记录被清理后 job_send 仍可续聊（同一确定性地址）", async () => {
+    const ctx = setup({ withRegistry: true });
+    completesImmediately(ctx.chatRunner);
+    ctx.messageStore.messages.set("sub-1", [assistantMessage("首轮")]);
+
+    const result = await ctx.manager.spawn(
+      { parentContext: createFakeParentContext(), name: "resume", task: "t" },
+      "background",
+    );
+    const jobId = result.jobId!;
+    await ctx.registry!.wait(jobId, "parent-1", 2000);
+    await ctx.registry!.disposeSession("parent-1");
+
+    const receipt = await ctx.jobRecovery.resolve(jobId)!.send(
+      jobId,
+      "parent-1",
+      "继续",
+    );
+    expect(["queued", "started"]).toContain(receipt.delivery);
   });
 });

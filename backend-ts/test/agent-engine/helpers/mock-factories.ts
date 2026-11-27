@@ -84,15 +84,27 @@ export function createMockToolExecutor(options?: {
   toolCallsResponse?: any[];
 }) {
   return {
-    executeBatch: jest.fn().mockResolvedValue(
-      options?.toolCallsResponse || [
-        { 
-          toolCallId: 'call_1', 
-          name: 'test_tool', 
-          content: 'Mock tool execution result', 
-          isError: false 
-        },
-      ]
+    executeBatch: jest.fn().mockImplementation(
+      async (
+        _requests: unknown,
+        _session: unknown,
+        _signal: unknown,
+        onSettled?: (response: any, index: number) => unknown,
+      ) => {
+        const responses = options?.toolCallsResponse || [
+          {
+            toolCallId: 'call_1',
+            name: 'test_tool',
+            content: 'Mock tool execution result',
+            isError: false,
+          },
+        ];
+        // 与真实 ToolExecutor 契约一致：每个结果落定后立即回调（单工具完成事件）
+        for (let index = 0; index < responses.length; index += 1) {
+          await onSettled?.(responses[index], index);
+        }
+        return responses;
+      },
     ),
   };
 }

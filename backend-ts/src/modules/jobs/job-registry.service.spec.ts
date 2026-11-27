@@ -198,16 +198,30 @@ describe("JobRegistryService", () => {
     expect(registry.list("s1")).toEqual([]);
   });
 
-  it("终态 job 超过 TTL 自动移除", async () => {
+  it("已上报的终态 job 超过 TTL 自动移除", async () => {
+    jest.useFakeTimers();
+    const { spec, done } = makeSpec();
+    const id = registry.start(spec);
+    done.resolve({ status: "completed" });
+    await flushAsync();
+
+    expect(registry.list("s1")).toHaveLength(1);
+    // 通知已交付（或无人需要）后才按 kind 的 retention 计时
+    registry.markReported(id);
+    jest.advanceTimersByTime(JOB_TERMINAL_TTL_MS + 1);
+    expect(registry.list("s1")).toEqual([]);
+  });
+
+  it("未上报且需要通知的终态 job 不被短 TTL 删除（pending 通知不能随记录消失）", async () => {
     jest.useFakeTimers();
     const { spec, done } = makeSpec();
     registry.start(spec);
     done.resolve({ status: "completed" });
     await flushAsync();
 
-    expect(registry.list("s1")).toHaveLength(1);
     jest.advanceTimersByTime(JOB_TERMINAL_TTL_MS + 1);
-    expect(registry.list("s1")).toEqual([]);
+    expect(registry.list("s1")).toHaveLength(1);
+    expect(registry.list("s1")[0].status).toBe("completed");
   });
 
   it("onReported 在终态 read/kill 时只调用一次", async () => {
@@ -240,10 +254,11 @@ describe("JobRegistryService", () => {
     jest.useFakeTimers();
     const onDisposed = jest.fn();
     const { spec, done } = makeSpec({ onDisposed });
-    registry.start(spec);
+    const id = registry.start(spec);
     done.resolve({ status: "completed" });
     await flushAsync();
 
+    registry.markReported(id);
     jest.advanceTimersByTime(JOB_TERMINAL_TTL_MS + 1);
     expect(onDisposed).toHaveBeenCalledTimes(1);
   });
@@ -657,6 +672,62 @@ describe("JobRegistryService", () => {
       await expect(registry.send(id, "s1", "hi")).rejects.toThrow(
         "does not support send",
       );
+    });
+  });
+
+  describe("显式确定性 id（subagent 的稳定地址）", () => {
+    it("显式 id 原样返回，handle 保持子会话 id", () => {
+      const { spec } = makeSpec({
+        id: "job-session-sub-1" as any,
+        kind: "subagent",
+        handle: "session-sub-1",
+      });
+      const id = registry.start(spec);
+      expect(id).toBe("job-session-sub-1");
+      expect(registry.get(id)).toMatchObject({
+        id,
+        kind: "subagent",
+        handle: "session-sub-1",
+      });
+    });
+
+    it("同 id 仍运行时拒绝重建（同一子会话不允许并发 run）", () => {
+      const first = makeSpec({
+        id: "job-session-sub-2" as any,
+        kind: "subagent",
+      });
+      registry.start(first.spec);
+      const second = makeSpec({
+        id: "job-session-sub-2" as any,
+        kind: "subagent",
+      });
+      expect(() => registry.start(second.spec)).toThrow("is still running");
+    });
+
+    it("同 id 已终态时允许重建（续聊/恢复复用同一地址）", async () => {
+      const old = makeSpec({
+        id: "job-session-sub-3" as any,
+        kind: "subagent",
+      });
+      registry.start(old.spec);
+      old.done.resolve({ status: "completed", detail: "old" });
+      await flushAsync();
+
+      const fresh = makeSpec({
+        id: "job-session-sub-3" as any,
+        kind: "subagent",
+        label: "round-2",
+      });
+      registry.start(fresh.spec);
+      expect(registry.get("job-session-sub-3" as any)).toMatchObject({
+        status: "running",
+        label: "round-2",
+      });
+    });
+
+    it("非法显式 id 直接拒绝（防脏字符进 URL/日志/标签 key）", () => {
+      const { spec } = makeSpec({ id: "job-bad id/with/slash" as any });
+      expect(() => registry.start(spec)).toThrow("invalid explicit job id");
     });
   });
 });

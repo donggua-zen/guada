@@ -17,6 +17,7 @@
 2. **jobId 稳定，processId 降级为 handle**：保留现有 `process` 工具、REST、UI 兼容。
 3. **通知单点化**：后台完成通知由 JobNotifier 统一投递，`reported` 去重；执行器不再各自 `enqueueMessage`。
 4. **不把重启恢复塞进本计划**：Registry 仍是进程内内存表；重启后 job 丢失，但日志文件仍可读。持久化 journal 单列为后续可选。
+   - 2026-11-27 更新：subagent 已改为确定性地址 `job-<subSessionId>`，记录被 TTL/重启清掉后由 `JobRecoveryService` 按 id 读子会话 JSONL 恢复读取/续聊；其他 kind 仍是内存表语义。
 
 ---
 

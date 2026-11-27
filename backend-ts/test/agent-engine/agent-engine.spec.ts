@@ -332,6 +332,54 @@ describe('AgentEngine - completions', () => {
       }
     });
 
+    it('并发工具逐个结算：先发 tool_call_result，整批 tool_calls_response 随后到达', async () => {
+      const toolCallId = 'call_00_OqvDAfT37BtLapqkSQTX2479';
+      const mocks = createAllMocks({
+        llmGenerator: boundedToolCallGenerator(),
+        toolCallsResponse: [
+          {
+            toolCallId,
+            name: 'tool_load',
+            content: '{"success": true}',
+            isError: false,
+          },
+        ],
+      });
+
+      const agentEngine = new AgentEngine(
+        mocks.toolExecutor as any,
+        mocks.llmService as any,
+        {
+          serial: jest.fn(async (_e: string, _p: unknown, fallback: () => unknown) => fallback()),
+          parallel: jest.fn(async () => []),
+        } as any,
+      );
+
+      await agentEngine.run(mocks.sessionContext, { id: 'msg-001' });
+      const events = mocks.publishedEvents;
+
+      const perTool = events.filter((e: any) => e.type === 'tool_call_result');
+      expect(perTool).toHaveLength(1);
+      expect(perTool[0]).toMatchObject({
+        toolCallId,
+        name: 'tool_load',
+        outcome: 'success',
+      });
+
+      // 单工具事件必须先于整批事件：前端靠它提前收敛，批量事件只做最终补全
+      const lastPerToolIndex = events
+        .map((e: any) => e.type)
+        .lastIndexOf('tool_call_result');
+      const batchIndex = events.findIndex(
+        (e: any) => e.type === 'tool_calls_response',
+      );
+      expect(batchIndex).toBeGreaterThan(lastPerToolIndex);
+
+      const batch = events[batchIndex] as any;
+      expect(batch.toolCallsResponse).toHaveLength(1);
+      expect(batch.toolCallsResponse[0].toolCallId).toBe(toolCallId);
+    });
+
     it('应该生成正确的工具调用展示文案', async () => {
       const mocks = createAllMocks({
         llmGenerator: boundedToolCallGenerator(),

@@ -11,7 +11,12 @@
  */
 import type { Session } from "@/types/session";
 
-export type SubagentStatus = "running" | "completed" | "error" | "stopped";
+export type SubagentStatus =
+  | "running"
+  | "completed"
+  | "error"
+  | "stopped"
+  | "interrupted";
 
 export interface SubagentItem {
   id: string;
@@ -44,11 +49,20 @@ export function buildSubagentItems(
       // 流状态表是主判据；基线拉取时它可能尚未写入，用会话自带的 isStreaming 兜底，
       // 避免刚 fetchSession 回来的运行中子代理被瞬间误判成「已结束」。
       const running = streamStatus === "running" || (streamStatus === undefined && s.isStreaming === true);
-      // 主动停止既非完成也非失败：单独一档，不能落进下面的「非 completed 即 error」
-      const endedAsStopped = !running && streamStatus === undefined && s.closeReason === "stopped";
-      // 刷新后流状态表为空，用后端记下的「上次运行结束原因」还原失败态
+      // closeReason 是最新一轮运行的终态事实，优先级高于流状态：
+      // 实时停止时 handleSubAgentEnded 会把 streamStatus 写成 error（非 completed 一律
+      // 视为失败），只看 streamStatus 会把「主动停止」误显示成「失败」。刷新后流状态
+      // 为空，同样靠 closeReason 还原。
+      const reason = s.closeReason ?? undefined;
+      const endedAsStopped = !running && reason === "stopped";
       const endedAsError =
-        !running && streamStatus === undefined && !!s.closeReason && s.closeReason !== "completed";
+        !running &&
+        (reason
+          ? reason !== "completed" && reason !== "stopped"
+          : streamStatus === "error");
+      // 既没有活跃流、也没有 closedAt：运行中被进程重启/崩溃中断，不能谎报「已完成」
+      const endedAsInterrupted =
+        !running && !reason && !s.closedAt && streamStatus === undefined;
       return {
         id: s.id,
         title: s.title || fallbackTitle,
@@ -59,9 +73,11 @@ export function buildSubagentItems(
           ? ("running" as const)
           : endedAsStopped
             ? ("stopped" as const)
-            : streamStatus === "error" || endedAsError
+            : endedAsError
               ? ("error" as const)
-              : ("completed" as const),
+              : endedAsInterrupted
+                ? ("interrupted" as const)
+                : ("completed" as const),
       };
     });
 }

@@ -125,6 +125,13 @@ function inlineDataRef(mediaType: string, base64: string, byteLength: number): F
  */
 const INLINE_FALLBACK_MAX_BYTES = 512 * 1024;
 
+/**
+ * 单工具结算事件里携带的正文上限（字符）。它只是“先让行转终态并展示一段结果”的
+ * 实时信号；完整正文（含 exemptFromLargeResult 工具的大结果）由随后的批量
+ * tool_calls_response 一次性下发，避免同一份大内容在 SSE 上重复传输。
+ */
+const AGENT_TOOL_RESULT_EVENT_MAX_CHARS = 8 * 1024;
+
 /** 判定绝对路径是否位于会话数据目录内；是则返回目录内相对路径（POSIX 分隔），否则 null */
 function relativeToSessionDir(sessionDir: string, absolutePath: string): string | null {
   const rel = path.relative(sessionDir, path.resolve(absolutePath));
@@ -1987,6 +1994,53 @@ export class AgentEngine {
   }
 
   /**
+   * 发布单工具结算事件（live-only）。
+   *
+   * 与批量 tool_calls_response 分工：本事件只负责「这次调用已返回」的终态信号；
+   * 批量事件仍是内容最终权威（messageId / images 物化 / 完整 meta）。前端按
+   * toolCallId 幂等合并，先到的单条不会阻止后续批量补全。
+   *
+   * 发布失败只告警：实时信号缺失不能影响工具批次本身（批量事件仍会补上结果）。
+   */
+  private async publishToolCallResult(
+    sessionContext: ISessionContext,
+    turnId: string,
+    response: {
+      toolCallId?: string;
+      name: string;
+      content?: string;
+      isError?: boolean;
+      outcome?: "success" | "error" | "rejected" | "skipped";
+      meta?: Record<string, any>;
+    },
+  ): Promise<void> {
+    if (!response.toolCallId) return;
+    const outcome = response.outcome ?? (response.isError ? "error" : "success");
+    // 单工具事件只做“先让行转终态 + 展示一段正文”的实时信号：大结果（read/job_read
+    // 等 exemptFromLargeResult 工具）不在这里全量重发一遍，批量事件仍是完整内容来源。
+    const raw = response.content ?? "";
+    const content =
+      raw.length > AGENT_TOOL_RESULT_EVENT_MAX_CHARS
+        ? `${raw.slice(0, AGENT_TOOL_RESULT_EVENT_MAX_CHARS)}\n…`
+        : raw;
+    try {
+      await sessionContext.publishStream({
+        type: "tool_call_result",
+        turnId,
+        toolCallId: response.toolCallId,
+        name: response.name,
+        content,
+        outcome,
+        ...(response.meta ? { meta: response.meta } : {}),
+      });
+    } catch (error: unknown) {
+      this.logger.warn(
+        `发布 tool_call_result 失败 (${response.toolCallId}): ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  /**
    * 执行工具并构建入库数据和事件（不发布，不入库）
    *
    * 由 executeAgentLoop 调用，返回执行结果后由调用方负责发布和 persist。
@@ -2054,13 +2108,15 @@ export class AgentEngine {
       this.logger.warn(
         `[tool-args] skipped incomplete tool=${skipped.name} id=${skipped.toolCallId || "(no-id)"} rawLen=${rawLen}（上游流被截断，参数未收齐）`,
       );
-      toolResponses.push({
+      const response = {
         toolCallId: skipped.toolCallId,
         name: skipped.name,
         content: `工具参数在流式传输中被截断（收到 ${rawLen} 字符，JSON 未闭合），本次未执行。请重新调用该工具。`,
         isError: true,
-        outcome: "skipped",
-      });
+        outcome: "skipped" as const,
+      };
+      toolResponses.push(response);
+      await this.publishToolCallResult(sessionContext, turnId, response);
     }
 
     // 2. 直接执行全部合法工具调用（同一消息内多工具按 executeBatch 并发）
@@ -2092,6 +2148,16 @@ export class AgentEngine {
         })),
         sessionContext,
         abortSignal,
+        (response) => {
+          // outcome 在单条结算时就落定，批量构建直接复用同一结论
+          response.outcome =
+            response.outcome ?? (response.isError ? "error" : "success");
+          return this.publishToolCallResult(
+            sessionContext,
+            turnId,
+            response,
+          );
+        },
       );
       // 结果数组与请求同序（executeBatch 已把空洞补成显式中断结果）；这里再滤一次空槽，
       // 保证下面按 res.toolCallId 建消息的循环不会因 undefined 抛 TypeError（那会丢掉整批结果）
@@ -2109,7 +2175,7 @@ export class AgentEngine {
     // 缺少 name 的畸形工具调用：生成错误响应反馈给模型，
     // 而不是静默丢弃导致 toolParts 为空、工具循环被直接终止
     for (const invalid of invalidTools) {
-      toolResponses.push({
+      const response = {
         toolCallId: invalid.toolCallId,
         name: "(unknown)",
         content: JSON.stringify({
@@ -2118,8 +2184,10 @@ export class AgentEngine {
             "Invalid tool call: missing tool name. Please call a valid registered tool.",
         }),
         isError: true,
-        outcome: "error",
-      });
+        outcome: "error" as const,
+      };
+      toolResponses.push(response);
+      await this.publishToolCallResult(sessionContext, turnId, response);
     }
 
     if (toolResponses.length === 0) {

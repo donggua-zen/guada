@@ -168,13 +168,22 @@ Foreground (default) blocks until done and returns the result. Background mode r
         const parts: string[] = [];
         if (result.content) parts.push(result.content);
         // 一次运行结束，会话保留可用（回放）；继续交互走 job_send。
-        // 隐藏只针对模型：meta.link 是 UI 通道，用户仍可点开该会话回放
+        // 隐藏只针对模型：meta.link 是 UI 通道，用户仍可点开该会话回放。
+        // stopReason 只进 meta（UI 通道）：主动停止时工具行显示「已停止」而不是失败红脸。
         const tag =
           result.status === "error"
             ? `[Sub-agent ended with error${result.error ? `. Reason: ${result.error}` : ""}.]`
             : "[Sub-agent completed.]";
         parts.push(tag);
-        return { content: parts.join("\n"), meta: linkMeta };
+        return {
+          content: parts.join("\n"),
+          meta: {
+            ...linkMeta,
+            ...(result.stopReason && result.stopReason !== "completed"
+              ? { stopReason: result.stopReason }
+              : {}),
+          },
+        };
       },
       display: {
         actionType: "sub_agent_create",

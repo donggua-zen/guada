@@ -13,13 +13,18 @@ import { HOOKS } from "../chat/types/hooks.contract";
 import type { DeliveryMode } from "../../common/types/delivery.types";
 import { safeTruncate } from "../../common/utils/string.utils";
 import { JobRegistryService } from "../jobs/job-registry.service";
+import { JobRecoveryService } from "../jobs/job-recovery.service";
+import type { JobRecoveryHandler } from "../jobs/job-recovery.service";
 import { sliceJobText } from "../jobs/job-output.util";
 import type {
   JobId,
   JobOutcome,
   JobOutputRead,
   JobReadOptions,
+  JobSendResult,
+  JobSnapshot,
 } from "../jobs/job.types";
+import type { SessionRow } from "../../common/store/ports/types";
 import {
   MESSAGE_STORE_TOKEN,
   IMessageStore,
@@ -223,13 +228,16 @@ interface SubAgentCompleter {
 export class SubAgentManager implements OnModuleInit {
   private readonly logger = new Logger(SubAgentManager.name);
   private readonly states = new Map<string, ParentSessionState>();
-  /** 子会话 → 通用后台作业 id（仅后台/超时路径） */
+  /** 子会话 → 通用后台作业 id（确定性地址 `job-<subSessionId>`，仅后台/超时路径） */
   private readonly jobIds = new Map<string, JobId>();
-  /** 子会话 → 派生它的工具调用（settle/stop 时按 toolCallId 即时通知前端） */
-  private readonly toolLinks = new Map<
-    string,
-    { parentContext: ISessionContext; toolCallId: string }
-  >();
+  /**
+   * 子会话 → 当前 job 的 generation。
+   *
+   * 同一个子会话可以被 job_send 反复开新回合，job id 是稳定的，但 run 不是。
+   * 旧 run 迟到的 onReported/onDisposed 不能清理新 run 的 completed/jobIds 状态，
+   * 所有 job 钩子都带上注册时的 generation，对不上直接忽略。
+   */
+  private readonly jobGenerations = new Map<string, number>();
   /** 子会话 → 本次 run 的收尾屏障；deliver 借此关闭收尾窗口竞态 */
   private readonly lifecycles = new Map<string, SubAgentRunLifecycle>();
   /** 子会话 → 正在准备启动的新回合，阻止并发 job_send 重复启动 */
@@ -262,9 +270,12 @@ export class SubAgentManager implements OnModuleInit {
     // 子代理的补充消息走与人类用户相同的会话队列（仅 source.kind 不同）。
     // 测试/嵌入场景可不注入：此时降级为直接入 ChatRunner 系统队列。
     @Optional() private readonly userInputQueue?: UserInputQueueService,
+    // 无状态作业恢复：job 记录被 TTL/重启清掉后，按 `job-<subSessionId>` 读回/续聊。
+    @Optional() private readonly jobRecovery?: JobRecoveryService,
   ) {}
 
   onModuleInit() {
+    this.jobRecovery?.register("subagent", this.buildJobRecoveryHandler());
     this.logger.log("SubAgentManager initialized");
   }
 
@@ -559,11 +570,6 @@ export class SubAgentManager implements OnModuleInit {
         toolCallId: params.toolCallId,
         subSessionId: subSession.id,
         name: params.name,
-      });
-      // 结算时不再依赖整批 tool_calls_response：按 toolCallId 即时回传终态
-      this.toolLinks.set(subSession.id, {
-        parentContext,
-        toolCallId: params.toolCallId,
       });
     }
 
@@ -964,15 +970,8 @@ export class SubAgentManager implements OnModuleInit {
         this.cleanupParentStateIfEmpty(parentSessionId);
         // 与 settle 同口径裁决（前台通常只有一轮，此处多为等值通过）
         const verdict = this.resolveFinalVerdict(subSessionId, raceResult.result);
-        // 前台不经过 settle：在这里即时回传终态，先完成的子代理行不必等整批结果
-        await this.publishToolStatus(
-          subSessionId,
-          isSubAgentError(verdict) ? "error" : "completed",
-          {
-            stopReason: verdict.stopReason,
-            error: verdict.error,
-          },
-        );
+        // 工具行的终态由通用 tool_call_result 事件负责（executeTool 返回即结算）；
+        // 子代理这里只维护会话级生命周期，不再向前端发专用状态事件。
         // 结果已作为工具结果交付，记录本次运行结束（fire-and-forget，失败仅告警）。
         // 记录完成后才释放收尾屏障：deliver 不会在收尾与开新回合之间夹入脏状态。
         void this.markRunEnded(
@@ -987,10 +986,6 @@ export class SubAgentManager implements OnModuleInit {
         // startStream 本身失败（如会话不存在）
         state.running.delete(subSessionId);
         this.cleanupParentStateIfEmpty(parentSessionId);
-        await this.publishToolStatus(subSessionId, "error", {
-          stopReason: "error",
-          error: raceResult.error,
-        });
         const errorResult: SubAgentResult = {
           subSessionId,
           status: "error",
@@ -1339,11 +1334,8 @@ export class SubAgentManager implements OnModuleInit {
     const stateForStop = this.states.get(parentSessionId);
     stateForStop?.running.delete(subSessionId);
 
-    // 停止终态先仲裁，再尝试通知父流。父流已结束时通知无需也无法补入；
-    // 子会话的 ended 快照会在父会话重同步时恢复 UI 状态。
-    await this.publishToolStatus(subSessionId, "error", {
-      stopReason: "stopped",
-    });
+    // 停止不是工具调用终态：工具行在 spawn 返回时已由通用 tool_call_result 落定。
+    // 后台运行被停止由胶囊（jobs_snapshot → killed）与子代理列表（closeReason=stopped）表达。
 
     // 停止是本次运行的终态：未消费的接续投递随之丢弃（运行中注入无意义），
     // 清空子会话队列让结算静默门立即就绪
@@ -1461,7 +1453,10 @@ export class SubAgentManager implements OnModuleInit {
    * Registry 未注入（测试/嵌入场景直接 new）时返回 undefined；注册抛错（配额满等）
    * 一律向上抛——子 Agent 不注册 job 就不让跑，否则配额被回退路径架空，
    * 且模型管不到（job_stop/job_list 都查不到）这个进程。
-   * done 在 settle 完成后 resolve，保证 state.completed 已登记、清理已执行。
+   *
+   * id 是确定性地址 `job-<subSessionId>`：job 记录过期/进程重启后，仍能从 id 解析回
+   * 子会话读结果、续聊（见 JobRecovery）。同一子会话的新一轮 run 复用同一地址，
+   * 靠 generation 区分记录。
    */
   private registerSubAgentJob(
     subSessionId: string,
@@ -1470,10 +1465,26 @@ export class SubAgentManager implements OnModuleInit {
     done: Promise<JobOutcome>,
   ): JobId | undefined {
     if (!this.jobRegistry) return undefined;
-    const existing = this.jobIds.get(subSessionId);
-    if (existing) return existing;
 
-    const jobId = this.jobRegistry.start({
+    const jobId = `job-${subSessionId}` as JobId;
+    const existing = this.jobIds.get(subSessionId);
+    if (existing === jobId) {
+      const snapshot = this.jobRegistry.get(jobId);
+      if (
+        snapshot &&
+        (snapshot.status === "running" || snapshot.status === "stopping")
+      ) {
+        return existing;
+      }
+      // 旧记录已终态（尚未被 TTL 清掉）：不能复用——新一轮 run 的 done 必须绑定新记录
+      this.jobIds.delete(subSessionId);
+    }
+
+    const generation = (this.jobGenerations.get(subSessionId) ?? 0) + 1;
+    this.jobGenerations.set(subSessionId, generation);
+
+    this.jobRegistry.start({
+      id: jobId,
       kind: "subagent",
       label: name,
       sessionId: parentSessionId,
@@ -1501,9 +1512,19 @@ export class SubAgentManager implements OnModuleInit {
           message: input,
         }),
       onReported: () =>
-        this.handleSubAgentJobReported(subSessionId, parentSessionId, jobId),
+        this.handleSubAgentJobReported(
+          subSessionId,
+          parentSessionId,
+          jobId,
+          generation,
+        ),
       onDisposed: () =>
-        this.handleSubAgentJobReported(subSessionId, parentSessionId, jobId),
+        this.handleSubAgentJobReported(
+          subSessionId,
+          parentSessionId,
+          jobId,
+          generation,
+        ),
       done,
     });
 
@@ -1519,6 +1540,146 @@ export class SubAgentManager implements OnModuleInit {
   ): Promise<JobOutputRead> {
     const derived = await this.readSubAgentResult(subSessionId);
     return sliceJobText(derived.content ?? "", opts);
+  }
+
+  // ─── 无状态作业恢复（job 记录已被 TTL/重启清掉） ───
+
+  private buildJobRecoveryHandler(): JobRecoveryHandler {
+    return {
+      // 只有 subagent 注册了恢复处理器，且它只在 registry 查不到记录后才被调用；
+      // 是否真的是本管理器的 job 由 resolveRecoverableSubSession 查库裁决
+      // （旧随机 id 解析出的后缀不是 sub_agent 会话，会得到与原先一致的 unknown job）。
+      canRecover: (id) => id.startsWith("job-"),
+      read: async (id, parentSessionId, options) => {
+        const session = await this.resolveRecoverableSubSession(
+          id,
+          parentSessionId,
+        );
+        const derived = await this.readSubAgentResult(session.id);
+        return {
+          output: sliceJobText(derived.content ?? "", options),
+          job: this.buildRecoveredJobSnapshot(id, session, parentSessionId),
+        };
+      },
+      send: async (id, parentSessionId, input) => {
+        const session = await this.resolveRecoverableSubSession(
+          id,
+          parentSessionId,
+        );
+        return this.deliver({
+          parentSessionId,
+          sessionId: session.id,
+          message: input,
+        });
+      },
+      kill: async (id, parentSessionId) => {
+        const session = await this.resolveRecoverableSubSession(
+          id,
+          parentSessionId,
+        );
+        if (!this.isRecoveredJobRunning(session.id)) return "already-finished";
+        // 空闲时不要调用：stopSubAgent 会无条件把 closedAt 改写成现在。
+        await this.stopSubAgent(parentSessionId, session.id);
+        return "requested";
+      },
+      wait: async (id, parentSessionId, timeoutMs, signal) => {
+        const deadline = Date.now() + Math.max(0, timeoutMs);
+        while (Date.now() < deadline) {
+          if (signal?.aborted) throw new Error("wait aborted");
+          const session = await this.resolveRecoverableSubSession(
+            id,
+            parentSessionId,
+          );
+          const snapshot = this.buildRecoveredJobSnapshot(
+            id,
+            session,
+            parentSessionId,
+          );
+          if (snapshot.status !== "running" && snapshot.status !== "stopping") {
+            return snapshot;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        const session = await this.resolveRecoverableSubSession(
+          id,
+          parentSessionId,
+        );
+        return this.buildRecoveredJobSnapshot(id, session, parentSessionId);
+      },
+    };
+  }
+
+  /**
+   * 解析确定性 job id 并对子会话做归属校验。
+   *
+   * 这是安全边界：id 可预测，必须确认子会话存在、类型是 sub_agent、且父会话就是
+   * 当前调用方；否则 job_read/job_send 会变成跨会话读取/注入通道。
+   */
+  private async resolveRecoverableSubSession(
+    jobId: JobId,
+    parentSessionId: string,
+  ): Promise<SessionRow> {
+    const subSessionId = jobId.slice("job-".length);
+    const session = await this.sessionStore.get(subSessionId);
+    if (!session || session.sessionType !== "sub_agent") {
+      throw new Error(`unknown job ${jobId}`);
+    }
+    if (session.parentId !== parentSessionId) {
+      throw new Error(`job ${jobId} belongs to another session`);
+    }
+    return session;
+  }
+
+  private isRecoveredJobRunning(subSessionId: string): boolean {
+    if (this.isSubAgentRunning(subSessionId)) return true;
+    return this.userInputQueue
+      ? !this.isSubAgentQuiescent(subSessionId)
+      : false;
+  }
+
+  private buildRecoveredJobSnapshot(
+    jobId: JobId,
+    session: SessionRow,
+    parentSessionId: string,
+  ): JobSnapshot {
+    const finishedAtRaw = session.closedAt
+      ? Date.parse(session.closedAt)
+      : Number.NaN;
+    const running = this.isRecoveredJobRunning(session.id);
+    return {
+      id: jobId,
+      kind: "subagent",
+      label: session.title || "Sub-agent",
+      sessionId: parentSessionId,
+      status: running
+        ? "running"
+        : this.statusFromCloseReason(
+            session.closeReason,
+            Number.isFinite(finishedAtRaw),
+          ),
+      ...(session.closeReason ? { detail: session.closeReason } : {}),
+      handle: session.id,
+      startedAt: Date.parse(session.createdAt) || Date.now(),
+      ...(Number.isFinite(finishedAtRaw) ? { finishedAt: finishedAtRaw } : {}),
+      reported: false,
+    };
+  }
+
+  private statusFromCloseReason(
+    closeReason: string | null,
+    hasClosedAt: boolean,
+  ): JobSnapshot["status"] {
+    if (closeReason === "stopped" || closeReason === "aborted") return "killed";
+    if (
+      closeReason === "error" ||
+      closeReason === "max_tokens" ||
+      closeReason === "refusal"
+    ) {
+      return "failed";
+    }
+    if (closeReason === "completed") return "completed";
+    // 无结束原因：有 closedAt 视为正常结束；连 closedAt 都没有 = 运行中被中断（重启）
+    return hasClosedAt ? "completed" : "lost";
   }
 
   /** 结算晚于 job 注册时，把 jobId 补进已入队的 completed 条目。 */
@@ -1543,20 +1704,21 @@ export class SubAgentManager implements OnModuleInit {
     subSessionId: string,
     parentSessionId: string,
     jobId: JobId,
+    generation: number,
   ): void {
-    // 旧 job 的 TTL/dispose 不得清理同一子会话的新一轮 job。
+    // 同一个子会话的新一轮 run 会复用同一个确定性 id；generation 对不上说明是旧 run
+    // 迟到的 report/dispose，绝不能清理新 run 的 jobIds/completed。
+    if (this.jobGenerations.get(subSessionId) !== generation) return;
     const currentJobId = this.jobIds.get(subSessionId);
     if (currentJobId !== jobId) return;
     this.jobIds.delete(subSessionId);
-    // 结算没走到（如被主动停止）时兜底清理，避免 toolLinks 泄漏
-    this.toolLinks.delete(subSessionId);
     const state = this.states.get(parentSessionId);
     const entry = state?.completed.find(
-      (c) => c.subSessionId === subSessionId,
+      (c) => c.subSessionId === subSessionId && (!c.jobId || c.jobId === jobId),
     );
     if (state && entry) {
       state.completed = state.completed.filter(
-        (c) => c.subSessionId !== subSessionId,
+        (c) => !(c.subSessionId === subSessionId && (!c.jobId || c.jobId === jobId)),
       );
       this.cleanupParentStateIfEmpty(parentSessionId);
     }
@@ -1575,37 +1737,6 @@ export class SubAgentManager implements OnModuleInit {
     const jobId = this.jobIds.get(subSessionId);
     if (!jobId || !this.jobRegistry) return;
     this.jobRegistry.markReported(jobId);
-  }
-
-  /**
-   * 子代理终态即时回传前端。
-   *
-   * 同批工具由 executeBatch 并发执行，但 tool_calls_response 只在整批结束后发布；
-   * 本事件让每个子代理在 settle/close 时独立转态。发送失败只告警，不影响结算。
-   */
-  private async publishToolStatus(
-    subSessionId: string,
-    status: "completed" | "error",
-    extra?: { stopReason?: string; error?: string },
-  ): Promise<void> {
-    const link = this.toolLinks.get(subSessionId);
-    if (!link) return;
-    this.toolLinks.delete(subSessionId);
-    try {
-      await link.parentContext.publishStream({
-        type: "subagent_status",
-        toolCallId: link.toolCallId,
-        subSessionId,
-        status,
-        ...(extra?.stopReason ? { stopReason: extra.stopReason } : {}),
-        ...(extra?.error ? { error: extra.error } : {}),
-      });
-    } catch (error) {
-      this.logger.warn(
-        `子代理状态事件发送失败: ${subSessionId}`,
-        error instanceof Error ? error.message : error,
-      );
-    }
   }
 
   /**
@@ -1667,15 +1798,14 @@ export class SubAgentManager implements OnModuleInit {
     // 结算前按末轮校正裁决（quiesce 已排空后续轮次，此刻末轮原因才是最终事实）
     const verdict = this.resolveFinalVerdict(subSessionId, result);
 
-    // 即时转态：同批其它子代理可能还在跑，不能等整批 tool_calls_response
-    const isError = isSubAgentError(verdict);
-    await this.publishToolStatus(
-      subSessionId,
-      isError ? "error" : "completed",
-      { stopReason: verdict.stopReason, error: verdict.error },
-    );
-
     state.completed.push({ subSessionId, name, result: verdict, jobId });
+
+    // 后台路径的 closedAt 不再推迟到通知投递/TTL 清理：结算即写。
+    // 无等待者时 finalizeSubAgent 会因 jobId 早退（完成通知由 JobRegistry 统一投递），
+    // 这里补记运行结束，恢复读取（JobRecovery）才能按 closedAt/closeReason 判终态。
+    if (jobId && state.completers.length === 0) {
+      void this.markRunEnded(subSessionId, parentSessionId, verdict);
+    }
 
     await this.finalizeSubAgent(subSessionId, parentSessionId, state, name, {
       result: verdict,

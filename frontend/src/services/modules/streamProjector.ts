@@ -161,6 +161,60 @@ function findBlockByToolCallId(turns: Turn[], toolCallId: string): TurnContent |
 }
 
 /**
+ * 按 toolCallId 幂等 upsert 一条工具结果，并同步 tool-call 条目的 outcome。
+ *
+ * 三条输入路径共用同一合并语义，保证 live 与回放收敛到同一棵树：
+ * - `tool_call_result`（单工具实时结算，先到、无 images/messageId）
+ * - `tool_calls_response`（整批最终结果，后到、补齐 images/messageId/完整 meta）
+ * - `tool/result`（JSONL 回放，逐条）
+ *
+ * 合并规则：content 以非空为准；images 仅非空时覆盖（单工具事件不带图，不能清空批量补的图）；
+ * outcome 仅在有值时覆盖（缺省保留已落定的终态）；meta 浅合并；messageId 补齐。
+ */
+function upsertToolResponse(
+  target: TurnContent,
+  entry: ToolCallResponseEntry,
+): void {
+  const meta = target.metadata ?? {};
+  const existing = (Array.isArray(meta.toolCallsResponse)
+    ? meta.toolCallsResponse
+    : []) as ToolCallResponseEntry[];
+  const existingIndex = existing.findIndex(
+    (e) => e.toolCallId === entry.toolCallId,
+  );
+  if (existingIndex === -1) {
+    meta.toolCallsResponse = [...existing, entry];
+  } else {
+    const prev = existing[existingIndex];
+    const messageId = entry.messageId ?? prev.messageId;
+    const images = entry.images?.length ? entry.images : prev.images;
+    const mergedMeta =
+      prev.meta || entry.meta
+        ? { ...(prev.meta ?? {}), ...(entry.meta ?? {}) }
+        : undefined;
+    const merged: ToolCallResponseEntry = {
+      ...prev,
+      ...entry,
+      ...(messageId ? { messageId } : {}),
+      content: entry.content ? entry.content : prev.content,
+      ...(entry.outcome ? { outcome: entry.outcome } : {}),
+      ...(images ? { images } : {}),
+      ...(mergedMeta ? { meta: mergedMeta } : {}),
+    };
+    meta.toolCallsResponse = [
+      ...existing.slice(0, existingIndex),
+      merged,
+      ...existing.slice(existingIndex + 1),
+    ];
+  }
+  target.metadata = meta;
+  const tc = ((meta.toolCalls || []) as ToolCallEntry[]).find(
+    (c) => c.id === entry.toolCallId,
+  );
+  if (tc && entry.outcome) tc.outcome = entry.outcome;
+}
+
+/**
  * 回合内定位/创建消息束（MessageBundle）：按 messageId 寻址（协议块级事件带 messageId；
  * 无宿主消息的孤儿块场景也会创建 bundle 承接）。消息级字段（role/metadata）在此单点挂载，
  * 块在 bundle.blocks 内按 index 寻址（对齐后端三层模型：Turn → Message → ContentBlock）。
@@ -465,33 +519,18 @@ function applyDomainEvent(
       const turns = sessionStore.getTurns(sessionId) || [];
       const target = findBlockByToolCallId(turns, data.toolCallId);
       if (!target) return;
-      // 同一 assistant 消息可含多个调用，结果逐个到达 → 累加（勿覆盖；按 toolCallId 去重）
-      const targetMeta = target.metadata ?? {};
-      const existing = (Array.isArray(targetMeta.toolCallsResponse)
-        ? targetMeta.toolCallsResponse
-        : []) as ToolCallResponseEntry[];
-      if (!existing.some((r) => r.toolCallId === data.toolCallId)) {
-        target.metadata = {
-          ...(target.metadata || {}),
-          toolCallsResponse: [
-            ...existing,
-            {
-              name: data.name ?? "",
-              content: data.content ?? "",
-              toolCallId: data.toolCallId,
-              outcome: data.isError ? "error" : "success",
-              // 工具产出图片引用（与 name/toolCallId 同条事件）：工具结果区渲染
-              ...(data.images?.length ? { images: data.images } : {}),
-              // UI 渲染元数据（终端卡片等），随事件透传
-              ...(data.meta ? { meta: data.meta } : {}),
-            },
-          ],
-        };
-      }
-      const tc = ((targetMeta.toolCalls || []) as ToolCallEntry[]).find(
-        (c) => c.id === data.toolCallId,
-      );
-      if (tc) tc.outcome = data.isError ? "error" : "success";
+      // 同一 assistant 消息可含多个调用，结果逐个到达 → 按 toolCallId 幂等合并。
+      // 走统一 upsert：live 单工具事件先到、回放后到时，图片/messageId 仍能补齐。
+      upsertToolResponse(target, {
+        name: data.name ?? "",
+        content: data.content ?? "",
+        toolCallId: data.toolCallId,
+        outcome: data.isError ? "error" : "success",
+        // 工具产出图片引用（与 name/toolCallId 同条事件）：工具结果区渲染
+        ...(data.images?.length ? { images: data.images } : {}),
+        // UI 渲染元数据（终端卡片等），随事件透传
+        ...(data.meta ? { meta: data.meta } : {}),
+      });
       return;
     }
     case "workflow/event":
@@ -1310,21 +1349,19 @@ function applyChunkToStore(
     }
     return;
   }
-  if (chunk.type === "subagent_status") {
-    // 子代理结算 → 按 toolCallId 即时转完成/失败态。同批工具的结果要等整批
-    // tool_calls_response 才到，这条事件让先完成的子代理行不必陪跑到最后。
+  if (chunk.type === "tool_call_result") {
+    // 单工具结算：并发批次里先完成的工具立即落终态，同批其余工具继续跑。
+    // 过程组标题与行动画由 outcome 驱动，会自动逐个收敛；正文/图片随后由批量事件补齐。
     const turns = sessionStore.getTurns(sessionId) || [];
     const target = findBlockByToolCallId(turns, chunk.toolCallId);
-    const tc = ((target?.metadata?.toolCalls || []) as ToolCallEntry[]).find(
-      (c) => c.id === chunk.toolCallId,
-    );
-    if (tc) {
-      tc.subAgentStatus = chunk.status;
-      if (chunk.stopReason) tc.subAgentStopReason = chunk.stopReason;
-      else delete tc.subAgentStopReason;
-      if (chunk.error) tc.subAgentError = chunk.error;
-      else delete tc.subAgentError;
-    }
+    if (!target) return;
+    upsertToolResponse(target, {
+      name: chunk.name,
+      content: chunk.content,
+      toolCallId: chunk.toolCallId,
+      outcome: chunk.outcome,
+      ...(chunk.meta ? { meta: chunk.meta } : {}),
+    });
     return;
   }
   if (chunk.type === "tool_calls_response") {
@@ -1344,23 +1381,12 @@ function applyChunkToStore(
     // 逐条按 toolCallId 分发到各自的块：并行调用各占一个块（后端按 wire index 分通道），
     // 一条事件里的多个条目属于不同块。若只取首个 id 定位块、把整批结果挂上去，其余工具
     // 永远拿不到 outcome（行内恒显"执行中"）与结果正文，只能刷新才恢复（刷新走 tool/result
-    // 逐条回放）。规则与 tool/result 分支一致：按 toolCallId 去重累加，不整批覆盖。
+    // 逐条回放）。规则与 tool/result 分支一致：统一 upsert——批量事件负责补齐
+    // messageId/images/完整 meta，不能因单工具事件先到就跳过合并。
     for (const r of chunk.toolCallsResponse || []) {
       const target = findBlockByToolCallId(turns, r.toolCallId);
       if (!target) continue;
-      const meta = target.metadata ?? {};
-      const existing = (Array.isArray(meta.toolCallsResponse)
-        ? meta.toolCallsResponse
-        : []) as ToolCallResponseEntry[];
-      if (!existing.some((e) => e.toolCallId === r.toolCallId)) {
-        meta.toolCallsResponse = [...existing, r];
-      }
-      target.metadata = meta;
-      const tc = ((meta.toolCalls || []) as ToolCallEntry[]).find(
-        (c) => c.id === r.toolCallId,
-      );
-      // 条目缺 outcome 时不清空已有终态
-      if (tc && r.outcome) tc.outcome = r.outcome;
+      upsertToolResponse(target, r);
     }
     return;
   }

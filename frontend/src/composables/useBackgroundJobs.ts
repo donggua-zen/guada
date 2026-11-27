@@ -48,6 +48,22 @@ export function useBackgroundJobs(sessionId: MaybeRefOrGetter<string | undefined
       .filter((job) => SUBAGENT_JOB_KINDS.has(job.kind));
   });
 
+  /** 最近结束的后台子代理（终态）：后台完成/失败/停止的唯一展示位。
+   *  工具行只表达本次调用已返回，不再承担后台运行态；终态记录由 job registry 保留。 */
+  const recentSubagentJobs = computed<UiJobInfo[]>(() => {
+    const sid = toValue(sessionId);
+    return jobsStore
+      .jobsForSession(sid)
+      .filter(
+        (job) =>
+          SUBAGENT_JOB_KINDS.has(job.kind) &&
+          job.status !== "running" &&
+          job.status !== "stopping",
+      )
+      .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
+      .slice(0, 3);
+  });
+
   /** 时长显示的秒级心跳（仅在列表非空时持有定时器，驱动 elapsedParts 重算） */
   const nowTick = ref(Date.now());
 
@@ -126,5 +142,12 @@ export function useBackgroundJobs(sessionId: MaybeRefOrGetter<string | undefined
     onCleanup(() => clearInterval(timer));
   });
 
-  return { processJobs, subagentJobs, elapsedParts, killJob, openProcessLog };
+  return {
+    processJobs,
+    subagentJobs,
+    recentSubagentJobs,
+    elapsedParts,
+    killJob,
+    openProcessLog,
+  };
 }

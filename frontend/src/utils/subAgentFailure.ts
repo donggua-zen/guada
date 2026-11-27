@@ -75,7 +75,7 @@ function reasonFromTag(text: string): string | undefined {
  * 2. 插件的失败状态标签（`[Sub-agent ended with error. Reason: X]`）——取 Reason 段
  *
  * 无包装的裸文本不再原样返回：它同样可能是成功文案（`[Sub-agent running. ...]`）
- * 或工具的正常输出。结构化原因请优先用 `tool.subAgentError`（结算事件下发）。
+ * 或工具的正常输出。子代理的终态统一由工具结果本身承载（不再有专用状态事件）。
  */
 export function resolveSubAgentFailure(
   response?: Partial<ToolCallResponseEntry> | null,

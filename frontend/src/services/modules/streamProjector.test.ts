@@ -379,43 +379,62 @@ describe("StreamProjector 折叠器", () => {
     expect(() => foldEvents(store as any, "s1", events)).not.toThrow();
   });
 
-  it("subagent_status 按 toolCallId 即时写入终态（工具结果未到）", () => {
+  it("tool_call_result 按 toolCallId 即时写 outcome（同批其它工具还没返回）", () => {
     const events: WireStreamEvent[] = [
       { type: "turn_start", turnId: "T1" } as any,
       { type: "block_start", messageId: "T1_a", turnId: "T1", index: 0, blockType: "tool-call" } as any,
-      { type: "tool_call_delta", messageId: "T1_a", turnId: "T1", index: 0, toolCallId: "tc1", name: "subagent_spawn", argumentsDelta: '{"name":"分析架构"}' } as any,
-      { type: "block_end", messageId: "T1_a", turnId: "T1", index: 0, block: { type: "tool-call", contentId: "tc_c1", toolCallId: "tc1", name: "subagent_spawn", arguments: '{"name":"分析架构"}' } } as any,
-      // 同批其它工具还没返回：终态只能来自这条流事件
-      { type: "subagent_status", toolCallId: "tc1", subSessionId: "sub-9", status: "completed", stopReason: "completed" } as any,
+      { type: "tool_call_delta", messageId: "T1_a", turnId: "T1", index: 0, toolCallId: "tc1", name: "run_command", argumentsDelta: '{"command":"ls"}' } as any,
+      { type: "block_end", messageId: "T1_a", turnId: "T1", index: 0, block: { type: "tool-call", contentId: "tc_c1", toolCallId: "tc1", name: "run_command", arguments: '{"command":"ls"}' } } as any,
+      // 同批另一个工具仍在跑：这条事件让本行走完，不必等整批
+      { type: "tool_call_result", turnId: "T1", toolCallId: "tc1", name: "run_command", content: "a.txt", outcome: "success" } as any,
     ];
     foldEvents(store as any, "s1", events);
     const block = blocksOf(store.state.turns[0]).find((b: any) => b.role === "assistant");
-    expect(block.metadata.toolCalls[0].subAgentStatus).toBe("completed");
-    expect(block.metadata.toolCalls[0].subAgentStopReason).toBe("completed");
-    // 工具结果还没到：不应误建 toolCallsResponse
-    expect(block.metadata.toolCallsResponse).toBeUndefined();
+    expect(block.metadata.toolCalls[0].outcome).toBe("success");
+    expect(block.metadata.toolCallsResponse).toHaveLength(1);
+    expect(block.metadata.toolCallsResponse[0]).toMatchObject({
+      toolCallId: "tc1",
+      content: "a.txt",
+      outcome: "success",
+    });
   });
 
-  it("subagent_link + subagent_status 共存，重复下发幂等且互不覆盖", () => {
+  it("tool_call_result + 批量 tool_calls_response 幂等合并：不重复、批量补齐 images/messageId", () => {
     const events: WireStreamEvent[] = [
       { type: "turn_start", turnId: "T1" } as any,
       { type: "block_start", messageId: "T1_a", turnId: "T1", index: 0, blockType: "tool-call" } as any,
-      { type: "tool_call_delta", messageId: "T1_a", turnId: "T1", index: 0, toolCallId: "tc1", name: "subagent_spawn", argumentsDelta: '{"name":"分析架构"}' } as any,
-      { type: "block_end", messageId: "T1_a", turnId: "T1", index: 0, block: { type: "tool-call", contentId: "tc_c1", toolCallId: "tc1", name: "subagent_spawn", arguments: '{"name":"分析架构"}' } } as any,
-      { type: "subagent_link", toolCallId: "tc1", subSessionId: "sub-9", name: "分析架构" } as any,
-      // 同一终态重复到达（SSE 重放/事件重投）不应累加或覆盖关联
-      { type: "subagent_status", toolCallId: "tc1", subSessionId: "sub-9", status: "completed", stopReason: "completed" } as any,
-      { type: "subagent_status", toolCallId: "tc1", subSessionId: "sub-9", status: "completed", stopReason: "completed" } as any,
+      { type: "tool_call_delta", messageId: "T1_a", turnId: "T1", index: 0, toolCallId: "tc1", name: "image_view", argumentsDelta: "{}" } as any,
+      { type: "block_end", messageId: "T1_a", turnId: "T1", index: 0, block: { type: "tool-call", contentId: "tc_c1", toolCallId: "tc1", name: "image_view", arguments: "{}" } } as any,
+      // 单工具事件先到（无 images/messageId）
+      { type: "tool_call_result", turnId: "T1", toolCallId: "tc1", name: "image_view", content: "ok", outcome: "success" } as any,
+      // 同一工具重复下发（SSE 重连补发）→ 不累加
+      { type: "tool_call_result", turnId: "T1", toolCallId: "tc1", name: "image_view", content: "ok", outcome: "success" } as any,
+      // 批量最终结果后到：补齐 messageId 与物化图片，且不覆盖已有 content/outcome
+      {
+        type: "tool_calls_response",
+        turnId: "T1",
+        toolCallsResponse: [
+          {
+            messageId: "m_tool_1",
+            name: "image_view",
+            content: "ok",
+            toolCallId: "tc1",
+            outcome: "success",
+            images: [{ url: "/tmp/a.png", media_type: "image/png" }],
+          },
+        ],
+      } as any,
     ];
     foldEvents(store as any, "s1", events);
     const block = blocksOf(store.state.turns[0]).find((b: any) => b.role === "assistant");
-    expect(block.metadata.toolCalls[0].subAgentLink).toEqual({
-      subSessionId: "sub-9",
-      name: "分析架构",
+    expect(block.metadata.toolCallsResponse).toHaveLength(1);
+    expect(block.metadata.toolCallsResponse[0]).toMatchObject({
+      toolCallId: "tc1",
+      messageId: "m_tool_1",
+      content: "ok",
+      outcome: "success",
     });
-    expect(block.metadata.toolCalls[0].subAgentStatus).toBe("completed");
-    expect(block.metadata.toolCalls[0].subAgentStopReason).toBe("completed");
-    expect(block.metadata.toolCallsResponse).toBeUndefined();
+    expect(block.metadata.toolCallsResponse[0].images).toHaveLength(1);
   });
 
   it("compaction_summary in-turn：标记遮蔽 + 回合内 event 消息束", () => {

@@ -88,40 +88,34 @@ const task = computed(() => {
   return value.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
 });
 
-/** 后端 settle() 即时下发的终态；早于整批 tool_calls_response 到达 */
-const streamedStatus = computed(() => props.tool.subAgentStatus);
-
-/** 用户主动停止：本次运行被中止，既非完成也非失败 */
-const stopped = computed(() => props.tool.subAgentStopReason === 'stopped');
-
-/** 失败：工具结果失败，或结算事件先到。主动停止不算失败（否则整行转红 + 弹原因块） */
-const isFailed = computed(
-  () => (props.failed || streamedStatus.value === 'error') && !stopped.value,
+/** 主动停止：前台 spawn 被中止时由工具结果 meta 标记；后台运行被停止属于胶囊/列表的语义 */
+const stopped = computed(
+  () => props.response?.meta?.stopReason === 'stopped',
 );
 
-/** 完成徽标：结算事件优先；否则沿用「有结果且不是后台 job」的旧判定。 */
+/** 失败：只看本次工具调用本身（工具行不再承担后台子代理的运行态） */
+const isFailed = computed(() => !!props.failed && !stopped.value);
+
+/** 完成徽标：工具调用已返回即终态。后台子代理是否还在跑由输入区胶囊表达。 */
 const done = computed(() => {
   if (isFailed.value || stopped.value) return false;
-  if (streamedStatus.value === 'completed') return true;
   if (props.executing || props.tool.outcome === 'aborted') return false;
-  if (props.response?.meta?.jobId) return false;
   return props.tool.outcome === 'success' || !!props.response;
 });
 
-/** 运行中：等整批结果期间，先完成的子代理立即停止动画 */
+/** 运行中：只表示「这次工具调用尚未返回」 */
 const running = computed(
-  () => !!props.executing && !isFailed.value && !stopped.value && streamedStatus.value !== 'completed',
+  () => !!props.executing && !isFailed.value && !stopped.value,
 );
 
 const rowLabel = computed(() =>
   [t('chat.toolCalls.subAgentLabel'), displayName.value, task.value].filter(Boolean).join(' · '),
 );
 
-/** 失败原因：结算事件的结构化错误摘要优先（比工具结果正文更新、且不会混入成功文案），
- *  正文只在命中已知失败形态时才作为回落 */
+/** 失败原因：从工具结果正文解析（工具行只承载本次调用，不再依赖跨生命周期的状态事件） */
 const failureReason = computed(() => {
   if (!isFailed.value) return undefined;
-  return props.tool.subAgentError ?? resolveSubAgentFailure(props.response);
+  return resolveSubAgentFailure(props.response);
 });
 
 /** 点击名称/任务摘要 → 打开该子代理会话面板（无唯一目标会话时不可点） */

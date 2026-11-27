@@ -150,10 +150,10 @@
                两类平铺在同一张列表里，不设分组小标题：身份块已经把类型区分得很清楚
                （终端线条图标 vs 子代理脸/自定义头像），标题只会多一层视觉噪音。
                排序按「进程在前、子代理在后」，与胶囊里两段的顺序一致。 -->
-          <section v-if="backgroundJobCount" class="csb-section">
+          <section v-if="hasBackgroundPanel" class="csb-section">
             <header class="csb-sec-head">
               <span class="csb-sec-title">{{ t('chat.workspace.backgroundJobs') }}</span>
-              <span class="csb-sec-count">{{ backgroundJobCount }}</span>
+              <span v-if="backgroundJobCount" class="csb-sec-count">{{ backgroundJobCount }}</span>
               <button v-if="subagentJobs.length && openSubagentList" v-tooltip:bottom="tip(t('chat.workspace.subagentListTab'))" class="csb-sec-btn ml-auto" @click="handleOpenSubagentList">
                   <Bot20Regular class="w-3.5 h-3.5" />
                 </button>
@@ -203,6 +203,25 @@
                       <RecordStop12Regular class="w-3 h-3" />
                       <span>{{ t('chat.workspace.jobStop') }}</span>
                     </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 最近结束的后台子代理：工具行只表达「本次调用已返回」，
+                   后台完成/失败/停止由这里表达（终态记录保留到会话销毁）。 -->
+              <div v-for="s in recentSubagentJobs" :key="`ended-${s.id}`" v-tooltip:bottom="tip(s.label)" class="csb-task"
+                :class="{ 'csb-task--clickable': !!openSubAgent }" @click="handleOpenSubAgent(s)">
+                <img v-if="subagentAvatar(s)" :src="subagentAvatar(s)" class="csb-task-avatar" alt="" />
+                <span v-else class="csb-task-face">
+                  <SubAgentFace :done="s.status === 'completed'" :failed="s.status === 'failed'" />
+                </span>
+                <div class="csb-task-body">
+                  <span class="csb-task-title">{{ s.label }}</span>
+                  <div class="csb-task-meta">
+                    <span class="csb-task-info">
+                      <span class="csb-task-elapsed">{{ jobTerminalText(s) }}</span>
+                      <span v-if="s.detail" class="csb-task-stopping">{{ s.detail }}</span>
+                    </span>
                   </div>
                 </div>
               </div>
@@ -265,7 +284,7 @@ const goal = computed(() => goalState.value?.goal ?? null);
 const { items: todoItems, doneCount: todoDoneCount, currentItem: currentTodo } = useTodoStatus(
   () => props.sessionId,
 );
-const { processJobs, subagentJobs, elapsedParts, killJob, openProcessLog } = useBackgroundJobs(
+const { processJobs, subagentJobs, recentSubagentJobs, elapsedParts, killJob, openProcessLog } = useBackgroundJobs(
   () => props.sessionId,
 );
 const {
@@ -273,9 +292,13 @@ const {
   activate: activateBrowser,
 } = useBrowserWindows(() => props.sessionId);
 
-/** 后台任务总数（统一 job 托管：终端进程 + 后台子代理）；胶囊已按 kind 拆两段，这里只供面板/显隐判据用 */
+/** 后台任务总数（统一 job 托管：终端进程 + 后台子代理）；只数运行中，终态行另有计数 */
 const backgroundJobCount = computed(
   () => processJobs.value.length + subagentJobs.value.length,
+);
+/** 后台任务面板是否可见：有运行中的任务，或最近有结束的子代理（终态展示） */
+const hasBackgroundPanel = computed(
+  () => backgroundJobCount.value > 0 || recentSubagentJobs.value.length > 0,
 );
 /** 停止中数量（分类）：>0 时该段的计数用中性色（任务已不可再交互，等快照确认终态）。
     按类拆分而非合计——进程全部停手但子代理仍在跑时，只有进程那格该变灰。 */
@@ -306,6 +329,22 @@ function subagentAvatar(job: UiJobInfo): string | undefined {
 /** stopping 时元信息行追加「停止中」：按钮已转禁用，靠这段文字说明为什么点不动 */
 function jobStatusText(job: UiJobInfo): string {
   return job.status === "stopping" ? t("chat.workspace.jobStopping") : "";
+}
+
+/** 已结束后台子代理的终态文案（复用工作流状态词汇，避免再维护一套） */
+function jobTerminalText(job: UiJobInfo): string {
+  switch (job.status) {
+    case "completed":
+      return t("chat.workspace.wfCompleted");
+    case "failed":
+      return t("chat.workspace.wfFailed");
+    case "killed":
+      return t("chat.workspace.wfCancelled");
+    case "lost":
+      return t("chat.workspace.wfInterrupted");
+    default:
+      return "";
+  }
 }
 
 /** 已运行时长按档位拼成本地化文案（「已运行 1 分 18 秒」）；非法时间戳不出这一段 */

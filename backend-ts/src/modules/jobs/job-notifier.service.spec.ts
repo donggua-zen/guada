@@ -568,7 +568,8 @@ describe("JobNotifierService", () => {
       expect(chatRunner.enqueueMessage).toHaveBeenCalledTimes(1);
       const text = chatRunner.enqueueMessage.mock.calls[0][0].blocks[0].text;
       expect(text).toContain(`Background job ${id}`);
-      expect(text).toContain("Use job_read");
+      // 记录过期时不再给“必死的 job_read 指引”：subagent 的确定性 id 仍可恢复
+      expect(text).toContain("still resolves the sub-agent's latest output");
       expect(text).not.toContain("--- output ---");
     });
   });

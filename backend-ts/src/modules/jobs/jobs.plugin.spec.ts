@@ -1,4 +1,5 @@
 import { JobRegistryService } from "./job-registry.service";
+import { JobRecoveryService } from "./job-recovery.service";
 import { JobsPlugin } from "./jobs.plugin";
 import { JOB_NOTICE_MAX_BYTES, type JobId, type JobOutcome } from "./job.types";
 
@@ -40,7 +41,7 @@ function makeSpec(overrides: Record<string, any> = {}) {
   };
 }
 
-async function loadPlugin() {
+async function loadPlugin(recovery?: JobRecoveryService) {
   const tools = new Map<string, any>();
   const prompts: any[] = [];
   const kit = {
@@ -53,7 +54,7 @@ async function loadPlugin() {
     registerNls: jest.fn(),
   };
   const registry = new JobRegistryService({ emit: jest.fn() } as any);
-  const plugin = new JobsPlugin(registry);
+  const plugin = new JobsPlugin(registry, recovery);
   await plugin.onLoad(api as any);
   return { tools, prompts, registry };
 }
@@ -456,5 +457,108 @@ describe("JobsPlugin", () => {
     await expect(
       tools.get("job_send").execute({ job_id: id, input: "hi" }, ctx),
     ).rejects.toThrow("does not support send");
+  });
+});
+
+describe("JobsPlugin 无状态恢复兜底", () => {
+  const recoveredJob = {
+    id: "job-session-sub-1" as JobId,
+    kind: "subagent" as const,
+    label: "recovered",
+    sessionId: "s1",
+    status: "completed" as const,
+    handle: "session-sub-1",
+    startedAt: 1,
+    reported: false,
+  };
+
+  function makeRecovery(): { recovery: JobRecoveryService; handler: any } {
+    const recovery = new JobRecoveryService();
+    const handler = {
+      canRecover: () => true,
+      read: jest.fn(async () => ({
+        output: {
+          text: "recovered output",
+          offset: 0,
+          nextOffset: 16,
+          size: 16,
+          truncated: false,
+        },
+        job: recoveredJob,
+      })),
+      send: jest.fn(async () => ({
+        delivery: "started" as const,
+        output: "reply",
+      })),
+      kill: jest.fn(async () => "already-finished" as const),
+    };
+    recovery.register("subagent", handler);
+    return { recovery, handler };
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("unknown job → read/stop/send 都走恢复，且不向 registry 合成记录", async () => {
+    const { recovery, handler } = makeRecovery();
+    const { registry, tools } = await loadPlugin(recovery);
+
+    const read = await tools
+      .get("job_read")
+      .execute({ job_id: "job-session-sub-1" }, ctx, undefined);
+    expect(read.content).toContain("recovered output");
+    expect(handler.read).toHaveBeenCalledWith(
+      "job-session-sub-1",
+      "s1",
+      expect.anything(),
+    );
+
+    const stop = await tools
+      .get("job_stop")
+      .execute({ job_id: "job-session-sub-1" }, ctx);
+    expect(stop).toContain("had already finished");
+    expect(handler.kill).toHaveBeenCalled();
+
+    const send = await tools
+      .get("job_send")
+      .execute({ job_id: "job-session-sub-1", input: "继续" }, ctx);
+    expect(send).toContain("sent");
+    expect(handler.send).toHaveBeenCalledWith(
+      "job-session-sub-1",
+      "s1",
+      "继续",
+    );
+
+    // 恢复是只读旁路：不占并发配额、不触发快照
+    expect(registry.list("s1")).toEqual([]);
+    registry.onModuleDestroy();
+  });
+
+  it("无 handler 时保持原有 unknown 错误与 no longer available 文案", async () => {
+    const { registry, tools } = await loadPlugin();
+    await expect(
+      tools.get("job_read").execute({ job_id: "job-missing" }, ctx, undefined),
+    ).rejects.toThrow("unknown job");
+    expect(
+      await tools
+        .get("job_send")
+        .execute({ job_id: "job-missing", input: "hi" }, ctx),
+    ).toContain("no longer available");
+    registry.onModuleDestroy();
+  });
+
+  it("job_id 前后空白/引号被归一化后再查", async () => {
+    const { recovery, handler } = makeRecovery();
+    const { registry, tools } = await loadPlugin(recovery);
+    await tools
+      .get("job_read")
+      .execute({ job_id: ' "job-session-sub-1" ' }, ctx, undefined);
+    expect(handler.read).toHaveBeenCalledWith(
+      "job-session-sub-1",
+      "s1",
+      expect.anything(),
+    );
+    registry.onModuleDestroy();
   });
 });

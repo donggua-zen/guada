@@ -75,6 +75,8 @@ const openSubAgent = inject<((subSessionId: string) => void) | null>(
 
 function dotStatus(item: SubagentItem): WorkflowMemberStatus {
   if (item.status === "error") return "failed";
+  // 运行中被进程重启/崩溃中断：没有终态原因，不能显示成完成
+  if (item.status === "interrupted") return "failed";
   // 主动停止用「已取消」档：中性态，不冒充失败
   if (item.status === "stopped") return "cancelled";
   return item.status;
@@ -82,6 +84,7 @@ function dotStatus(item: SubagentItem): WorkflowMemberStatus {
 
 function statusText(item: SubagentItem): string {
   if (item.status === "error") return t("chat.workspace.wfFailed");
+  if (item.status === "interrupted") return t("chat.workspace.wfInterrupted");
   if (item.status === "stopped") return t("chat.workspace.wfCancelled");
   if (item.status === "running") return t("chat.workspace.wfRunning");
   return t("chat.workspace.wfCompleted");

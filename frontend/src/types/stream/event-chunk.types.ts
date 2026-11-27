@@ -181,6 +181,18 @@ export interface ToolCallsResponseEvent {
   }>;
 }
 
+/** 单工具结算（引擎级实时事件）：并发批次里某个工具一返回就发，不等整批。
+ *  只表达「这次调用已返回」；内容最终以批量 tool_calls_response / 持久化 tool/result 为准。 */
+export interface ToolCallResultEvent {
+  type: "tool_call_result";
+  turnId?: string;
+  toolCallId: string;
+  name: string;
+  content: string;
+  outcome: 'success' | 'error' | 'rejected' | 'skipped';
+  meta?: Record<string, unknown>;
+}
+
 /** 上下文压缩开始（引擎级：压缩是同步阻塞操作，期间前端可展示"压缩中"） */
 export interface CompressionStartEvent {
   type: "compression_start";
@@ -346,12 +358,20 @@ export interface AskQuestion {
   options: AskOption[];
   /** 缺省单选；true = 多选 */
   multiSelect?: boolean;
+  /** 自由输入行类型：password = 掩码输入（sudo 密码卡），缺省 text */
+  inputType?: "text" | "password";
+  /** 自由输入行占位文案 */
+  inputPlaceholder?: string;
+  /** 「记住本轮」复选框文案（仅 sudo 密码卡；答案带 remember: true） */
+  rememberLabel?: string;
 }
 
 export interface AskAnswerItem {
   id: string;
   selected: string[];
   custom?: string;
+  /** 仅 sudo 密码卡：本轮内后续 sudo 不再询问 */
+  remember?: boolean;
 }
 
 export type AskKind = "approval" | "ask";
@@ -369,6 +389,7 @@ export type AskCardKind =
   | "plan-approval"
   | "generic-approval"
   | "computer-use-approval"
+  | "sudo-password"
   | "question";
 
 export interface AskRequestedEvent {
@@ -429,24 +450,6 @@ export interface SubAgentLinkEvent {
 }
 
 /**
- * 子代理状态变更（与后端 event-chunk.types.ts 同构）：完成/失败即时通知。
- *
- * 同批 subagent_spawn 由后端 executeBatch 并发执行，但 tool_calls_response 要等整批
- * 工具全部返回后才发；本事件在 settle() 时按 toolCallId 单条下发，前端收到即转态。
- */
-export interface SubAgentStatusEvent {
-  type: "subagent_status";
-  /** 派生子代理的那次工具调用 id */
-  toolCallId: string;
-  subSessionId: string;
-  status: "completed" | "error";
-  /** 结构化停止原因（completed/aborted/error/max_tokens/refusal/stopped） */
-  stopReason?: string;
-  /** 错误摘要（status=error 时可能有值） */
-  error?: string;
-}
-
-/**
  * 计划模式变更（协作状态，正交于安全档位）。
  * 事实源是会话设置；本帧驱动指示器与多窗口同步。模型经 submit_plan 审批通过后
  * 关闭计划模式时，本帧是前端的唯一知情渠道。
@@ -485,6 +488,7 @@ export type SessionStreamEvent =
   | UserMessageEvent
   | RetryEvent
   | ToolCallsResponseEvent
+  | ToolCallResultEvent
   | CompressionStartEvent
   | CompressionErrorEvent
   | CompressionEndEvent
@@ -494,7 +498,6 @@ export type SessionStreamEvent =
   | AskResolvedEvent
   | WorkflowEvent
   | SubAgentLinkEvent
-  | SubAgentStatusEvent
   | PlanModeChangedEvent
   | ToolImagePruneEvent
   | MessageChunkEvent;

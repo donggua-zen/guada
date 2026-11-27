@@ -1,10 +1,11 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, Optional } from "@nestjs/common";
 import { z } from "zod";
 import { PluginBase } from "../plugins/base-plugin";
 import { PluginApi } from "../plugins/api/plugin-api";
 import { RolePluginConfig } from "../plugins/types/plugin.types";
 import { isToolkitAllowedByRoleConfig } from "../plugins/utils/role-toolkit-filter";
 import { JobRegistryService } from "./job-registry.service";
+import { JobRecoveryService } from "./job-recovery.service";
 import { sliceJobText } from "./job-output.util";
 import type { JobId, JobSnapshot } from "./job.types";
 import {
@@ -46,8 +47,34 @@ export class JobsPlugin extends PluginBase {
     icon: "images/plugins/jobs.svg",
   };
 
-  constructor(private readonly registry: JobRegistryService) {
+  constructor(
+    private readonly registry: JobRegistryService,
+    /**
+     * 无状态恢复：subagent 的确定性 id（job-<subSessionId>）在记录被 TTL/重启清掉后，
+     * 仍能按 id 读回结果与续聊。未注入（测试）时保持旧的 unknown 行为。
+     */
+    @Optional() private readonly recovery?: JobRecoveryService,
+  ) {
     super();
+  }
+
+  /** 模型偶尔会带空白/引号：先归一化，再按原样交给 registry/recovery。 */
+  private normalizeJobId(raw: string): JobId {
+    let id = raw.trim();
+    if (
+      (id.startsWith('"') && id.endsWith('"')) ||
+      (id.startsWith("'") && id.endsWith("'"))
+    ) {
+      id = id.slice(1, -1).trim();
+    }
+    if (!id) throw new Error("job_id is required");
+    return id as JobId;
+  }
+
+  private isUnknownJobError(error: unknown): boolean {
+    return (
+      error instanceof Error && error.message.startsWith("unknown job ")
+    );
   }
 
   async onLoad(api: PluginApi): Promise<void> {
@@ -87,6 +114,7 @@ export class JobsPlugin extends PluginBase {
 - wait_ms blocks up to that many milliseconds for a terminal status (omit or 0 = return immediately; max 10min). A timed-out wait returns [status: running] and leaves the job alive.
 - Reading a terminal job marks it observed and suppresses the completion notice; reading a running job is only a snapshot.
 - For in-memory jobs (subagent / workflow / scheduler), the completion notice already includes the output (up to 64 KB). Do NOT call job_read just to confirm it — the same snapshot is returned again. Read only when the notice said the output was truncated or missing, or when the job produced newer output after that notice.
+- Sub-agent job ids are stable addresses (job-<sub-session-id>): they stay readable after the job record expires or the backend restarts. Other kinds may report \`unknown job\` once their record is gone.
 - Every response ends with [status: ...].`,
       inputSchema: z.object({
         job_id: z.string().describe("Job id returned by the tool that started the background work."),
@@ -103,15 +131,27 @@ export class JobsPlugin extends PluginBase {
         const sessionId = ctx?.session.sessionId || "";
         if (!sessionId) throw new Error("No active session for job_read");
         if (!args.job_id) throw new Error("job_id is required");
-        const jobId = args.job_id as JobId;
+        const jobId = this.normalizeJobId(args.job_id);
 
         const waitMs = Math.min(args.wait_ms ?? 0, WAIT_MAX_MS);
-        if (waitMs > 0) {
-          await this.registry.wait(jobId, sessionId, waitMs, signal);
+        try {
+          if (waitMs > 0) {
+            await this.registry.wait(jobId, sessionId, waitMs, signal);
+          }
+          const result = await this.registry.readIncremental(jobId, sessionId);
+          return this.renderOutput(result.output, result.job, result.incremental);
+        } catch (error) {
+          // 记录已被 TTL/重启清掉：确定性 id 仍可解析回子会话（无状态恢复）。
+          // 只对 unknown job 生效；跨会话错误必须原样抛出，不能借恢复绕过归属校验。
+          if (!this.isUnknownJobError(error)) throw error;
+          const handler = this.recovery?.resolve(jobId);
+          if (!handler) throw error;
+          if (waitMs > 0 && handler.wait) {
+            await handler.wait(jobId, sessionId, waitMs, signal);
+          }
+          const recovered = await handler.read(jobId, sessionId, {});
+          return this.renderOutput(recovered.output, recovered.job, false);
         }
-
-        const result = await this.registry.readIncremental(jobId, sessionId);
-        return this.renderOutput(result.output, result.job, result.incremental);
       },
       display: {
         actionType: "process",
@@ -151,19 +191,30 @@ export class JobsPlugin extends PluginBase {
         job_id: z.string().describe("Job id returned by the tool that started the background work."),
         reason: z.string().optional().describe("Optional short reason forwarded to the job."),
       }),
-      execute: (args, ctx) => {
+      execute: async (args, ctx) => {
         const sessionId = ctx?.session.sessionId || "";
         if (!sessionId) throw new Error("No active session for job_stop");
         if (!args.job_id) throw new Error("job_id is required");
-        const jobId = args.job_id as JobId;
-        const outcome = this.registry.kill(jobId, sessionId, args.reason);
-        const job = this.registry.get(jobId, sessionId);
-        if (!job) {
-          return `job ${args.job_id} is no longer available`;
+        const jobId = this.normalizeJobId(args.job_id);
+        try {
+          const outcome = this.registry.kill(jobId, sessionId, args.reason);
+          const job = this.registry.get(jobId, sessionId);
+          if (!job) {
+            return `job ${jobId} is no longer available`;
+          }
+          return outcome === "already-finished"
+            ? `job ${job.id} had already finished [status: ${this.statusText(job)}]`
+            : `requested cancellation of job ${job.id}; status will settle as the work stops`;
+        } catch (error) {
+          if (!this.isUnknownJobError(error)) throw error;
+          const handler = this.recovery?.resolve(jobId);
+          if (!handler) throw error;
+          const outcome = await handler.kill(jobId, sessionId);
+          const recovered = await handler.read(jobId, sessionId, {});
+          return outcome === "already-finished"
+            ? `job ${jobId} had already finished [status: ${this.statusText(recovered.job)}]`
+            : `requested cancellation of job ${jobId}; status will settle as the work stops`;
         }
-        return outcome === "already-finished"
-          ? `job ${job.id} had already finished [status: ${this.statusText(job)}]`
-          : `requested cancellation of job ${job.id}; status will settle as the work stops`;
       },
       display: {
         actionType: "process",
@@ -195,12 +246,29 @@ export class JobsPlugin extends PluginBase {
         if (args.input === undefined || args.input === null) {
           throw new Error("input is required");
         }
-        const jobId = args.job_id as JobId;
-        const job = this.registry.get(jobId, sessionId);
+        const jobId = this.normalizeJobId(args.job_id);
+        let job = this.registry.get(jobId, sessionId);
+        let recoveryHandler: ReturnType<JobRecoveryService["resolve"]>;
         if (!job) {
-          return `job ${args.job_id} is no longer available`;
+          // 记录过期后仍可用确定性 id 续聊：先做归属校验并取回快照，再交付输入。
+          recoveryHandler = this.recovery?.resolve(jobId);
+          if (!recoveryHandler) {
+            return `job ${jobId} is no longer available`;
+          }
+          try {
+            job = (await recoveryHandler.read(jobId, sessionId, {})).job;
+          } catch (error) {
+            // 旧随机 id / 非 subagent 的过期 id：保持原有“不可用”文案；
+            // 跨会话错误必须原样抛出，不能借恢复绕过归属校验。
+            if (this.isUnknownJobError(error)) {
+              return `job ${jobId} is no longer available`;
+            }
+            throw error;
+          }
         }
-        const receipt = await this.registry.send(jobId, sessionId, args.input);
+        const receipt = recoveryHandler
+          ? await recoveryHandler.send(jobId, sessionId, args.input)
+          : await this.registry.send(jobId, sessionId, args.input);
         // 回执按真实写入字节数（UTF-8）：中文/emoji 的字符数与字节数不等。
         const bytes = Buffer.byteLength(args.input, "utf8");
         const hint = this.needsNewlineHint(job, args.input)
