@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>分组图标双色方案预览</title>
+<style>
+  /* ───────────────────────── 配色令牌 ───────────────────────── */
+  :root {
+    --bg: #f7f8fa;
+    --panel: #ffffff;
+    --sidebar-bg: #fbfbfc;
+    --line: #e6e8ee;
+    --text: #171717;
+    --text-dim: #6b7280;
+    --text-faint: #9ca3af;
+    --hover: #2631480f;
+    --radius: 10px;
+    --shadow: 0 1px 2px #1018280d, 0 8px 24px #1018280f;
+  }
+  html.dark {
+    --bg: #161616;
+    --panel: #202020;
+    --sidebar-bg: #1b1b1b;
+    --line: #333333;
+    --text: #ededed;
+    --text-dim: #9a9a9a;
+    --text-faint: #6e6e6e;
+    --hover: #ffffff12;
+    --shadow: 0 1px 2px #0006, 0 8px 24px #0007;
+  }
+
+  /* 图标双色令牌：默认「品牌粉」 */
+  html.light[data-pal="pink"]   { --ic-stroke: #c92e60; --ic-fill: #ffdfe9; --ic-fill2: #ffc2d5; }
+  html.light[data-pal="blue"]   { --ic-stroke: #1f6fb2; --ic-fill: #dcecfa; --ic-fill2: #bcdcf6; }
+  html.light[data-pal="green"]  { --ic-stroke: #1c7c54; --ic-fill: #d9f2e6; --ic-fill2: #b6e5d0; }
+  html.light[data-pal="violet"] { --ic-stroke: #5b46c4; --ic-fill: #e6e1fd; --ic-fill2: #cfc6fa; }
+  html.light[data-pal="amber"]  { --ic-stroke: #9a6a12; --ic-fill: #fdeed0; --ic-fill2: #f8dca8; }
+  html.light[data-pal="slate"]  { --ic-stroke: #3c4658; --ic-fill: #e6eaf1; --ic-fill2: #d2d9e4; }
+
+  html.dark[data-pal="pink"]    { --ic-stroke: #ff9ab6; --ic-fill: #4a2733; --ic-fill2: #6a3a4b; }
+  html.dark[data-pal="blue"]    { --ic-stroke: #8cc3f5; --ic-fill: #18324a; --ic-fill2: #26496a; }
+  html.dark[data-pal="green"]   { --ic-stroke: #7fd6aa; --ic-fill: #17362b; --ic-fill2: #234f3e; }
+  html.dark[data-pal="violet"]  { --ic-stroke: #b0a3ff; --ic-fill: #2c2450; --ic-fill2: #3f3570; }
+  html.dark[data-pal="amber"]   { --ic-stroke: #eec87e; --ic-fill: #42321a; --ic-fill2: #5f4824; }
+  html.dark[data-pal="slate"]   { --ic-stroke: #bcc6d6; --ic-fill: #262d3a; --ic-fill2: #394354; }
+
+  /* ───────────────────────── 图标规则 ───────────────────────── */
+  /* --ic-sw 是 24 网格下的描边宽度基准；细节线/重线按比例派生，
+     拖动顶部滑杆即可整体称量"轻薄 ↔ 厚重"。 */
+  :root { --ic-sw: 1.85; }
+  .ic { display: block; width: 100%; height: 100%; overflow: visible; }
+  .ic .f, .ic .f2, .ic .l, .ic .lw, .ic .s {
+    stroke-linejoin: round;
+    stroke-linecap: round;
+  }
+  .ic .f   { fill: var(--ic-fill);  stroke: var(--ic-stroke); stroke-width: var(--ic-sw); }
+  .ic .f2  { fill: var(--ic-fill2); stroke: var(--ic-stroke); stroke-width: var(--ic-sw); }
+  .ic .l   { fill: none; stroke: var(--ic-stroke); stroke-width: calc(var(--ic-sw) * 0.85); }
+  .ic .lw  { fill: none; stroke: var(--ic-stroke); stroke-width: calc(var(--ic-sw) * 1.02); }
+  .ic .s   { fill: var(--ic-stroke); stroke: none; }
+
+  /* 旧图标（单色细线） */
+  .ic-old { display: block; width: 100%; height: 100%; color: var(--text-dim); }
+
+  /* ───────────────────────── 页面骨架 ───────────────────────── */
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.55 "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 32px 24px 80px; }
+
+  header.top { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px; margin-bottom: 26px; }
+  header.top h1 { font-size: 20px; font-weight: 650; margin: 0 0 4px; letter-spacing: -.01em; }
+  header.top p { margin: 0; color: var(--text-dim); font-size: 13px; }
+  .spacer { flex: 1 1 auto; }
+
+  /* 控件条 */
+  .toolbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 18px;
+    padding: 12px 16px; margin-bottom: 24px;
+    background: color-mix(in srgb, var(--panel) 86%, transparent);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: var(--shadow);
+  }
+  .ctl { display: flex; align-items: center; gap: 8px; }
+  .ctl > span.lbl { font-size: 12px; color: var(--text-faint); letter-spacing: .02em; }
+
+  .seg { display: flex; padding: 2px; gap: 2px; background: var(--hover); border-radius: 8px; }
+  .seg button {
+    all: unset; cursor: pointer; padding: 4px 11px; border-radius: 6px;
+    font-size: 12.5px; color: var(--text-dim);
+  }
+  .seg button[aria-pressed="true"] { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px #0000001a; }
+
+  .swatches { display: flex; gap: 6px; }
+  .sw {
+    all: unset; cursor: pointer; width: 22px; height: 22px; border-radius: 50%;
+    border: 1px solid #00000022; position: relative;
+  }
+  .sw[aria-pressed="true"]::after {
+    content: ""; position: absolute; inset: -4px; border-radius: 50%;
+    border: 2px solid currentColor; opacity: .55;
+  }
+  .sw[data-pal="pink"]   { background: linear-gradient(135deg, #c92e60 50%, #ffdfe9 50%); color: #c92e60; }
+  .sw[data-pal="blue"]   { background: linear-gradient(135deg, #1f6fb2 50%, #dcecfa 50%); color: #1f6fb2; }
+  .sw[data-pal="green"]  { background: linear-gradient(135deg, #1c7c54 50%, #d9f2e6 50%); color: #1c7c54; }
+  .sw[data-pal="violet"] { background: linear-gradient(135deg, #5b46c4 50%, #e6e1fd 50%); color: #5b46c4; }
+  .sw[data-pal="amber"]  { background: linear-gradient(135deg, #9a6a12 50%, #fdeed0 50%); color: #9a6a12; }
+  .sw[data-pal="slate"]  { background: linear-gradient(135deg, #3c4658 50%, #e6eaf1 50%); color: #3c4658; }
+
+  input[type="range"] { width: 130px; accent-color: var(--ic-stroke); }
+  output.size-out { font-variant-numeric: tabular-nums; font-size: 12.5px; color: var(--text-dim); min-width: 42px; }
+
+  /* 区块 */
+  section { margin-bottom: 34px; }
+  section > h2 {
+    display: flex; align-items: baseline; gap: 10px;
+    font-size: 15px; font-weight: 620; margin: 0 0 12px; letter-spacing: -.01em;
+  }
+  section > h2 small { font-weight: 400; font-size: 12.5px; color: var(--text-faint); }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); box-shadow: var(--shadow);
+  }
+  .grid2 { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 18px; }
+  @media (max-width: 800px) { .grid2 { grid-template-columns: 1fr; } }
+
+  /* ── 侧栏模拟 ── */
+  .mock-sidebar {
+    background: var(--sidebar-bg); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 10px 8px; box-shadow: var(--shadow);
+  }
+  .ms-head {
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px 4px 10px; border-bottom: 1px solid var(--line); margin-bottom: 8px;
+    color: var(--text-faint); font-size: 12px;
+  }
+  .ms-ico { width: 16px; height: 16px; flex: 0 0 16px; }
+  .g-row {
+    display: flex; align-items: center; gap: 6px;
+    padding: 6px 6px; border-radius: 7px; cursor: default;
+    padding-left: 6px;
+  }
+  .g-row:hover { background: var(--hover); }
+  .g-row .slot { position: relative; width: 16px; height: 16px; flex: 0 0 16px; }
+  .g-row .slot > * { position: absolute; inset: 0; transition: opacity .2s ease; }
+  .g-row .slot .chev { opacity: 0; color: var(--text-dim); }
+  .g-row:hover .slot .chev { opacity: 1; }
+  .g-row:hover .slot .ico { opacity: 0; }
+  .g-row .nm { font-size: 13.5px; color: var(--text); }
+  .g-row .cnt { margin-left: auto; font-size: 11.5px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+  .s-item { display: flex; align-items: center; gap: 6px; padding: 5px 6px 5px 26px; font-size: 12.5px; color: var(--text-dim); border-radius: 7px; }
+  .s-item:hover { background: var(--hover); color: var(--text); }
+
+  /* ── 选择器模拟（对应 GroupIconPicker.vue：8 列 2rem 网格） ── */
+  .picker-mock { padding: 20px; }
+  .pk-grid { display: grid; grid-template-columns: repeat(8, 2rem); gap: 6px; }
+  .pk {
+    all: unset; cursor: pointer; width: 2rem; height: 2rem;
+    display: flex; align-items: center; justify-content: center;
+    border: 1px solid var(--line); border-radius: 6px; transition: background .15s, border-color .15s;
+  }
+  .pk:hover { background: var(--hover); }
+  .pk[aria-pressed="true"] { border-color: var(--ic-stroke); background: color-mix(in srgb, var(--ic-fill) 70%, transparent); }
+  .pk > span { width: 16px; height: 16px; display: block; }
+  .pk-cap { margin-top: 12px; font-size: 12px; color: var(--text-faint); }
+
+  /* ── 新旧对比 ── */
+  .cmp-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    background: var(--panel);
+  }
+  .cmp-grid > div {
+    padding: 14px 10px; display: flex; flex-direction: column; align-items: center; gap: 8px;
+    box-shadow: 0 0 0 .5px var(--line);
+  }
+  .cmp-pair { display: flex; align-items: center; gap: 14px; }
+  .cmp-cell { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .cmp-cell > span { width: 16px; height: 16px; }
+  .cmp-cell b { font-size: 10px; font-weight: 500; color: var(--text-faint); letter-spacing: .04em; }
+  .cmp-name { font-size: 12px; color: var(--text-dim); }
+
+  /* ── 尺寸实测 ── */
+  .sizes { display: flex; flex-direction: column; gap: 1px; background: var(--line); }
+  .size-row { display: flex; align-items: center; gap: 18px; background: var(--panel); padding: 12px 16px; }
+  .size-row .tag { width: 54px; flex: 0 0 54px; font-size: 11.5px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+  .size-row .strip { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .size-row .strip > span { display: block; }
+
+  /* ── 说明 ── */
+  .notes { padding: 18px 20px; font-size: 13px; color: var(--text-dim); }
+  .notes b { color: var(--text); font-weight: 600; }
+  .notes code {
+    font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 12px;
+    background: var(--hover); padding: 1px 5px; border-radius: 4px; color: var(--text);
+  }
+  .notes ul { margin: 8px 0 0; padding-left: 18px; }
+  .notes li { margin: 3px 0; }
+  .token-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+  .token { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
+  .token i { width: 14px; height: 14px; border-radius: 4px; border: 1.5px solid var(--ic-stroke); }
+  .token span { font-family: ui-monospace, monospace; font-size: 11.5px; color: var(--text-dim); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div>
+      <h1>分组图标 · 双色方案（深边框 + 浅填充）</h1>
+      <p>替换 <code style="font-size:12px">@vicons/fluent</code> 单色细线图标 · 24×24 网格 · 由 CSS 变量驱动的双色造型</p>
+    </div>
+    <div class="spacer"></div>
+  </header>
+
+  <div class="toolbar">
+    <div class="ctl">
+      <span class="lbl">主题</span>
+      <div class="seg" id="themeSeg">
+        <button data-theme="light" aria-pressed="true">浅色</button>
+        <button data-theme="dark" aria-pressed="false">深色</button>
+      </div>
+    </div>
+    <div class="ctl">
+      <span class="lbl">配色</span>
+      <div class="swatches" id="palSeg">
+        <button class="sw" data-pal="pink" aria-pressed="true" title="品牌粉（当前默认强调色）"></button>
+        <button class="sw" data-pal="blue" aria-pressed="false" title="蓝"></button>
+        <button class="sw" data-pal="green" aria-pressed="false" title="绿"></button>
+        <button class="sw" data-pal="violet" aria-pressed="false" title="靛紫"></button>
+        <button class="sw" data-pal="amber" aria-pressed="false" title="琥珀"></button>
+        <button class="sw" data-pal="slate" aria-pressed="false" title="中性灰"></button>
+      </div>
+    </div>
+    <div class="ctl">
+      <span class="lbl">侧栏图标尺寸</span>
+      <input type="range" id="sizeRange" min="12" max="28" step="1" value="16" />
+      <output class="size-out" id="sizeOut">16 px</output>
+    </div>
+    <div class="ctl">
+      <span class="lbl">描边粗细</span>
+      <input type="range" id="swRange" min="1.3" max="2.6" step="0.05" value="1.85" />
+      <output class="size-out" id="swOut">1.85</output>
+    </div>
+  </div>
+
+  <!-- ① 侧栏实景 -->
+  <section>
+    <h2>① 侧栏实景 <small>图标 16px · hover 时淡出换成箭头（与现网交互一致）</small></h2>
+    <div class="grid2">
+      <div class="mock-sidebar" id="mockSidebar"></div>
+      <div class="card notes">
+        <b>看什么：</b>
+        <ul>
+          <li>16px 下还能不能看出"两个色面"，还是糊成一坨；</li>
+          <li>填充色不要抢标题文字，深边框给出重量感；</li>
+          <li>统一让"主形"占据视觉重心（大块浅填充），细节只留关键一笔。</li>
+        </ul>
+        <div class="token-row">
+          <div class="token"><i></i><span>--ic-stroke</span></div>
+          <div class="token"><i style="border-color:var(--ic-fill)"></i><span>--ic-fill</span></div>
+          <div class="token"><i style="border-color:var(--ic-fill2)"></i><span>--ic-fill2</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ② 选择器 -->
+  <section>
+    <h2>② 编辑弹窗里的图标选择器 <small>8 列 × 32px 按钮，与 GroupIconPicker.vue 同尺寸</small></h2>
+    <div class="card picker-mock">
+      <div class="pk-grid" id="pickerGrid"></div>
+      <div class="pk-cap">选中态：边框取 <code style="font-size:11px">--ic-stroke</code> + 浅填充底。</div>
+    </div>
+  </section>
+
+  <!-- ③ 新旧对比 -->
+  <section>
+    <h2>③ 新旧对比 <small>左：新双色 · 右：现网 Fluent Regular 细线（灰色）</small></h2>
+    <div class="card" style="overflow:hidden">
+      <div class="cmp-grid" id="cmpGrid"></div>
+    </div>
+  </section>
+
+  <!-- ④ 尺寸实测 -->
+  <section>
+    <h2>④ 尺寸实测 <small>12 → 64px，看小尺寸是否还立得住</small></h2>
+    <div class="card" style="overflow:hidden">
+      <div class="sizes" id="sizeRows"></div>
+    </div>
+  </section>
+
+  <!-- ⑤ 设计说明 -->
+  <section>
+    <h2>⑤ 设计说明</h2>
+    <div class="card notes">
+      <ul>
+        <li><b>造型语言：</b>主体形 <code>.f</code> / <code>.f2</code> = 浅色填充 + 深色描边（1.7/24）；结构细节 <code>.l</code> = 深色描边线（1.5/24）；实心点 <code>.s</code>。</li>
+        <li><b>双色分工：</b><code>--ic-fill</code> 是大面积主色面，<code>--ic-fill2</code> 是次级面（折角、内芯、高光），两者与 <code>--ic-stroke</code> 同色相，靠明度拉开层次。</li>
+        <li><b>统一网格：</b>全部 24×24，外框留白 2.2–2.6，圆角 2.4–3.6，笔画端点圆头；缩到 16px 时描边约 1.1px，比现网 1px 更实。</li>
+        <li><b>落地方案：</b>把 <code>.f/.f2/.l/.s</code> 的样式写进 <code>style.css</code> 的 <code>:root</code> 与 <code>html.dark</code>，<code>utils/groupIcon.ts</code> 里的 23 个 key 换成同 key 的 SVG 组件（<code>resolveGroupIcon</code> / 选择器逻辑不变），语义 key 与数据库数据完全兼容。</li>
+        <li><b>不必全换：</b>调试时可以把 <code>GroupIcon.vue</code> 加一个 <code>mono</code> 开关，逐组灰度对比后再全量切换。</li>
+      </ul>
+    </div>
+  </section>
+
+  <footer style="color:var(--text-faint);font-size:12px;text-align:center;margin-top:40px">
+    临时预览页 · 不参与构建（frontend/previews/group-icons/）
+  </footer>
+</div>
+
+<script src="./icons.js"></script>
+<script src="./old-icons.js"></script>
+<script>
+(function () {
+  const ORDER = ['default','code','board','tool','desktop','comment','document','print','database','chart','trending','globe','ai','puzzle','cloud','rocket','design','wand','music','play','games','briefcase','book','star']
+  const labels = window.DUO_LABELS
+  const icons = window.DUO_ICONS
+  const oldIcons = window.OLD_ICONS
+
+  const svg = (key) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${icons[key]}</svg>`
+  const oldSvg = (key) => {
+    const o = oldIcons[key]
+    if (!o) return ''
+    return `<svg class="ic-old" viewBox="${o.viewBox}" fill="currentColor" aria-hidden="true">${o.paths.map((d) => `<path d="${d}"/>`).join('')}</svg>`
+  }
+
+  /* ── 侧栏模拟 ── */
+  const groups = [
+    { key: 'default', name: '未分组', count: 3, sessions: ['重构会话列表虚拟滚动'] },
+    { key: 'code', name: 'ai_chat', count: 5, sessions: ['修复分组拖拽排序', '侧边栏图标设计稿'] },
+    { key: 'ai', name: '智能体平台', count: 2, sessions: ['工具调用链路排查'] },
+    { key: 'database', name: '数据分析', count: 4, sessions: ['JSONL 事件溯源落地'] },
+    { key: 'design', name: '视觉规范', count: 1, sessions: ['双色图标体系草案'] },
+    { key: 'rocket', name: '发版', count: 2, sessions: ['v2.4.0 打包'] },
+  ]
+  document.getElementById('mockSidebar').innerHTML = `
+    <div class="ms-head"><span class="ms-ico">${svg('default')}</span>工作区 · 6 个分组</div>
+    ${groups.map((g) => `
+      <div class="g-row">
+        <span class="slot">
+          <span class="ico">${svg(g.key)}</span>
+          <span class="chev"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg></span>
+        </span>
+        <span class="nm">${g.name}</span>
+        <span class="cnt">${g.count}</span>
+      </div>
+      ${g.sessions.map((s) => `<div class="s-item">${s}</div>`).join('')}
+    `).join('')}
+  `
+
+  /* ── 选择器 ── */
+  const pickerGrid = document.getElementById('pickerGrid')
+  pickerGrid.innerHTML = ORDER.map((key, i) => `
+    <button class="pk" data-key="${key}" aria-pressed="${key === 'code' ? 'true' : 'false'}" title="${labels[key]}">
+      <span>${svg(key)}</span>
+    </button>
+  `).join('')
+  pickerGrid.addEventListener('click', (e) => {
+    const btn = e.target.closest('.pk')
+    if (!btn) return
+    pickerGrid.querySelectorAll('.pk').forEach((b) => b.setAttribute('aria-pressed', 'false'))
+    btn.setAttribute('aria-pressed', 'true')
+  })
+
+  /* ── 新旧对比 ── */
+  document.getElementById('cmpGrid').innerHTML = ORDER.map((key) => `
+    <div>
+      <div class="cmp-pair">
+        <div class="cmp-cell"><span>${svg(key)}</span><b>NEW</b></div>
+        <div class="cmp-cell"><span>${oldSvg(key)}</span><b>OLD</b></div>
+      </div>
+      <div class="cmp-name">${labels[key]}</div>
+    </div>
+  `).join('')
+
+  /* ── 尺寸实测 ── */
+  const sizes = [12, 14, 16, 18, 20, 24, 32, 48, 64]
+  document.getElementById('sizeRows').innerHTML = sizes.map((sz) => `
+    <div class="size-row">
+      <span class="tag">${sz}px</span>
+      <div class="strip">
+        ${ORDER.slice(0, 12).map((k) => `<span style="width:${sz}px;height:${sz}px">${svg(k)}</span>`).join('')}
+      </div>
+    </div>
+  `).join('')
+
+  /* ── 顶部控件 ── */
+  const html = document.documentElement
+  html.dataset.pal = 'pink'
+
+  document.getElementById('themeSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('button')
+    if (!b) return
+    const t = b.dataset.theme
+    html.classList.toggle('dark', t === 'dark')
+    html.classList.toggle('light', t === 'light')
+    document.querySelectorAll('#themeSeg button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+  })
+
+  document.getElementById('palSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('.sw')
+    if (!b) return
+    html.dataset.pal = b.dataset.pal
+    document.querySelectorAll('#palSeg .sw').forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+  })
+
+  const sizeRange = document.getElementById('sizeRange')
+  const sizeOut = document.getElementById('sizeOut')
+  const applySize = (v) => {
+    document.getElementById('mockSidebar').style.setProperty('--sidebar-ico', v + 'px')
+    document.querySelectorAll('.g-row .slot, .g-row .ms-ico').forEach((el) => {
+      el.style.width = v + 'px'; el.style.height = v + 'px'; el.style.flexBasis = v + 'px'
+    })
+    sizeOut.textContent = v + ' px'
+  }
+  sizeRange.addEventListener('input', () => applySize(+sizeRange.value))
+  applySize(+sizeRange.value)
+
+  const swRange = document.getElementById('swRange')
+  const swOut = document.getElementById('swOut')
+  swRange.addEventListener('input', () => {
+    const v = (+swRange.value).toFixed(2)
+    html.style.setProperty('--ic-sw', v)
+    swOut.textContent = v
+  })
+})()
+</script>
+</body>
+</html>

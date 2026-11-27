@@ -3,9 +3,7 @@
     <!-- 命令执行事件 -->
     <div v-if="eventType === 'command'" class="event-card__command">
       <div class="flex items-center gap-1.5">
-        
-          <KeyCommand16Regular class="text-gray-400 dark:text-gray-500 w-3.5 h-3.5"  />
-        
+        <EventCommandIcon class="shrink-0 w-3.5 h-3.5 text-(--gd-color-text-subtlest)" />
         <span class="font-mono text-xs text-gray-500 dark:text-gray-400">
           /{{ commandName }}
         </span>
@@ -22,41 +20,24 @@
 
     <!-- 压缩摘要事件 -->
     <div v-else-if="eventType === 'compaction'" class="event-card__compaction">
-      <!-- 压缩中占位：同款胶囊 + loading（压缩完成后由 compaction_summary 原位替换为结果卡）。
-           图标 14px（偶数）与分隔线 2px（h-0.5）：奇数尺寸会让居中余量成半像素，
-           图标/线会随容器（回合折叠、滚动）在两种奇偶相位间跳一个设备像素。 -->
-      <div v-if="compressing" class="event-card__divider">
-        <span class="event-card__line event-card__line--left" aria-hidden="true"></span>
-        <span class="event-card__compaction-btn event-card__compaction-btn--compressing">
-          
-            <ArrowSync16Regular class="w-3.5 h-3.5 animate-spin" />
-          
-          <span class="event-card__compaction-text">{{ t('chat.turn.contextCompacting') }}</span>
-        </span>
-        <span class="event-card__line event-card__line--right" aria-hidden="true"></span>
-      </div>
+      <!-- 压缩中占位：同款 chip + loading（压缩完成后由 compaction_summary 原位替换为结果卡）。
+           图标 14px（偶数）：奇数尺寸在 20px 行盒内的居中余量是半像素，
+           会随容器（回合折叠、滚动）在两种奇偶相位间跳一个设备像素。 -->
+      <span v-if="compressing" class="event-card__chip event-card__chip--static">
+        <EventCompactionIcon class="shrink-0 w-3.5 h-3.5 animate-pulse" />
+        <span>{{ t('chat.turn.contextCompacting') }}</span>
+      </span>
       <!-- 压缩结果卡（纯裁剪/空跑：没有 compaction_summary，靠它说明本次做了什么） -->
-      <div v-else-if="compressResult" class="event-card__divider">
-        <span class="event-card__line event-card__line--left" aria-hidden="true"></span>
-        <span class="event-card__compaction-btn event-card__compaction-btn--compressing">
-          
-            <Archive20Regular class="w-3.5 h-3.5"  />
-          
-          <span class="event-card__compaction-text">{{ compressResultLabel }}</span>
-        </span>
-        <span class="event-card__line event-card__line--right" aria-hidden="true"></span>
-      </div>
+      <span v-else-if="compressResult" class="event-card__chip event-card__chip--static">
+        <EventCompactionIcon class="shrink-0 w-3.5 h-3.5" />
+        <span>{{ compressResultLabel }}</span>
+      </span>
       <template v-else>
-        <div class="event-card__divider">
-          <span class="event-card__line event-card__line--left" aria-hidden="true"></span>
-          <!-- 压缩卡暂不提供展开：摘要内容不外露，图标与文案固定为「已完成」形态 -->
-          <span class="event-card__compaction-btn event-card__compaction-btn--compressing">
-            <!-- 14px（偶数）：与上方压缩中胶囊同规格；13px 在 24px 行内的居中余量是 5.5px 半像素 -->
-            <Archive20Regular class="w-3.5 h-3.5" />
-            <span class="event-card__compaction-text">{{ compactLabel }}</span>
-          </span>
-          <span class="event-card__line event-card__line--right" aria-hidden="true"></span>
-        </div>
+        <!-- 压缩卡暂不提供展开：摘要内容不外露，图标与文案固定为「已完成」形态 -->
+        <span class="event-card__chip event-card__chip--static">
+          <EventCompactionIcon class="shrink-0 w-3.5 h-3.5" />
+          <span>{{ compactLabel }}</span>
+        </span>
       </template>
       <!-- 降级说明（摘要卡/结果卡共用；成功摘要后仍保留，刷新由 compaction_summary.degraded 重建） -->
       <div v-if="degradedLabel" class="event-card__result event-card__notice-detail">
@@ -66,14 +47,10 @@
 
     <!-- 压缩失败：持久化事件卡（默认展开原始错误，便于定位限流/网络等原因） -->
     <div v-else-if="eventType === 'compaction-error'" class="event-card__compaction">
-      <div class="event-card__divider">
-        <span class="event-card__line event-card__line--left" aria-hidden="true"></span>
-        <span class="event-card__compaction-btn event-card__compaction-btn--compressing">
-          <Warning16Regular class="w-3.5 h-3.5" />
-          <span class="event-card__compaction-text">{{ compressionFailedTitle }}</span>
-        </span>
-        <span class="event-card__line event-card__line--right" aria-hidden="true"></span>
-      </div>
+      <span class="event-card__chip event-card__chip--static event-card__chip--danger">
+        <EventErrorIcon class="shrink-0 w-3.5 h-3.5" />
+        <span>{{ compressionFailedTitle }}</span>
+      </span>
       <div class="event-card__result event-card__error-detail">
         <div>{{ t('chat.turn.compressionFailedHint') }}</div>
         <div v-if="compactionError?.error" class="mt-1 font-mono whitespace-pre-wrap break-words">
@@ -83,39 +60,32 @@
     </div>
 
     <!-- 后台作业完成通知（job-notice）：数据仍是 role='user' 消息（source.kind 命中即此分支），
-         仅渲染形态对齐压缩卡分隔线样式；将来注入事件有更好的形态时，本分支独立增删。 -->
+         仅渲染形态对齐其它事件卡；将来注入事件有更好的形态时，本分支独立增删。 -->
     <div v-else-if="eventType === 'job-notice'" class="event-card__compaction">
-      <div class="event-card__divider">
-        <span class="event-card__line event-card__line--left" aria-hidden="true"></span>
-        <button type="button" class="event-card__compaction-btn" @click="expanded = !expanded">
-          <span class="w-3.5 h-3.5"><PanelRightExpand20Filled v-if="isSubagentNotice" />
-            <ArrowUp16Regular v-else-if="expanded" />
-            <ChevronDown12Regular v-else class="rotate-90" /></span>
-          <span class="event-card__compaction-text">{{ noticeLabel }}</span>
+      <!-- 整枚 chip 可点击展开；代表「发生了什么」的类型图标固定在左，可展开语义交给 hover
+           （不再把展开箭头混在左侧——那个位置是类型图标的位置）。
+           子代理结果另有一个独立的跳转按钮（不嵌进 button，避免按钮套按钮）。 -->
+      <span class="event-card__chip-row">
+        <button type="button" class="event-card__chip" :aria-expanded="expanded" @click="expanded = !expanded">
+          <EventSubAgentIcon v-if="isSubagentNotice" class="shrink-0 w-3.5 h-3.5" />
+          <EventJobIcon v-else class="shrink-0 w-3.5 h-3.5" />
+          <span>{{ noticeLabel }}</span>
         </button>
-        <!-- 子代理结果通知：点进派生子代理的会话（source.subSessionId 结构化携带） -->
-        <span v-if="isSubagentNotice && subSessionId && openSubAgentSession" v-tooltip="t('chat.toolCalls.openSubAgentPanel')" class="event-card__subagent-btn" @click="openSubAgentSession(subSessionId)">
-            
-              <PanelRightExpand20Filled class="w-3.5 h-3.5"  />
-            
-          </span>
-        <span class="event-card__line event-card__line--right" aria-hidden="true"></span>
-      </div>
+        <button v-if="isSubagentNotice && subSessionId && openSubAgentSession" type="button"
+          class="event-card__subagent-btn" v-tooltip="t('chat.toolCalls.openSubAgentPanel')"
+          @click="openSubAgentSession(subSessionId)">
+          <PanelRightExpand20Filled class="w-3.5 h-3.5" />
+        </button>
+      </span>
       <div v-if="expanded && noticeText" class="event-card__summary">{{ noticeText }}</div>
     </div>
 
     <!-- 上下文窗口变化提示（模型切换 / 会话 token 上限调整） -->
     <div v-else-if="eventType === 'context-notice'" class="event-card__compaction">
-      <div class="event-card__divider">
-        <span class="event-card__line event-card__line--left" aria-hidden="true"></span>
-        <span class="event-card__compaction-btn event-card__compaction-btn--compressing">
-          
-            <Warning16Regular class="w-3.5 h-3.5"  />
-          
-          <span class="event-card__compaction-text">{{ t('chat.turn.contextWindowNoticeTitle') }}</span>
-        </span>
-        <span class="event-card__line event-card__line--right" aria-hidden="true"></span>
-      </div>
+      <span class="event-card__chip event-card__chip--static event-card__chip--warn">
+        <EventContextIcon class="shrink-0 w-3.5 h-3.5" />
+        <span>{{ t('chat.turn.contextWindowNoticeTitle') }}</span>
+      </span>
       <div class="event-card__result event-card__notice-detail">
         {{ contextNoticeLabel }}
       </div>
@@ -123,16 +93,10 @@
 
     <!-- 工具截图裁剪完成（维护操作；原文件与路径保留） -->
     <div v-else-if="eventType === 'tool-image-prune'" class="event-card__compaction">
-      <div class="event-card__divider">
-        <span class="event-card__line event-card__line--left" aria-hidden="true"></span>
-        <span class="event-card__compaction-btn event-card__compaction-btn--compressing">
-          
-            <Cut20Regular class="w-3.5 h-3.5"  />
-          
-          <span class="event-card__compaction-text">{{ toolImagePruneLabel }}</span>
-        </span>
-        <span class="event-card__line event-card__line--right" aria-hidden="true"></span>
-      </div>
+      <span class="event-card__chip event-card__chip--static">
+        <EventPruneIcon class="shrink-0 w-3.5 h-3.5" />
+        <span>{{ toolImagePruneLabel }}</span>
+      </span>
       <div class="event-card__result">
         {{ toolImagePruneDetail }}
       </div>
@@ -150,15 +114,17 @@
 import { ref, computed, inject } from "vue";
 import { useI18n } from "vue-i18n";
 import {
-  KeyCommand16Regular,
-  ArrowUp16Regular,
-  Archive20Regular,
-  ChevronDown12Regular,
   PanelRightExpand20Filled,
-  ArrowSync16Regular,
-  Warning16Regular,
-  Cut20Regular,
 } from "@vicons/fluent";
+import {
+  EventCommandIcon,
+  EventCompactionIcon,
+  EventContextIcon,
+  EventJobIcon,
+  EventSubAgentIcon,
+  EventErrorIcon,
+  EventPruneIcon,
+} from "@/components/icons/toolIcons";
 import { stripSystemReminder } from "@/utils/messageUtils";
 import { resolveNoticeEventType } from "@/utils/jobNotice";
 import { formatBytes } from "@/utils/formatBytes";
@@ -429,37 +395,54 @@ const outcomeClass = computed(() => {
     border-red-200/70 dark:border-red-700/50;
 }
 
-.event-card__divider {
-  @apply flex items-center gap-3 select-none;
+/* ── 事件 chip ──────────────────────────────────────────────────────
+   轮次内的事件只是流程的一小步，不该用通栏分隔线的重量（那是章节分隔的语法）。
+   改为贴合内容宽度的淡底小块：无边框、12px、圆角 6px，靠底色勾边界。
+   窄于内容区、左对齐——不再横着切一刀，因此不会比相邻的工具行更抢眼。 */
+.event-card__chip {
+  @apply inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-xs leading-4
+    bg-(--gd-color-surface-subtle) text-(--gd-color-text-subtle)
+    transition-colors select-none;
 }
-
-.event-card__line {
-  /* 2px 而非 1px：28px 行内居中时 1px 线的余量是 13.5px（半像素），
-     线会落在半像素上、随容器相位随机变粗变虚；2px 余量 13px，稳定落在整像素。 */
-  @apply h-0.5 flex-1;
+/* 可点击的 chip（作业通知）：hover 提亮一档，暗示可展开。
+   注意不能写 `font: inherit`——font 简写会一并重置 font-size，
+   把上面的 text-xs 覆盖回浏览器默认的 16px（曾经就踩过这个坑）。 */
+button.event-card__chip {
+  @apply cursor-pointer border-0;
+  font-family: inherit;
 }
-.event-card__line--left {
-  @apply bg-gradient-to-r from-transparent to-gray-200 dark:to-gray-700/60;
+button.event-card__chip:hover {
+  background: var(--gd-color-surface-subtle-hover);
 }
-.event-card__line--right {
-  @apply bg-gradient-to-l from-transparent to-gray-200 dark:to-gray-700/60;
-}
-
-.event-card__compaction-btn {
-  @apply flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-gray-400 dark:text-gray-500
-    hover:bg-gray-100/70 dark:hover:bg-gray-800/50 hover:text-gray-500 dark:hover:text-gray-400 transition-colors;
-}
-
-.event-card__compaction-btn--compressing {
+/* 静态 chip（压缩结果、维护事件）：不可点击 */
+.event-card__chip--static {
   @apply cursor-default;
 }
-.event-card__compaction-text {
-  @apply text-xs tracking-wide;
+
+/* 需要用户留意但非致命的提示：暖色底。宽度同样贴合内容，不铺满 */
+.event-card__chip--warn {
+  @apply bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-300;
+}
+/* 失败：红色底（此时才值得抢一点注意力） */
+.event-card__chip--danger {
+  @apply bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400;
+}
+
+/* chip 行：主 chip 与右侧独立跳转按钮并排（按钮不能嵌在 button 里） */
+.event-card__chip-row {
+  @apply inline-flex max-w-full items-center gap-1;
 }
 
 .event-card__subagent-btn {
-  @apply flex shrink-0 cursor-pointer items-center rounded-full p-1 text-gray-400 dark:text-gray-500
-    hover:bg-gray-100/70 dark:hover:bg-gray-800/50 hover:text-gray-500 dark:hover:text-gray-400 transition-colors;
+  @apply flex shrink-0 cursor-pointer items-center rounded-md p-1 text-(--gd-color-text-subtlest)
+    transition-colors;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+}
+.event-card__subagent-btn:hover {
+  background: var(--gd-color-surface-subtle);
+  color: var(--gd-color-text-subtle);
 }
 </style>
 

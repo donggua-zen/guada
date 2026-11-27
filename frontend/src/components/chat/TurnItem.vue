@@ -73,81 +73,45 @@
             </div>
           </div>
         </div>        <div class="message-item__card">
-          <!-- 展示分组：content / think / tool / 事件卡（顺序 = 消息顺序） -->
-          <template v-for="(group, groupIndex) in displayGroups" :key="group.id">
-            <!-- 事件卡：压缩/上下文提示/截图裁剪/作业完成通知，落在它真实发生的那一步。
-                 分组规则见 doGrouping：事件卡独立成组、不可折叠、无标题行。 -->
-            <EventCard v-if="isEventGroup(group)" class="mt-1" :event="group.items[0].event" />
-            <template v-else-if="group.type === 'content'">
-              <template v-for="item in group.items" :key="item.id">
-                <MarkdownContent class="message-item__text markdown-text" :content="item.content || ''"
-          :streaming="streamingState.isStreaming" :session-id="sessionId"
-          @preview-image="handleMarkdownImagePreview" />
-              </template>
-            </template>
-            <div v-else class="process-group">
-              <!-- 分组标题 -->
-              <!-- text-sm（Tailwind v4 = 14px/20px 行盒）：原先的 text-[14px] 只给字号，
-                   行盒继承 html{line-height:1.5} = 21px（奇数），图标居中余量会随容器奇偶变半像素 -->
-              <div v-if="group.isCollapsible" class="process-group__header text-sm group"
-                :class="{ 'gd-run-shimmer': isGroupBusy(groupIndex), 'text-(--gd-color-text-subtle)': !isGroupBusy(groupIndex) }"
-                @click="toggleGroup(groupIndex, group)">
-                <template v-for="(parts, _) in [getGroupTitleParts(group, isGroupBusy(groupIndex), isGroupExpanded(groupIndex, group))]" :key="_">
-                  <!-- 图标盒 16px（偶数）：20px 行盒内居中余量 2px 整数；奇数盒会得到 X.5px 余量 -->
-                  <span class="relative w-4 h-4 shrink-0 flex items-center justify-center">
-                    <!-- <span class="block w-1 h-1 rounded-3xl bg-gray-400 dark:bg-gray-700/50" v-if="!isGroupBusy(groupIndex)"></span> -->
-                    <component :is="parts.icon" v-if="!isGroupExpanded(groupIndex, group)"
-                      v-bind="parts.icon === ThinkingIcon ? { active: isGroupBusy(groupIndex) } : {}"
-                      class="group-header-icon absolute inset-0 w-4 h-4 transition-opacity duration-200 group-hover:opacity-0 text-(--gd-color-text-subtle)" />
-                    <ChevronDown12Regular class="absolute inset-0 w-4 h-4 transition-all duration-200"
-                      :class="isGroupExpanded(groupIndex, group) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'"
-                      :style="isGroupExpanded(groupIndex, group) ? {} : { transform: 'rotate(-90deg)' }" />
-                  </span>
-                  <!-- 文字起点对齐内部行：图标 16px + ml-2（工具行/思考行同为 ml-2，标题不能短一档） -->
-                  <span class="shrink-0 ml-2">{{ parts.action }}</span>
-                  <!-- 文件类工具：文件名 chip（扩展名图标 + basename，hover 全路径）+ 目录串（次要色，优先截断） -->
-                  <template v-if="parts.file">
-                    <span class="group-file-chip inline-flex min-w-0 max-w-full items-center gap-1 ml-2"
-                      :class="{ 'is-openable': canOpenGroupFile(parts) }"
-                      v-tooltip="parts.file.fullPath" @click="onGroupFileClick(parts, $event)">
-                      <img :src="getFileIcon(parts.file.fileName)" class="w-4 h-4 shrink-0" alt="" />
-                      <span class="group-file-chip__name min-w-0 truncate text-(--gd-color-text)">{{ parts.file.fileName }}</span>
-                    </span>
-                    <span v-if="parts.file.dirPath" class="min-w-0 truncate ml-1.5 text-sm shrink-[2] text-(--gd-color-text-subtlest)"
-                      v-tooltip="parts.file.fullPath">{{ parts.file.dirPath }}</span>
-                  </template>
-                  <!-- 其余工具：单行参数摘要 -->
-                  <span v-else-if="parts.args" class="text-sm truncate ml-2"
-                    :class="{ 'text-(--gd-color-text-subtle)': !isGroupBusy(groupIndex) }">{{ parts.args }}</span>
-                </template>
-              </div>
-              <!-- 分组内容 -->
-              <div class="process-group__collapsible"
-                :class="{
-                  'is-expanded': isGroupContentVisible(groupIndex, group),
-                  'no-transition': isGroupInstant(group),
-                }">
-                <div class="process-group__body">
-                  <div v-if="isGroupBodyMounted(groupIndex, group)" class="process-group__body-scroll space-y-2"
-                    :class="{ 'py-2': group.isCollapsible, 'no-mask': !group.isCollapsible }">
-                    <template v-for="item in group.items" :key="item.id">
-                      <MessageThinkingSection v-if="item.type === 'think'"
-                        :reasoning-content="item.reasoningContent || ''"
-                        :is-thinking="item.source.state?.isThinking || false"
-                        :thinking-duration-ms="item.source.thinkingDurationMs"
-                        :thinking-started-at="item.source.thinkingStartedAt"
-                        :persist-key="disclosureKeyOf(props.turn.id, item.id)" />
-                      <MessageToolCalls v-if="item.type === 'tool'"
-                        :tool-calls="item.toolCalls || []"
-                        :tool-responses="item.toolResponses"
-                        :is-streaming="streamingState.isStreaming" :session-id="props.sessionId"
-                        :persist-key="disclosureKeyOf(props.turn.id, item.id)" />
-                    </template>
-                  </div>
+          <!-- 展示分组：content / think / tool / 事件卡（顺序 = 消息顺序）。
+               单组渲染与展开状态由 ProcessGroupView 承担（同一份结构也要在工作段折叠区内复用）。 -->
+          <!-- 工作段折叠区：锚点（最终正文 / 计划卡）之前的所有工作整体收起 -->
+          <div v-if="fold.enabled" class="work-history">
+            <!-- 入口行：与分组标题同一套图标/箭头互换与文本规格 -->
+            <div class="process-group__header text-sm group" role="button" tabindex="0"
+              :aria-expanded="historyOpen" :aria-label="workedLabel"
+              data-gd-work-history-trigger="true"
+              @click="toggleHistory"
+              @keydown.enter.prevent="toggleHistory" @keydown.space.prevent="toggleHistory">
+              <span class="relative w-4 h-4 shrink-0 flex items-center justify-center">
+                <!-- 图标槽与分组标题同一套规则：图标只在收起态渲染，展开态只剩箭头。
+                     不能只靠 hover 淡出——展开后两者会同时可见，叠成「时钟 + 箭头」的重影。 -->
+                <Clock12Regular v-if="!historyOpen"
+                  class="group-header-icon absolute inset-0 w-4 h-4 transition-opacity duration-200 group-hover:opacity-0 text-(--gd-color-text-subtle)" />
+                <ChevronDown12Regular
+                  class="absolute inset-0 w-4 h-4 transition-all duration-200"
+                  :class="historyOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'"
+                  :style="historyOpen ? {} : { transform: 'rotate(-90deg)' }" />
+              </span>
+              <span class="shrink-0 ml-2 text-(--gd-color-text-subtle)">{{ workedLabel }}</span>
+            </div>
+            <div class="work-history__collapsible"
+              :class="{ 'is-expanded': historyOpen, 'no-transition': historyInstant }">
+              <div class="work-history__body">
+                <div v-if="historyMounted" class="space-y-2 py-2">
+                  <ProcessGroupView v-for="group in historyGroups" :key="group.id"
+                    :group="group" :is-active="false" :is-streaming="streamingState.isStreaming"
+                    :turn-id="props.turn.id" :session-id="sessionId"
+                    @preview-image="handleMarkdownImagePreview" />
                 </div>
               </div>
             </div>
-          </template>
+          </div>
+          <!-- 折叠区外：锚点组及其后续（未折叠时这里就是全部分组） -->
+          <ProcessGroupView v-for="(group, groupIndex) in tailGroups" :key="group.id"
+            :group="group" :is-active="isLastActive(fold.tailStartIndex + groupIndex)"
+            :is-streaming="streamingState.isStreaming"
+            :turn-id="props.turn.id" :session-id="sessionId" @preview-image="handleMarkdownImagePreview" />
         </div>
 
         <!-- 文件变更摘要（文件名 → 文件标签；行其余部分 → 编辑记录标签） -->
@@ -221,22 +185,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, nextTick, onBeforeUnmount, inject, type Component } from "vue";
+import { computed, ref, nextTick, onBeforeUnmount } from "vue";
 import { useI18n } from "vue-i18n";
-import { Alert16Regular, ChevronDown12Regular, BookOpen16Regular } from "@vicons/fluent";
-import { ToolGenericIcon } from '@/components/icons/toolIcons';
-import ThinkingIcon from '@/components/icons/ThinkingIcon.vue';
+import { Alert16Regular, BookOpen16Regular, Clock12Regular, ChevronDown12Regular } from "@vicons/fluent";
 import { FileItem, Avatar } from "../ui";
 import { formatTime } from '../../utils';
 import { toResourceUrl } from '../../utils/url';
 import { isVisionImageMediaType } from '@/utils/media-type';
-import { groupContentsForDisplay, hasVisibleText, isEventBlock, type DisplayGroup, type DisplayItem, toUserMessageView, collectReferencedKbs } from '@/utils/messageUtils';
+import { groupContentsForDisplay, hasVisibleText, isEventBlock, type DisplayGroup, toUserMessageView, collectReferencedKbs } from '@/utils/messageUtils';
 import type { Turn, TurnContent, FileAttachment } from '@/types/message';
-import { getToolConfig, getToolIcon, resolveToolName as _resolveToolName, getArgsText, getArgsDisplay, hasToolAggregate, type ToolCall } from '@/utils/toolDisplay';
 import { getModelDisplayName, getModelAvatarPath } from '@/utils/modelUtils';
-import MessageThinkingSection from './message-item/MessageThinkingSection.vue';
+import ProcessGroupView from './ProcessGroupView.vue';
 import ThinkingStatus from './ThinkingStatus.vue';
-import MessageToolCalls from './message-item/MessageToolCalls.vue';
 import MessageActions from './message-item/MessageActions.vue';
 import FileChangesBar from './message-item/FileChangesBar.vue';
 import EventCard from './EventCard.vue';
@@ -244,14 +204,13 @@ import { useFileChanges, type FileChangeEntry } from '@/composables/useFileChang
 import { useElapsedTicker } from '@/composables/useElapsedTicker';
 import { useTabStore } from '@/stores/tab';
 import { useLayoutStore } from '@/stores/layout';
-import { isHiddenBlock, isCoordinatorMessage, getThinkingPreview, formatDuration as formatThinkingDuration } from '@/utils/messageUtils';
+import { isHiddenBlock, isCoordinatorMessage } from '@/utils/messageUtils';
 import { isJobNoticeSource, isInTurnJobNoticeBundle } from '@/utils/jobNotice';
 import { previewFile } from '@/utils/workspacePreview';
-import { getToolFileOpenTarget } from '@/utils/toolWorkspace';
-import type { FilePathDisplay } from '@/utils/pathDisplay';
-import { resolveGroupExpanded, nextGroupExpandOverride, hasUnfinishedSteps, isToolCallExecuting, resolveGroupTitlePhase, estimateGroupLines, shouldMountGroupBody, type GroupExpandOverrides } from './groupExpansion';
+import { planWorkFold } from '@/utils/workFold';
+import { formatTurnDuration } from '@/utils/turnDuration';
 import { disclosureKey, getDisclosure, setDisclosure } from '@/utils/disclosureState';
-import { getFileIcon } from '@/composables/useFileIcon';
+import { estimateGroupLines, resolveActiveGroupIndex, shouldMountGroupBody } from './groupExpansion';
 import { perfCount } from '@/utils/perf';
 
 const { t } = useI18n();
@@ -341,41 +300,8 @@ const activeBlocks = computed(() => {
 const showImageViewer = ref(false);
 const currentPreViewIndex = ref(0);
 
-/** 本回合某个分组的稳定键（跨卸载保持） */
-const groupKeyOf = (groupId: string): string => disclosureKey(props.turn.id, groupId);
-
-/** 传给子组件的行级键（工具行 / 思考框共用） */
-const disclosureKeyOf = (turnId: string, localId: string): string =>
-  disclosureKey(turnId, localId);
-
-/**
- * 分组展开状态的显式覆盖（group.id -> 是否展开，仅用户点击时写入）。
- *
- * 状态存在模块级表里（disclosureState），不放在本组件：回合会被 ChatPanel 的有界窗口
- * 回收成占位，组件卸载后本地 ref 会丢，表现为「展开分组 → 滚远 → 滚回来又收起」。
- * 键带 turnId 前缀，回合删除时可整批清理。
- *
- * 缺省不落状态：由 isGroupExpanded 按运行态派生——流式中的最后一组展开、其余收起。
- */
-/** 覆盖表视图：只读 get，避免把整张表交给渲染层 */
-const groupExpandOverrides = computed<GroupExpandOverrides>(() => ({
-  get: (key: string) => getDisclosure(key),
-}));
-
-const isGroupExpanded = (groupIndex: number, group: DisplayGroup): boolean => {
-  return resolveGroupExpanded(
-    groupExpandOverrides.value,
-    groupKeyOf(group.id),
-    isLastActive(groupIndex),
-  );
-};
-
-// ── 折叠组：收起态不挂载子树 ──────────────────────────────────────
-/* 旧实现只加 `content-visibility: hidden`：省的是布局与绘制，组件实例、响应式订阅与
-   DOM 都还在（实测一个会话 62 个折叠组、内部 2378 个节点）。长会话里这些节点会让
-   一次全量布局（窗口最大化/还原）变贵，因此收起态直接不挂载。
-   收起动画期间必须保留挂载，否则 0fr 没有可裁剪的内容、动画会当场塌掉。
-   A/B 开关：localStorage['gd:lazy-groups']='0' 关闭（回到「常驻挂载」旧行为）。 */
+/** 工作段折叠区的稳定键（与分组键同表，前缀区分） */
+const WORK_HISTORY_KEY = 'work-history';
 
 /** 延迟挂载开关（模块级求值一次，与 gd:lazy-turns / gd:turn-cv 同一套约定） */
 const lazyGroupsEnabled = (() => {
@@ -387,85 +313,22 @@ const lazyGroupsEnabled = (() => {
 })();
 
 /** 过渡时长（与 CSS 的 grid-template-rows 保持一致） */
-const GROUP_EXPAND_ANIMATION_MS = 150;
+const WORK_HISTORY_ANIMATION_MS = 150;
 /** 动画期额外余量：后台标签页的 transitionend/合成器提交可能晚于过渡时长 */
 const ANIMATION_SETTLE_MS = 60;
-/** 估算行数超过该值就瞬时展开：大分组正是动画收益最低、单帧最贵的那类 */
+/** 估算行数超过该值就瞬时展开/收起：大分组正是动画收益最低、单帧最贵的那类 */
 const INSTANT_EXPAND_ESTIMATE_LINES = 60;
 
-/** 大分组不播动画（展开和收起都瞬时，行为一致且可预期） */
-const isGroupInstant = (group: DisplayGroup): boolean =>
-  group.isCollapsible && estimateGroupLines(group.items) > INSTANT_EXPAND_ESTIMATE_LINES;
-
 /**
- * 正在播放展开/收起动画的分组：这段时间内内容必须保持挂载，
- * 动画结束后（GROUP_EXPAND_ANIMATION_MS + 余量）才允许卸载。
- * 语义：先让高度动画走完，再摘子树。
+ * 正在播放展开/收起动画：这段时间内内容必须保持挂载，
+ * 动画结束后（WORK_HISTORY_ANIMATION_MS + 余量）才允许卸载。
  */
-const animatingGroupIds = ref<Set<string>>(new Set());
-const animatingTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-function markGroupAnimating(groupId: string): void {
-  const next = new Set(animatingGroupIds.value);
-  next.add(groupId);
-  animatingGroupIds.value = next;
-  const prev = animatingTimers.get(groupId);
-  if (prev !== undefined) clearTimeout(prev);
-  animatingTimers.set(groupId, setTimeout(() => {
-    animatingTimers.delete(groupId);
-    if (!animatingGroupIds.value.has(groupId)) return;
-    const rest = new Set(animatingGroupIds.value);
-    rest.delete(groupId);
-    animatingGroupIds.value = rest;
-  }, GROUP_EXPAND_ANIMATION_MS + ANIMATION_SETTLE_MS));
-}
+const historyAnimating = ref(false);
+let historyAnimationTimer: ReturnType<typeof setTimeout> | null = null;
 
 onBeforeUnmount(() => {
-  for (const timer of animatingTimers.values()) clearTimeout(timer);
-  animatingTimers.clear();
+  if (historyAnimationTimer !== null) clearTimeout(historyAnimationTimer);
 });
-
-/** 分组 body 的子树是否挂载（收起且不在动画中 → 不挂载） */
-const isGroupBodyMounted = (groupIndex: number, group: DisplayGroup): boolean => {
-  if (!lazyGroupsEnabled) return true;
-  return shouldMountGroupBody({
-    isCollapsible: group.isCollapsible,
-    isExpanded: isGroupContentVisible(groupIndex, group),
-    isAnimating: animatingGroupIds.value.has(group.id),
-  });
-};
-
-const toggleGroup = (groupIndex: number, group: DisplayGroup) => {
-  const active = isLastActive(groupIndex);
-  const key = groupKeyOf(group.id);
-  const next = nextGroupExpandOverride(groupExpandOverrides.value, key, active);
-  setDisclosure(key, next);
-  // 收起时必须让内容多留一会儿：动画结束前摘掉子树，0fr 会当场塌掉。
-  // 展开不需要（内容本来就要挂载）。
-  if (!next && !isGroupInstant(group)) markGroupAnimating(group.id);
-  // 归因：点击次数 vs ChatPanel 的 chat.contentResize（每次尺寸变化 = 一帧重排）
-  perfCount('turn.expand');
-};
-
-/** 分组内容当前是否可见（与模板 collapsible 的 is-expanded 判定保持同一表达式） */
-const isGroupContentVisible = (groupIndex: number, group: DisplayGroup): boolean => {
-  // 不可折叠组（独立渲染工具卡，如计划）永远直接渲染：
-  // 不参与进行中分组的展开/收起判定，否则待审批/流式最后一组时又被藏住
-  if (!group.isCollapsible) return true;
-  return isGroupExpanded(groupIndex, group);
-};
-
-/** 分组内的工具步骤数（思考项不计入） */
-const countToolSteps = (items: ReadonlyArray<DisplayItem>): number =>
-  items.reduce((sum, item) => sum + (item.type === 'tool' ? item.toolCalls?.length ?? 0 : 0), 0);
-
-/**
- * 聚合模板安全替换：只有模板里真的含 {n} 才替换。
- * 插件只配 text、未配 aggregate 时，兜底模板可能不含占位符（如「正在执行个步骤」），
- * 此时返回 null，由调用方回落到通用步骤文案。
- */
-const formatAggregateText = (template: string | undefined, n: number): string | null =>
-  template?.includes('{n}') ? template.replace('{n}', String(n)) : null;
 
 // ============================================
 // 展示计算
@@ -524,12 +387,6 @@ const { fileChanges } = useFileChanges(activeContents);
 const layoutStore = useLayoutStore();
 const tabStore = useTabStore();
 
-/** ChatPage provide；无工作区侧边栏的宿主（Bot 会话面板等）下为 null → 文件名不可点 */
-const openWorkspaceFile = inject<((filePath: string) => void) | null>(
-  'workspace:openFile',
-  null,
-);
-
 // 点击 diff：改为在侧边栏以「编辑记录」标签展示（不再弹窗）
 const openDiffDialog = (entry: FileChangeEntry) => {
   layoutStore.setWorkspaceVisible(true);
@@ -545,218 +402,95 @@ const openFilePreview = (entry: FileChangeEntry) => {
 // 流式贴底由外层 ScrollContainer/useScrollAnchor 的 ResizeObserver 负责（高度信号）；
 // 本组件内容区没有独立滚动盒（max-height 已取消），不再本地 follow。
 
-// 流式过程中最后一个可折叠分组的下标（该组默认展开）。
+// 流式过程中「正在进行」的分组下标（该组默认展开）；-1 = 没有活动组。
 //
-// 不能用 length - 1：事件卡也成组（不可折叠的独立项），流尾部来一张通知卡会把
-// "正在跑的那一组"错判成不是最后一组，导致它瞬间塌成收起态。
-const lastCollapsibleGroupIndex = computed(() => {
-  const groups = displayGroups.value;
-  for (let i = groups.length - 1; i >= 0; i--) {
-    if (groups[i].isCollapsible) return i;
-  }
-  return -1;
-});
-
-// 流式过程中最后一组是否为进行中的过程分组（该组默认展开）
-const hasActiveGroup = computed(() => {
-  if (!streamingState.value.isStreaming) return false;
-  return lastCollapsibleGroupIndex.value >= 0;
-});
+// 只有流末尾那一组本身是可折叠过程组时才算进行中（判定见 groupExpansion）。
+// 曾经的写法是"从尾部找第一个可折叠组"，它会跳过不可折叠的独立工具卡与事件卡，
+// 于是卡片一出现，前一组仍被当成"仍在进行"，永远不闭合。
+const activeGroupIndex = computed(() =>
+  resolveActiveGroupIndex(displayGroups.value),
+);
 
 // 判断当前 group 是否为流式过程中的进行中分组
 const isLastActive = (groupIndex: number): boolean => {
-  return hasActiveGroup.value && groupIndex === lastCollapsibleGroupIndex.value;
+  return streamingState.value.isStreaming && groupIndex === activeGroupIndex.value;
 };
+
+// ── 工作段折叠（对齐 zcode 的 assistant history 折叠）─────────────────
+/**
+ * 折叠切分：最后一个锚点组（正文 / 计划卡）留在折叠区外，它之前的工作组整体收起。
+ * 判定全部在纯函数里（utils/workFold），组件只负责渲染与交互。
+ *
+ * tailIndex 是 flow 内的位置，用来在模板里标出「谁是锚点」——不能用 groupIndex 比较，
+ * 因为折叠区与折叠区外是两段各自循环的列表。
+ */
+const fold = computed(() =>
+  planWorkFold({
+    groups: displayGroups.value,
+    isStreaming: streamingState.value.isStreaming,
+    finishReason: assistantMetadata.value?.finishReason as string | null | undefined,
+  }),
+);
+
+/** 折叠区内的组（前缀） */
+const historyGroups = computed(() => fold.value.historyGroups);
+
+/** 折叠区外的组（锚点及其后） */
+const tailGroups = computed(() => fold.value.tailGroups);
+
+/** 折叠入口文案：已工作 {duration}；无权威耗时时只说「已处理」 */
+const workedLabel = computed(() => {
+  const duration = formatTurnDuration(props.turn?.metadata?.totalDurationMs, t);
+  return duration ? t('chat.turn.workedFor', { duration }) : t('chat.turn.worked');
+});
+
+const historyKey = computed(() => disclosureKey(props.turn.id, WORK_HISTORY_KEY));
+
+/** 用户对折叠区的显式选择；undefined = 未操作过，按派生值（默认收起） */
+const historyOverride = computed(() => getDisclosure(historyKey.value));
 
 /**
- * 分组是否忙碌（存在未完成步骤）：标题「正在…」/微光动画按此判定，而非组位置。
- * 工具全部执行完、等待模型下次响应时不算忙碌——标题回落「已执行 N 个步骤」，
- * 但组仍保持展开（默认展开按 isLastActive 位置判定，等待间隙不闪烁收起）。
+ * 折叠区是否展开。
+ *
+ * 派生值为 false（完成态默认收起）：判定为可折叠时轮次已经结束，用户看到的就是
+ * 「最终答复 + 一行已工作」。用户在会话内点开过就尊重其选择，直到它被写回。
  */
-const isGroupBusy = (groupIndex: number): boolean => {
-  if (!streamingState.value.isStreaming) return false;
-  const group = displayGroups.value[groupIndex];
-  return !!group && hasUnfinishedSteps(group.items, true);
+const historyOpen = computed(() => historyOverride.value ?? false);
+
+/** 折叠区行数估算：超大时跳过高度动画（与分组同一口径，避免逐帧重排大子树） */
+const historyInstant = computed(() => {
+  let lines = 0;
+  for (const group of historyGroups.value) lines += estimateGroupLines(group.items);
+  return lines > INSTANT_EXPAND_ESTIMATE_LINES;
+});
+
+/** 收起且不在动画中 → 不挂载子树（与分组共用同一条判定） */
+const historyMounted = computed(() => {
+  if (!lazyGroupsEnabled) return true;
+  return shouldMountGroupBody({
+    isCollapsible: true,
+    isExpanded: historyOpen.value,
+    isAnimating: historyAnimating.value,
+  });
+});
+
+const markHistoryAnimating = (): void => {
+  historyAnimating.value = true;
+  if (historyAnimationTimer !== null) clearTimeout(historyAnimationTimer);
+  historyAnimationTimer = setTimeout(() => {
+    historyAnimationTimer = null;
+    historyAnimating.value = false;
+  }, WORK_HISTORY_ANIMATION_MS + ANIMATION_SETTLE_MS);
 };
 
-/** 分组内仍在执行的工具调用（忙碌步骤） */
-const executingCallsOf = (group: DisplayGroup): ToolCall[] =>
-  group.items.flatMap((item) =>
-    item.type === 'tool'
-      ? (item.toolCalls ?? []).filter((tool, i) => isToolCallExecuting(tool, i, item.toolResponses, true))
-      : [],
-  );
-
-/**
- * 分组标题的当前状态段（正在进行的步骤/思考），配合已执行前缀拼接。
- * 同类型执行中调用 → 聚合文案（如「正在搜索 3 个网页」）；混合 → 通用步骤数。
- */
-const getActiveStatusParts = (executing: ToolCall[]): { icon: Component; text: string } => {
-  if (executing.length === 0) {
-    return { icon: ThinkingIcon, text: t('chat.turn.thinkingActive') };
-  }
-  const refTool = executing[executing.length - 1] as ToolCall;
-  const allSameType = executing.every(tc => _resolveToolName(tc as ToolCall) === _resolveToolName(refTool));
-  if (allSameType) {
-    const config = getToolConfig(refTool);
-    const aggregateText = formatAggregateText(config.aggregate?.executing, executing.length);
-    // 插件声明了带 {n} 的聚合模板时，即使只有 1 个也显示带数量的文案
-    // （如「正在执行1条命令」「正在读取1个文件」）；未声明聚合的工具保留自己的
-    // 动作文案（如 job_read 的「正在读取作业输出」），避免落到通用兜底「正在执行1个步骤」。
-    // 多个执行中工具则优先聚合/通用步骤数。思考不走这里（executing 为空 → 正在思考…）。
-    const text = executing.length > 1
-      ? (aggregateText || t('chat.turn.executingSteps', { n: executing.length }))
-      : ((hasToolAggregate(refTool) ? aggregateText : '')
-        || config.text.executing
-        || aggregateText
-        || t('chat.turn.executingSteps', { n: 1 }));
-    return { icon: getToolIcon(refTool), text };
-  }
-  return { icon: ToolGenericIcon, text: t('chat.turn.executingSteps', { n: executing.length }) };
+const toggleHistory = (): void => {
+  const next = !historyOpen.value;
+  setDisclosure(historyKey.value, next);
+  // 收起时必须让内容多留一会儿：动画结束前摘掉子树，0fr 会当场塌掉。
+  if (!next && !historyInstant.value) markHistoryAnimating();
+  perfCount('turn.expand');
 };
 
-/**
- * 分组内思考时长文案（多段思考按块级 timing 累加）。
- * 权威时长由 reasoning block_end 派生，未到时返回空串——标题只显示「已思考」，
- * 不补近似值（避免与 block_end 的累加逻辑冲突）。
- */
-const thinkingDurationText = (group: DisplayGroup): string => {
-  let totalMs = 0;
-  for (const item of group.items) {
-    if (item.type === 'think') totalMs += item.source.thinkingDurationMs ?? 0;
-  }
-  return totalMs > 0 ? formatThinkingDuration(totalMs) : '';
-};
-
-/** 分组标题展示片段；fileTool/fileOpenable 供收起态文件名打开工作区文件 */
-interface GroupTitleParts {
-  icon: Component;
-  action: string;
-  args: string;
-  file?: FilePathDisplay | null;
-  fileTool?: ToolCall;
-  fileOpenable?: boolean;
-}
-
-// 统一的分组标题生成：busy=存在未完成步骤，expanded 由调用方传入。
-// 展开态只显示「已执行 x 个步骤（有完成项时）+ 当前状态」，不再重复正文摘要（思考预览/工具参数）
-const getGroupTitleParts = (group: DisplayGroup, busy: boolean, expanded: boolean): GroupTitleParts => {
-  const toolSteps = countToolSteps(group.items);
-  const allToolCalls = group.items.flatMap(i => i.type === 'tool' ? i.toolCalls || [] : []);
-  const phase = resolveGroupTitlePhase(group.items, streamingState.value.isStreaming);
-
-  if (expanded) {
-    if (busy) {
-      const executing = executingCallsOf(group);
-      const status = getActiveStatusParts(executing);
-      const completedToolSteps = toolSteps - executing.length;
-      // 状态段为空时只保留已执行前缀，绝不拼出「已执行N个步骤,」这种悬空分隔符。
-      // 注意：status 必须作为插值参数传给 t()——vue-i18n 会把未传值的 {status}
-      // 插成空串（模板只剩逗号），事后 .replace('{status}', …) 是找不到占位符的。
-      const fallback = completedToolSteps > 0
-        ? t('chat.turn.executedSteps', { n: completedToolSteps })
-        : t('chat.turn.executingSteps', { n: Math.max(executing.length, 1) });
-      const action = status.text
-        ? (completedToolSteps > 0
-          ? t('chat.turn.executedThenStatus', { m: completedToolSteps, status: status.text })
-          : status.text)
-        : fallback;
-      return { icon: status.icon, action, args: '' };
-    }
-    // 已结束：有工具显示工具步骤总数；纯思考显示思考态
-    if (toolSteps > 0) {
-      return { icon: ToolGenericIcon, action: t('chat.turn.executedSteps', { n: toolSteps }), args: '' };
-    }
-    return { icon: ThinkingIcon, action: t('chat.turn.thinkingDone'), args: '' };
-  }
-
-  // 收起态：工具执行中 → 工具动作/聚合文案 + 参数摘要
-  if (phase === 'executing-tools') {
-    const executing = executingCallsOf(group);
-    const refTool = executing[executing.length - 1] as ToolCall;
-    const allExecutingSameType = executing.every(tc => _resolveToolName(tc as ToolCall) === _resolveToolName(refTool));
-
-    // 同类型多调用 → 聚合文案（n=全部调用数，沿用既有收起态口径）；单工具 → 动作 + 参数摘要
-    if (allExecutingSameType && allToolCalls.length > 1) {
-      const config = getToolConfig(refTool);
-      return {
-        icon: getToolIcon(refTool),
-        action: formatAggregateText(config.aggregate?.executing, allToolCalls.length)
-          ?? t('chat.turn.executingSteps', { n: allToolCalls.length }),
-        args: '',
-      };
-    }
-    if (allExecutingSameType && allToolCalls.length === 1) {
-      const config = getToolConfig(refTool);
-      return {
-        icon: getToolIcon(refTool),
-        action: config.text.executing || t('chat.turn.executingSteps', { n: 1 }),
-        args: getArgsText(refTool) || '',
-        file: getArgsDisplay(refTool)?.file ?? null,
-        fileTool: refTool,
-        fileOpenable: false,
-      };
-    }
-    return { icon: ToolGenericIcon, action: t('chat.turn.executingSteps', { n: executing.length }), args: '' };
-  }
-
-  // 收起态：纯思考，或工具已完成、当前正在思考 → 思考态（只有这种时候才显示思考）
-  if (phase === 'thinking') {
-    const thinkItem = group.items.find(i => i.type === 'think' && i.source.state?.isThinking)
-      ?? group.items.find(i => i.type === 'think');
-    const isThinking = thinkItem?.source.state?.isThinking;
-    return {
-      icon: ThinkingIcon,
-      action: isThinking ? t('chat.turn.thinkingActive') : t('chat.turn.thinkingDone'),
-      // 思考中实时跟最后一行摘要；结束后只显示时长，不再透出内容
-      args: isThinking ? getThinkingPreview(thinkItem?.reasoningContent) : thinkingDurationText(group),
-    };
-  }
-
-  // 收起 + 非忙碌 + 有工具：completed 聚合文案（等待下次响应的间隙/回合已结束），不显示思考
-  const refTool = allToolCalls[allToolCalls.length - 1] as ToolCall;
-  const allSameType = allToolCalls.every(tc => _resolveToolName(tc as ToolCall) === _resolveToolName(refTool));
-
-  if (allSameType && allToolCalls.length > 1) {
-    const config = getToolConfig(refTool);
-    return {
-      icon: getToolIcon(refTool),
-      action: formatAggregateText(config.aggregate?.completed, allToolCalls.length)
-        ?? t('chat.turn.executedSteps', { n: allToolCalls.length }),
-      args: '',
-    };
-  }
-
-  if (allSameType && allToolCalls.length === 1) {
-    const config = getToolConfig(refTool);
-    return {
-      icon: getToolIcon(refTool),
-      action: config.text.completed || t('chat.turn.executedSteps', { n: 1 }),
-      args: getArgsText(refTool) || '',
-      file: getArgsDisplay(refTool)?.file ?? null,
-      fileTool: refTool,
-      fileOpenable: true,
-    };
-  }
-
-  // 混合工具 — 通用图标
-  return { icon: ToolGenericIcon, action: t('chat.turn.executedSteps', { n: toolSteps }), args: '' };
-};
-
-/** 收起态分组标题文件名：可打开时阻止冒泡开预览，否则让点击展开分组 */
-const canOpenGroupFile = (parts: GroupTitleParts): boolean =>
-  !!parts.fileOpenable &&
-  !!parts.fileTool &&
-  !!openWorkspaceFile &&
-  !!getToolFileOpenTarget(parts.fileTool);
-
-const onGroupFileClick = (parts: GroupTitleParts, event: MouseEvent): void => {
-  if (!parts.fileOpenable || !parts.fileTool || !openWorkspaceFile) return;
-  const target = getToolFileOpenTarget(parts.fileTool);
-  if (!target) return;
-  event.stopPropagation();
-  openWorkspaceFile(target.path);
-};
 // ============================================
 const userContent = computed(() => {
   const bundle = user.value;
@@ -1165,12 +899,15 @@ html.gd-resizing-moved .turn-wrapper:not(.turn-wrapper--no-cv) {
   margin: 0;
 }
 
-.assistant-section .message-item__text {
-  margin-bottom: 8px;
-}
-
 .message-item__wrapper {
   padding: 8px 0;
+}
+
+/* 助手正文块的底部留白。
+   本组件不直接渲染正文（由 ProcessGroupView 承担），scoped 规则够不到子组件内部，
+   所以用 :deep 穿透——这是既有视觉（正文与后续元素 8px 间距）的唯一来源。 */
+:deep(.assistant-section .message-item__text) {
+  margin-bottom: 8px;
 }
 
 /* 系统消息 */
@@ -1202,16 +939,21 @@ html.gd-resizing-moved .turn-wrapper:not(.turn-wrapper--no-cv) {
   color: var(--gd-color-text);
 }
 
-/* 中间处理过程分组 */
-.process-group {
+/* ── 工作段折叠（「已工作 N 秒」）─────────────────────────────────
+   分组标题（.process-group__header）与正文排版随 ProcessGroupView 一起搬走了；
+   这里只保留折叠区自己用到的入口行样式与高度动画。
+
+   入口行复用 __header 的类名，但样式在 scoped 下不跨组件生效，
+   因此同一套规则在这里再声明一次（属性完全一致，避免两处视觉漂移）。 */
+.work-history {
   margin: 16px 0;
 }
 
-.process-group:first-child {
+.work-history:first-child {
   margin-top: 0;
 }
 
-.process-group__header {
+.work-history .process-group__header {
   display: flex;
   align-items: center;
   max-width: 100%;
@@ -1222,78 +964,53 @@ html.gd-resizing-moved .turn-wrapper:not(.turn-wrapper--no-cv) {
   user-select: none;
 }
 
-:deep(.process-group__body .process-section:last-child .process-timeline) {
-  display: none;
-}
-
-/* 行悬停高亮：整行文字提亮（text-fill 可继承，子文本随之变亮）。
-   忙碌态由 gd-run-shimmer 自身声明透明填充，波纹不受影响，故排除该状态。 */
-.process-group__header:not(.gd-run-shimmer):hover {
+/* 行悬停高亮：整行文字提亮（text-fill 可继承，子文本随之变亮） */
+.work-history .process-group__header:hover {
   color: var(--gd-color-text);
   -webkit-text-fill-color: var(--gd-color-text);
 }
 
-.process-group__header:not(.gd-run-shimmer):hover .group-header-icon {
+.work-history .process-group__header:hover .group-header-icon {
   color: var(--gd-color-text);
 }
 
-/* grid-template-rows 是布局属性，过渡期间每帧都要重排到滚动容器：300ms/60Hz ≈ 18 帧。
-   收到 150ms（≈9 帧）；更大的分组交给 .no-transition 直接瞬时，别为动画付逐帧重排。 */
-.process-group__collapsible {
+/* 与 .process-group__collapsible 同一套高度动画（150ms，超出阈值瞬时） */
+.work-history__collapsible {
   display: grid;
   grid-template-rows: 0fr;
   transition: grid-template-rows 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.process-group__collapsible.is-expanded {
+.work-history__collapsible.is-expanded {
   grid-template-rows: 1fr;
 }
 
-/* 大分组瞬时展开/收起：单帧重排代价与内容体积成正比，逐帧动画收益趋零 */
-.process-group__collapsible.no-transition {
+.work-history__collapsible.no-transition {
   transition: none;
 }
 
-.process-group__body {
+.work-history__body {
   min-height: 0;
   overflow: hidden;
 }
 
-/* 折叠态不再需要 content-visibility：内容本身已经不挂载（isGroupBodyMounted）。
-   这条规则只在 A/B 开关（gd:lazy-groups=0）关闭延迟挂载时生效——那时子树常驻，
-   仍需让它退出布局与绘制。
-   这里不加 contain：body 已经 overflow:hidden，再加 contain 只会给子卡片弹层新增包含块。 */
-.turn-wrapper--eager-groups .process-group__body {
+/* A/B 开关（gd:lazy-groups=0）关闭延迟挂载时，收起态让子树退出布局与绘制 */
+.turn-wrapper--eager-groups .work-history__body {
   content-visibility: hidden;
 }
 
-.turn-wrapper--eager-groups .process-group__collapsible.is-expanded .process-group__body {
+.turn-wrapper--eager-groups .work-history__collapsible.is-expanded .work-history__body {
   content-visibility: visible;
 }
 
-.process-group__body-scroll {
-  overflow-y: auto;
-  overflow-x: hidden;
-  /* max-height: 400px; */
-  /* 真实遮罩渐变（不叠加背景色，壁纸不受影响） */
-  -webkit-mask-image: linear-gradient(to bottom,
-      transparent 0,
-      black 16px,
-      black calc(100% - 16px),
-      transparent 100%);
-  mask-image: linear-gradient(to bottom,
-      transparent 0,
-      black 16px,
-      black calc(100% - 16px),
-      transparent 100%);
+/* A/B 开关（gd:lazy-groups=0）下，分组收起态也要退出布局与绘制。
+   规则必须写在父组件：.turn-wrapper--eager-groups 挂在父根元素上，子组件 scoped 够不到。 */
+.turn-wrapper--eager-groups :deep(.process-group__body) {
+  content-visibility: hidden;
 }
 
-/* 不可折叠的分组（单项内容）不需要遮罩和滚动限制 */
-.process-group__body-scroll.no-mask {
-  -webkit-mask-image: none;
-  mask-image: none;
-  max-height: none;
-  overflow: visible;
+.turn-wrapper--eager-groups :deep(.process-group__collapsible.is-expanded .process-group__body) {
+  content-visibility: visible;
 }
 
 /* 知识库 */

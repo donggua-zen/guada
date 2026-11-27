@@ -64,6 +64,7 @@ import { useI18n } from 'vue-i18n';
 import DropdownMenu from '../../ui/DropdownMenu.vue';
 import DropdownMenuItem from '../../ui/DropdownMenuItem.vue';
 import { formatCompactTokens } from '@/utils/usageFormat';
+import { formatTurnDuration } from '@/utils/turnDuration';
 
 const { t } = useI18n();
 import {
@@ -100,21 +101,8 @@ const props = defineProps<{
   branchDisabled?: boolean;
 }>();
 
-// 12.04s → 12s、12.35s → 12.4s（与用量统计页的 trimZero 口径一致）
-const trimSecond = (value: number): string => value.toFixed(1).replace(/\.0$/, '');
-
-const durationText = computed(() => {
-  const ms = props.durationMs;
-  if (ms == null || !Number.isFinite(ms)) return null;
-  // 先按 0.1s 舍入，避免 59.96s 显示成「60 秒」却走秒分支
-  const rounded = Math.max(0, Math.round(ms / 100) / 10);
-  if (rounded < 60) {
-    return t('chat.messageActions.durationSeconds', { seconds: trimSecond(rounded) });
-  }
-  const minutes = Math.floor(rounded / 60);
-  const seconds = Math.round(rounded % 60);
-  return t('chat.messageActions.durationMinutes', { minutes, seconds });
-});
+// 时长文案与「已工作」折叠入口共用同一份实现：同一轮回复在两个位置必须同格式
+const durationText = computed(() => formatTurnDuration(props.durationMs, t));
 
 const tokenSummary = computed(() => {
   if (!props.tokenUsage) return '';

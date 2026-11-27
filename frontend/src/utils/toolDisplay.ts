@@ -500,30 +500,76 @@ const STANDALONE_RENDERER_KINDS: ReadonlySet<ToolRendererConfig["kind"]> = new S
 export const TODO_TOOL_NAME = "todo";
 
 /**
- * 按工具名独立成块：无 renderer、但要求整行独立渲染的工具。
+ * 询问工具名（`ask_user`）：向用户提 1–4 道选择题并原地等待。
  *
- * 与 kind 集合的分工：kind 集合给「以 renderer 定制卡面承载正文」的工具（plan）；
- * 名集合给「行内容由专用组件承担、不走走 kind → ToolCustomView 管线」的工具——
- * 子代理派生行（SubAgentToolRow）、工作流运行卡（WorkflowRunInlineCard）与
- * 待办卡（TodoToolRow）。
- * 同一工具不需要两处登记。
+ * 注意它只管**工具调用行**；用户看到的弹窗卡是另一条通道（ask_requested 事件 →
+ * SessionCards），与工具分组无关。
+ */
+export const ASK_USER_TOOL_NAME = "ask_user";
+
+/**
+ * 按工具名独立成块：切在它真实发生的位置，单独成组且不可折叠。
+ *
+ * 分组层（messageUtils.doGrouping）用这个集合判断"哪些工具必须切断过程分组"。
+ * 判据是**事件性**：这一步本身就是用户要看的一件事，折进"已执行 N 个步骤"后
+ * 默认不可见（计划卡是待审阅的产物、待办是当前进度、询问是一次交互的落点）。
+ *
+ * 与 CARD_ROW_TOOL_NAMES 的分工：那个决定**画法**（是否整行只有卡面）。
+ * 询问行虽然独立成组，但仍走通用行外观（图标 + 文案 + 参数摘要 + 箭头），
+ * 因此**不在**那个集合里。
  */
 const STANDALONE_TOOL_NAMES: ReadonlySet<string> = new Set([
   SUB_AGENT_SPAWN_TOOL,
   WORKFLOW_RUN_TOOL,
   TODO_TOOL_NAME,
+  ASK_USER_TOOL_NAME,
 ]);
 
-/** kind 是否独立成块渲染（分组与行级默认展开共用同一集合） */
+/**
+ * 整行只有卡面的工具（不套通用行头与 22px 缩进）——卡面自带边框，再叠一层就是双框。
+ *
+ * 这些行由专用组件承担正文（SubAgentToolRow / WorkflowRunInlineCard / TodoToolRow），
+ * 或由 renderer kind 的定制卡承载（plan）。
+ */
+const CARD_ROW_TOOL_NAMES: ReadonlySet<string> = new Set([
+  SUB_AGENT_SPAWN_TOOL,
+  WORKFLOW_RUN_TOOL,
+  TODO_TOOL_NAME,
+]);
+
+/** kind 是否独立成块渲染（plan 等以定制卡面承载正文的工具） */
 export function isStandaloneRendererKind(kind: ToolRendererConfig["kind"]): boolean {
   return STANDALONE_RENDERER_KINDS.has(kind);
 }
 
-/** 工具是否独立成块（按工具名或 renderer kind 判定，与行级判定同一来源） */
+/** kind 是否整行只有卡面（与独立成块同一集合：这些卡的正文就是卡面本身） */
+function isPlainRendererKind(kind: ToolRendererConfig["kind"]): boolean {
+  return STANDALONE_RENDERER_KINDS.has(kind);
+}
+
+/**
+ * 工具是否**独立成段**：切断过程分组、单独成组且不可折叠。
+ *
+ * 三段语义（分段 / 画法 / 默认展开）刻意分开，避免一个函数被塞进互相矛盾的期望。
+ */
 export function isStandaloneTool(tool: ToolCall): boolean {
   if (STANDALONE_TOOL_NAMES.has(resolveToolName(tool))) return true;
   const kind = getToolRenderer(tool)?.kind;
   return kind !== undefined && isStandaloneRendererKind(kind);
+}
+
+/**
+ * 工具是否**整行只有卡面**（画法）：不渲染通用行头（图标 + 动作文案 + 参数摘要 + 箭头），
+ * 也不套工具结果外框的左缩进。
+ *
+ * 与 isStandaloneTool 的分工：那个决定**分段**（是否切断过程组），这个决定**画法**。
+ * 两者不等价：ask_user 要独立成段（交互落点不该被折进过程），但它沿用通用行外观，
+ * 只命中前者。
+ */
+export function isPlainToolRow(tool: ToolCall): boolean {
+  if (CARD_ROW_TOOL_NAMES.has(resolveToolName(tool))) return true;
+  const kind = getToolRenderer(tool)?.kind;
+  return kind !== undefined && isPlainRendererKind(kind);
 }
 
 /** 独立卡片（计划卡）的终态徽标：批准 / 拒绝 / 中断 / 失败 */

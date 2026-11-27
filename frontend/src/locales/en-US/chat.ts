@@ -193,6 +193,7 @@
     label: 'Message navigation',
     jumpTo: 'Jump to query {index}',
     emptyAssistant: '(no text reply)',
+    attachmentOnly: '(attachment only)',
     runningAssistant: 'Generating reply…',
   },
 
@@ -261,6 +262,9 @@
     executingSteps: 'Executing {n} steps',
     executedThenStatus: '{m} steps executed, {status}',
     executedSteps: '{n} steps executed',
+    // 工作段折叠入口（TurnItem）：完成态把最终回答之前的过程整体收起
+    workedFor: 'Worked for {duration}',
+    worked: 'Worked',
 
     // EventCard.vue compaction placeholder
     contextCompacted: 'Context compacted',

@@ -46,7 +46,9 @@ import { useDebounceFn } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import dayjs from 'dayjs'
 import type { MessageBundle, Turn } from '@/types/message'
-import { stripSystemReminder, isHiddenBlock, hasVisibleText } from '@/utils/messageUtils'
+import { isHiddenBlock, hasBodyText } from '@/utils/messageUtils'
+import { isInTurnJobNoticeBundle } from '@/utils/jobNotice'
+import { previewTextOf } from './outlinePreview'
 import { perfStart } from '@/utils/perf'
 import { isResizeActivityActive, useResizeActivity } from '@/composables/useResizeActivity'
 
@@ -133,33 +135,11 @@ interface OutlineItem {
   assistantKind: 'text' | 'running' | 'empty'
 }
 
-/** 清洗 Markdown 标记，提取纯文本预览 */
-function cleanMarkdown(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, ' [代码块] ')
-    .replace(/`([^`]*)`/g, '$1')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/^\s*\d+\.\s+/gm, '')
-    .replace(/[*_~>]/g, '')
-    .replace(/\|/g, ' ')
-    .replace(/[ \t]+/g, ' ')
-    .trim()
-}
-
 /**
- * 摘要文本：剥 system_reminder、清洗 Markdown，最多 220 字，再由卡片的 2/3 行裁剪收尾。
+ * 条目摘要：取消息束可见正文（跨块聚合），丢弃 reminder、清洗 Markdown，最多 220 字，
+ * 再由卡片的 2/3 行裁剪收尾。规则见 ./outlinePreview（注入块/事件卡/工具结果不入正文）。
  */
-function previewOf(bundle: MessageBundle): string {
-  // 纯空白块（上游占位 item）不算内容：跳过它们，取最后一块真正有可见文字的前缀
-  const blocks = bundle.blocks?.filter(b => hasVisibleText(b?.content)) || []
-  const content = blocks[blocks.length - 1]?.content || ''
-  if (!content) return ''
-  const clean = cleanMarkdown(stripSystemReminder(content))
-  return clean.length > 220 ? clean.substring(0, 217) + '...' : clean
-}
+const emptyAssistantText = () => t('chat.outline.emptyAssistant')
 
 const outlineItems = computed<OutlineItem[]>(() => {
   const span = perfStart('outline.recompute')
@@ -168,22 +148,30 @@ const outlineItems = computed<OutlineItem[]>(() => {
     // 用户锚点：回合内第一条真实用户输入（id 与 TurnItem 的 data-message-id 同源）
     const user = turn.messages?.find(m => m.role === 'user' && !isHiddenBlock(m))
     if (!user) continue
-    // 最终回复：同回合倒序第一条有内容的 assistant bundle（ReAct 多次 LLM 调用取最后一次；
+    // 作业完成通知回合没有「提问」：它是一条注入消息渲染成的事件卡，进去只会让
+    // 「跳转到第 N 条提问」数错位、摘要显示 "Background job … finished"。
+    if (isInTurnJobNoticeBundle(user)) continue
+    // 最终回复：同回合倒序第一条有可见正文的 assistant bundle（ReAct 多次 LLM 调用取最后一次；
     // regenerate = 删旧回合+新建，每条用户输入至多一个可见回合，无重复条目）
+    // 用 hasBodyText 而非"有任意非空块"判定：事件卡/工具结果块的正文不是回复。
     let finalReply: MessageBundle | undefined
     const msgs = turn.messages || []
     for (let i = msgs.length - 1; i >= 0; i--) {
       const m = msgs[i]
-      if (m.role === 'assistant' && m.blocks?.some(b => hasVisibleText(b?.content))) {
+      if (m.role === 'assistant' && hasBodyText(m)) {
         finalReply = m
         break
       }
     }
+    // 清洗后可能只剩空串（例如整块都是 Markdown 标记）：此时按"无文字回复"的弱化样式走，
+    // 与 assistantKind 的语义保持一致，避免弱化色段落里出现正常字重的空行。
+    const assistantPreview = finalReply ? previewTextOf(finalReply) : ''
     items.push({
       id: user.messageId,
-      userPreview: previewOf(user) || t('chat.message.unnamed'),
-      assistantPreview: finalReply ? previewOf(finalReply) : '',
-      assistantKind: finalReply ? 'text' : 'empty',
+      // 纯附件提问没有正文：占位说明"这轮是附件"，而不是笼统的"未命名消息"
+      userPreview: previewTextOf(user) || t('chat.outline.attachmentOnly'),
+      assistantPreview: assistantPreview || emptyAssistantText(),
+      assistantKind: assistantPreview ? 'text' : 'empty',
       timeText: user.createdAt
         ? dayjs(user.createdAt).format('MM-DD HH:mm')
         : ''

@@ -1,0 +1,454 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>轮次内事件卡 · 视觉方案预览</title>
+<style>
+  /* ══ 主题令牌（与应用 style.css 同源） ══ */
+  :root {
+    --bg: #fdfdfd;
+    --surface: #ffffff;
+    --surface-subtle: #f7f7f7;
+    --surface-subtle-hover: #f1f1f1;
+    --border: #e8e8e8;
+    --border-strong: #d8d8d8;
+    --text: #171717;
+    --text-gray: #666666;
+    --text-subtle: rgba(23, 23, 23, 0.7);
+    --text-subtlest: rgba(23, 23, 23, 0.4);
+    --warm-bg: #fffbeb;
+    --warm-text: #b45309;
+    --warm-border: #fde68a;
+    --chat-max: 720px;
+  }
+  :root[data-theme="dark"] {
+    --bg: #161616;
+    --surface: #202020;
+    --surface-subtle: #262626;
+    --surface-subtle-hover: #2e2e2e;
+    --border: #383838;
+    --border-strong: #4a4a4a;
+    --text: #dcdcdc;
+    --text-gray: #b0b0b0;
+    --text-subtle: rgba(220, 220, 220, 0.6);
+    --text-subtlest: rgba(220, 220, 220, 0.3);
+    --warm-bg: rgba(180, 83, 9, 0.15);
+    --warm-text: #d9a05b;
+    --warm-border: rgba(180, 83, 9, 0.35);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+  .page { max-width: 1000px; margin: 0 auto; padding: 48px 32px 120px; }
+
+  /* ══ 页头 ══ */
+  .head { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 40px; }
+  .eyebrow { font-size: 11px; letter-spacing: 2px; color: var(--text-subtlest); text-transform: uppercase; margin-bottom: 10px; }
+  h1 { font-size: 26px; font-weight: 550; margin: 0 0 14px; letter-spacing: -0.5px; }
+  .lede { color: var(--text-gray); font-size: 13px; line-height: 1.8; max-width: 620px; margin: 0; }
+  .lede code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px; background: var(--surface-subtle); padding: 1px 5px; border-radius: 4px;
+  }
+  .theme-btn {
+    flex-shrink: 0; border: 1px solid var(--border); background: var(--surface);
+    color: var(--text-gray); border-radius: 8px; padding: 7px 14px; font-size: 12px;
+    cursor: pointer; font-family: inherit; transition: background 0.15s, color 0.15s;
+  }
+  .theme-btn:hover { background: var(--surface-subtle); color: var(--text); }
+
+  /* ══ 诊断条 ══ */
+  .diagnosis {
+    border-left: 2px solid var(--border-strong); padding: 2px 0 2px 16px;
+    margin: 0 0 48px; color: var(--text-gray); font-size: 13px; line-height: 1.85;
+  }
+  .diagnosis strong { color: var(--text); font-weight: 550; }
+
+  /* ══ 方案区块 ══ */
+  .variant { margin-bottom: 8px; }
+  .v-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 4px; }
+  .v-tag {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; color: var(--text-subtlest); background: var(--surface-subtle);
+    border-radius: 4px; padding: 1px 6px; flex-shrink: 0;
+  }
+  .v-head h2 { font-size: 15px; font-weight: 550; margin: 0; }
+  .v-note { color: var(--text-subtlest); font-size: 12px; line-height: 1.7; margin: 0 0 16px; padding-left: 1px; }
+  .v-note b { color: var(--text-gray); font-weight: 550; }
+
+  /* ══ 舞台：模拟聊天区 ══ */
+  .stage {
+    border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
+    padding: 22px 26px; margin-bottom: 44px;
+  }
+  .chat { max-width: var(--chat-max); display: flex; flex-direction: column; }
+
+  /* 工具分组标题行（已执行 N 个步骤） */
+  .tg { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 14px; color: var(--text-subtle); }
+  .tg svg { width: 16px; height: 16px; flex-shrink: 0; color: var(--text-subtlest); }
+  .tg .sub { font-size: 13px; color: var(--text-subtle); margin-left: 8px; }
+
+  /* 工具步骤行（缩进一级） */
+  .step { display: flex; align-items: center; gap: 8px; padding: 3px 0 3px 24px; font-size: 13px; color: var(--text-subtle); }
+  .step svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--text-subtlest); }
+
+  /* 最终回答正文 */
+  .answer { font-size: 14px; line-height: 1.75; color: var(--text); padding: 10px 0; }
+  .answer p { margin: 0 0 8px; }
+  .answer p:last-child { margin-bottom: 0; }
+
+  /* ══ 0 · 现状（基准） ══ */
+  .ev-base { display: flex; align-items: center; gap: 12px; padding: 8px 0; user-select: none; }
+  .ev-base .ln { height: 2px; flex: 1; background: linear-gradient(to right, transparent, var(--border-strong)); }
+  .ev-base .ln.r { background: linear-gradient(to left, transparent, var(--border-strong)); }
+  .ev-base .pill {
+    display: flex; align-items: center; gap: 6px; border-radius: 999px;
+    padding: 4px 12px; font-size: 12px; color: var(--text-subtlest); letter-spacing: 0.02em;
+  }
+  .ev-base .pill svg { width: 14px; height: 14px; }
+
+  /* ══ A · 极简文本行 ══ */
+  .ev-a { display: flex; align-items: center; gap: 8px; padding: 9px 0 9px 24px; font-size: 12px; color: var(--text-subtle); }
+  .ev-a svg { width: 12px; height: 12px; flex-shrink: 0; color: var(--text-subtlest); }
+
+  /* ══ B · 圆点 + 文本 ══ */
+  .ev-b { display: flex; align-items: center; gap: 8px; padding: 9px 0; font-size: 12px; color: var(--text-subtle); cursor: pointer; }
+  .ev-b .slot { width: 16px; height: 16px; display: grid; place-items: center; flex-shrink: 0; }
+  .ev-b .slot i { width: 4px; height: 4px; border-radius: 50%; background: var(--border-strong); transition: background 0.15s; }
+  .ev-b:hover .slot i { background: var(--text-subtlest); }
+
+  /* ══ C · 左侧竖线 ══ */
+  .ev-c { display: flex; align-items: center; gap: 8px; padding: 9px 0; font-size: 12px; color: var(--text-subtle); cursor: pointer; }
+  .ev-c .slot { width: 16px; height: 16px; display: grid; place-items: center; flex-shrink: 0; }
+  .ev-c .slot i { width: 2px; height: 11px; border-radius: 1px; background: var(--border-strong); }
+
+  /* ══ D · 淡底 chip ══ */
+  .ev-d { padding: 9px 0; }
+  .ev-d .chip {
+    display: inline-flex; align-items: center; gap: 6px; border-radius: 6px;
+    padding: 3px 9px; background: var(--surface-subtle); font-size: 12px;
+    color: var(--text-subtle); cursor: pointer; transition: background 0.15s;
+  }
+  .ev-d .chip:hover { background: var(--surface-subtle-hover); }
+  .ev-d .chip svg { width: 12px; height: 12px; color: var(--text-subtlest); }
+  /* 需要留意 / 失败：只有这两种才抢注意力 */
+  .ev-d .chip--warn { background: var(--warm-bg); color: var(--warm-text); }
+  .ev-d .chip--warn svg { color: var(--warm-text); opacity: 0.75; }
+  :root[data-theme="dark"] .ev-d .chip--danger { background: rgba(220, 38, 38, 0.15); color: #f08a8a; }
+  .ev-d .chip--danger { background: #fef2f2; color: #dc2626; }
+  .ev-d .chip--danger svg { color: inherit; opacity: 0.75; }
+
+  /* ══ E · 与工具行同构 ══ */
+  .ev-e { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 14px; color: var(--text-subtle); cursor: pointer; }
+  .ev-e .slot { width: 16px; height: 16px; display: grid; place-items: center; flex-shrink: 0; }
+  .ev-e .slot svg { width: 14px; height: 14px; color: var(--text-subtlest); }
+  .ev-e .chev { width: 16px; height: 16px; margin-left: 2px; color: var(--text-subtlest); opacity: 0; transition: opacity 0.15s; }
+  .ev-e:hover .chev { opacity: 1; }
+
+  /* ══ F · 极淡通栏块 ══ */
+  .ev-f {
+    display: flex; align-items: center; gap: 8px; background: var(--surface-subtle);
+    border-radius: 8px; padding: 7px 11px; font-size: 12px; color: var(--text-subtle);
+    cursor: pointer; transition: background 0.15s;
+  }
+  .ev-f:hover { background: var(--surface-subtle-hover); }
+  .ev-f svg { width: 13px; height: 13px; flex-shrink: 0; color: var(--text-subtlest); }
+  .ev-f .chev { width: 13px; height: 13px; margin-left: auto; }
+
+  /* 展开后的摘要块（各方案共用） */
+  .sum {
+    margin: 6px 0 4px; border-radius: 6px; padding: 9px 12px;
+    background: var(--surface-subtle); font-size: 12px; line-height: 1.7;
+    color: var(--text-gray); white-space: pre-wrap; word-break: break-word;
+  }
+  .sum.warm { background: var(--warm-bg); color: var(--warm-text); border: 1px solid var(--warm-border); }
+  .sum .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+
+  .indent-24 { padding-left: 24px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+  @media (max-width: 760px) {
+    .page { padding: 32px 18px 90px; }
+    .stage { padding: 18px 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="head">
+    <div>
+      <div class="eyebrow">Event Card · In-turn</div>
+      <h1>轮次内事件卡的视觉方案</h1>
+      <p class="lede">
+        同一个组件（<code>EventCard.vue</code>）在两种语境下使用：<b>独立事件轮次</b>与<b>轮次中</b>。
+        下面 6 个方案都按「轮次中」的真实上下文预览——夹在两个工具分组之间，
+        这样能直接看出它会不会抢戏。
+      </p>
+    </div>
+    <button class="theme-btn" id="themeBtn">切换深色</button>
+  </div>
+
+  <p class="diagnosis">
+    <strong>现状为什么显得重：</strong>它是一条<strong>左右对称、通栏、居中</strong>的结构——
+    两条等长渐隐线把内容区横着切一刀。这个形状在视觉语法里就是「章节分隔」，
+    而轮次中的事件只是流程里的一小步。它比上下相邻的工具行还显眼，顺序就颠倒了。
+  </p>
+
+  <!-- ═══════════ 采用方案 ═══════════ -->
+  <h2 style="font-size: 15px; font-weight: 550; margin: 8px 0 6px;">已采用：淡底 chip + 12px</h2>
+  <p class="v-note" style="margin-bottom: 20px;">
+    去掉通栏分隔线，改成贴合内容宽度的淡底小块。<b>无边框</b>、圆角 6px、12px 字号；
+    chip 可点击时 hover 提亮一档。<br />
+    下面是四种实际形态：普通通知 / 需要留意 / 失败 / 静态（压缩结果、维护事件）。
+  </p>
+  <div class="stage">
+    <div class="chat">
+      <div class="ev-d"><span class="chip">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.5 4.5h11v7h-11z"/><path d="M2.5 6.5h11"/></svg>
+        上下文上限 128k → 200k</span></div>
+
+      <div class="ev-d" style="padding-bottom: 2px;"><span class="chip">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.5 3.5h11v9h-11z"/><path d="M5 6.5h6M5 9.5h4"/></svg>
+        查看子代理结果</span></div>
+      <div class="sum">子代理完成了 EventCard 的样式梳理，共 3 个分支：command / compaction / job-notice。</div>
+
+      <div class="ev-d" style="padding-top: 14px;"><span class="chip chip--warn">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M8 2.5 2.5 13h11z"/><path d="M8 6v3.5M8 11.4v.2"/></svg>
+        上下文窗口提示</span></div>
+      <div class="sum warm">模型 claude-sonnet-4 · 有效窗口 200k → 128k。总窗口 200k，其中 8k 留给输出。</div>
+
+      <div class="ev-d" style="padding-top: 14px;"><span class="chip chip--danger">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M8 2.5 2.5 13h11z"/><path d="M8 6v3.5M8 11.4v.2"/></svg>
+        压缩失败</span></div>
+      <div class="sum" style="background: #fef2f2; color: #b91c1c; border-color: #fecaca;">
+        压缩请求返回 429，历史保持原样。原始错误全文常驻此处。
+      </div>
+
+      <div class="ev-d" style="padding-top: 14px;"><span class="chip">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 3.5h10v9H3z"/><path d="M3 7h10"/></svg>
+        已压缩历史 · 138 条消息 → 12 条</span></div>
+    </div>
+  </div>
+
+  <!-- ═══════════ 0 · 现状 ═══════════ -->
+  <section class="variant">
+    <div class="v-head"><span class="v-tag">现状</span><h2>分隔线 + 居中胶囊</h2></div>
+    <p class="v-note">当前线上实现。通栏对称，视觉重量高于相邻的工具行。</p>
+    <div class="stage">
+      <div class="chat">
+        <div class="tg">
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
+          <span>已执行 1 个步骤</span>
+        </div>
+        <div class="step">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg>
+          <span>读取 EventCard.vue</span>
+        </div>
+
+        <div class="ev-base">
+          <span class="ln"></span>
+          <span class="pill">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.5 4.5h11v7h-11z"/><path d="M2.5 6.5h11"/></svg>
+            上下文窗口提示
+          </span>
+          <span class="ln r"></span>
+        </div>
+
+        <div class="tg">
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg>
+          <span>已执行 2 个步骤</span>
+        </div>
+        <div class="step">
+          <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg>
+          <span>编辑 EventCard.vue</span>
+        </div>
+        <div class="answer"><p>上下文上限从 128k 提到了 200k，后续可以一次读更大的文件。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ A ═══════════ -->
+  <section class="variant">
+    <div class="v-head"><span class="v-tag">A</span><h2>极简文本行</h2></div>
+    <p class="v-note">只留文字，无图标无底无框。最轻，但<b>可点击性弱</b>——有展开内容时需要靠文案提示。</p>
+    <div class="stage">
+      <div class="chat">
+        <div class="tg"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg><span>已执行 1 个步骤</span></div>
+        <div class="step"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg><span>读取 EventCard.vue</span></div>
+
+        <div class="ev-a"><span>上下文上限调整为 128k → 200k</span></div>
+
+        <div class="tg"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg><span>已执行 2 个步骤</span></div>
+        <div class="step"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg><span>编辑 EventCard.vue</span></div>
+        <div class="answer"><p>上下文上限从 128k 提到了 200k，后续可以一次读更大的文件。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ B ═══════════ -->
+  <section class="variant">
+    <div class="v-head"><span class="v-tag">B</span><h2>圆点 + 文本</h2></div>
+    <p class="v-note">用一个 4px 圆点做锚，文字与工具行文字<b>同列对齐</b>。像一条横向时间轴上的刻度，轻但不像分隔线。</p>
+    <div class="stage">
+      <div class="chat">
+        <div class="tg"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg><span>已执行 1 个步骤</span></div>
+        <div class="step"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg><span>读取 EventCard.vue</span></div>
+
+        <div class="ev-b"><span class="slot"><i></i></span><span>上下文上限调整为 128k → 200k</span></div>
+        <div class="ev-b"><span class="slot"><i></i></span><span>子代理「调研 EventCard」已完成</span></div>
+
+        <div class="tg"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg><span>已执行 2 个步骤</span></div>
+        <div class="step"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg><span>编辑 EventCard.vue</span></div>
+        <div class="answer"><p>上下文上限从 128k 提到了 200k，后续可以一次读更大的文件。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ C ═══════════ -->
+  <section class="variant">
+    <div class="v-head"><span class="v-tag">C</span><h2>左侧竖线</h2></div>
+    <p class="v-note">2px 竖线做「批注」感，比圆点更有存在感、又完全不对称。适合需要稍强提示的维护事件。</p>
+    <div class="stage">
+      <div class="chat">
+        <div class="tg"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg><span>已执行 1 个步骤</span></div>
+        <div class="step"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg><span>读取 EventCard.vue</span></div>
+
+        <div class="ev-c"><span class="slot"><i></i></span><span>上下文上限调整为 128k → 200k</span></div>
+
+        <div class="tg"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg><span>已执行 2 个步骤</span></div>
+        <div class="step"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg><span>编辑 EventCard.vue</span></div>
+        <div class="answer"><p>上下文上限从 128k 提到了 200k，后续可以一次读更大的文件。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ D ═══════════ -->
+  <section class="variant">
+    <div class="v-head"><span class="v-tag">D</span><h2>淡底 chip</h2></div>
+    <p class="v-note">文字外包一个小圆角块（<b>无边框</b>），贴合内容宽度不占满行。可点击性最明确。</p>
+    <div class="stage">
+      <div class="chat">
+        <div class="tg"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg><span>已执行 1 个步骤</span></div>
+        <div class="step"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg><span>读取 EventCard.vue</span></div>
+
+        <div class="ev-d">
+          <span class="chip">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.5 4.5h11v7h-11z"/><path d="M2.5 6.5h11"/></svg>
+            上下文上限 128k → 200k
+          </span>
+        </div>
+
+        <div class="tg"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg><span>已执行 2 个步骤</span></div>
+        <div class="step"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg><span>编辑 EventCard.vue</span></div>
+        <div class="answer"><p>上下文上限从 128k 提到了 200k，后续可以一次读更大的文件。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ E ═══════════ -->
+  <section class="variant">
+    <div class="v-head"><span class="v-tag">E</span><h2>与工具行同构</h2></div>
+    <p class="v-note">完全照工具行的规格：16px 图标槽 + 相同字号行距。<b>把它降级成「流程里的又一步」</b>，最不会打断阅读节奏。</p>
+    <div class="stage">
+      <div class="chat">
+        <div class="tg"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg><span>已执行 1 个步骤</span></div>
+        <div class="step"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg><span>读取 EventCard.vue</span></div>
+
+        <div class="ev-e">
+          <span class="slot"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.5 4.5h11v7h-11z"/><path d="M2.5 6.5h11"/></svg></span>
+          <span>上下文上限 128k → 200k</span>
+          <svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 3l3 3-3 3"/></svg>
+        </div>
+
+        <div class="tg"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg><span>已执行 2 个步骤</span></div>
+        <div class="step"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg><span>编辑 EventCard.vue</span></div>
+        <div class="answer"><p>上下文上限从 128k 提到了 200k，后续可以一次读更大的文件。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ F ═══════════ -->
+  <section class="variant">
+    <div class="v-head"><span class="v-tag">F</span><h2>极淡通栏块</h2></div>
+    <p class="v-note">保留整行块面（有明确边界、可点击区大），但<b>去掉边框和分隔线</b>，靠极淡底色区分。比现状钝很多。</p>
+    <div class="stage">
+      <div class="chat">
+        <div class="tg"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg><span>已执行 1 个步骤</span></div>
+        <div class="step"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg><span>读取 EventCard.vue</span></div>
+
+        <div class="ev-f">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.5 4.5h11v7h-11z"/><path d="M2.5 6.5h11"/></svg>
+          <span>上下文上限 128k → 200k</span>
+          <svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 3l3 3-3 3"/></svg>
+        </div>
+
+        <div class="tg"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5 6 7.5 9 4.5"/></svg><span>已执行 2 个步骤</span></div>
+        <div class="step"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 2.5h5.5L11 5v6.5H3z"/><path d="M8.5 2.5V5H11"/></svg><span>编辑 EventCard.vue</span></div>
+        <div class="answer"><p>上下文上限从 128k 提到了 200k，后续可以一次读更大的文件。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ 展开态对照 ═══════════ -->
+  <h2 style="font-size: 15px; font-weight: 550; margin: 8px 0 6px;">展开态</h2>
+  <p class="v-note" style="margin-bottom: 20px;">
+    以方案 <b>E</b> 为例，看「需要用户留意」与「普通通知」两种展开内容。<br />
+    暖色/红色只在<strong>真正需要提醒</strong>时出现，不参与日常样式的重量竞争。
+  </p>
+  <div class="stage">
+    <div class="chat">
+      <div class="ev-e">
+        <span class="slot"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.5 4.5h11v7h-11z"/><path d="M2.5 6.5h11"/></svg></span>
+        <span>子代理「调研 EventCard」已完成</span>
+        <svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 3l3 3-3 3"/></svg>
+      </div>
+      <div class="sum">子代理完成了 EventCard 的样式梳理，共 3 个分支：command / compaction / job-notice。
+结论见任务摘要。</div>
+
+      <div class="ev-e" style="margin-top: 12px;">
+        <span class="slot"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M8 2.5 2.5 13h11z"/><path d="M8 6v3.5M8 11.4v.2"/></svg></span>
+        <span>上下文窗口提示</span>
+        <svg class="chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 3l3 3-3 3"/></svg>
+      </div>
+      <div class="sum warm">模型 claude-sonnet-4 · 有效窗口 200k → 128k。总窗口 200k，其中 8k 留给输出。</div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const btn = document.getElementById('themeBtn');
+  const root = document.documentElement;
+  btn.addEventListener('click', () => {
+    const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    root.dataset.theme = next;
+    btn.textContent = next === 'dark' ? '切换浅色' : '切换深色';
+  });
+
+  // 可展开项的示意交互：点一下把摘要块挂到该项后面
+  document.querySelectorAll('.ev-b, .ev-c, .ev-d .chip, .ev-e, .ev-f').forEach((el) => {
+    el.addEventListener('click', () => {
+      const host = el.closest('.ev-b, .ev-c, .ev-d, .ev-e, .ev-f') || el;
+      host.classList.toggle('is-open');
+      const next = host.nextElementSibling;
+      if (next && next.classList.contains('sum')) {
+        next.remove();
+        return;
+      }
+      const box = document.createElement('div');
+      box.className = 'sum';
+      box.textContent = '（示意）这里放展开后的明细：事件正文 / 进程输出 / 子代理结果摘要。';
+      host.after(box);
+    });
+  });
+</script>
+</body>
+</html>

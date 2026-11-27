@@ -3,6 +3,7 @@ import {
   estimateGroupLines,
   hasUnfinishedSteps,
   nextGroupExpandOverride,
+  resolveActiveGroupIndex,
   resolveGroupExpanded,
   resolveGroupTitlePhase,
   shouldMountGroupBody,
@@ -86,6 +87,36 @@ describe("nextGroupExpandOverride", () => {
  * 忙碌 = 流式中 && 组内存在未完成步骤（思考中 / 工具无 outcome 且匹配不到响应）。
  * 工具全部执行完、等待模型下次响应时不算忙碌——标题应显示「已执行 N 个步骤」。
  */
+describe("resolveActiveGroupIndex", () => {
+  const collapsible = { isCollapsible: true };
+  const fixed = { isCollapsible: false };
+
+  it("空分组：没有活动组", () => {
+    expect(resolveActiveGroupIndex([])).toBe(-1);
+  });
+
+  it("末组是过程组：它就是活动组（默认展开）", () => {
+    expect(resolveActiveGroupIndex([collapsible, collapsible])).toBe(1);
+  });
+
+  it("独立卡在流尾：前面那组已收尾，没有活动组", () => {
+    // [过程组: 已执行1个步骤][独立卡: 待办] —— 过程组必须闭合
+    expect(resolveActiveGroupIndex([collapsible, fixed])).toBe(-1);
+  });
+
+  it("独立卡后又起了新过程组：活动组是新的那一组", () => {
+    expect(resolveActiveGroupIndex([collapsible, fixed, collapsible])).toBe(2);
+  });
+
+  it("事件卡在流尾：同样终结前一组（卡片出现即收尾）", () => {
+    expect(resolveActiveGroupIndex([collapsible, fixed])).toBe(-1);
+  });
+
+  it("只有不可折叠组（正文/卡片）：没有活动组", () => {
+    expect(resolveActiveGroupIndex([fixed])).toBe(-1);
+  });
+});
+
 describe("hasUnfinishedSteps", () => {
   const thinkItem = (opts: { thinking?: boolean } = {}): DisplayItem =>
     ({ id: "t1", type: "think", source: { state: { isThinking: opts.thinking } } }) as DisplayItem;

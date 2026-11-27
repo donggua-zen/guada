@@ -854,8 +854,9 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     //
     // 判定改为「内容是否收齐」：
     //   1. 有任一工具参数未收齐（只见过 delta/added）→ 真截断
-    //   2. 全部收齐，且最后事件是 *_done → 内容完整，只是上游漏发 completed → 按成功收尾
-    //   3. 全部收齐，但最后事件仍是 *_delta / output_item.added → 正文可能写到一半 → 真截断
+    //   2. 全部收齐，最后事件是 *_done，且已经有可交付答案（正文或完整工具）
+    //      → 内容完整，只是上游漏发 completed → 按成功收尾
+    //   3. 其余（正文写到一半、或只有思考就断了）→ 真截断
     if (!sawTerminal) {
       // 先闭合块（携带完整性标记），让组装器拿到带 argumentsComplete 的权威块
       const closed = closeAllChunks();
@@ -874,8 +875,18 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
           (c.type === "block_end" && c.block?.type === "text") ||
           (c.type === "block_end" && c.block?.type === "reasoning"),
       );
+      // 只有「可交付的答案」（正文或已收齐的工具）才算内容完整。
+      // 实测上游会在 reasoning item done 之后直接断流、不发 completed；
+      // 若把思考当收齐内容，就会合成 stop，回合以空回答正常结束（用户无感失败）。
+      const hasAnswerContent = closed.some(
+        (c) =>
+          c.type === "block_end" &&
+          (c.block?.type === "text" ||
+            (c.block?.type === "tool-call" &&
+              c.block?.argumentsComplete === true)),
+      );
 
-      if (incompleteTools.length === 0 && lastIsDone) {
+      if (incompleteTools.length === 0 && lastIsDone && hasAnswerContent) {
         // 内容已收齐，上游只是没发 response.completed：按正常完成收尾，
         // 保留 usage 缺失（上游没给），只打 warn 供排查上游行为。
         this.logger.warn(

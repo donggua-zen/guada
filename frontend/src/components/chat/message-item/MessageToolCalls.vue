@@ -140,7 +140,7 @@ import {
   getToolConfig, getToolIcon,
   getToolArgs, getArgsDisplay,
   getToolRenderer, getRendererArgs,
-  isStandaloneRendererKind, isStandaloneTool,
+  isStandaloneRendererKind, isPlainToolRow,
   resolvePlanCardStatus, resolveToolName,
   TODO_TOOL_NAME,
 } from '@/utils/toolDisplay';
@@ -248,8 +248,8 @@ const getActionText = (tool: ToolCall, toolIndex: number): string => {
 };
 
 // ── 展开/闭合（默认闭合，点击展开）──
-// 例外：独立渲染工具（计划卡、子智能体行等，isStandaloneTool）默认展开——正文就是内容本身，
-// 模型还在写时就要"边写边看"，不该先点一下才可见；用户显式折叠后尊重其选择。
+// 例外：整行只有卡面的工具（计划卡、子智能体行、待办卡等，isPlainToolRow）默认展开——
+// 正文就是内容本身，模型还在写时就要"边写边看"，不该先点一下才可见；用户显式折叠后尊重其选择。
 //
 // 状态存放：有 persistKey（由 TurnItem 传入 `<turnId>\0<itemId>`）时写入模块级
 // disclosureState，这样工具行所在的回合被有界窗口回收、重新挂载后仍保持展开；
@@ -257,12 +257,13 @@ const getActionText = (tool: ToolCall, toolIndex: number): string => {
 const localExpanded = ref<Set<number>>(new Set());
 const localCollapsed = ref<Set<number>>(new Set());
 
-/** 默认展开的行：仅独立渲染工具（计划卡/子智能体行等）——正文即内容本身。
- *  带图片的工具行不再默认展开：行头的图片数量徽标已能提示有产出，点击行再看缩略图。 */
+/** 默认展开的行：仅整行只有卡面的工具（计划卡/子智能体/工作流/待办卡）——正文即内容本身。
+ *  带图片的工具行不再默认展开：行头的图片数量徽标已能提示有产出，点击行再看缩略图。
+ *  ask_user 独立成组但沿用通用行外观，保持默认收起（点开看参数与答案原文）。 */
 const isDefaultExpandedRow = (index: number): boolean => {
   const tool = props.toolCalls[index];
   if (!tool) return false;
-  return isStandaloneTool(tool);
+  return isPlainToolRow(tool);
 };
 
 /** 行级持久键：`<persistKey>\0<toolCallId|index>`（同一工具行跨卸载稳定） */
@@ -285,11 +286,15 @@ const isExpanded = (index: number): boolean => {
 };
 
 /**
- * 独立渲染行（计划卡等）：整行只有卡片——不渲染通用工具头部（状态文案/参数摘要/折叠箭头），
- * 也不吃结果容器的 22px 左缩进。判定与分组共用 isStandaloneTool（一处集合、两处生效）。
+ * 独立渲染行（计划卡、子代理行、排序/工作流卡、待办卡）：整行只有卡片——不渲染通用工具
+ * 头部（状态文案/参数摘要/折叠箭头），也不吃结果容器的 22px 左缩进。
+ *
+ * 判定用 isPlainToolRow 而不是 isStandaloneTool：后者是**分组分段**语义（是否切断过程组），
+ * 前者是**画法**语义（只要行内容由专用卡面承担，就不套通用行头）。
+ * 两者不等价：ask_user 要独立成段，但沿用通用行外观，只命中前者。
  */
 const standaloneRows = computed<boolean[]>(() =>
-  props.toolCalls.map((tool) => isStandaloneTool(tool)),
+  props.toolCalls.map((tool) => isPlainToolRow(tool)),
 );
 
 /** 子代理派生行（专用行组件渲染，无 renderer，不走定制渲染管线） */

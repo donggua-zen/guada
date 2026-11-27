@@ -193,6 +193,7 @@ export default {
     label: '消息导航',
     jumpTo: '跳转到第 {index} 条提问',
     emptyAssistant: '（无文字回复）',
+    attachmentOnly: '（仅附件）',
     runningAssistant: '正在生成回复…',
   },
 
@@ -261,6 +262,9 @@ export default {
     executingSteps: '正在执行{n}个步骤',
     executedThenStatus: '已执行{m}个步骤,{status}',
     executedSteps: '已执行{n}个步骤',
+    // 工作段折叠入口（TurnItem）：完成态把最终回答之前的过程整体收起
+    workedFor: '已工作 {duration}',
+    worked: '已处理',
 
     // EventCard.vue 压缩占位
     contextCompacted: '上下文已压缩',

@@ -1,6 +1,15 @@
 import { describe, it, expect } from "vitest";
-import { getThinkingPreview, groupContentsForDisplay, stripSystemReminder, hasVisibleText } from "./messageUtils";
-import type { MessageContent } from "@/types/message";
+import {
+  getThinkingPreview,
+  groupContentsForDisplay,
+  stripSystemReminder,
+  hasVisibleText,
+  isBodyBlock,
+  isPureSystemReminder,
+  visibleBodyText,
+  hasBodyText,
+} from "./messageUtils";
+import type { MessageContent, MessageBundle } from "@/types/message";
 
 /**
  * 思考内容预览测试（步骤行/分组标题摘要文字）
@@ -179,6 +188,31 @@ describe("groupContentsForDisplay：独立渲染工具分组", () => {
   it("TODO 与普通工具同块并行：整项独立、不拆行", () => {
     const groups = groupContentsForDisplay([
       toolBlock("t1", ["read", "todo"]),
+    ]);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].isCollapsible).toBe(false);
+    expect(groups[0].items[0].toolCalls).toHaveLength(2);
+  });
+
+  it("ask_user 独立成组且不可折叠（询问是交互落点，不折进过程标题）", () => {
+    const groups = groupContentsForDisplay([
+      toolBlock("t1", ["read"]),
+      toolBlock("t2", ["ask_user"]),
+      toolBlock("t3", ["glob"]),
+    ]);
+
+    expect(groups.map((g) => [g.isCollapsible, g.items.length])).toEqual([
+      [true, 1],
+      [false, 1],
+      [true, 1],
+    ]);
+    expect(groups[1].items[0].toolCalls?.[0].name).toBe("ask_user");
+  });
+
+  it("ask_user 与普通工具同块并行：整项独立、不拆行", () => {
+    const groups = groupContentsForDisplay([
+      toolBlock("t1", ["read", "ask_user"]),
     ]);
 
     expect(groups).toHaveLength(1);
@@ -399,5 +433,98 @@ describe("groupContentsForDisplay：事件卡原位分组", () => {
     const groups = groupContentsForDisplay([eventBlock("e3"), eventBlock("e4")]);
     expect(groups).toHaveLength(2);
     expect(groups.every((g) => g.items[0].type === "event")).toBe(true);
+  });
+});
+
+/**
+ * 可见正文（isBodyBlock / visibleBodyText）：大纲摘要等"读一段话"的消费方共用。
+ *
+ * 后端把注入块追加在用户 blocks 尾部（模式叙事 / skill 全文 / 选区 / 子代理清单），
+ * 早期大纲取"最后一块"导致英文系统提示与 XML 片段泄漏进导航卡片。
+ */
+describe("isBodyBlock / visibleBodyText", () => {
+  const block = (id: string, content: string | null, extra: any = {}): MessageContent =>
+    ({ id, content, state: { isStreaming: false }, ...extra }) as MessageContent;
+
+  const bundle = (blocks: MessageContent[]): MessageBundle => ({
+    messageId: "m-1",
+    role: "user",
+    metadata: {},
+    blocks: blocks as MessageBundle["blocks"],
+  });
+
+  it("普通用户正文算正文", () => {
+    expect(isBodyBlock(block("a", "帮我看下这个 bug"))).toBe(true);
+    expect(visibleBodyText(bundle([block("a", "帮我看下这个 bug")]))).toBe(
+      "帮我看下这个 bug",
+    );
+  });
+
+  it("注入块（origin='system'）不算正文——即使它在末尾、内容很长", () => {
+    const b = bundle([
+      block("a", "分析一下这个 bug"),
+      block("b", "<system_reminder>mode narration</system_reminder>", {
+        origin: "system",
+      }),
+    ]);
+    expect(visibleBodyText(b)).toBe("分析一下这个 bug");
+  });
+
+  it("kb-ref 块不算正文", () => {
+    const b = bundle([
+      block("a", "问题"),
+      block("b", "kb payload", { kbRefs: [{ id: "kb1", name: "产品手册" }] }),
+    ]);
+    expect(visibleBodyText(b)).toBe("问题");
+  });
+
+  it("事件卡块（role='event'）不算正文", () => {
+    const b = bundle([
+      block("a", "问题"),
+      block("b", "# 压缩摘要", { role: "event", metadata: { eventType: "compaction" } }),
+    ]);
+    expect(visibleBodyText(b)).toBe("问题");
+  });
+
+  it("工具结果块（metadata.toolCallId）不算正文", () => {
+    const b = bundle([
+      block("a", "看看这个文件"),
+      block("b", "大段工具输出", { metadata: { toolCallId: "tc1", name: "read" } }),
+    ]);
+    expect(visibleBodyText(b)).toBe("看看这个文件");
+  });
+
+  it("历史数据兜底：无 origin 的纯 reminder 块不算正文", () => {
+    const pure = block("b", "<system_reminder>only injected</system_reminder>");
+    expect(isPureSystemReminder(pure.content)).toBe(true);
+    expect(isBodyBlock(pure)).toBe(false);
+    // 正文 + reminder 混在同一块里时仍算正文（用户自己写的话要保留）
+    const mixed = block(
+      "c",
+      "我的问题\n<system_reminder>mode narration</system_reminder>",
+    );
+    expect(isPureSystemReminder(mixed.content)).toBe(false);
+    expect(isBodyBlock(mixed)).toBe(true);
+  });
+
+  it("纯空白块与空块不贡献正文", () => {
+    expect(visibleBodyText(bundle([block("a", " "), block("b", null)]))).toBe("");
+    expect(visibleBodyText(null)).toBe("");
+    expect(visibleBodyText(undefined)).toBe("");
+  });
+
+  it("跨块聚合：多段正文按顺序拼接", () => {
+    const b = bundle([block("a", "第一段"), block("b", "第二段")]);
+    expect(visibleBodyText(b)).toBe("第一段\n第二段");
+  });
+
+  it("hasBodyText：与 visibleBodyText 同源（只判定、不拼接）", () => {
+    expect(hasBodyText(bundle([block("a", "正文")]))).toBe(true);
+    expect(hasBodyText(bundle([block("a", " "), block("b", null)]))).toBe(false);
+    // 注入块不贡献正文 → 也不算"有正文"
+    expect(
+      hasBodyText(bundle([block("inj", "<system_reminder>x</system_reminder>", { origin: "system" })])),
+    ).toBe(false);
+    expect(hasBodyText(null)).toBe(false);
   });
 });

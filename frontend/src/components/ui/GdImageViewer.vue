@@ -1,380 +1,336 @@
+<script lang="ts">
+let viewerOrder = 0
+</script>
+
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch, type CSSProperties } from 'vue'
+import {
+  Dismiss20Regular, ChevronLeft20Regular, ChevronRight20Regular,
+  ZoomIn20Regular, ZoomOut20Regular, ArrowRotateClockwise20Regular,
+  FullScreenMaximize20Regular, Keyboard20Regular, Grid20Regular,
+  Image20Regular, ArrowSync20Regular,
+} from '@vicons/fluent'
 import { t } from '@/locales'
 import { useFullscreen } from '@/composables/useFullscreen'
+import { isTouchDevice } from '@/composables/useDevice'
+import { acquireOverlayZIndex, lockBodyScroll, unlockBodyScroll } from './gdOverlayState'
+import { imageDisplayName, normalizeImageIndex } from './imageViewerGeometry'
+import { useImageViewerTransform } from './useImageViewerTransform'
 
+// Existing urls / v-model:visible callers share the same interactive viewer.
 defineOptions({ inheritAttrs: false })
-
-/**
- * 全屏图片查看器（替代 el-image-viewer）。
- * 聊天图片预览场景：点击缩略图打开，左右切换 / Esc / 点遮罩关闭。
- * 层级高于弹窗（--gd-z-viewer: 3000），低于 toast（4000）。
- */
-
 const props = withDefaults(defineProps<{
-  /** 图片地址列表（原图优先） */
   urls: string[]
-  /** 受控显示（v-model:visible） */
   visible: boolean
-  /** 打开时定位到的索引 */
   initialIndex?: number
-  /** 点击遮罩是否关闭 */
   closeOnClickModal?: boolean
-  /** Esc 是否关闭 */
   closeOnPressEscape?: boolean
-}>(), {
-  initialIndex: 0,
-  closeOnClickModal: true,
-  closeOnPressEscape: true,
-})
-
+}>(), { initialIndex: 0, closeOnClickModal: true, closeOnPressEscape: true })
 const emit = defineEmits<{
   'update:visible': [value: boolean]
   close: []
 }>()
 
-// 循环切换：-1 收敛到末尾，越界回到头部
-const currentIndex = ref(0)
-const failed = ref(false)
-const loading = ref(false)
+const root = ref<HTMLElement | null>(null)
+const stage = ref<HTMLElement | null>(null)
+const image = ref<HTMLImageElement | null>(null)
+const thumbnailStrip = ref<HTMLElement | null>(null)
+const currentIndex = ref(normalizeImageIndex(props.initialIndex, props.urls.length))
+const currentUrl = computed(() => props.urls[currentIndex.value] || '')
+const status = ref<'loading' | 'ready' | 'error'>('loading')
+const ready = computed(() => status.value === 'ready')
+const retryVersion = ref(0)
+const light = ref(false)
+const showThumbnails = ref(false)
+const showHelp = ref(false)
+const zIndex = ref(3000)
+const closing = ref(false)
+let activated = false
+let previousFocus: HTMLElement | null = null
+let resizeObserver: ResizeObserver | null = null
+let preloads: HTMLImageElement[] = []
+let lifecycle = 0
+let loadVersion = 0
 
-watch(() => props.visible, (val) => {
-  if (val) {
-    currentIndex.value = clampIndex(props.initialIndex)
-    failed.value = false
-    loading.value = false
-    lockBodyScroll()
-    attachKeydown()
-  } else {
-    unlockBodyScroll()
-    detachKeydown()
-  }
+const controls = useImageViewerTransform({
+  stage, ready,
+  onStep: step,
+  onBackdrop: () => { if (props.closeOnClickModal) close() },
 })
-
-watch(() => props.urls, () => {
-  failed.value = false
-  loading.value = false
-})
-
-const currentUrl = computed(() => props.urls[currentIndex.value] ?? '')
-const counterText = computed(() => `${currentIndex.value + 1} / ${props.urls.length}`)
-
-function clampIndex(i: number): number {
-  const len = props.urls.length
-  if (len === 0) return 0
-  return (i % len + len) % len
-}
-
-function prev() {
-  if (props.urls.length < 2) return
-  currentIndex.value = clampIndex(currentIndex.value - 1)
-  failed.value = false
-}
-
-function next() {
-  if (props.urls.length < 2) return
-  currentIndex.value = clampIndex(currentIndex.value + 1)
-  failed.value = false
-}
+const { natural, view, gesture, canPan, minScale, doubleWillFit } = controls
+const displayName = computed(() => imageDisplayName(currentUrl.value) || t('common.viewer.imageLabel', { index: currentIndex.value + 1 }))
+const percent = computed(() => `${Math.round(view.scale * 100)}%`)
+const pictureStyle = computed<CSSProperties>(() => ({
+  width: `${natural.width || 1}px`, height: `${natural.height || 1}px`,
+  marginLeft: `${-(natural.width || 1) / 2}px`, marginTop: `${-(natural.height || 1) / 2}px`,
+  transform: `translate3d(${view.x}px, ${view.y}px, 0) rotate(${view.rotation}deg) scale(${view.scale})`,
+  visibility: ready.value ? 'visible' : 'hidden',
+}))
+const { isFullscreen } = useFullscreen()
+const platform = typeof window !== 'undefined' ? window.electronAPI?.platform : undefined
+const rootStyle = computed(() => ({
+  zIndex: zIndex.value,
+  '--viewer-title-inset': platform === 'win32' && !isFullscreen.value ? '36px' : '0px',
+  '--viewer-mac-inset': platform === 'darwin' && !isFullscreen.value ? '78px' : '0px',
+}))
 
 function close() {
-  if (!props.visible) return
+  if (!props.visible || closing.value) return
+  closing.value = true
+  controls.cancelGesture()
   emit('update:visible', false)
   emit('close')
 }
-
-/**
- * 只在查看器打开期间接管键盘。
- * 不做「焦点在输入框就放行」的守卫：查看器是全屏模态遮罩，方向键在此时就该切图；
- * 而遮罩关闭前焦点可能还留在输入框里，放行会让方向键落到不可见的光标上、切图失效。
- */
-function handleKeydown(e: KeyboardEvent) {
-  if (!props.visible) return
-  if (e.key === 'Escape' && props.closeOnPressEscape) {
-    e.stopPropagation()
-    close()
-  } else if (e.key === 'ArrowLeft') {
-    e.preventDefault()
-    prev()
-  } else if (e.key === 'ArrowRight') {
-    e.preventDefault()
-    next()
+function step(delta: number) {
+  if (props.urls.length < 2 || closing.value) return
+  controls.cancelGesture()
+  currentIndex.value = normalizeImageIndex(currentIndex.value + delta, props.urls.length)
+  showHelp.value = false
+}
+function choose(index: number) {
+  controls.cancelGesture()
+  currentIndex.value = normalizeImageIndex(index, props.urls.length)
+  showHelp.value = false
+}
+function retry() { retryVersion.value += 1 }
+function clearPreloads() {
+  for (const preload of preloads) preload.removeAttribute('src')
+  preloads = []
+}
+function preloadNeighbours() {
+  clearPreloads()
+  if (!ready.value || props.urls.length < 2) return
+  const urls = new Set([-1, 1].map(delta => props.urls[normalizeImageIndex(currentIndex.value + delta, props.urls.length)]))
+  for (const url of urls) {
+    if (!url || url === currentUrl.value) continue
+    const preload = new Image()
+    preload.src = url
+    preloads.push(preload)
   }
 }
-
-/**
- * 监听生命周期跟随 visible：只在打开期间挂在 document 上。
- * 早期实现在 setup 里无条件注册，宿主常驻挂载（每回合一个 TurnItem）后，
- * 一个全局监听就把全 App 输入框的左右方向键全吞了（preventDefault 取消 caret 移动）。
- */
-function attachKeydown(): void {
-  if (typeof document === 'undefined') return
-  document.addEventListener('keydown', handleKeydown)
+function loaded(event?: Event) {
+  const target = event?.currentTarget as HTMLImageElement | null || image.value
+  if (!props.visible || target !== image.value || !target?.naturalWidth) return
+  controls.setNatural(target.naturalWidth, target.naturalHeight)
+  status.value = 'ready'
+  preloadNeighbours()
+}
+function failed(event: Event) {
+  if (event.currentTarget === image.value && props.visible) status.value = 'error'
 }
 
-function detachKeydown(): void {
-  if (typeof document === 'undefined') return
-  document.removeEventListener('keydown', handleKeydown)
+/** Compare actual visible modal layers, including dialogs opened above this viewer. */
+function layerOf(element: HTMLElement): number {
+  let layer = 0
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    const value = Number.parseInt(getComputedStyle(node).zIndex, 10)
+    if (Number.isFinite(value)) layer = Math.max(layer, value)
+  }
+  return layer
+}
+function isTopViewer(): boolean {
+  if (!root.value || !activated) return false
+  const ownLayer = layerOf(root.value)
+  for (const modal of document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')) {
+    if (modal === root.value || root.value.contains(modal) || !modal.getClientRects().length) continue
+    const style = getComputedStyle(modal)
+    if (style.visibility === 'hidden' || style.display === 'none') continue
+    const layer = layerOf(modal)
+    if (layer > ownLayer || (layer === ownLayer && !!(root.value.compareDocumentPosition(modal) & Node.DOCUMENT_POSITION_FOLLOWING))) return false
+  }
+  return true
+}
+function focusRoot(event?: FocusEvent) {
+  if (closing.value || !isTopViewer() || root.value?.contains(event?.target as Node)) return
+  root.value?.focus({ preventScroll: true })
+}
+function handleKeydown(event: KeyboardEvent) {
+  if (!isTopViewer()) return
+  // Capture before lower dialogs and app shortcuts; only the visually top modal responds.
+  event.stopImmediatePropagation()
+  if (closing.value || !props.visible) { event.preventDefault(); return }
+  if (event.key === 'Tab') {
+    const buttons = [...root.value!.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')].filter(button => button.getClientRects().length)
+    const first = buttons[0], last = buttons.at(-1)
+    const focused = document.activeElement
+    if (event.shiftKey && (focused === first || focused === root.value || !root.value!.contains(focused))) {
+      event.preventDefault(); last?.focus()
+    } else if (!event.shiftKey && (focused === last || focused === root.value || !root.value!.contains(focused))) {
+      event.preventDefault(); first?.focus()
+    }
+    return
+  }
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    if (event.repeat) return
+    if (showHelp.value) showHelp.value = false
+    else if (props.closeOnPressEscape) close()
+    return
+  }
+  if (event.key === '?') { event.preventDefault(); showHelp.value = !showHelp.value; return }
+  if (showHelp.value) return
+  let handled = true
+  if (event.shiftKey && event.key.startsWith('Arrow')) {
+    if (event.key === 'ArrowLeft') controls.panBy(60, 0)
+    if (event.key === 'ArrowRight') controls.panBy(-60, 0)
+    if (event.key === 'ArrowUp') controls.panBy(0, 60)
+    if (event.key === 'ArrowDown') controls.panBy(0, -60)
+  } else if (event.key === 'ArrowLeft') step(-1)
+  else if (event.key === 'ArrowRight') step(1)
+  else if (event.key === '+' || event.key === '=') controls.zoomBy(1.25)
+  else if (event.key === '-') controls.zoomBy(.8)
+  else if (event.key === '0') { if (ready.value) controls.fit() }
+  else if (event.key === '1') controls.zoomTo(1)
+  else if (event.key.toLowerCase() === 'r') controls.rotate()
+  else handled = false
+  if (handled) event.preventDefault()
 }
 
-function handleImgLoad() {
-  loading.value = false
+async function activate() {
+  const version = ++lifecycle
+  closing.value = false
+  if (!activated) {
+    activated = true
+    previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const customLayer = Number.parseInt(getComputedStyle(document.documentElement).getPropertyValue('--gd-z-viewer'), 10) || 3000
+    zIndex.value = Math.max(customLayer + ++viewerOrder, acquireOverlayZIndex())
+    lockBodyScroll()
+    document.addEventListener('keydown', handleKeydown, true)
+    document.addEventListener('focusin', focusRoot, true)
+    window.addEventListener('blur', controls.cancelGesture)
+  }
+  await nextTick()
+  if (version !== lifecycle || !props.visible || !stage.value) return
+  controls.measure()
+  resizeObserver?.disconnect()
+  resizeObserver = new ResizeObserver(controls.measure)
+  resizeObserver.observe(stage.value)
+  focusRoot()
 }
-
-function handleImgError() {
-  loading.value = false
-  failed.value = true
+function release() {
+  if (!activated) return
+  activated = false
+  ++lifecycle
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  controls.cancelGesture()
+  clearPreloads()
+  document.removeEventListener('keydown', handleKeydown, true)
+  document.removeEventListener('focusin', focusRoot, true)
+  window.removeEventListener('blur', controls.cancelGesture)
+  unlockBodyScroll()
+  const previous = previousFocus
+  previousFocus = null
+  const active = document.activeElement
+  if (previous?.isConnected && (active === document.body || active === root.value || root.value?.contains(active))) {
+    const otherModal = [...document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')]
+      .filter(modal => modal !== root.value && modal.getClientRects().length)
+      .sort((a, b) => layerOf(b) - layerOf(a))[0]
+    if (!otherModal || otherModal.contains(previous)) previous.focus({ preventScroll: true })
+    else otherModal.focus({ preventScroll: true })
+  }
 }
+function afterLeave() { if (!props.visible) release() }
 
-function handleImgLoadStart() {
-  loading.value = true
-  failed.value = false
-}
-
-function handleOverlayClick(e: MouseEvent) {
-  if (e.target === e.currentTarget && props.closeOnClickModal) close()
-}
-
-// ── 背景滚动锁：与 GdDialog 同一引用计数模式 ──
-let scrollLocked = false
-let savedBodyOverflow = ''
-
-function lockBodyScroll() {
-  if (typeof document === 'undefined' || scrollLocked) return
-  savedBodyOverflow = document.body.style.overflow
-  document.body.style.overflow = 'hidden'
-  scrollLocked = true
-}
-
-function unlockBodyScroll() {
-  if (!scrollLocked || typeof document === 'undefined') return
-  document.body.style.overflow = savedBodyOverflow
-  scrollLocked = false
-}
-
-// ── 顶部工具条避让 Windows 原生窗口按钮 ──
-// Electron(Windows) 用 titleBarOverlay 把最小化/最大化/关闭画在右上角（高 36px），
-// 查看器是全屏 fixed 层，关闭按钮若贴右上角就会被原生 X 盖住。
-// 非 Windows / 浏览器环境不需要让位；全屏时原生按钮不显示，同样恢复贴边。
-const { isFullscreen } = useFullscreen()
-const isWindowsElectron = typeof window !== 'undefined'
-  && !!window.electronAPI
-  && window.electronAPI.platform === 'win32'
-/** 原生按钮条高度，与 electron/main.ts 的 TITLEBAR_HEIGHT 对应 */
-const TITLEBAR_HEIGHT_PX = 36
-const barStyle = computed(() => {
-  if (!isWindowsElectron || isFullscreen.value) return {}
-  // 整条下移，让出原生按钮那一行（36px）+ 8px 呼吸位；
-  // 计数与关闭钮都随之落在按钮行下方，不再被原生 X 压住
-  return { paddingTop: `${TITLEBAR_HEIGHT_PX + 8}px` }
+watch(() => props.visible, value => {
+  if (value) {
+    currentIndex.value = normalizeImageIndex(props.initialIndex, props.urls.length)
+    showHelp.value = false
+    if (!props.urls.length) { close(); return }
+    void activate()
+  } else {
+    closing.value = true
+    controls.cancelGesture()
+    clearPreloads()
+  }
+}, { immediate: true, flush: 'post' })
+watch(() => [props.urls.slice(), props.initialIndex] as const, ([urls, initial], previous) => {
+  if (!props.visible) return
+  if (!urls.length) { close(); return }
+  const [oldUrls, oldInitial] = previous
+  const oldUrl = oldUrls[currentIndex.value]
+  const retained = oldUrl ? urls.indexOf(oldUrl) : -1
+  currentIndex.value = initial !== oldInitial
+    ? normalizeImageIndex(initial, urls.length)
+    : retained >= 0 ? retained : Math.min(currentIndex.value, urls.length - 1)
 })
-
-// 键盘监听挂在 document 上：查看器内无输入焦点元素，全局监听最简。
-// 注册/注销由上面的 visible watch 驱动；挂载时就已打开的情况（宿主 v-if 内挂载）
-// 由 onMounted 补上，与 watch 同一套条件。
-onMounted(() => {
-  if (props.visible) attachKeydown()
+watch([() => props.visible, currentUrl, currentIndex, retryVersion], async ([visible]) => {
+  const version = ++loadVersion
+  clearPreloads()
+  if (!visible) return
+  status.value = 'loading'
+  controls.reset()
+  await nextTick()
+  if (version !== loadVersion || !props.visible) return
+  if (image.value?.complete) {
+    if (image.value.naturalWidth) loaded()
+    else status.value = 'error'
+  }
+}, { immediate: true, flush: 'post' })
+watch([currentIndex, showThumbnails], async () => {
+  await nextTick()
+  thumbnailStrip.value?.querySelector<HTMLElement>('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 })
-onBeforeUnmount(() => {
-  detachKeydown()
-  if (scrollLocked) unlockBodyScroll()
-})
+onBeforeUnmount(release)
 </script>
 
 <template>
   <Teleport to="body">
-    <Transition name="l-viewer-fade">
-      <div
-        v-if="visible && urls.length > 0"
-        class="l-viewer gd-image-viewer"
-        role="dialog"
-        aria-modal="true"
-        :aria-label="t('common.imagePreview')"
-        @click="handleOverlayClick"
-      >
-        <!-- 顶部：计数 + 关闭。Windows 下按 barStyle 让开原生窗口按钮区 -->
-        <div class="l-viewer__bar" :style="barStyle">
-          <span class="l-viewer__counter">{{ counterText }}</span>
-          <button class="l-viewer__btn" type="button" :aria-label="t('common.close')" @click="close">
-            <svg width="18" height="18" viewBox="0 0 16 16" fill="none">
-              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-            </svg>
-          </button>
+    <Transition name="l-viewer-fade" @after-leave="afterLeave">
+      <div v-if="visible && urls.length" ref="root" class="l-viewer gd-image-viewer"
+        :class="{ 'l-viewer--light': light, 'l-viewer--thumbs': showThumbnails }" :style="rootStyle"
+        role="dialog" aria-modal="true" :aria-label="t('common.imagePreview')" tabindex="-1"
+        :data-status="status" :data-rotation="view.rotation" :data-offset-x="Math.round(view.x)" :data-offset-y="Math.round(view.y)">
+        <header class="l-viewer__bar">
+          <div class="l-viewer__file"><span class="l-viewer__file-icon"><Image20Regular /></span><div class="l-viewer__file-details">
+            <div class="l-viewer__name">{{ displayName }}</div>
+            <div class="l-viewer__meta"><span class="l-viewer__counter">{{ currentIndex + 1 }} / {{ urls.length }}</span><span v-if="natural.width">· {{ natural.width }} × {{ natural.height }}</span><span v-if="view.rotation">· {{ view.rotation }}°</span></div>
+          </div></div>
+          <div class="l-viewer__header-actions">
+            <button type="button" class="l-viewer__btn" :aria-label="t(light ? 'common.viewer.darkBackground' : 'common.viewer.lightBackground')" :title="t(light ? 'common.viewer.darkBackground' : 'common.viewer.lightBackground')" @click="light = !light"><span class="l-viewer__theme-disc" /></button>
+            <span class="l-viewer__divider" />
+            <button type="button" class="l-viewer__btn l-viewer__close" :aria-label="t('common.close')" :title="`${t('common.close')} (Esc)`" @click="close"><Dismiss20Regular /></button>
+          </div>
+        </header>
+        <div ref="stage" class="l-viewer__stage" :class="{ 'can-pan': canPan, 'is-grabbing': gesture === 'pan' || gesture === 'pinch' }"
+          @wheel="controls.onWheel" @pointerdown="controls.onPointerDown" @pointermove="controls.onPointerMove"
+          @pointerup="controls.onPointerUp" @pointercancel="controls.onPointerCancel" @lostpointercapture="controls.onPointerCancel"
+          @dblclick="controls.onDoubleClick" @dragstart.prevent>
+          <img ref="image" :key="`${currentUrl}-${currentIndex}-${retryVersion}`" :src="currentUrl" class="l-viewer__img" :alt="displayName" :style="pictureStyle" draggable="false" @load="loaded" @error="failed">
+          <div v-if="status === 'loading'" class="l-viewer__state" role="status"><span class="l-viewer__spinner" aria-hidden="true" /><span>{{ t('common.viewer.loading') }}</span></div>
+          <div v-else-if="status === 'error'" class="l-viewer__state" role="alert"><Image20Regular /><strong>{{ t('common.imageLoadFailed') }}</strong><span>{{ t('common.viewer.errorHint') }}</span><button type="button" class="l-viewer__retry" @click.stop="retry"><ArrowSync20Regular />{{ t('common.viewer.retry') }}</button></div>
         </div>
-
-        <!-- 左右切换（多图才显示） -->
-        <button
-          v-if="urls.length > 1"
-          class="l-viewer__nav l-viewer__nav--prev"
-          type="button"
-          :aria-label="t('common.prevImage')"
-          @click.stop="prev"
-        >
-          <svg width="20" height="20" viewBox="0 0 16 16" fill="none">
-            <path d="M10 3L5 8L10 13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
-        <button
-          v-if="urls.length > 1"
-          class="l-viewer__nav l-viewer__nav--next"
-          type="button"
-          :aria-label="t('common.nextImage')"
-          @click.stop="next"
-        >
-          <svg width="20" height="20" viewBox="0 0 16 16" fill="none">
-            <path d="M6 3L11 8L6 13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
-
-        <!-- 图片主体 -->
-        <img
-          :key="currentUrl"
-          :src="currentUrl"
-          class="l-viewer__img"
-          :data-failed="failed"
-          alt=""
-          @load="handleImgLoad"
-          @error="handleImgError"
-          @loadstart="handleImgLoadStart"
-        >
-        <div v-if="loading" class="l-viewer__spinner" aria-hidden="true" />
-        <div v-if="failed" class="l-viewer__error">{{ t('common.imageLoadFailed') }}</div>
+        <button v-if="urls.length > 1" type="button" class="l-viewer__nav l-viewer__nav--prev" :aria-label="t('common.prevImage')" :title="`${t('common.prevImage')} (←)`" @click="step(-1)"><ChevronLeft20Regular /></button>
+        <button v-if="urls.length > 1" type="button" class="l-viewer__nav l-viewer__nav--next" :aria-label="t('common.nextImage')" :title="`${t('common.nextImage')} (→)`" @click="step(1)"><ChevronRight20Regular /></button>
+        <footer class="l-viewer__bottom">
+          <div class="l-viewer__hint" aria-hidden="true"><span class="l-viewer__hint-dot" />{{ t(isTouchDevice ? 'common.viewer.pinchHint' : canPan ? 'common.viewer.panHint' : 'common.viewer.wheelHint') }}<span>·</span>{{ t(isTouchDevice ? (doubleWillFit ? 'common.viewer.doubleTapFitHint' : 'common.viewer.doubleTapZoomHint') : (doubleWillFit ? 'common.viewer.doubleFitHint' : 'common.viewer.doubleZoomHint')) }}<template v-if="urls.length > 1"><span>·</span>{{ t(isTouchDevice ? 'common.viewer.swipeHint' : 'common.viewer.keyHint') }}</template></div>
+          <div class="l-viewer__toolbar-row"><div class="l-viewer__toolbar">
+            <button type="button" class="l-viewer__btn" :aria-label="t('common.viewer.zoomOut')" :title="`${t('common.viewer.zoomOut')} (-)`" :disabled="!ready || view.scale <= minScale + .0001" @click="controls.zoomBy(.8)"><ZoomOut20Regular /></button>
+            <button type="button" class="l-viewer__zoom" :aria-label="t('common.viewer.originalSize')" :title="`${t('common.viewer.originalSize')} (1)`" :disabled="!ready" @click="controls.zoomTo(1)"><output>{{ percent }}</output></button>
+            <button type="button" class="l-viewer__btn" :aria-label="t('common.viewer.zoomIn')" :title="`${t('common.viewer.zoomIn')} (+)`" :disabled="!ready || view.scale >= 8" @click="controls.zoomBy(1.25)"><ZoomIn20Regular /></button>
+            <span class="l-viewer__divider" />
+            <button type="button" class="l-viewer__tool" :class="{ active: view.fitted }" :aria-label="t('common.viewer.fitWindow')" :title="`${t('common.viewer.fitWindow')} (0)`" :disabled="!ready" @click="controls.fit"><FullScreenMaximize20Regular /><span>{{ t('common.viewer.fit') }}</span></button>
+            <button type="button" class="l-viewer__tool" :class="{ active: !view.fitted && Math.abs(view.scale - 1) < .001 }" :aria-label="t('common.viewer.originalSize')" :title="`${t('common.viewer.originalSize')} (1)`" :disabled="!ready" @click="controls.zoomTo(1)"><span class="l-viewer__one-to-one">1:1</span><span>{{ t('common.viewer.original') }}</span></button>
+            <span class="l-viewer__divider" />
+            <button type="button" class="l-viewer__btn" :aria-label="t('common.viewer.rotate')" :title="`${t('common.viewer.rotate')} (R)`" :disabled="!ready" @click="controls.rotate"><ArrowRotateClockwise20Regular /></button>
+          </div><div class="l-viewer__secondary-tools">
+            <button v-if="urls.length > 1" type="button" class="l-viewer__btn" :class="{ active: showThumbnails }" :aria-label="t('common.viewer.thumbnails')" :title="t('common.viewer.thumbnails')" :aria-pressed="showThumbnails" @click="showThumbnails = !showThumbnails"><Grid20Regular /></button>
+            <button type="button" class="l-viewer__btn" :class="{ active: showHelp }" :aria-label="t('common.viewer.help')" :title="`${t('common.viewer.help')} (?)`" :aria-expanded="showHelp" @click="showHelp = !showHelp"><Keyboard20Regular /></button>
+          </div></div>
+          <div v-if="showThumbnails && urls.length > 1" ref="thumbnailStrip" class="l-viewer__thumbnails" :aria-label="t('common.viewer.thumbnails')"><button v-for="(url, index) in urls" :key="`${index}-${url}`" type="button" class="l-viewer__thumbnail" :class="{ selected: index === currentIndex }" :aria-label="t('common.viewer.thumbnailLabel', { index: index + 1 })" :aria-current="index === currentIndex ? 'true' : undefined" @click="choose(index)"><Image20Regular class="l-viewer__thumbnail-fallback" /><img :src="url" alt="" loading="lazy" draggable="false" @error="($event.target as HTMLImageElement).style.visibility = 'hidden'"><span>{{ index + 1 }}</span></button></div>
+        </footer>
+        <div v-if="showHelp" class="l-viewer__help" role="region" :aria-label="t('common.viewer.help')"><div class="l-viewer__help-heading"><strong>{{ t('common.viewer.helpTitle') }}</strong><button type="button" class="l-viewer__btn" :aria-label="t('common.viewer.closeHelp')" @click="showHelp = false"><Dismiss20Regular /></button></div>
+          <div class="l-viewer__shortcut"><span>{{ t('common.viewer.zoomShortcut') }}</span><span><kbd>+</kbd><kbd>−</kbd></span></div>
+          <div class="l-viewer__shortcut"><span>{{ t('common.viewer.fitShortcut') }}</span><span><kbd>0</kbd><kbd>1</kbd></span></div>
+          <div v-if="urls.length > 1" class="l-viewer__shortcut"><span>{{ t('common.viewer.navigateShortcut') }}</span><span><kbd>←</kbd><kbd>→</kbd></span></div>
+          <div class="l-viewer__shortcut"><span>{{ t('common.viewer.rotateShortcut') }}</span><span><kbd>R</kbd><kbd>Esc</kbd></span></div>
+          <div class="l-viewer__shortcut"><span>{{ t('common.viewer.panShortcut') }}</span><span><kbd>Shift</kbd> + {{ t('common.viewer.arrowKeys') }}</span></div>
+          <p>{{ t('common.viewer.helpHint') }}</p>
+        </div>
       </div>
     </Transition>
   </Teleport>
 </template>
 
-<style scoped>
-.l-viewer {
-  position: fixed;
-  inset: 0;
-  z-index: var(--gd-z-viewer, 3000);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background-color: var(--gd-color-overlay-strong, rgba(0, 0, 0, 0.82));
-}
-
-.l-viewer__bar {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  padding: 12px 16px;
-  z-index: 1;
-}
-
-.l-viewer__counter {
-  color: var(--gd-color-text-white, #fff);
-  font-size: 13px;
-  opacity: 0.85;
-  user-select: none;
-}
-
-.l-viewer__btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border: none;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--gd-color-text-white, #fff);
-  cursor: pointer;
-  transition: background var(--gd-motion-duration-fast, 0.12s) ease;
-  padding: 0;
-}
-
-.l-viewer__btn:hover {
-  background: rgba(255, 255, 255, 0.2);
-}
-
-.l-viewer__nav {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  border: none;
-  border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--gd-color-text-white, #fff);
-  cursor: pointer;
-  transition: background var(--gd-motion-duration-fast, 0.12s) ease;
-  z-index: 1;
-  padding: 0;
-}
-
-.l-viewer__nav:hover {
-  background: rgba(255, 255, 255, 0.2);
-}
-
-.l-viewer__nav--prev {
-  left: 16px;
-}
-
-.l-viewer__nav--next {
-  right: 16px;
-}
-
-.l-viewer__img {
-  max-width: calc(100vw - 120px);
-  max-height: calc(100vh - 80px);
-  object-fit: contain;
-  user-select: none;
-}
-
-.l-viewer__img[data-failed='true'] {
-  display: none;
-}
-
-.l-viewer__spinner {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 28px;
-  height: 28px;
-  margin: -14px 0 0 -14px;
-  border: 2px solid rgba(255, 255, 255, 0.25);
-  border-top-color: #fff;
-  border-radius: 50%;
-  animation: l-viewer-spin 0.8s linear infinite;
-}
-
-@keyframes l-viewer-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.l-viewer__error {
-  position: absolute;
-  bottom: 48px;
-  left: 50%;
-  transform: translateX(-50%);
-  color: rgba(255, 255, 255, 0.9);
-  font-size: 13px;
-  padding: 6px 14px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.1);
-}
-
-/* Transition */
-.l-viewer-fade-enter-active,
-.l-viewer-fade-leave-active {
-  transition: opacity var(--gd-motion-duration-dialog, 0.2s) var(--gd-motion-ease-dialog, ease);
-}
-
-.l-viewer-fade-enter-from,
-.l-viewer-fade-leave-to {
-  opacity: 0;
-}
-</style>
+<style scoped src="./imageViewer.css"></style>

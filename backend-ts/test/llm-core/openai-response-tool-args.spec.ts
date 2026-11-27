@@ -922,3 +922,71 @@ describe('OpenAIResponseAdapter formatInput 文本 part 类型', () => {
     ]);
   });
 });
+
+/**
+ * 无终止事件（上游漏发 response.completed）时的收尾判定。
+ *
+ * 只有思考 item done 不算「内容收齐」——实测上游会在 reasoning done 后直接断流，
+ * 若按完成收尾就会合成 stop，回合以空回答正常结束（用户看到「突然结束」）。
+ * 正文或已收齐的工具才算可交付答案。
+ */
+describe('OpenAIResponseAdapter 无终止事件的收尾判定', () => {
+  it('只有思考 item done、无终止事件 → 按截断抛错，不合成 stop', async () => {
+    const { chunks, error } = await runCollecting([
+      {
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { type: 'reasoning', id: 'rs_1' },
+      },
+      {
+        type: 'response.reasoning_summary_text.delta',
+        item_id: 'rs_1',
+        output_index: 0,
+        summary_index: 0,
+        delta: '只思考，没有正文',
+      },
+      {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: { type: 'reasoning', id: 'rs_1' },
+      },
+    ]);
+
+    expect(chunks.find((c) => c.type === 'finish')).toBeUndefined();
+    expect(error).toBeInstanceOf(UpstreamStreamTruncatedError);
+  });
+
+  it('正文 + done、无终止事件 → 仍按完成收尾（上游只是漏发 completed）', async () => {
+    const { chunks, error } = await runCollecting([
+      {
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { type: 'message', id: 'msg_1' },
+      },
+      {
+        type: 'response.output_text.delta',
+        item_id: 'msg_1',
+        output_index: 0,
+        delta: '完整正文',
+      },
+      {
+        type: 'response.output_text.done',
+        item_id: 'msg_1',
+        output_index: 0,
+        text: '完整正文',
+      },
+      {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: {
+          type: 'message',
+          id: 'msg_1',
+          content: [{ type: 'output_text', text: '完整正文' }],
+        },
+      },
+    ]);
+
+    expect(error).toBeUndefined();
+    expect(chunks.find((c) => c.type === 'finish')?.finishReason).toBe('stop');
+  });
+});

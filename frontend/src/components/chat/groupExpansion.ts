@@ -37,9 +37,26 @@ export function nextGroupExpandOverride(
 }
 
 /**
- * 单个工具调用是否执行中：无终态 outcome、回合仍在流式、且按 toolCallId（回退下标）
- * 匹配不到响应。与 MessageToolCalls.isToolExecuting 同口径。
+ * 流式期间「正在进行」的分组下标；-1 = 没有活动组（所有组都该收起）。
+ *
+ * 规则一句话：**只有流末尾那一组本身是可折叠过程组时，它才是进行中的**。
+ *
+ * 为什么不是「从尾部向前找第一个可折叠组」：那样会让卡片出现后前一组仍然保持展开。
+ * - 独立工具卡（待办 / 计划 / 询问 / 子代理 / 工作流）：模型确实调了工具，卡片出现
+ *   就说明前面那组已经跑完。旧实现跳过它，导致 `[过程][待办卡]` 里过程组明明已收尾
+ *   却一直摊着（bug 现象：上一步的「已执行 1 个步骤」不闭合）。
+ * - 事件卡（压缩摘要 / 上下文提示 / 后台作业完成通知）：不是 AI 调用的产物，只是
+ *   时间线上的一次记录。按同一规则一律终结前一组——语义统一、好解释；
+ *   代价是"通知卡插入时正在跑的组会先收起"，后续看实际效果再定是否特殊处理。
  */
+export function resolveActiveGroupIndex(
+  groups: readonly { isCollapsible: boolean }[],
+): number {
+  const last = groups.length - 1;
+  if (last < 0) return -1;
+  return groups[last]!.isCollapsible ? last : -1;
+}
+
 export function isToolCallExecuting(
   tool: ToolCall,
   index: number,

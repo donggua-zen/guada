@@ -189,6 +189,54 @@ export function isEventBlock(content: StampedBlock): boolean {
 }
 
 /**
+ * 块是否属于「人类可读正文」（大纲摘要等"读一段话"的消费方的唯一判定）。
+ *
+ * 与用户气泡（TurnItem.userContent）和编辑视图（toUserMessageView）不是同一件事：
+ * 那两处是"用户能编辑/复制的文本"，这里是"能拿来当一句话摘要的文本"，因此额外排除
+ * 三类对读者无意义的块：
+ * - 注入块 origin='system'（后端追加在用户 blocks 尾部：模式叙事/skill 全文/选区/子代理清单）
+ * - 事件卡（压缩卡、截图裁剪、作业完成通知——正文是卡片字段或 reminder 原文）
+ * - 工具结果块（metadata.toolCallId：正文是要折叠的过程输出，不是回复）
+ *
+ * 历史数据兜底：早期注入块可能没有 origin，只靠 <system_reminder> 包裹表达注入语义，
+ * 这类"整块都是 reminder"的块由 isPureSystemReminder 排掉。
+ */
+export function isBodyBlock(block: StampedBlock): boolean {
+  if (block.origin || block.kbRefs) return false;
+  if (isEventBlock(block)) return false;
+  if (block.metadata?.toolCallId) return false;
+  return !isPureSystemReminder(block.content);
+}
+
+/**
+ * 消息束的可见正文（跨块聚合）。注入/KB/事件/工具结果块一律不入正文——
+ * 大纲摘要（ChatOutline）等消费方读它，避免各自实现一份过滤规则而漏掉某一类。
+ */
+export function visibleBodyText(
+  bundle: MessageBundle | null | undefined,
+): string {
+  return (bundle?.blocks ?? [])
+    .filter(isBodyBlock)
+    .map((b) => b.content || "")
+    .filter(hasVisibleText)
+    .join("\n");
+}
+
+/**
+ * 是否含可见正文（不构造字符串）。
+ *
+ * 与 visibleBodyText 同源，供"只要判定、不要文本"的消费方用：流式期间
+ * ChatOutline 每个 token 都会重算，逐条消息拼字符串是纯浪费。
+ */
+export function hasBodyText(
+  bundle: MessageBundle | null | undefined,
+): boolean {
+  return (bundle?.blocks ?? []).some(
+    (b) => isBodyBlock(b) && hasVisibleText(b.content),
+  );
+}
+
+/**
  * 事件块 → EventCard 消费的消息束形状。
  * EventCard 读 bundle 的 metadata（eventType/compressing/compactInfo/contextNotice…）
  * 与 blocks（展开后的正文）；事件块与其实所属束在这些字段上等价，故就地组一个单块束。
@@ -433,4 +481,23 @@ export function stripSystemReminder(text: string): string {
     .map((m) => m[1].trim())
     .filter((t) => t.length > 0)
     .join("\n\n");
+}
+
+/**
+ * 整块文字是否只由 `<system_reminder>` 组成（剥掉标签后没有剩余正文）。
+ *
+ * 与 stripSystemReminder 的区别：那个只剥标签、保留内部文字（EventCard 展开要看内容），
+ * 这里问的是"这块里有没有用户自己写的东西"。历史注入块可能没带 origin='system'，
+ * 只剩这条文本标记可依，摘要类消费方据此把它们排除。
+ */
+export function isPureSystemReminder(text?: string | null): boolean {
+  if (!hasVisibleText(text)) return false;
+  if (!/<system_reminder>[\s\S]*?<\/system_reminder>/.test(text as string)) {
+    return false;
+  }
+  const rest = (text as string).replace(
+    /<system_reminder>[\s\S]*?<\/system_reminder>/g,
+    "",
+  );
+  return !hasVisibleText(rest);
 }

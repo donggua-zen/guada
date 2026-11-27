@@ -16,6 +16,7 @@ import {
   hasToolAggregate,
   extractStringFieldFromJsonText,
   isStandaloneTool,
+  isPlainToolRow,
   isStandaloneRendererKind,
   resolvePlanCardStatus,
   type ToolCall,
@@ -226,8 +227,24 @@ describe("isStandaloneTool / isStandaloneRendererKind", () => {
     expect(isStandaloneTool({ name: "workflow_run" })).toBe(true);
   });
 
-  it("TODO 按工具名独立（专用待办卡，不并入过程组）", () => {
+  it("TODO 既独立成段也是卡面行（待办卡自带卡面、不套通用行头）", () => {
     expect(isStandaloneTool({ name: "todo" })).toBe(true);
+    expect(isPlainToolRow({ name: "todo" })).toBe(true);
+  });
+
+  it("ask_user 独立成段但沿用通用行外观（不是卡面行）", () => {
+    expect(isStandaloneTool({ name: "ask_user" })).toBe(true);
+    expect(isPlainToolRow({ name: "ask_user" })).toBe(false);
+  });
+
+  it("计划卡既独立成段也是卡面行", () => {
+    expect(isStandaloneTool({ name: "submit_plan" })).toBe(true);
+    expect(isPlainToolRow({ name: "submit_plan" })).toBe(true);
+  });
+
+  it("普通工具既不成段也不是卡面行", () => {
+    expect(isStandaloneTool({ name: "read" })).toBe(false);
+    expect(isPlainToolRow({ name: "read" })).toBe(false);
   });
 
   it("子代理管理工具不独立（仍并入过程组）", () => {
