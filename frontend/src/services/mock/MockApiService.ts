@@ -160,6 +160,25 @@ export function createMockMethods() {
 }
 
 /**
+ * 读取 mock 开关的本地覆盖值；没有可用 storage 时返回 null（视为未设置）。
+ *
+ * 不能直接读 `localStorage.getItem`：这行在模块加载期（ApiService 单例构造）执行，
+ * 而「没有 storage」的环境不止一种——Node 测试环境/SSR 里可能只有实验性的全局
+ * `localStorage` 却没有 `getItem`，浏览器禁用存储时连**访问** `localStorage` 都会抛
+ * SecurityError。两种情况都必须退化为「未设置」，让下面的环境变量分支接管。
+ */
+function readMockFlagFromStorage(): string | null {
+  try {
+    const storage = globalThis.localStorage;
+    return typeof storage?.getItem === "function"
+      ? storage.getItem("VITE_ENABLE_MOCK")
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 检查是否应该启用 Mock
  */
 export function shouldEnableMock(): boolean {
@@ -169,7 +188,7 @@ export function shouldEnableMock(): boolean {
   }
 
   // 优先从 localStorage 读取
-  const localStorageEnabled = localStorage.getItem("VITE_ENABLE_MOCK");
+  const localStorageEnabled = readMockFlagFromStorage();
   if (localStorageEnabled !== null) {
     return localStorageEnabled === "true";
   }

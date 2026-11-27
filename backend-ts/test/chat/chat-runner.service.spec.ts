@@ -12,6 +12,9 @@ import { ChatRunnerService } from '../../src/modules/chat/chat-runner.service';
 
 /// <reference types="jest" />
 
+/** 活跃时间：由 sessionService.updateLastActiveAt 产出，应原样传给 streamManager.startStream */
+const ACTIVE_AT = '2026-01-01T00:00:00.000Z';
+
 function buildRunner(overrides?: {
   runImpl?: () => Promise<any>;
   session?: any;
@@ -26,7 +29,7 @@ function buildRunner(overrides?: {
   };
   const sessionService = {
     getSessionById: jest.fn(async () => overrides?.session ?? { id: 's1' }),
-    updateLastActiveAt: jest.fn(async () => {}),
+    updateLastActiveAt: jest.fn(async () => ACTIVE_AT),
   };
   const sessionContext = {
     sessionId: 's1',
@@ -92,9 +95,14 @@ describe('ChatRunnerService（supervisor：直发模式下的流生命周期收�
     await service.startStream(startParams);
     await flushAsync();
 
+    // 五参数契约：sessionId / abortController / kind / sessionType / lastActiveAt
+    // （kind 供维护流区分，sessionType 与 lastActiveAt 用于补发 running 状态）
     expect(streamManager.startStream).toHaveBeenCalledWith(
       's1',
       expect.any(AbortController),
+      'chat',
+      'web',
+      ACTIVE_AT,
     );
     expect(streamManager.stopStream).toHaveBeenCalledWith('s1', 'completed');
     expect(statusesOf(eventBus)).toEqual(['running', 'completed']);

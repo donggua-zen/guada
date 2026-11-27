@@ -169,12 +169,13 @@ export function runSessionMetaContract(
       expect((await driver.get('a'))?.groupId).toBeNull();
     });
 
-    it('updateLastActiveAt 刷新两个时间戳；对不存在的 id 静默返回', async () => {
+    it('updateLastActiveAt 刷新两个时间戳；对不存在的 id 静默返回 null', async () => {
       const row = await driver.create({ title: 'x' });
       await driver.updateLastActiveAt(row.id);
       const after = await driver.get(row.id);
       expect(after?.lastActiveAt).not.toBe(row.lastActiveAt);
-      await expect(driver.updateLastActiveAt('missing')).resolves.toBeUndefined();
+      // 端口契约：Promise<string | null>，未命中返回 null（不抛错）
+      await expect(driver.updateLastActiveAt('missing')).resolves.toBeNull();
     });
 
     it('backfillModelId 只改模型引用，不触碰时间戳', async () => {

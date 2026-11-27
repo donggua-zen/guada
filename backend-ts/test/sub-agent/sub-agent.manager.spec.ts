@@ -1009,16 +1009,17 @@ describe("SubAgentManager", () => {
     });
 
 
-    it("running 优先于 closeReason，未运行未完成者为 completed", async () => {
+    it("running 优先于 closeReason；主动停止单列 stopped，未运行未完成者为 completed", async () => {
       const { manager, sessionStore, chatRunner } = setup();
       sessionStore.seed({ id: "s-run", parentId: "parent-1", title: "跑" });
+      // 主动停止既不是完成也不是失败：单列一档，避免调用方渲染成报错
       sessionStore.seed({ id: "s-closed", parentId: "parent-1", title: "冻", closedAt: new Date(), closeReason: "stopped" });
       sessionStore.seed({ id: "s-plain", parentId: "parent-1", title: "普" });
       chatRunner.activeStreams.add("s-run");
 
       await expect(manager.getSubAgents("parent-1")).resolves.toEqual([
         { subSessionId: "s-run", name: "跑", status: "running" },
-        { subSessionId: "s-closed", name: "冻", status: "error" },
+        { subSessionId: "s-closed", name: "冻", status: "stopped" },
         { subSessionId: "s-plain", name: "普", status: "completed" },
       ]);
     });
