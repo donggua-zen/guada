@@ -12,7 +12,7 @@
 
 | 形态 | 谁产生 | 落点 | 给模型的路径 |
 |---|---|---|---|
-| 图片 | Web 与 Electron 都上传 | **会话数据目录** `<sessionsBase>/<id>/images`（+ `previews` 缩略图） | 内联字节（base64 / inlineData），不给路径 |
+| 图片 | Web 与 Electron 都上传 | **会话数据目录** `<sessionsBase>/<id>/images`（+ `previews` 缩略图） | 内联字节（base64 / inlineData）+ **原始本机路径**注解（`FileRef.originalPath`，拿不到时用会话副本路径） |
 | 普通文件（Web） | Web 上传 | **会话工作目录** `<workspacePath>/<subdir>/` | 工作目录相对引用 → 请求时桥接为绝对路径 |
 | 普通文件（Electron） | 不上传 | 不动（用户本地原位） | 本机绝对路径 |
 
@@ -29,6 +29,10 @@
    工作目录——与 `workflows/` 同一个「删除免费」模式。代价是 `/uploads` 静态挂载不再
    覆盖它们（那个挂载点也绝不能覆盖 sessions 根，里面是 JSONL 对话记录），展示走
    新增的带鉴权取图端点。
+5. **模型看到的图片路径是「路径提示」，不是字节锚点**：Electron 能拿到 `getPathForFile`
+   时，`FileRef.originalPath` 带上用户原始绝对路径，请求视图的路径注解优先用它；字节
+   仍读会话副本（`url` + `refType`）。浏览器与粘贴截图取不到原始路径，注解自动回落到
+   会话副本路径——与 zcode「原路径 + 压缩字节内联」的策略一致。
 
 ---
 
@@ -205,6 +209,32 @@ uploadFile(sessionId, file)
   **不编造路径**（工具按工作目录解析必然报错，给了错路径比不给更糟）。
 - 绕过管线的调用方（压缩摘要、标题生成、记忆同步）拿到的是「只有文件名」的降级结果，
   不会写出错误路径。
+
+### 4.1 图片的原始路径：`FileRef.originalPath`
+
+图片字节仍是会话副本（转码后的 JPEG），但 Electron 能通过 `webUtils.getPathForFile`
+拿到用户原始文件路径，于是 `FileRef` 多带一个 `originalPath`：
+
+```
+上传响应: { url:'sessions/<id>/images/20261021/a_1430_ab12cd.jpg', refType:'session',
+            originalPath:'C:\\Users\\x\\Desktop\\a.png' }
+模型看到: base64 字节（会话副本） + "[Image attachment (read-only): C:\Users\x\Desktop\a.png. ]"
+```
+
+四条边界，缺一条就会退化成「路径与字节各说各话」：
+
+- **只是路径提示，不是字节锚点**：`attachmentToPart()` 仍按 `url` + `refType` 读盘。
+  原图被移动/删除后模型照样看得到图片，只是路径提示过期——这比"把路径当锚点、
+  文件一没了整条消息退化成文本"更稳。
+- **只接受绝对路径**：相对路径拼到哪个基准都不可靠，非法值在 `agent-engine` 归一与
+  `resolveModelVisiblePath` 两处都会被丢弃，回落为 url 解析出的路径（沿用「不编造路径」）。
+- **缺失即向后兼容**：浏览器上传、粘贴截图、历史 JSONL 都没有这个字段，行为与之前
+  逐字节一致，不需要迁移。
+- **不进前端展示链路**：`toResourceUrl` / `image_view` 的缩略图仍认 `url`/`previewUrl`；
+  `originalPath` 只在前端的发送 payload、编辑回发两处透传。
+
+已知代价：绝对路径会写进 JSONL（导出/分享会话会带上用户名与目录结构）；用户改动原图后，
+内联字节（发送时的副本）与路径所指内容可能不一致。
 
 ---
 

@@ -51,6 +51,41 @@ describe('toPayloadFileRef', () => {
     })
   })
 
+  it('图片：url 走会话副本，originalPath 另带一份（模型可见的原始路径）', () => {
+    const ref = toPayloadFileRef({
+      fileName: 'photo.png',
+      fileExtension: 'png',
+      mediaType: 'image/png',
+      bytes: 1234,
+      url: 'sessions/s1/images/20260921/photo_2204_ab12cd.jpg',
+      previewUrl: 'sessions/s1/previews/20260921/photo_2204_946db4.jpg',
+      refType: 'session',
+      originalPath: 'C:\\Users\\x\\Desktop\\photo.png',
+    })
+    expect(ref).toEqual({
+      mediaType: 'image/png',
+      bytes: 1234,
+      name: 'photo.png',
+      url: 'sessions/s1/images/20260921/photo_2204_ab12cd.jpg',
+      previewUrl: 'sessions/s1/previews/20260921/photo_2204_946db4.jpg',
+      originalPath: 'C:\\Users\\x\\Desktop\\photo.png',
+      fileExtension: 'png',
+      refType: 'session',
+    })
+  })
+
+  it('未提供 originalPath 时不产出该字段（浏览器/粘贴截图 → 回落会话副本路径）', () => {
+    const ref = toPayloadFileRef({
+      fileName: 'photo.png',
+      fileExtension: 'png',
+      mediaType: 'image/png',
+      bytes: 1,
+      url: 'sessions/s1/images/20260921/photo.jpg',
+      refType: 'session',
+    })
+    expect(ref && 'originalPath' in ref).toBe(false)
+  })
+
   it('历史数据（无 refType 的编辑回填）按 store 解释', () => {
     const ref = toPayloadFileRef({
       name: 'a.png',

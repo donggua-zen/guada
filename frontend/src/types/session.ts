@@ -48,6 +48,8 @@ export interface ChatFileView {
     ext?: string
     /** Electron 本机绝对路径（非图片附件，不经上传） */
     localPath?: string
+    /** 用户原始本机绝对路径（Electron 图片才有）：仅作模型可见的路径提示，不参与上传与展示 */
+    originalPath?: string
     /** 引用形态；缺省由消费方按来源推断（localPath → 'local'，否则 'store'） */
     refType?: FileRefType
     /** 待上传的原始 File（新选附件才有） */

@@ -163,6 +163,28 @@ describe('image-projection step', () => {
     expect(t).toContain('No readable file path is available');
   });
 
+  it('不支持图片输入时：占位文本里的 Image file path 用 originalPath（原件路径）', () => {
+    const original = path.join(os.tmpdir(), 'originals', 'photo.png');
+    const msgs = [
+      makeMsg('user', [
+        {
+          type: 'image',
+          attachment: {
+            mediaType: 'image/jpeg',
+            bytes: 1,
+            url: 'sessions/s1/images/20260921/photo_2204_ab12cd.jpg',
+            refType: 'session',
+            originalPath: original,
+          },
+        } as ContentBlock,
+      ]),
+    ];
+    const out = imageProjectionStep.apply(msgs, { ...baseCtx, supportsImageInput: false });
+    const t = (out[0].content[0] as { text: string }).text;
+    expect(t).toContain(`Image file path: ${path.normalize(original)}`);
+    expect(t).not.toContain('sessions/s1/images');
+  });
+
   it('不支持图片输入时 tool-result.images → 追加占位文本并从视图副本移除', () => {
     const msgs = [
       makeMsg('tool', [
@@ -220,6 +242,28 @@ describe('image-path-annotation step', () => {
     expect(note).toContain(path.join(path.resolve(uploadRoot), 'images/img1.png'));
     // 注解只附路径、不暗示调用工具（文案设计约定，见 imagePathAnnotationStep）
     expect(note).not.toContain('image_recognize');
+  });
+
+  it('带 originalPath 时注解用用户原始路径，而不是会话副本路径', () => {
+    const original = path.join(os.tmpdir(), 'originals', 'photo.png');
+    const msgs = [
+      makeMsg('user', [
+        {
+          type: 'image',
+          attachment: {
+            mediaType: 'image/jpeg',
+            bytes: 100,
+            url: 'sessions/s1/images/20260921/photo_2204_ab12cd.jpg',
+            refType: 'session',
+            originalPath: original,
+          },
+        } as ContentBlock,
+      ]),
+    ];
+    const out = imagePathAnnotationStep.apply(msgs, baseCtx);
+    const note = (out[0].content[1] as { text: string }).text;
+    expect(note).toContain(path.normalize(original));
+    expect(note).not.toContain('sessions/s1/images');
   });
 
   it('data: 内联图无物理路径 → 不追加注解', () => {

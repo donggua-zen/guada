@@ -238,6 +238,63 @@ describe('attachment.util', () => {
     });
   });
 
+  describe('resolveModelVisiblePath（originalPath：原始路径只是模型可见的路径提示）', () => {
+    const original = path.join(path.resolve('/'), 'Users', 'x', 'Desktop', 'a.png');
+
+    it('有 originalPath → 优先返回它，而不是会话副本路径', () => {
+      const ref = {
+        url: 'sessions/s1/images/20260921/a_ab12cd.jpg',
+        refType: 'session' as const,
+        originalPath: original,
+      };
+      expect(resolveModelVisiblePath(ref)).toBe(path.normalize(original));
+    });
+
+    it('originalPath 为相对路径 → 忽略（不编造基准），回落到 url 解析', () => {
+      const ref = {
+        url: 'sessions/s1/images/20260921/a_ab12cd.jpg',
+        refType: 'session' as const,
+        originalPath: 'Desktop/a.png',
+      };
+      expect(resolveModelVisiblePath(ref)).toBe(
+        path.join(sessionsBase, 's1', 'images', '20260921', 'a_ab12cd.jpg'),
+      );
+    });
+
+    it('originalPath 缺省/空串 → 行为与之前逐字节一致（回落 url 解析）', () => {
+      expect(
+        resolveModelVisiblePath({ url: 'uploads/images/a.png', originalPath: '' }),
+      ).toBe(path.join(path.resolve(tmpDir), 'images/a.png'));
+      expect(resolveModelVisiblePath({ url: 'uploads/images/a.png' })).toBe(
+        path.join(path.resolve(tmpDir), 'images/a.png'),
+      );
+    });
+
+    it('originalPath 不影响字节读取：attachmentToPart 仍按 url/refType 读盘', async () => {
+      // 副本存在、原始路径不存在 → 仍能拿到字节（这正是「路径提示与字节解耦」的意义）
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'attach-orig-'));
+      const copy = path.join(dir, 'copy.png');
+      await fs.writeFile(copy, Buffer.from('COPYBYTES'));
+      try {
+        const part = await attachmentToPart(
+          {
+            url: path.join(dir, 'copy.png'),
+            refType: 'local',
+            originalPath: path.join(dir, 'missing-original.png'),
+          },
+          'image/png',
+        );
+        expect(part).toEqual({
+          kind: 'base64',
+          mimeType: 'image/png',
+          base64: Buffer.from('COPYBYTES').toString('base64'),
+        });
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
   describe("resolveModelVisiblePath（'session' 形态：自包含引用 → 会话数据目录）", () => {
     const sessionRef = (url: string) => ({ url, refType: 'session' as const });
 

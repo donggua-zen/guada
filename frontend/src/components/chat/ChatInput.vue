@@ -222,6 +222,11 @@ interface ChatFile {
   previewUrl?: string
   /** Electron 本机绝对路径（非图片附件，不经上传） */
   localPath?: string
+  /**
+   * 用户原始本机绝对路径（Electron 图片才有）。
+   * 只作为「模型可见的路径提示」随 FileRef 发出去，不参与上传与展示。
+   */
+  originalPath?: string
   /** 引用形态，随上传响应/编辑回填带出；缺省按 store 解释 */
   refType?: FileRefType
 }
@@ -741,6 +746,9 @@ const createFileObject = (file: File, plan: AttachmentPlan, localPath?: string):
     originalContent: hasOriginalContent || undefined,
     // 本机绝对路径引用（Electron 非图片，不上传）
     localPath: plan.useLocalPath ? localPath : undefined,
+    // 图片仍上传（转码 + 内联字节），但把原始路径一并带上：
+    // 模型侧只把它当「路径提示」，字节仍读会话副本（拿不到本机路径时缺省）
+    originalPath: plan.kind === 'image' && localPath ? localPath : undefined,
     // 上传进度状态（由发送时的上传流程真实驱动）
     uploadProgress: 0,
     uploadStatus: undefined, // 'queued' | 'uploading' | 'uploaded' | 'failed'

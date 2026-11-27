@@ -109,6 +109,8 @@ function blockToContent(
         previewUrl: att?.previewUrl,
         // refType 必须带下去：编辑重发要按它决定 url 是存储引用、工作目录相对引用还是本机路径
         refType: att?.refType,
+        // 原始本机路径同样要带下去：它只是模型可见的路径提示，丢了编辑重发就会退回会话副本路径
+        originalPath: att?.originalPath,
       },
     ];
   }

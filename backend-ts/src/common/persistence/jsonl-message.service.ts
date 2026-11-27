@@ -762,6 +762,8 @@ export class JsonlMessageService implements IMessageStore {
               name: f.name,
               url: f.url,
               previewUrl: f.previewUrl,
+              // 模型可见的路径提示（原始本机路径）：不是读字节的锚点，缺省即回落 url 解析
+              originalPath: f.originalPath,
               // fileExtension / refType 是附件契约的一部分：丢了它们，重放后的历史消息
               // 既无法回显格式，也无法把工作目录相对引用桥接回绝对路径。
               ...(f.fileExtension ? { fileExtension: f.fileExtension } : {}),

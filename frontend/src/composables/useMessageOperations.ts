@@ -19,6 +19,9 @@ import type { FileRef } from '@/types/stream/content-block.types'
  * refType 缺省按引用来源推断：带 localPath 的是本机路径，其余按 store 解释
  * ——历史数据（编辑重发）没有 refType，其 url 是 uploads/... 存储引用，store 语义正确；
  * 'workspace' 引用一定由上传响应带回来，不会走到缺省分支。
+ *
+ * originalPath（用户原始本机路径）与 url 正交：图片走的是上传副本，额外带上它只为
+ * 让模型看到真实文件路径；非图片的本机路径本身就是 url，不需要重复。
  */
 export function toPayloadFileRef(f: ChatFileView): FileRef | null {
     const ext = f.fileExtension || f.ext
@@ -33,6 +36,7 @@ export function toPayloadFileRef(f: ChatFileView): FileRef | null {
         ...(name ? { name } : {}),
         url,
         ...(f.previewUrl ? { previewUrl: f.previewUrl } : {}),
+        ...(f.originalPath ? { originalPath: f.originalPath } : {}),
         ...(ext ? { fileExtension: ext } : {}),
         refType: f.refType || (localPath && !f.url ? 'local' : 'store'),
     }

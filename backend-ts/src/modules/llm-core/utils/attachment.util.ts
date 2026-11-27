@@ -127,6 +127,8 @@ export function resolvePhysicalPath(storagePath: string): string {
 export interface AttachmentRefLike {
   url?: string | null;
   refType?: string | null;
+  /** 用户原始本机绝对路径（仅作模型可见的路径提示，不参与字节解析） */
+  originalPath?: string | null;
 }
 
 /**
@@ -193,12 +195,22 @@ export function resolveRefPhysicalPath(
  * - 'store' 且未配置 UPLOAD_ROOT_DIR → null（宁可不给路径，不给必错的相对引用/猜测路径）
  *
  * 持久层（JSONL 块）始终只存引用；此函数仅在组装模型请求的投影/序列化边界调用。
+ *
+ * 模型可见路径的优先序：`originalPath`（用户原始本机路径，Electron 采集时才有）
+ * → `url` 按 refType 解析出的物理路径（会话副本 / 工作目录 / 全局目录 / 本机路径）。
+ * 前者只是**路径提示**，不参与字节解析（字节始终按 url + refType 读），
+ * 因此原图被移动/删除不会影响模型是否看得到图片。
  */
 export function resolveModelVisiblePath(
   ref?: string | AttachmentRefLike | null,
   ctx?: AttachmentResolveContext,
 ): string | null {
   if (!ref) return null;
+  // 原始路径只接受绝对路径形态：相对路径拼到哪个基准都不可靠，宁可不给（沿用「不编造路径」原则）
+  const originalPath = typeof ref === 'string' ? null : ref.originalPath?.trim();
+  if (originalPath && path.isAbsolute(originalPath)) {
+    return path.normalize(originalPath);
+  }
   const refType = typeof ref === 'string' ? 'store' : normalizeRefType(ref.refType);
   const url = typeof ref === 'string' ? ref : ref.url;
   if (!url || url.startsWith('data:')) return null;

@@ -41,6 +41,8 @@ export interface FileAttachment {
     previewUrl?: string
     /** 引用形态（见 content-block.types.ts FileRefType）；缺省视为 'store' */
     refType?: FileRefType
+    /** 用户原始本机绝对路径（Electron 图片才有）：仅作模型可见的路径提示，编辑重发需原样带回 */
+    originalPath?: string
     file?: File
     /** 投影层保留开放字段（历史数据兜底）；读取时按需收窄 */
     [key: string]: unknown

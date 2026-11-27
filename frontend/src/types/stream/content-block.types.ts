@@ -29,6 +29,12 @@ export interface FileRef {
   /** 扩展名（不带点，如 png；文件展示用） */
   fileExtension?: string;
   /**
+   * 用户原始本机绝对路径（Electron 能取到 getPathForFile 时才有值）。
+   * 仅作模型可见的路径提示：不参与字节/展示解析（那仍是 url + refType），
+   * 缺省即回落为 url 解析出的路径。与后端 FileRef.originalPath 同构。
+   */
+  originalPath?: string;
+  /**
    * 引用形态 —— 决定 url 如何解析（与后端 FileRef.refType 同构）。
    * 缺省视为 'store'（历史数据零迁移）：
    * 'store' = 全局附件目录存储引用；'workspace' = 会话工作目录相对引用；

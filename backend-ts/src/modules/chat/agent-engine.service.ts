@@ -1014,6 +1014,13 @@ export class AgentEngine {
                   url: f.url,
                   ...(f.previewUrl ? { previewUrl: f.previewUrl } : {}),
                   ...(f.fileExtension ? { fileExtension: f.fileExtension } : {}),
+                  // 模型可见的路径提示（Electron 原图绝对路径）：只透传绝对路径形态，
+                  // 相对路径拼到哪个基准都不可靠，宁可不给（下游回落到 url 解析）。
+                  ...(typeof f.originalPath === "string" &&
+                  f.originalPath.trim() &&
+                  path.isAbsolute(f.originalPath.trim())
+                    ? { originalPath: path.normalize(f.originalPath.trim()) }
+                    : {}),
                   refType: normalizeRefType(f.refType),
                 },
         );
