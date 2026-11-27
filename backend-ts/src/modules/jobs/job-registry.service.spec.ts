@@ -637,6 +637,19 @@ describe("JobRegistryService", () => {
       });
     });
 
+    it("started 的回复 output 透传给 job_send（免二次 job_read）", async () => {
+      const send = jest.fn(async () =>
+        ({ delivery: "started", output: "子代理回复" } as const),
+      );
+      const { spec } = makeSpec({ kind: "subagent", send });
+      const id = registry.start(spec);
+
+      await expect(registry.send(id, "s1", "继续")).resolves.toEqual({
+        delivery: "started",
+        output: "子代理回复",
+      });
+    });
+
     it("未声明 send 的作业明确报错（不静默丢弃）", async () => {
       const { spec } = makeSpec();
       const id = registry.start(spec);

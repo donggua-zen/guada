@@ -307,6 +307,9 @@ export class JobNotifierService {
         readHint = `\nUse job_read ${job.id} to read the output.`;
       } else if (outputTruncated) {
         readHint = `\nUse job_read ${job.id} to read earlier output beyond this tail.`;
+      } else {
+        // 输出已完整内联：给正向信号，避免模型按"完成任务前一律 job_read"的习惯再读一遍
+        readHint = `\nThe output above is complete — no need to job_read.`;
       }
     }
     return `${head}${outputSection}${readHint}${log}`;

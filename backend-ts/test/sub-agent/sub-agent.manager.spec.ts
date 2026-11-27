@@ -751,6 +751,8 @@ describe("SubAgentManager", () => {
 
       expect(receipt.delivery).toBe("started");
       expect(receipt.result).toMatchObject({ subSessionId: "sub-9", status: "completed" });
+      // 回复正文随回执返回：job_send 直接回给模型，不再引导二次 job_read
+      expect(receipt.output).toBe(receipt.result?.content);
       expect(ctx.sessionStore.updateCalls.some((u) => u.id === "sub-9" && u.patch.closedAt !== undefined)).toBe(true);
     });
 

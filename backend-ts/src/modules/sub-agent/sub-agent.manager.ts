@@ -168,6 +168,8 @@ export interface SubAgentDeliveryReceipt {
   pending?: number;
   /** started 路径的回合结果 */
   result?: SubAgentResult;
+  /** started 路径的回复正文（job_send 直接回给模型，免去二次 job_read） */
+  output?: string;
 }
 
 /**
@@ -713,6 +715,7 @@ export class SubAgentManager implements OnModuleInit {
         subSessionId: params.sessionId,
         delivery: "started",
         result,
+        output: result.content,
       };
     } finally {
       this.startingRuns.delete(params.sessionId);

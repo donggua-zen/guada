@@ -5,8 +5,13 @@ import { PluginApi } from "../plugins/api/plugin-api";
 import { RolePluginConfig } from "../plugins/types/plugin.types";
 import { isToolkitAllowedByRoleConfig } from "../plugins/utils/role-toolkit-filter";
 import { JobRegistryService } from "./job-registry.service";
+import { sliceJobText } from "./job-output.util";
 import type { JobId, JobSnapshot } from "./job.types";
-import { JOB_READ_DEFAULT_MAX_BYTES, isByteLogJobKind } from "./job.types";
+import {
+  JOB_NOTICE_MAX_BYTES,
+  JOB_READ_DEFAULT_MAX_BYTES,
+  isByteLogJobKind,
+} from "./job.types";
 import langZh from "./jobs.lang.zh.json";
 import langEn from "./jobs.lang.en.json";
 
@@ -81,6 +86,7 @@ export class JobsPlugin extends PluginBase {
 - If nothing new arrived since your last read, the body is "(no new output since last read)" — that is not an error.
 - wait_ms blocks up to that many milliseconds for a terminal status (omit or 0 = return immediately; max 10min). A timed-out wait returns [status: running] and leaves the job alive.
 - Reading a terminal job marks it observed and suppresses the completion notice; reading a running job is only a snapshot.
+- For in-memory jobs (subagent / workflow / scheduler), the completion notice already includes the output (up to 64 KB). Do NOT call job_read just to confirm it — the same snapshot is returned again. Read only when the notice said the output was truncated or missing, or when the job produced newer output after that notice.
 - Every response ends with [status: ...].`,
       inputSchema: z.object({
         job_id: z.string().describe("Job id returned by the tool that started the background work."),
@@ -174,7 +180,7 @@ export class JobsPlugin extends PluginBase {
 
 - Shell / remote-shell / pty jobs: \`input\` is written to the process's stdin **verbatim** — include a trailing "\\n" yourself when the program expects a line (most interactive prompts wait for Enter).
 - stdin here is a pipe, not a terminal: "\\x04" (Ctrl-D) does not produce EOF and "\\x03" (Ctrl-C) does not raise SIGINT — use job_stop to end an interactive program.
-- Sub-agent jobs: for a **running** sub-agent the message is queued into its session queue — when the current tool batch finishes (right before the next model request would start), the current turn ends and the message starts a **new visible turn** (receipt says "queued"). It does NOT interrupt the current tool. If the sub-agent is stuck inside one long tool call, the message waits until that call returns — use job_stop only if you want to end it. A finished sub-agent resumes automatically with a new turn (receipt says "started", blocks until the reply is ready); read replies with job_read. The completion notification fires only after the sub-agent has processed all queued follow-ups.
+- Sub-agent jobs: for a **running** sub-agent the message is queued into its session queue — when the current tool batch finishes (right before the next model request would start), the current turn ends and the message starts a **new visible turn** (receipt says "queued"). It does NOT interrupt the current tool. If the sub-agent is stuck inside one long tool call, the message waits until that call returns — use job_stop only if you want to end it. A finished sub-agent resumes automatically with a new turn (receipt says "started", blocks until the reply is ready) and the reply is returned directly in the receipt — no need to job_read it. The completion notification fires only after the sub-agent has processed all queued follow-ups.
 - Other job kinds do not accept input and fail with a clear error.`,
       inputSchema: z.object({
         job_id: z.string().describe("Job id returned by the tool that started the background work."),
@@ -204,8 +210,21 @@ export class JobsPlugin extends PluginBase {
         switch (receipt.delivery) {
           case "queued":
             return `queued ${bytes} bytes for job ${job.id}; it will start a new turn when the current one ends (at the tool-batch boundary).${detail}${hint}`;
-          case "started":
-            return `sent ${bytes} bytes to job ${job.id}; a new turn completed. Use job_read ${job.id} to read the reply.${detail}${hint}`;
+          case "started": {
+            // 空闲路径的回复已在回执里：直接给模型，不再引导二次 job_read
+            const reply = receipt.output?.trim();
+            let replySection = "";
+            if (reply) {
+              const slice = sliceJobText(reply, {
+                maxBytes: JOB_NOTICE_MAX_BYTES,
+              });
+              replySection = `\n--- reply ---\n${slice.text}`;
+              if (slice.truncated) {
+                replySection += `\n[reply truncated; use job_read ${job.id} for the full output]`;
+              }
+            }
+            return `sent ${bytes} bytes to job ${job.id}; a new turn completed.${replySection}${detail}${hint}`;
+          }
           default:
             return `sent ${bytes} bytes to job ${job.id}${hint}`;
         }
@@ -226,7 +245,8 @@ export class JobsPlugin extends PluginBase {
 - Tools that start background work return a stable **job id**. Track it.
 - The system notifies you in-session when a job finishes; do not busy-poll or sleep on it.
 - job_list shows this session's jobs; job_read returns the output since your last read (pass wait_ms only when genuinely blocked); job_send feeds input verbatim — include "\n" yourself for keyboard-style input (shell stdin; a running sub-agent receives the message as a new turn once its current tool batch ends, and a finished one resumes with a new turn); job_stop cancels work that no longer matters. job_read keeps only the newest 64 KB when more is waiting — the note says how much was skipped, and the full log is at the given path.
-- Before giving a final answer, collect every still-relevant job with job_read, and job_stop the ones that are no longer needed.`,
+- A completion notice that already includes a job's output (subagent / workflow / scheduler) counts as delivered: do NOT call job_read for that job. Only read when the notice says the output was truncated or missing, or when the job produced newer output after the notice.
+- Before giving a final answer, account for every still-relevant job: use the output already included in its completion notice; call job_read only for jobs whose notice said the output was truncated/missing or that produced newer output, and job_stop the ones that are no longer needed.`,
     });
   }
 

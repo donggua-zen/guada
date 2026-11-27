@@ -153,6 +153,8 @@ export interface JobSendResult {
   delivery: JobSendDelivery;
   /** 附加说明（队列深度等），供工具回执拼装 */
   detail?: string;
+  /** started 路径的回合回复正文（job_send 直接回给模型，免去二次 job_read） */
+  output?: string;
 }
 
 export interface JobStartSpec {

@@ -1,6 +1,6 @@
 import { JobRegistryService } from "./job-registry.service";
 import { JobsPlugin } from "./jobs.plugin";
-import type { JobId, JobOutcome } from "./job.types";
+import { JOB_NOTICE_MAX_BYTES, type JobId, type JobOutcome } from "./job.types";
 
 /// <reference types="jest" />
 
@@ -400,8 +400,11 @@ describe("JobsPlugin", () => {
     expect(text).toContain("new turn when the current one ends");
   });
 
-  it("job_send 子代理 started 回执（空闲开新回合，指引 job_read）", async () => {
-    const send = jest.fn(async () => ({ delivery: "started" }));
+  it("job_send 子代理 started 回执（空闲开新回合，直接带回回复）", async () => {
+    const send = jest.fn(async () => ({
+      delivery: "started",
+      output: "子代理的最终回复",
+    }));
     const { spec } = makeSpec({ kind: "subagent", handle: "sub-1", send });
     const id = registry.start(spec) as JobId;
 
@@ -412,7 +415,38 @@ describe("JobsPlugin", () => {
 
     expect(text).toContain(`sent 6 bytes to job ${id}`);
     expect(text).toContain("a new turn completed");
-    expect(text).toContain(`Use job_read ${id} to read the reply`);
+    expect(text).toContain("--- reply ---");
+    expect(text).toContain("子代理的最终回复");
+    // 回复已在回执里：不再引导模型二次 job_read
+    expect(text).not.toContain("Use job_read");
+  });
+
+  it("job_send 子代理 started 长回复截断，并提示用 job_read 追读", async () => {
+    const longReply = "x".repeat(JOB_NOTICE_MAX_BYTES + 200);
+    const send = jest.fn(async () => ({
+      delivery: "started",
+      output: longReply,
+    }));
+    const { spec } = makeSpec({ kind: "subagent", handle: "sub-1", send });
+    const id = registry.start(spec) as JobId;
+
+    const text = await tools.get("job_send").execute(
+      { job_id: id, input: "继续" },
+      ctx,
+    );
+
+    expect(text).toContain("--- reply ---");
+    expect(text).toContain(`[reply truncated; use job_read ${id} for the full output]`);
+    expect(text.length).toBeLessThan(longReply.length);
+  });
+
+  it("提示词要求：通知已含输出时不要重复 job_read", () => {
+    const prompt = prompts[0].content as string;
+    expect(prompt).toContain("counts as delivered");
+    expect(prompt).toContain("do NOT call job_read");
+
+    const jobRead = tools.get("job_read").description as string;
+    expect(jobRead).toContain("Do NOT call job_read just to confirm it");
   });
 
   it("job_send 对不支持的作业明确报错", async () => {

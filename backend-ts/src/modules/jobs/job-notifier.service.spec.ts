@@ -441,6 +441,7 @@ describe("JobNotifierService", () => {
       expect(text).toContain(`Background job ${id}`);
       expect(text).toContain("--- output ---");
       expect(text).toContain("hello");
+      expect(text).toContain("The output above is complete — no need to job_read.");
       expect(registry.get(id, "s1")?.reported).toBe(true);
 
       expect(sessionContext.publishStream).toHaveBeenCalledWith(
@@ -540,6 +541,7 @@ describe("JobNotifierService", () => {
       const text = chatRunner.enqueueMessage.mock.calls[0][0].blocks[0].text;
       expect(text).toContain("--- output ---");
       expect(text).toContain("final answer from child");
+      expect(text).toContain("The output above is complete — no need to job_read.");
       expect(text).not.toContain("Use job_read");
     });
 
