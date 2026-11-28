@@ -60,10 +60,11 @@
                        没有这层留白会被它盖住（实测重叠 14px；补 25px 后实测净空 11px）。
                        刻意不加 last:min-h-[60vh]：那是整段对话末尾的呼吸位，短小的事件卡套上会
                        留一大片空白（用户反馈）。 -->
-                  <div v-else-if="turn.kind === 'event'" class="event-turn" :data-turn-id="turn.id">
+                  <div v-else-if="turn.kind === 'event'" class="event-turn" :data-turn-id="turn.id"
+                    :aria-hidden="isTurnAriaHidden(turn.id)">
                     <EventCard :event="turn" />
                   </div>
-                  <TurnItem v-else :data-turn-id="turn.id" :class="{ 'opacity-0': showSkeleton, 'opacity-100': !showSkeleton }"
+                  <TurnItem v-else :data-turn-id="turn.id" :aria-hidden="isTurnAriaHidden(turn.id)" :class="{ 'opacity-0': showSkeleton, 'opacity-100': !showSkeleton }"
                     :turn="turn" :avatar="userAvater"
                     :agent-name="currentSession?.agent?.name"
                     :agent-avatar="currentSession?.agent?.avatarUrl" :is-last="index === visibleTurns.length - 1"
@@ -208,7 +209,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent, type VNode, type Directive } from "vue";
+import { ref, computed, watch, nextTick, onMounted, onUnmounted, onUpdated, defineAsyncComponent, type VNode, type Directive } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 const { t } = useI18n()
@@ -1125,6 +1126,96 @@ watch(() => visibleTurns.value.map((t) => t.id), (ids) => {
 let turnObserver: IntersectionObserver | null = null
 const lazyPlaceholderEls = new Map<string, HTMLElement>()
 
+/**
+ * AX 降噪：把「远离视口」的回合从无障碍树里摘掉（只影响 AT，不影响布局/滚动）。
+ *
+ * 背景（2026-11-28 实测，同会话 142 个分组、5,229 个已挂载节点，强制 AX 开启）：
+ * 展开分组会让它下方的每个节点整体位移一次，Chromium 对每个位移各发一条原生
+ * 无障碍事件；事件数 ≈ 展开位置的「下方已挂载节点数」（4,615→5,015；
+ * 2,359→2,420；118→151）。这就是「越旧的分组越卡、最新分组不卡」的根因。
+ * 把视口外回合设为 aria-hidden（保留上下各 1.5 屏给读屏器）后，同一操作实测：
+ * FireWinAccessibilityEvent 5,679→1,465、NotifyWinEvent 4,221→273（15×），
+ * 而布局、滚动与视觉完全不变。
+ *
+ * 约束：
+ * - 不设 inert：键盘、滚动、选中、复制都不受影响，只把子树移出 AX 树。
+ * - 焦点在回合内时不禁用（aria-hidden 覆盖焦点元素会触发浏览器告警并破坏朗读）。
+ * - 滚入 1.5 屏范围立即摘掉 aria-hidden，读屏器仍可逐屏阅读。
+ */
+const AX_ARIA_HIDDEN_ROOT_MARGIN = '150% 0px 150% 0px'
+const ariaHiddenTurnIds = ref<Set<string>>(new Set())
+const ariaObservedTurnEls = new WeakSet<Element>()
+let ariaObserver: IntersectionObserver | null = null
+let ariaObserverRoot: HTMLElement | null = null
+
+function setTurnAriaHidden(id: string, hidden: boolean) {
+  if (hidden) {
+    if (ariaHiddenTurnIds.value.has(id)) return
+    ariaHiddenTurnIds.value.add(id)
+    return
+  }
+  if (!ariaHiddenTurnIds.value.has(id)) return
+  ariaHiddenTurnIds.value.delete(id)
+}
+
+/** 焦点进入被隐藏的回合时立即复明（观察器回调与焦点变化可能乱序，这里兜底）。 */
+function handleAriaFocusIn(event: FocusEvent) {
+  const target = event.target as HTMLElement | null
+  const turnEl = target?.closest?.('.turn-wrapper[data-turn-id]') as HTMLElement | null
+  const id = turnEl?.dataset.turnId
+  if (id) setTurnAriaHidden(id, false)
+}
+
+function ensureAriaObserver(): IntersectionObserver | null {
+  if (ariaObserver) return ariaObserver
+  if (typeof IntersectionObserver === 'undefined') return null
+  const root = scrollContainerRef.value?.getScrollElement?.() ?? null
+  if (!root) return null
+  ariaObserverRoot = root
+  ariaObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      const el = entry.target as HTMLElement
+      const id = el.dataset.turnId
+      if (!id) continue
+      if (entry.isIntersecting) {
+        setTurnAriaHidden(id, false)
+        continue
+      }
+      if (el.contains(document.activeElement)) continue
+      setTurnAriaHidden(id, true)
+    }
+  }, {
+    root,
+    rootMargin: AX_ARIA_HIDDEN_ROOT_MARGIN,
+    threshold: 0,
+  })
+  root.addEventListener('focusin', handleAriaFocusIn)
+  return ariaObserver
+}
+
+/** 把当前已挂载的 .turn-wrapper 纳入观察（新挂载/会话切换后调用，幂等）。 */
+function observeAriaTurns() {
+  // 滚动容器重建（会话切换/重挂）后旧的 root 已脱离文档，观察器会静默失效：重建一次。
+  if (ariaObserver && ariaObserverRoot && !ariaObserverRoot.isConnected) {
+    ariaObserver.disconnect()
+    ariaObserverRoot.removeEventListener('focusin', handleAriaFocusIn)
+    ariaObserver = null
+    ariaObserverRoot = null
+  }
+  const observer = ensureAriaObserver()
+  if (!observer || !ariaObserverRoot) return
+  for (const el of ariaObserverRoot.querySelectorAll<HTMLElement>('.turn-wrapper[data-turn-id]')) {
+    if (ariaObservedTurnEls.has(el)) continue
+    ariaObservedTurnEls.add(el)
+    observer.observe(el)
+  }
+}
+
+/** 模板用：显式返回 undefined 以便属性整体消失，而不是留下 aria-hidden="false"。 */
+function isTurnAriaHidden(id: string): 'true' | undefined {
+  return ariaHiddenTurnIds.value.has(id) ? 'true' : undefined
+}
+
 interface LazyScrollAnchor {
   id: string
   /** 相对滚动视口顶部的屏幕位置 */
@@ -1576,7 +1667,12 @@ onMounted(() => {
   // 附加连接类型由 ChatInput 内部自行加载渲染标签,此处不再维护
   window.addEventListener(SESSION_RESYNC_EVENT, handleSessionResync)
   ensureTurnObserver()
+  void nextTick(observeAriaTurns)
 });
+
+// 新挂载的回合（懒挂载替换占位、会话切换、流式追加）要纳入 AX 离屏观察。
+// 查询与 WeakSet 判断都很轻（挂载上限 24 个回合），可随更新直接跑。
+onUpdated(observeAriaTurns);
 
 onUnmounted(() => {
   syncWatchedSession(null)
@@ -1585,6 +1681,11 @@ onUnmounted(() => {
   clearSkeletonTimers();
   chatResizeObserver?.disconnect();
   chatResizeObserver = null;
+  ariaObserver?.disconnect();
+  ariaObserver = null;
+  ariaObserverRoot?.removeEventListener('focusin', handleAriaFocusIn);
+  ariaObserverRoot = null;
+  ariaHiddenTurnIds.value.clear();
   turnObserver?.disconnect();
   turnObserver = null;
   if (visibleCheckTimer !== null) {
