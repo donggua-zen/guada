@@ -29,12 +29,15 @@ const REMOTE_DIR = ".guada-agent";
 const REMOTE_BINARY_NAME = "guada-agent";
 
 /**
- * 远端 agent 安装根目录的候选(按序探测第一个可写的)。
- * 部分 NAS/精简系统(如群晖、QNAP)的账号 $HOME 指向并不存在的目录,
+ * 远端 agent 安装根目录的静态候选(按序探测第一个可写的)。
+ * 部分 NAS/精简系统(如群晖、QNAP、绿联)的账号 $HOME 指向并不存在的目录,
  * 且该账号无权创建(常见于「用户主目录」服务未启用),此时直接
  * mkdir -p $HOME/.guada-agent 会失败并中断整个部署;探测到可写目录后回退安装。
+ *
+ * 运行期还会在 $PWD 之后插入连接配置的 workspace path（见 buildRemoteBaseCommand），
+ * 让 NAS 把 agent 装在持久化的共享目录里，而不是重启即失效的 /tmp。
  */
-const REMOTE_BASE_CANDIDATES = ["$HOME", "$PWD", "/tmp", "/var/tmp", "/dev/shm"];
+const REMOTE_BASE_CANDIDATES = ["$HOME", "$PWD", "<workspace>", "/tmp", "/var/tmp", "/dev/shm"];
 
 /** agent 安装根目录探测结果标记 */
 const BASE_HOME_MARK = "GUADA_BASE:HOME:";
@@ -85,9 +88,10 @@ async function writeRemoteToken(
   remoteDir: string,
   token: string,
 ): Promise<void> {
+  const tokenPath = shQuote(`${remoteDir}/.token`);
   await execCommand(
     sshClient,
-    `printf '%s' '${token}' > ${remoteDir}/.token && chmod 600 ${remoteDir}/.token`,
+    `printf '%s' ${shQuote(token)} > ${tokenPath} && chmod 600 ${tokenPath}`,
   );
 }
 
@@ -101,12 +105,24 @@ export interface RemoteBaseDir {
 /**
  * 构造探测命令:依次尝试候选目录,用「实际创建探针目录」确认可写 ——
  * 只看 [ -w ] 会漏掉只读挂载、配额耗尽等情况,而 mkdir 的成败就是最终判据。
+ *
+ * @param workspacePath 连接配置的远程工作目录。放在 $PWD 之后、/tmp 之前：
+ *   - NAS 上 $HOME 常常不存在且无权创建，/tmp 是 tmpfs（重启即失效）；
+ *   - 工作目录必然由用户指定且可写，装在这里可跨重启保留；
+ *   - 普通 Linux 主机仍优先命中 $HOME，行为不变；
+ *   - 工作目录只读/不可写时探针失败，继续回退到 /tmp。
  */
-export function buildRemoteBaseCommand(): string {
+export function buildRemoteBaseCommand(workspacePath?: string): string {
   // 候选逐个加引号:未加引号的 $HOME 在 for 列表里会被再次分词,含空格的路径会断成两个
-  const candidates = REMOTE_BASE_CANDIDATES.map((c) => `"${c}"`).join(" ");
+  const candidates = [`"$HOME"`, `"$PWD"`];
+  const workspace = workspacePath?.trim();
+  if (workspace) {
+    // 工作目录是运行期值（可能含空格/单引号），必须按 POSIX 单引号转义
+    candidates.push(shQuote(workspace));
+  }
+  candidates.push(`"/tmp"`, `"/var/tmp"`, `"/dev/shm"`);
   return (
-    `for c in ${candidates}; do ` +
+    `for c in ${candidates.join(" ")}; do ` +
     `[ -n "$c" ] || continue; ` +
     `[ -d "$c" ] || mkdir -p "$c" 2>/dev/null || continue; ` +
     `mkdir -p "$c/.guada-probe-$$" 2>/dev/null || continue; ` +
@@ -130,9 +146,12 @@ export function parseRemoteBaseDir(raw: string): RemoteBaseDir {
   return { path: "", isHome: false };
 }
 
-/** 探测远端可写安装根目录 */
-async function resolveRemoteBaseDir(sshClient: Client): Promise<RemoteBaseDir> {
-  return parseRemoteBaseDir(await execCommand(sshClient, buildRemoteBaseCommand()));
+/** 探测远端可写安装根目录（workspacePath 为连接配置的远程工作目录） */
+async function resolveRemoteBaseDir(
+  sshClient: Client,
+  workspacePath?: string,
+): Promise<RemoteBaseDir> {
+  return parseRemoteBaseDir(await execCommand(sshClient, buildRemoteBaseCommand(workspacePath)));
 }
 
 export interface AgentConnectionInfo {
@@ -197,7 +216,7 @@ export async function provisionRemoteAgent(
 
   try {
     // Step 1: 确保远端安装目录（$HOME 可能不存在且不可创建：探测可写目录后回退）
-    const remoteBase = await resolveRemoteBaseDir(sshClient);
+    const remoteBase = await resolveRemoteBaseDir(sshClient, uri.path);
     if (!remoteBase.path) {
       throw new Error(
         `远端未找到可用于安装 agent 的可写目录(已尝试 ${REMOTE_BASE_CANDIDATES.join("、")})。` +
@@ -206,12 +225,15 @@ export async function provisionRemoteAgent(
     }
     const remoteDir = `${remoteBase.path}/${REMOTE_DIR}`;
     const remoteBinary = `${remoteDir}/${REMOTE_BINARY_NAME}`;
-    await execCommand(sshClient, `mkdir -p ${remoteDir}`);
+    await execCommand(sshClient, `mkdir -p ${shQuote(remoteDir)}`);
     if (!remoteBase.isHome) {
+      const inWorkspace = remoteBase.path === uri.path;
       push(
         `Home directory is missing or not writable on ${sshConfig.host}; ` +
           `installing the agent under ${remoteBase.path} instead — ` +
-          `if that location is a temp filesystem, the agent is re-deployed after a reboot.`,
+          (inWorkspace
+            ? `inside the configured workspace (persists across reboots).`
+            : `if that location is a temp filesystem, the agent is re-deployed after a reboot.`),
       );
     }
 
@@ -224,7 +246,7 @@ export async function provisionRemoteAgent(
     throwIfAborted();
     const versionCheck = await execCommand(
       sshClient,
-      `${remoteBinary} --version 2>/dev/null || echo "NOT_FOUND"`,
+      `${shQuote(remoteBinary)} --version 2>/dev/null || echo "NOT_FOUND"`,
     );
     const installed = versionCheck.trim() === "NOT_FOUND" ? "" : versionCheck.trim().split("\n")[0].trim();
 
@@ -249,6 +271,19 @@ export async function provisionRemoteAgent(
     }
 
     const needDeploy = expectedVersion ? installed !== expectedVersion : !installed;
+    // 远端是 <0.6.0 的旧版且拿不到新版：接下来只能走端口转发（NAS 通常禁用）。
+    // 提前把原因与出路写进部署日志，避免用户只看到后面的 "AllowTcpForwarding 已关闭"。
+    const installedTooOld =
+      !!installed && !versionAtLeast(installed, MIN_STDIO_AGENT_VERSION);
+    if (installedTooOld && !expectedVersion) {
+      push(
+        `WARNING: installed agent v${installed} predates stdio support (min v${MIN_STDIO_AGENT_VERSION}) ` +
+          `and no newer version is available; it will fall back to SSH port forwarding, ` +
+          `which NAS sshd often disables (AllowTcpForwarding no). ` +
+          `Check ${latestVersionUrl ? "the latest version endpoint / network" : "Settings → agent download URL / latest version URL"}, ` +
+          `or place a newer binary in ${localCacheDir()}.`,
+      );
+    }
     if (!needDeploy) {
       push(`Agent already installed with matching version (v${installed})`);
       return { sshClient, sshConfig, remoteDir, remoteBinary, token, version: installed, uploaded: false, log };
@@ -295,12 +330,12 @@ export async function provisionRemoteAgent(
     throwIfAborted();
     await execCommand(sshClient, `pkill -f "${remoteBinary}" 2>/dev/null || true`);
     await uploadBinary(sshClient, localBinary, remoteBinary, push);
-    await execCommand(sshClient, `chmod +x ${remoteBinary}`);
+    await execCommand(sshClient, `chmod +x ${shQuote(remoteBinary)}`);
 
     // Step 5: 再查版本作为权威值（同时验证上传结果可执行）
     const after = (await execCommand(
       sshClient,
-      `${remoteBinary} --version 2>/dev/null || echo "NOT_FOUND"`,
+      `${shQuote(remoteBinary)} --version 2>/dev/null || echo "NOT_FOUND"`,
     )).trim();
     if (after === "NOT_FOUND") {
       throw new Error(
@@ -344,7 +379,7 @@ export async function startLegacyWsAgent(
     const workspacePath = uri.path || "/";
     const pathCheck = await execCommand(
       sshClient,
-      `test -d '${workspacePath}' && echo OK || echo MISSING`,
+      `test -d ${shQuote(workspacePath)} && echo OK || echo MISSING`,
     );
     if (!pathCheck.includes("OK")) {
       throw new Error(
@@ -469,7 +504,7 @@ export async function verifyAndDeployAgent(
     push(`Checking remote workspace path: ${workspacePath}`);
     const pathCheck = await execCommand(
       sshClient,
-      `test -d '${workspacePath}' && echo OK || echo MISSING`,
+      `test -d ${shQuote(workspacePath)} && echo OK || echo MISSING`,
     );
     if (!pathCheck.includes("OK")) {
       push(
@@ -851,10 +886,10 @@ function startAgentBackground(
     // 权限参数:工作目录(--root)无论权限模式都必须传递,
     // 它是命令行/文件编辑的相对路径基准;权限模式默认为 workspace。
     const permArg = perm && perm !== "workspace" ? ` --perm ${perm}` : "";
-    const rootArg = rootDir ? ` --root '${rootDir}'` : "";
+    const rootArg = rootDir ? ` --root ${shQuote(rootDir)}` : "";
 
     client.exec(
-      `nohup ${remoteBinary} --port ${port} --token-file ${remoteTokenFile}${permArg}${rootArg} 2>&1 &`,
+      `nohup ${shQuote(remoteBinary)} --port ${port} --token-file ${shQuote(remoteTokenFile)}${permArg}${rootArg} 2>&1 &`,
       (err, stream) => {
         if (err) {
           clearTimeout(timer);
@@ -989,7 +1024,10 @@ export async function uploadBinary(
     return;
   } catch (sftpErr: unknown) {
     const reason = sftpErr instanceof Error ? sftpErr.message : String(sftpErr);
-    onWarn?.(`SFTP upload failed (${reason}); retrying over the SSH channel`);
+    onWarn?.(
+      `SFTP upload failed (${reason}); NAS often chroots SFTP to a home directory that does not exist, ` +
+        `so this is expected there — retrying over the SSH channel`,
+    );
   }
 
   await uploadViaExec(client, localPath, remotePath);
@@ -1021,7 +1059,9 @@ export function forwardFailureMessage(
     return (
       `端口转发被服务器拒绝(sshd AllowTcpForwarding 已关闭)。` +
       `远程工作区依赖 SSH 端口转发访问 Agent 的本地端口,` +
-      `请在服务器 sshd 配置中开启 AllowTcpForwarding(NAS 上通常在 SSH 设置里允许端口转发)后重试。`
+      `请在服务器 sshd 配置中开启 AllowTcpForwarding(NAS 上通常在 SSH 设置里允许端口转发)后重试。` +
+      `更推荐的做法是把远端 agent 升级到 v${MIN_STDIO_AGENT_VERSION} 及以上:` +
+      `新版走 stdio 链路,不需要端口转发(NAS 上可在设置里配置可访问的 agent 下载地址/最新版本接口)。`
     );
   }
   if (reason === 2) {

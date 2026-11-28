@@ -78,6 +78,9 @@ export class FilePlugin extends PluginBase {
   private static readonly IGNORE_PATTERNS = [
     "**/node_modules/**",
     "**/.git/**",
+    // 远程 agent 在无 home 的 NAS 上会装进工作目录（<workspace>/.guada-agent）；
+    // 对 AI 隐藏这个目录，避免 9MB 二进制与 token 污染 glob/grep 结果
+    "**/.guada-agent/**",
     "**/.next/**",
     "**/dist/**",
     "**/build/**",

@@ -49,6 +49,20 @@ describe('远端 agent 安装根目录探测（HOME 不可用时的回退）', (
     // 不硬编码任何具体用户主目录
     expect(cmd).not.toMatch(/\/home\/[a-z]/);
   });
+
+  it('有 workspace path 时插在 /tmp 之前（NAS 上装进持久化工作目录）', () => {
+    const cmd = buildRemoteBaseCommand('/volume1/llm-proxy-web');
+
+    expect(cmd).toContain(
+      `for c in "$HOME" "$PWD" '/volume1/llm-proxy-web' "/tmp" "/var/tmp" "/dev/shm"; do`,
+    );
+  });
+
+  it('workspace path 含空格/单引号时按 POSIX 单引号转义', () => {
+    const cmd = buildRemoteBaseCommand(`/volume1/it's here`);
+
+    expect(cmd).toContain(`'/volume1/it'\\''s here'`);
+  });
 });
 
 describe('端口转发失败原因（sshd 禁止转发时给出可操作提示）', () => {
