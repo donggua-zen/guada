@@ -393,6 +393,8 @@ export class ChatController {
         id: string;
         selected: string[]; // 选中的 option label（custom 时可为空）
         custom?: string; // 自定义回复（单选时与 selected 互斥）
+        /** 仅 sudo 密码卡：本轮内后续 sudo 不再询问 */
+        remember?: boolean;
       }>;
     },
   ) {

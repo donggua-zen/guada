@@ -1,5 +1,6 @@
 import {
   MIN_STDIO_AGENT_VERSION,
+  MIN_SUDO_ASKPASS_AGENT_VERSION,
   versionAtLeast,
   selectSshAgentTransport,
 } from "./agent-version";
@@ -37,6 +38,13 @@ describe("agent-version", () => {
       expect(versionAtLeast("abc", "0.6.0")).toBe(false);
       // 带空白/换行的输出（--version 的原始 stdout）也能解析
       expect(versionAtLeast(" 0.6.0\n", "0.6.0")).toBe(true);
+    });
+
+    it("sudo askpass 下限 = 0.8.0", () => {
+      expect(MIN_SUDO_ASKPASS_AGENT_VERSION).toBe("0.8.0");
+      expect(versionAtLeast("0.7.0", MIN_SUDO_ASKPASS_AGENT_VERSION)).toBe(false);
+      expect(versionAtLeast("0.8.0", MIN_SUDO_ASKPASS_AGENT_VERSION)).toBe(true);
+      expect(versionAtLeast("0.8.1", MIN_SUDO_ASKPASS_AGENT_VERSION)).toBe(true);
     });
   });
 

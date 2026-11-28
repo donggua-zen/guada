@@ -52,6 +52,14 @@ export interface ExecuteOptions {
   encoding?: string;
   /** Session ID for process tracking (listBySession/drainCompleted) */
   sessionId?: string;
+  /**
+   * 远端 sudo 密码询问（仅远程 provider 使用）。
+   *
+   * agent 的 SUDO_ASKPASS 助手经 Unix socket 把请求转回后端时调用；
+   * 返回密码字符串，或在用户拒绝/无应答面时返回 null（agent 侧 helper 退出，
+   * sudo 失败并把原因写进命令输出）。
+   */
+  onAskpass?: (prompt: string) => Promise<string | null>;
 }
 
 // ── Plugin config schema (UI-driven) ──

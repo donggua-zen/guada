@@ -28,6 +28,7 @@ import { SessionStreamManager } from './session-stream.manager';
 import { PromptAssembler } from '../plugins/prompt-assembler.service';
 import { WorkspaceService } from '../../common/services/workspace.service';
 import { turnApprovalMemory } from '../../common/services/turn-approval-memory';
+import { sudoPasswordMemory } from '../../common/services/sudo-password-memory';
 import { TokenMeterService } from './token-meter.service';
 import { generateOrderedMessageId } from '../../common/utils/ordered-id.util';
 import { ID_PREFIXES, mintId } from '../../common/utils/id.util';
@@ -595,6 +596,8 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
     this.currentTurnId = turnId;
     // 审批卡的「本轮内自动放行」只活一个回合：新回合开始即恢复逐次询问
     turnApprovalMemory.beginTurn(this.sessionId);
+    // 远程 sudo 密码的「本轮内记住」同样只活一个回合（密码只在内存，不落盘）
+    sudoPasswordMemory.clearSession(this.sessionId);
     // turn/start 不改变消息视图，仅版本号前进 → 续期快照 revision（写入方提供），避免每轮误重建
     this.refreshSnapshotRevision(revision);
     return turnId;

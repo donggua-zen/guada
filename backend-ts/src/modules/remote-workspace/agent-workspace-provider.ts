@@ -24,7 +24,11 @@ import type {
 } from "../../common/workspace/workspace-provider.interface";
 import { RemoteAgent } from "./remote-workspace-agent-manager";
 import { isUnknownMethodError } from "./rpc";
-import { MIN_REMOTE_JOB_AGENT_VERSION, versionAtLeast } from "./agent-version";
+import {
+  MIN_REMOTE_JOB_AGENT_VERSION,
+  MIN_SUDO_ASKPASS_AGENT_VERSION,
+  versionAtLeast,
+} from "./agent-version";
 import type { JobOutputRead, JobReadOptions } from "../jobs/job.types";
 
 type ProcessExecuteResult = import("../../modules/shell/process-manager.service").ExecuteResult;
@@ -91,6 +95,14 @@ export class AgentWorkspaceProvider implements WorkspaceProvider {
     return versionAtLeast(
       this.agent.agentVersion,
       MIN_REMOTE_JOB_AGENT_VERSION,
+    );
+  }
+
+  /** 0.8+ agent 才提供 sudo askpass（Unix socket + askpassRespond RPC）。 */
+  get supportsAskpass(): boolean {
+    return versionAtLeast(
+      this.agent.agentVersion,
+      MIN_SUDO_ASKPASS_AGENT_VERSION,
     );
   }
 
@@ -288,6 +300,8 @@ export class AgentWorkspaceProvider implements WorkspaceProvider {
       signal: opts.abortSignal,
       background: opts.background,
       encoding: opts.encoding,
+      // 旧 agent 没有 askpass 通道：不登记回调，保持原有 sudo 失败语义
+      onAskpass: this.supportsAskpass ? opts.onAskpass : undefined,
     });
     const base = {
       output: r.output || "",

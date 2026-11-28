@@ -517,6 +517,49 @@ export class ShellPlugin extends PluginBase {
   }
 
   /**
+   * 远端 sudo 密码询问（agent askpass push → 审批卡）。
+   *
+   * 密码只在 AskService → RPC → agent 之间流转，不进入工具结果、日志或 AI 上下文。
+   * 用户拒绝 / 前端未连接 / 子代理与 bot 会话 → 返回 null（fail-closed），
+   * agent 的 helper 退出，sudo 以失败结束并把原因写进命令输出。
+   */
+  private async handleRemoteAskpass(
+    target: RemoteToolTarget,
+    command: string,
+    ctx: PluginContext,
+    abortSignal: AbortSignal | undefined,
+    prompt: string,
+  ): Promise<string | null> {
+    const session = ctx?.session;
+    if (!session) return null;
+    const canAsk = session.hasAnswerSurface
+      ? session.hasAnswerSurface()
+      : session.sessionType === "web";
+    if (!canAsk) {
+      this.logger.warn(
+        `Remote sudo prompt suppressed: no answer surface (session ${session.sessionId})`,
+      );
+      return null;
+    }
+    try {
+      return await this.askService.requestSudoPassword(session as any, {
+        toolCallId: ctx.toolCallId,
+        toolName: "run_command",
+        connectionName: target.connectionName,
+        command,
+        prompt,
+        abortSignal,
+      });
+    } catch (e: any) {
+      // 拒绝/停止都不应中断 execute RPC：让 sudo 失败即可
+      this.logger.log(
+        `Remote sudo prompt denied (${target.connectionName}): ${e?.message ?? e}`,
+      );
+      return null;
+    }
+  }
+
+  /**
    * run_command 远程分支：经 agent 在远端以 `sh -c` 执行（UTF-8 输出）。
    * 60s 前台超时自动转后台（agent 端语义，与本地 ProcessManager 对齐），
    * 转后台后输出写入远端日志文件，processId 带 "r:<连接名>:" 前缀并登记，
@@ -547,6 +590,10 @@ export class ShellPlugin extends PluginBase {
           abortSignal,
           background: args.background === true,
           encoding: args.encoding,
+          // 远端 sudo 密码：agent 的 SUDO_ASKPASS 助手经 push 转回，这里弹审批卡。
+          // 拒绝/无界面一律返回 null（fail-closed），不中断 execute RPC。
+          onAskpass: (prompt: string) =>
+            this.handleRemoteAskpass(target, args.command, ctx, abortSignal, prompt),
         },
       );
     } catch (e: any) {

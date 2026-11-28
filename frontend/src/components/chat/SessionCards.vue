@@ -80,13 +80,24 @@
               <span v-if="opt.description" class="text-xs opacity-60">{{ opt.description }}</span>
             </button>
 
-            <!-- 自定义回复：常驻输入行，直接输入即作答（单选与选项互斥，多选为附加） -->
+            <!-- 自定义回复：常驻输入行，直接输入即作答（单选与选项互斥，多选为附加）。
+                 sudo 密码卡用 password 掩码输入；密码不 trim（可能含首尾空格）。 -->
             <div class="ask-option ask-option-input" :class="{ 'ask-option-active': currentCustom }"
               @click="focusCustomInput">
               <span class="font-mono text-xs opacity-60">{{ question.options.length + 1 }}.</span>
               <input ref="customInputEl" v-model="customText" class="ask-custom-input"
-                :placeholder="t('chat.ask.customReply')" @input="handleCustomInput" />
+                :type="question.inputType === 'password' ? 'password' : 'text'"
+                :autocomplete="question.inputType === 'password' ? 'new-password' : 'off'"
+                autocapitalize="off" spellcheck="false"
+                :placeholder="question.inputPlaceholder || t('chat.ask.customReply')"
+                @input="handleCustomInput" />
             </div>
+            <!-- 「本轮内不再询问」：仅 sudo 密码卡提供；密码仍只在内存 -->
+            <label v-if="question.rememberLabel"
+              class="mt-0.5 flex items-center gap-2 text-xs opacity-70 cursor-pointer select-none">
+              <input type="checkbox" v-model="rememberForCurrent" class="h-3.5 w-3.5" />
+              <span>{{ question.rememberLabel }}</span>
+            </label>
           </div>
 
           <!-- 页脚：键盘提示 + 忽略/主操作（常驻显示；未作答时主按钮禁用，翻页仍走右上箭头） -->
@@ -146,8 +157,8 @@ const waitingCount = computed(() => Math.max(0, askQueue.value.length - 1));
 /** 当前问题页（多问题分页：箭头/「下一步」翻页；单击选项不再自动翻页） */
 const pageIdx = ref(0);
 const busy = ref(false);
-/** 各题答案（按问题 id 收集；selected 为选项 label，custom 为自定义回复） */
-const answers = ref<Record<string, { selected: string[]; custom?: string }>>({});
+/** 各题答案（按问题 id 收集；selected 为选项 label，custom 为自定义回复，remember 仅 sudo 密码卡） */
+const answers = ref<Record<string, { selected: string[]; custom?: string; remember?: boolean }>>({});
 /** 自定义输入行内容（常驻输入框；翻页时载入该题已填文本） */
 const customText = ref("");
 const optionsEl = ref<HTMLElement | null>(null);
@@ -202,6 +213,15 @@ function isSelected(label: string): boolean {
 const currentCustom = computed(
   () => answers.value[question.value?.id ?? ""]?.custom !== undefined,
 );
+/** 「本轮内后续 sudo 不再询问」（仅 sudo 密码卡）：独立于选项，随答案一起提交 */
+const rememberForCurrent = computed({
+  get: () => answers.value[question.value?.id ?? ""]?.remember === true,
+  set: (value: boolean) => {
+    const q = question.value;
+    if (!q) return;
+    answers.value[q.id] = { ...(answers.value[q.id] || { selected: [] }), remember: value };
+  },
+});
 /** 当前题是否已作答（选中了选项，或填了自定义回复）。
  *  未作答时主按钮禁用：与回车提交（submitCurrent）同一条件，避免"回车空转、按钮却能点"的错位 */
 const hasAnswer = computed(() => {
@@ -220,7 +240,8 @@ function selectOption(label: string) {
       : [...prev.selected, label];
     answers.value[q.id] = { ...prev, selected };
   } else {
-    answers.value[q.id] = { selected: [label] };
+    // 保留 remember（sudo 密码卡的「本轮内」勾选不受选项切换影响）
+    answers.value[q.id] = { ...prev, selected: [label], custom: undefined };
     customText.value = "";
   }
 }
@@ -237,21 +258,24 @@ function submitOption(label: string) {
       selected: prev.selected.includes(label) ? prev.selected : [...prev.selected, label],
     };
   } else {
-    answers.value[q.id] = { selected: [label] };
+    answers.value[q.id] = { ...prev, selected: [label], custom: undefined };
     customText.value = "";
   }
   void submit();
 }
 
-/** 自定义输入行：直接输入即作答（单选与选项互斥；多选为附加）；清空则撤销自定义 */
+/** 自定义输入行：直接输入即作答（单选与选项互斥；多选为附加）；清空则撤销自定义。
+ *  password（sudo 密码）保持原样：不 trim，避免破坏首尾空格。 */
 function handleCustomInput() {
   const q = question.value;
   if (!q) return;
   const prev = answers.value[q.id] || { selected: [] };
-  const text = customText.value.trim();
+  const raw = customText.value;
+  const text = q.inputType === "password" ? raw : raw.trim();
   answers.value[q.id] = {
+    ...prev,
     selected: q.multiSelect ? prev.selected : [],
-    ...(text ? { custom: text } : {}),
+    custom: text.length > 0 ? text : undefined,
   };
 }
 
@@ -268,9 +292,14 @@ function autoFocusCard() {
   if (shouldTake) focusFirstOption();
 }
 
-/** 焦点落到第一个选项（卡片出现/翻页后），上下键与 Tab 立即可用 */
+/** 焦点落到第一个选项（卡片出现/翻页后），上下键与 Tab 立即可用。
+ *  密码卡直接把焦点放进密码框（主操作就是输入密码，不是先选「拒绝」）。 */
 function focusFirstOption() {
   void nextTick(() => {
+    if (question.value?.inputType === "password") {
+      customInputEl.value?.focus();
+      return;
+    }
     optionsEl.value?.querySelector<HTMLElement>("[data-ask-option]")?.focus();
   });
 }
@@ -360,10 +389,18 @@ async function submit() {
     // 按问题单顺序整理答案批：未作答的题以空答案占位（保持逐 id 对应）
     const payload = askCtx.value.questions.map((q) => {
       const a = answers.value[q.id];
-      return { id: q.id, selected: a?.selected ?? [], ...(a?.custom ? { custom: a.custom } : {}) };
+      return {
+        id: q.id,
+        selected: a?.selected ?? [],
+        ...(a?.custom ? { custom: a.custom } : {}),
+        ...(a?.remember ? { remember: true } : {}),
+      };
     });
     await apiService.respond(props.sessionId, requestId, payload);
-    // 卡片由 ask_resolved 帧（projector）清除；多窗口同步收卡
+    // 卡片由 ask_resolved 帧（projector）清除；多窗口同步收卡。
+    // 立刻清空本地状态：sudo 密码不在组件里多留一秒
+    answers.value = {};
+    customText.value = "";
   } catch (e) {
     toast.error(getErrorMessage(e) || t("chat.ask.submitFailed"));
   } finally {

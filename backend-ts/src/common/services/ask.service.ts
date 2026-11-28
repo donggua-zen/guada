@@ -13,6 +13,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { InteractionWaitService } from "./interaction-wait.service";
 import { turnApprovalMemory } from "./turn-approval-memory";
+import { sudoPasswordMemory } from "./sudo-password-memory";
 import { deriveAllowRule } from "./command-policy";
 import type { AskAnswerItem, AskCardKind, AskRequest, AskSession } from "../types/ask.types";
 import { AskDeniedError, AUTO_APPROVABLE_CARD_KINDS } from "../types/ask.types";
@@ -30,6 +31,9 @@ export const WRITE_ALLOW_TURN = "本轮内自动放行";
 export const WRITE_ALLOW_SESSION = "本会话内始终允许该路径";
 export const WRITE_DENY = "拒绝";
 
+/** 远程 sudo 密码卡的唯一选项（输入密码即授权；该选项用于明确拒绝） */
+export const SUDO_DENY = "拒绝";
+
 /**
  * 卡片类型 → "本轮内自动放行"选项的 label（唯一映射）。
  *
@@ -46,6 +50,12 @@ function turnAllowLabel(cardKind: AskCardKind | undefined): string | undefined {
     return COMMAND_ALLOW_TURN;
   }
   return undefined;
+}
+
+/** 卡片展示用截断（命令原文可能很长；密码不在此列） */
+function truncateForCard(text: string, max: number): string {
+  const s = String(text ?? "");
+  return s.length <= max ? s : `${s.slice(0, max)}…（已截断）`;
 }
 
 @Injectable()
@@ -166,8 +176,12 @@ export class AskService {
     }
 
     // 4. 审计 ask/answered + 终结帧（多窗口收卡）
+    // secret 卡（sudo 密码）：审计只留占位符，明文只回给等待方，绝不落 JSONL
+    const persistedAnswers = request.secret
+      ? result.map((a) => ({ ...a, ...(a.custom ? { custom: "********" } : {}) }))
+      : result;
     try {
-      await session.appendAskAnswered({ requestId, answers: result });
+      await session.appendAskAnswered({ requestId, answers: persistedAnswers });
     } catch (e: any) {
       this.logger.warn(`[ask] appendAskAnswered failed: ${e?.message ?? e}`);
     }
@@ -476,6 +490,82 @@ export class AskService {
     if (answer.selected.includes(WRITE_ALLOW_SESSION)) return "session";
     if (answer.selected.includes(WRITE_ALLOW_ONCE)) return "once";
     throw new AskDeniedError("用户拒绝写入该路径", "rejected");
+  }
+
+  /**
+   * 远程 sudo 密码请求（凭据请求，不是命令策略审批）。
+   *
+   * 触发：远端命令触发 sudo，agent 的 SUDO_ASKPASS 助手经 socket 把请求转回后端。
+   * 语义：密码只在内存中传递（AskService → RPC → agent → helper → sudo），
+   * 不写对话/日志/磁盘；审计落 `********`。
+   *
+   * 失败：用户选「拒绝」/自定义回复/停止 → AskDeniedError('rejected'/'cancelled')，
+   * 调用方（shell 工具）应把拒绝回给 agent 让 sudo 失败，而不是中断 execute RPC。
+   *
+   * @returns 明文 sudo 密码
+   */
+  async requestSudoPassword(
+    session: AskSession,
+    params: {
+      toolCallId?: string;
+      toolName?: string;
+      /** 远程连接名（卡片展示 + 密码按连接隔离） */
+      connectionName: string;
+      /** 触发 sudo 的命令原文（只用于展示） */
+      command: string;
+      /** sudo 自己的提示文本（如 "[sudo] password for alice:"） */
+      prompt?: string;
+      abortSignal?: AbortSignal;
+    },
+  ): Promise<string> {
+    // 本轮内记忆：同一会话 + 同一连接直接复用（不建卡）
+    const cached = sudoPasswordMemory.take(session.sessionId, params.connectionName);
+    if (cached) return cached;
+
+    const detailParts = [
+      `连接：${params.connectionName}`,
+      `命令：${truncateForCard(params.command, 400)}`,
+      params.prompt ? `远程提示：${params.prompt}` : undefined,
+      "",
+      "密码只用于这次 sudo，不会写入对话、日志或磁盘。",
+    ].filter((part): part is string => part !== undefined);
+
+    const answers = await this.ask(
+      session,
+      {
+        kind: "approval",
+        cardKind: "sudo-password",
+        // 审计脱敏：custom（密码）落库时替换为 ********
+        secret: true,
+        title: "需要 sudo 密码",
+        toolCallId: params.toolCallId,
+        toolName: params.toolName ?? "run_command",
+        questions: [
+          {
+            id: "sudo-password",
+            question: "输入远程主机的 sudo 密码以继续",
+            detail: detailParts.join("\n"),
+            options: [
+              { label: SUDO_DENY, description: "不执行这条 sudo 命令，并把拒绝反馈给模型" },
+            ],
+            inputType: "password",
+            inputPlaceholder: "输入 sudo 密码（不会传递给 AI）",
+            rememberLabel: "本轮内后续 sudo 不再询问",
+          },
+        ],
+      },
+      params.abortSignal,
+    );
+
+    const answer = answers[0];
+    // 密码原样返回：不做 trim（密码可能含首尾空格）
+    if (answer?.custom && answer.custom.length > 0) {
+      if (answer.remember) {
+        sudoPasswordMemory.remember(session.sessionId, params.connectionName, answer.custom);
+      }
+      return answer.custom;
+    }
+    throw new AskDeniedError("用户未提供 sudo 密码", "rejected");
   }
 
   /**

@@ -29,6 +29,19 @@ export interface AskQuestion {
   options: AskOption[];
   /** 缺省单选；true = 多选 */
   multiSelect?: boolean;
+  /**
+   * 自由输入行的输入类型（缺省 text）。
+   *
+   * password = 掩码显示且答案不回显（sudo 密码卡专用）；前端不得把密码写进
+   * 任何持久化状态，后端落审计时按 `AskRequest.secret` 脱敏。
+   */
+  inputType?: "text" | "password";
+  /** 自由输入行的占位文案（缺省沿用通用文案） */
+  inputPlaceholder?: string;
+  /**
+   * 「记住本轮」复选框文案（仅 sudo 密码卡使用）；答案以 `remember: true` 回传。
+   */
+  rememberLabel?: string;
 }
 
 /** 单个问题的答案：selected 为选中的 option label；custom = 自由文本（与单选互斥） */
@@ -36,6 +49,8 @@ export interface AskAnswerItem {
   id: string;
   selected: string[];
   custom?: string;
+  /** 仅 sudo 密码卡：用户勾选「本轮内后续 sudo 不再询问」 */
+  remember?: boolean;
 }
 
 /**
@@ -59,6 +74,7 @@ export type AskCardKind =
   | "plan-approval" // submit_plan 计划审批
   | "generic-approval" // requestApproval（通用两选一）
   | "computer-use-approval" // 桌面 Computer Use 输入动作审批
+  | "sudo-password" // 远程 sudo 密码（凭据请求，不是策略审批）
   | "question"; // ask_user 提问
 
 /**
@@ -93,6 +109,11 @@ export interface AskRequest {
    * 决定，调用方不再直接传 label。
    */
   autoApprove?: "turn";
+  /**
+   * 答案含机密（sudo 密码）：落 `ask/answered` 审计时把 custom 替换为 `********`。
+   * 只影响持久化，不影响返回给调用方的明文答案。
+   */
+  secret?: boolean;
 }
 
 // ==================== wire 流帧（进 SessionStreamEvent 联合，由 chat/event-chunk 引用） ====================

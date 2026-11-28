@@ -318,4 +318,28 @@ describe("AgentWorkspaceProvider", () => {
       expect(provider.resolvePath("/etc/hosts")).toBe("/etc/hosts");
     });
   });
+
+  describe("sudo askpass（0.8.0 版本门禁）", () => {
+    it("0.8.0 agent → execute 透传 onAskpass", async () => {
+      const { provider, agent } = buildProvider({ agentVersion: "0.8.0" });
+      const onAskpass = jest.fn(async () => "pw");
+      await provider.execute("sudo id", "/remote/proj", { timeout: 1000, onAskpass });
+
+      expect(provider.supportsAskpass).toBe(true);
+      expect(agent.executeRaw).toHaveBeenCalledWith(
+        "sudo id",
+        expect.objectContaining({ onAskpass }),
+      );
+    });
+
+    it("0.7.0 agent → 不登记回调（保持旧行为）", async () => {
+      const { provider, agent } = buildProvider({ agentVersion: "0.7.0" });
+      const onAskpass = jest.fn(async () => "pw");
+      await provider.execute("sudo id", "/remote/proj", { timeout: 1000, onAskpass });
+
+      expect(provider.supportsAskpass).toBe(false);
+      const opts = agent.executeRaw.mock.calls[0][1];
+      expect(opts.onAskpass).toBeUndefined();
+    });
+  });
 });

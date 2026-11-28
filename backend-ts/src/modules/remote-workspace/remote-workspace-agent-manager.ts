@@ -5,6 +5,7 @@
  * deploys/connects the Go agent via SSH, and caches active connections.
  */
 
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { Injectable, Logger, OnModuleDestroy, OnApplicationShutdown, Optional } from "@nestjs/common";
@@ -26,6 +27,9 @@ import {
 } from "./remote-limits";
 import type { FileStat, DirEntry } from "../../common/workspace/workspace-provider.interface";
 
+/** 远端 sudo 密码询问回调：返回密码，null = 用户拒绝/无人可应答 */
+type AskpassHandler = (prompt: string) => Promise<string | null>;
+
 interface CachedAgent {
   rpc: RpcClient;
   /** 远端 agent 版本（用于远程 Job 能力判定/诊断） */
@@ -37,7 +41,17 @@ interface CachedAgent {
   busy: boolean;
   /** 最近一次被使用的时间戳(ms),用于空闲回收判断 */
   lastActive: number;
+  /**
+   * 进行中的远程 execute → askpass 回调（key = agent 侧 execute requestId）。
+   *
+   * agent 的 SUDO_ASKPASS 助手只带 execId（不感知后端会话），由本表把请求
+   * 路由回发起该次 execute 的工具调用；未命中时一律拒绝（fail-closed）。
+   */
+  askpassHandlers: Map<string, AskpassHandler>;
 }
+
+/** 后台命令可能在 execute 响应之后才触发 sudo：保留回调的兜底时长 */
+const ASKPASS_BACKGROUND_TTL_MS = 30 * 60 * 1000;
 
 /** 分块传输块大小(与 agent 端 chunkSize 一致):1MB,内存恒定 */
 const CHUNK_SIZE = 1024 * 1024;
@@ -249,7 +263,7 @@ export class RemoteAgentManager
         this.cache.delete(cacheKey);
       } else {
         cached.lastActive = Date.now();
-        return new RemoteAgent(cached.rpc, conn.config, cached.version);
+        return new RemoteAgent(cached.rpc, conn.config, cached.version, cached.askpassHandlers);
       }
     }
 
@@ -262,6 +276,7 @@ export class RemoteAgentManager
       dispose: connInfo.dispose,
       busy: false,
       lastActive: Date.now(),
+      askpassHandlers: new Map(),
     };
     this.cache.set(cacheKey, cached2);
     // 后台进程完成推送：按 jobId 映射回 WorkspaceToolRouter 的 JobRegistry。
@@ -271,6 +286,11 @@ export class RemoteAgentManager
         connectionName,
         ...(data && typeof data === "object" ? data : {}),
       });
+    });
+    // sudo 密码 askpass：按 execId 路由回发起该次 execute 的工具调用。
+    // 密码只经 RPC 应答回 agent，绝不落日志/事件总线。
+    connInfo.rpc.onPush("askpass", (data) => {
+      void this.dispatchAskpass(connInfo.rpc, cached2.askpassHandlers, data);
     });
     // 断线时自动清理该缓存,使下次调用走重建路径(自动恢复)
     connInfo.rpc.onDisconnect(() => {
@@ -285,7 +305,59 @@ export class RemoteAgentManager
         connectionName,
       });
     });
-    return new RemoteAgent(cached2.rpc, conn.config, cached2.version);
+    return new RemoteAgent(cached2.rpc, conn.config, cached2.version, cached2.askpassHandlers);
+  }
+
+  /**
+   * 处理 agent 的 askpass push：按 execId 找到本次 execute 的回调。
+   *
+   * - 有回调 → 等用户输入（无超时，与审批一致）→ RPC `askpassRespond` 回传密码；
+   * - 无回调/回调抛错/返回 null → 一律拒绝（fail-closed，命令侧 sudo 立即失败）；
+   * - 全程不打印密码。
+   */
+  private async dispatchAskpass(
+    rpc: RpcClient,
+    handlers: Map<string, AskpassHandler>,
+    data: any,
+  ): Promise<void> {
+    const requestId = typeof data?.requestId === "string" ? data.requestId : "";
+    if (!requestId) return;
+    const execId = typeof data?.execId === "string" ? data.execId : "";
+    const prompt = typeof data?.prompt === "string" ? data.prompt : "";
+
+    const respond = async (password: string | null, error?: string) => {
+      try {
+        await rpc.call(
+          "askpassRespond",
+          password
+            ? { requestId, password }
+            : {
+                requestId,
+                denied: true,
+                error:
+                  error ||
+                  "sudo password prompt unavailable (no interactive UI attached, or the user denied it)",
+              },
+          undefined,
+          15_000,
+        );
+      } catch (e: any) {
+        // 密码已在参数里：只记录错误消息，绝不打印参数
+        this.logger.warn(`askpassRespond failed (request ${requestId}): ${e?.message ?? e}`);
+      }
+    };
+
+    const handler = execId ? handlers.get(execId) : undefined;
+    if (!handler) {
+      await respond(null, "no active command is waiting for a sudo password");
+      return;
+    }
+    try {
+      const password = await handler(prompt);
+      await respond(password && password.length > 0 ? password : null);
+    } catch {
+      await respond(null, "sudo password authorization failed");
+    }
   }
 
   /**
@@ -452,8 +524,10 @@ export class RemoteAgent {
   constructor(
     private rpc: RpcClient,
     private config: any,
-    /** 远端 agent 版本（0.7 起支持远程后台 Job）；旧连接可能为空 */
+    /** 远端 agent 版本（0.7 起支持远程后台 Job；旧连接可能为空） */
     readonly agentVersion = "",
+    /** 进行中 execute → askpass 回调表（与连接缓存共享；测试可缺省） */
+    private readonly askpassHandlers: Map<string, AskpassHandler> = new Map(),
   ) {}
 
   /** 连接的工作目录基准（相对路径解析用） */
@@ -885,6 +959,8 @@ export class RemoteAgent {
       background?: boolean;
       /** 输出编码（outputB64 原始字节的本地解码目标；缺省 utf-8） */
       encoding?: string;
+      /** 远端 sudo 密码询问回调（agent >= 0.8.0；未传 = 不支持） */
+      onAskpass?: AskpassHandler;
     },
   ): Promise<{
     kind: string;
@@ -899,7 +975,13 @@ export class RemoteAgent {
     truncated?: boolean;
   }> {
     const timeoutMs = opts?.timeoutMs ?? 60000;
-    const reqId = `exec-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    // uuid 后缀：同一毫秒内并发多次 execute 也不会撞 reqId（它同时是远端日志名
+    // 与 askpass 的 execId，必须唯一）
+    const reqId = `exec-${Date.now()}-${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const askpassHandler = opts?.onAskpass;
+    if (askpassHandler) this.askpassHandlers.set(reqId, askpassHandler);
+    // 后台命令可能在 execute 响应之后才触发 sudo → 保留回调一段时间
+    let keepHandler = false;
     try {
       const result = await this.rpc.call(
         "execute",
@@ -915,13 +997,27 @@ export class RemoteAgent {
         timeoutMs + 30000,
         reqId,
       );
-      return decodeAgentOutput(result, opts?.encoding);
+      const decoded = decodeAgentOutput(result, opts?.encoding);
+      keepHandler = askpassHandler !== undefined && decoded.kind === "backgrounded";
+      return decoded;
     } catch (e: any) {
       if (e?.name === "AbortError") throw e;
       // 不在此处给错误"化妆":传输类失败(超时/断连)由 rpc.ts 打 transport 标记,
       // agent 明确拒绝(如 invalid_cwd)则不带标记 —— 由调用方按 isTransportError 分流,
       // 避免把"命令根本没启动"说成"未按时返回、去读日志"。
       throw e;
+    } finally {
+      if (askpassHandler) {
+        if (keepHandler) {
+          const timer = setTimeout(
+            () => this.askpassHandlers.delete(reqId),
+            ASKPASS_BACKGROUND_TTL_MS,
+          );
+          timer.unref?.();
+        } else {
+          this.askpassHandlers.delete(reqId);
+        }
+      }
     }
   }
 
