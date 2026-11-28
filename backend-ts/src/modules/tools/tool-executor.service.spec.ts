@@ -213,9 +213,40 @@ describe("ToolExecutor 批量执行的中止契约（结果数组不留空洞）
     expect(untouched.length).toBeGreaterThan(0);
     for (const res of untouched) {
       expect(res.isError).toBe(true);
-      expect(res.outcome).toBe("error");
+      // 未派发 ≠ 执行失败：outcome 归为 skipped，UI 显示「已跳过」
+      expect(res.outcome).toBe("skipped");
       expect(requests.some((req) => req.id === res.toolCallId)).toBe(true);
     }
+  });
+
+  it("在跑的工具抛 AbortError：该条结果为 aborted，且中止后不再派发同批后续调用", async () => {
+    const executor = makeExecutor(100);
+    const abortController = new AbortController();
+    let calls = 0;
+    const session = makeSession(tmpRoot, async () => {
+      calls += 1;
+      // 模拟 grep/glob 收到取消：先置位，再以标准 AbortError 结束
+      abortController.abort();
+      const err = new Error("Request aborted by user");
+      err.name = "AbortError";
+      throw err;
+    });
+
+    const responses = await executor.executeBatch(
+      [
+        { id: "tc-abort", name: "todo", arguments: {} },
+        { id: "tc-later", name: "todo", arguments: {} },
+      ],
+      session,
+      abortController.signal,
+    );
+
+    expect(calls).toBe(1);
+    expect(responses[0].outcome).toBe("aborted");
+    expect(responses[0].content).toBe("Request aborted by user");
+    // 未派发槽位仍是显式中断结果（保证 tool-call 配对完整）
+    expect(responses[1].outcome).toBe("skipped");
+    expect(String(responses[1].content)).toContain("aborted before dispatch");
   });
 
   it("逐工具结算回调：每请求恰一次，快工具先回调，结果数组仍与请求同序", async () => {

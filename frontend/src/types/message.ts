@@ -107,7 +107,7 @@ export interface ToolCallEntry {
     name?: string
     arguments?: string
     /** 工具执行结果（toolCallsResponse / tool/result 写入） */
-    outcome?: 'success' | 'error' | 'rejected' | 'skipped'
+    outcome?: 'success' | 'error' | 'rejected' | 'aborted' | 'skipped'
     /** 子代理关联（subagent_link 事件写入） */
     subAgentLink?: { subSessionId: string; name?: string }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 白名单：动态边界，见上方说明
@@ -120,7 +120,7 @@ export interface ToolCallResponseEntry {
     name: string
     content: string
     toolCallId: string
-    outcome?: 'success' | 'error' | 'rejected' | 'skipped'
+    outcome?: 'success' | 'error' | 'rejected' | 'aborted' | 'skipped'
     /** 工具产出的图片引用（物化后的 FileRef；工具结果区渲染缩略图/大图） */
     images?: FileRef[]
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 白名单：动态边界，见上方说明

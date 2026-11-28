@@ -184,6 +184,44 @@ describe("RpcClient disconnect notification", () => {
     rpc.close();
   });
 
+  test("abort 时发送 cancel{requestId}（远端搜索取消依赖此契约）", async () => {
+    // agent 侧按 requestId 取消在途 grep/glob；这里钉住「abort → cancel 帧」的协议契约。
+    // 服务端只记录、不响应，保证调用停在 pending 直到 abort。
+    const received: any[] = [];
+    server.on("connection", (client) => {
+      client.on("message", (raw) => {
+        received.push(JSON.parse(raw.toString()));
+      });
+    });
+
+    const ws = new WebSocket(serverUrl());
+    await new Promise<void>((resolve) => ws.once("open", () => resolve()));
+
+    const rpc = new RpcClient(new WsRpcTransport(ws));
+    rpc.setConnected();
+    rpc.onDisconnect(() => {});
+
+    const controller = new AbortController();
+    const pending = rpc.call("grep", { pattern: "x" }, controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const rejected = expect(pending).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    controller.abort();
+    await rejected;
+    // reject 先于 cancel 帧写出（onAbort 先 reject 再 transport.send）：等一帧落网
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const callFrame = received.find((m) => m.method === "grep");
+    expect(callFrame).toBeTruthy();
+    const cancelFrame = received.find((m) => m.method === "cancel");
+    expect(cancelFrame).toMatchObject({
+      params: { requestId: callFrame.id },
+    });
+    rpc.close();
+  });
+
   test("shutdown push rejects pending calls immediately", async () => {
     // agent 进程退出前广播 shutdown → 后端应立即 reject 挂起请求(不无限等待)
     server.on("connection", (client) => {

@@ -176,7 +176,13 @@ export class AgentWorkspaceProvider implements WorkspaceProvider {
    */
   async grep(
     pattern: string,
-    opts: { path: string; maxResults?: number; ignore?: string[] },
+    opts: {
+      path: string;
+      maxResults?: number;
+      ignore?: string[];
+      /** 用户中止：RPC 调用立即以 AbortError 失败，旧版 shell 降级同样可取消 */
+      signal?: AbortSignal;
+    },
   ): Promise<string[]> {
     try {
       return await this.agent.grepRaw(
@@ -184,6 +190,7 @@ export class AgentWorkspaceProvider implements WorkspaceProvider {
         opts.path,
         opts.maxResults ?? 50,
         opts.ignore,
+        opts.signal,
       );
     } catch (e: any) {
       if (!isUnknownMethodError(e)) throw e;
@@ -194,7 +201,12 @@ export class AgentWorkspaceProvider implements WorkspaceProvider {
   /** 旧版 agent 降级：execute 原语执行 grep -rn（BRE 语义），--exclude-dir 剪枝 + head 截断 */
   private async grepViaShell(
     pattern: string,
-    opts: { path: string; maxResults?: number; ignore?: string[] },
+    opts: {
+      path: string;
+      maxResults?: number;
+      ignore?: string[];
+      signal?: AbortSignal;
+    },
   ): Promise<string[]> {
     const maxResults = opts.maxResults ?? 50;
     const ignore = opts.ignore || [];
@@ -204,7 +216,10 @@ export class AgentWorkspaceProvider implements WorkspaceProvider {
     for (const d of excludeDirs) parts.push(`--exclude-dir=${shellQuote(d)}`);
     parts.push("--", shellQuote(pattern), shellQuote(opts.path));
     const cmd = `${parts.join(" ")} 2>/dev/null | head -n ${maxResults}`;
-    const result = await this.agent.executeRaw(cmd, { timeoutMs: 60000 });
+    const result = await this.agent.executeRaw(cmd, {
+      timeoutMs: 60000,
+      signal: opts.signal,
+    });
     const out = (result.output || "").replace(/\n$/, "");
     return out ? out.split("\n") : [];
   }
@@ -215,7 +230,13 @@ export class AgentWorkspaceProvider implements WorkspaceProvider {
    */
   async glob(
     pattern: string,
-    opts: { cwd: string; ignore?: string[]; limit?: number; deep?: number },
+    opts: {
+      cwd: string;
+      ignore?: string[];
+      limit?: number;
+      deep?: number;
+      signal?: AbortSignal;
+    },
   ): Promise<{ path: string; size: number }[]> {
     try {
       const r = await this.agent.globRaw(
@@ -224,6 +245,7 @@ export class AgentWorkspaceProvider implements WorkspaceProvider {
         opts.ignore,
         opts.limit ?? 100,
         opts.deep,
+        opts.signal,
       );
       return r.files;
     } catch (e: any) {
@@ -235,7 +257,13 @@ export class AgentWorkspaceProvider implements WorkspaceProvider {
   /** 旧版 agent 降级：经 execute 原语用 `find | wc -c` 枚举 + Node 侧正则过滤 */
   private async globViaFind(
     pattern: string,
-    opts: { cwd: string; ignore?: string[]; limit?: number; deep?: number },
+    opts: {
+      cwd: string;
+      ignore?: string[];
+      limit?: number;
+      deep?: number;
+      signal?: AbortSignal;
+    },
   ): Promise<{ path: string; size: number }[]> {
     const limit = opts.limit ?? 100;
     const cwd = opts.cwd.replace(/\/$/, "");
@@ -245,7 +273,10 @@ export class AgentWorkspaceProvider implements WorkspaceProvider {
     const cmd = plan.staticFile
       ? `wc -c ${shellQuote(plan.staticFile)}`
       : buildFindCommand(plan, opts.ignore || []);
-    const result = await this.agent.executeRaw(cmd, { timeoutMs: 60000 });
+    const result = await this.agent.executeRaw(cmd, {
+      timeoutMs: 60000,
+      signal: opts.signal,
+    });
     const entries = parseWcOutput(result.output || "");
 
     // wc 输出的路径为远端绝对路径，剥去 cwd 前缀还原为相对路径

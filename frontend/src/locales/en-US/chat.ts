@@ -5,6 +5,7 @@
     readonlyPlaceholder: 'Sub-agent session is in read-only mode',
     tokenLimit: 'Token Limit',
     stopGenerating: 'Stop Generating',
+    stopping: 'Stopping…',
     enqueue: 'Enqueue',
     send: 'Send',
     sending: 'Sending',

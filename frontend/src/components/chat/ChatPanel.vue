@@ -142,7 +142,7 @@
 
                 <ChatInput ref="chatInputRef" :key="composerKey" v-model:value="inputMessage.content" v-model:files="inputMessage.files"
                   :session-id="effectiveSessionId" :agent-id="props.session?.agentId || ''"
-                  :config="chatInputConfig" :streaming="isStreaming" :readonly="readonly" mode="chat"
+                  :config="chatInputConfig" :streaming="isStreaming" :stopping="stopRequested && isStreaming" :readonly="readonly" mode="chat"
                   :config-locked="configLocked"
                   :readonly-placeholder="readonlyPlaceholder"
                   :uploader="chatAttachmentUploader" :send-pending="sendPending"
@@ -2210,11 +2210,24 @@ async function handleSessionChange(newSessionId: string | null, oldSessionId: st
   }
 }
 
+// 已发出停止请求、等待回合收尾：给停止按钮一个即时的「停止中…」态。
+// 后端 abort 是协作式的（正在跑的搜索要自己响应），点击到 turn_end 之间可能有几百毫秒——
+// 没有这个状态时，用户会以为点击没生效而反复点。
+const stopRequested = ref(false);
+
+watch(isStreaming, (streaming) => {
+  if (!streaming) stopRequested.value = false;
+});
+
+watch(currentSessionId, () => {
+  stopRequested.value = false;
+});
+
 // 消息操作方法
 function abortResponse() {
-  if (currentSessionId.value) {
-    apiService.cancelResponse(currentSessionId.value);
-  }
+  if (!currentSessionId.value) return;
+  if (isStreaming.value) stopRequested.value = true;
+  apiService.cancelResponse(currentSessionId.value);
 }
 
 async function deleteTurnMessage(turn: Turn) {

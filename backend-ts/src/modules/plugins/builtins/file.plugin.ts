@@ -10,6 +10,7 @@ import { PolicyRulesService } from "../../../common/services/policy-rules.servic
 import { writeApprovalMemory } from "../../../common/services/write-approval-memory";
 import { PluginApi } from "../api/plugin-api";
 import { safeSubstring, safeTruncate } from "../../../common/utils/string.utils";
+import { createAbortError } from "../../llm-core/utils/abort-error.util";
 import {
   MEMORY_INDEX_MAX_BYTES,
   MEMORY_INDEX_MAX_LINES,
@@ -38,6 +39,24 @@ import langEn from "./file.lang.en.json";
  * 不让工具调用失败。调大这个值只影响单次输出预算，不影响任何工具契约。
  */
 const GREP_MAX_RESULTS_CAP = 200;
+
+/**
+ * 二进制嗅探字节数：前缀含 NUL 即按二进制跳过（对齐 guada-agent/search.go）。
+ * 不做嗅探时，安装包/图片/压缩包会被整文件解码成字符串——既慢又占内存，
+ * 而且这段时间是同步 CPU 扫描，用户点停止也只能干等。
+ */
+const GREP_BINARY_SNIFF_BYTES = 8192;
+
+/**
+ * 搜索类工具的中止点：已 abort 时抛出标准 AbortError。
+ * 引擎与 ToolExecutor 都依赖 `error.name === "AbortError"` 把「用户点了停止」
+ * 归类为 aborted 终态（而不是工具执行失败）。
+ */
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createAbortError("Search aborted by user");
+  }
+}
 
 /** edit 匹配结果：成功 / 未找到 / 多处匹配 */
 type EditTransformResult =
@@ -259,10 +278,11 @@ export class FilePlugin extends PluginBase {
           ),
         workspace: workspaceParamField,
       }),
-      execute: async (args, ctx) => {
+      execute: async (args, ctx, abortSignal) => {
         const { pattern, directory, limit = 100, depth } = args;
         if (!pattern) throw new Error("pattern 不能为空");
         this.assertJailGlobPattern(pattern, ctx);
+        throwIfAborted(abortSignal);
 
         const target = await this.resolveTarget(ctx, args.workspace);
         if (target) {
@@ -275,7 +295,10 @@ export class FilePlugin extends PluginBase {
             ignore: FilePlugin.IGNORE_PATTERNS,
             limit: limit + 1,
             deep: depth !== undefined ? depth + 1 : undefined,
+            signal: abortSignal,
           });
+          // RPC 已按 signal 取消；若 abort 恰好发生在返回之后，也不要把结果交回去
+          throwIfAborted(abortSignal);
           const hasMore = entries.length > limit;
           const files = entries.slice(0, limit);
           let output = `${files.length} files found:`;
@@ -311,6 +334,9 @@ export class FilePlugin extends PluginBase {
         let hasMore = false;
 
         for await (const entry of stream) {
+          // fast-glob 流式枚举本身不可中止：逐条检查，命中即 break
+          // （for-await 的 return 会销毁底层流），不必等整棵树走完。
+          throwIfAborted(abortSignal);
           if (files.length >= limit) {
             hasMore = true;
             break;
@@ -333,6 +359,7 @@ export class FilePlugin extends PluginBase {
         // 分批并行统计行数（复用 grep 的批次大小），单文件失败降级为仅大小
         const BATCH_SIZE = 20;
         for (let i = 0; i < files.length; i += BATCH_SIZE) {
+          throwIfAborted(abortSignal);
           const batch = files.slice(i, i + BATCH_SIZE);
           const results = await Promise.allSettled(
             batch.map((f) =>
@@ -354,6 +381,8 @@ export class FilePlugin extends PluginBase {
           output += `\n(More results exist. Use a more specific pattern or increase limit to see more.)`;
         }
 
+        // 末批期间可能刚好发出中止：结果不再交回引擎
+        throwIfAborted(abortSignal);
         return output;
       },
       display: {
@@ -623,13 +652,14 @@ export class FilePlugin extends PluginBase {
           .describe("Maximum number of matching lines to return, default 50"),
         workspace: workspaceParamField,
       }),
-      execute: async (args, ctx) => {
+      execute: async (args, ctx, abortSignal) => {
         const {
           pattern,
           path: targetPath,
           max_results = 50,
         } = args;
         if (!pattern) throw new Error("pattern is required");
+        throwIfAborted(abortSignal);
 
         // 上限只在这里静默 clamp：参数校验永不因"要得太多"失败，超限只截断并提示。
         const effectiveLimit = Math.min(max_results, GREP_MAX_RESULTS_CAP);
@@ -647,7 +677,10 @@ export class FilePlugin extends PluginBase {
             path: searchPath,
             maxResults: effectiveLimit + 1,
             ignore: FilePlugin.IGNORE_PATTERNS,
+            signal: abortSignal,
           });
+          // RPC 已按 signal 取消；若 abort 恰好发生在返回之后，也不要把结果交回去
+          throwIfAborted(abortSignal);
           if (lines.length === 0) return "No matches found.";
           const hasMore = lines.length > effectiveLimit;
           const base = target.basePath.replace(/\/$/, "");
@@ -662,6 +695,7 @@ export class FilePlugin extends PluginBase {
           ? this.resolvePath(targetPath, ctx)
           : ctx?.session.workspacePath || process.cwd();
         const stat = await fs.stat(basePath);
+        throwIfAborted(abortSignal);
 
         // 相对路径的基准目录（搜索结果返回相对路径，节省 tokens）
         const relativeRoot = stat.isFile() ? path.dirname(basePath) : basePath;
@@ -676,6 +710,8 @@ export class FilePlugin extends PluginBase {
             dot: false,
             ignore: FilePlugin.IGNORE_PATTERNS,
           });
+          // 枚举本身不可中止：返回后先复查（停止发生在枚举期间时直接结束）
+          throwIfAborted(abortSignal);
           files.push(...entries.map((e) => path.join(basePath, e)));
         }
 
@@ -694,13 +730,23 @@ export class FilePlugin extends PluginBase {
         const BATCH_SIZE = 20;
 
         for (let i = 0; i < files.length && total < effectiveLimit; i += BATCH_SIZE) {
+          throwIfAborted(abortSignal);
           const batch = files.slice(i, Math.min(i + BATCH_SIZE, files.length));
           // 多取 1 条用于探测 hasMore（与 glob 同思路），最终输出仍截到 effectiveLimit
           const results = await Promise.allSettled(
             batch.map((fp) =>
-              this.grepInFile(fp, regex, relativeRoot, effectiveLimit - total + 1),
+              this.grepInFile(
+                fp,
+                regex,
+                relativeRoot,
+                effectiveLimit - total + 1,
+                abortSignal,
+              ),
             ),
           );
+          // grepInFile 内部命中中止会抛 AbortError（被 allSettled 吞掉）：
+          // 这里复查后整批结果作废，不再往下扫。
+          throwIfAborted(abortSignal);
 
           for (let rIdx = 0; rIdx < results.length; rIdx++) {
             const result = results[rIdx];
@@ -724,6 +770,8 @@ export class FilePlugin extends PluginBase {
           return "No matches found.";
         }
 
+        // 末批期间可能刚好发出中止：结果不再交回引擎
+        throwIfAborted(abortSignal);
         const output = outputLines.join("\n");
         return hasMore ? output + moreHint : output;
       },
@@ -1464,11 +1512,32 @@ export class FilePlugin extends PluginBase {
     regex: RegExp,
     relativeRoot: string,
     remaining: number,
+    signal?: AbortSignal,
   ): Promise<{ lines: string[]; count: number }> {
     const lines: string[] = [];
     let count = 0;
     try {
-      const content = await fs.readFile(filePath, "utf-8");
+      throwIfAborted(signal);
+      const handle = await fs.open(filePath, "r");
+      let content: string;
+      try {
+        // 二进制嗅探：前缀含 NUL 即跳过（对齐 guada-agent/search.go 的 grep 行为）。
+        // 不做这一步时，exe/zip/图片会被整文件解码成字符串，既慢又占内存。
+        const sniff = Buffer.allocUnsafe(GREP_BINARY_SNIFF_BYTES);
+        const { bytesRead } = await handle.read(
+          sniff,
+          0,
+          sniff.length,
+          0,
+        );
+        if (sniff.subarray(0, bytesRead).includes(0)) {
+          return { lines, count };
+        }
+        throwIfAborted(signal);
+        content = await handle.readFile({ encoding: "utf-8" });
+      } finally {
+        await handle.close();
+      }
       const fileLines = content.replace(/\r\n/g, "\n").split("\n");
       const relPath = path.relative(relativeRoot, filePath);
 
@@ -1476,6 +1545,12 @@ export class FilePlugin extends PluginBase {
       const localRegex = new RegExp(regex.source, regex.flags);
 
       for (let i = 0; i < fileLines.length && count < remaining; i++) {
+        // 逐行扫描是同步 CPU 活：每 8k 行让出一次事件循环并复查中止，
+        // 否则 /stop 的 abort 无法投递进来，只能等整棵树扫完。
+        if (i > 0 && (i & 8191) === 0) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          throwIfAborted(signal);
+        }
         localRegex.lastIndex = 0;
         const m = localRegex.exec(fileLines[i]);
         if (m) {
@@ -1494,7 +1569,9 @@ export class FilePlugin extends PluginBase {
           count++;
         }
       }
-    } catch {
+    } catch (error) {
+      // 中止不是"文件不可读"：必须向上抛，让批次与引擎按 user_cancel 收尾
+      if ((error as any)?.name === "AbortError") throw error;
       // skip unreadable files
     }
     return { lines, count };

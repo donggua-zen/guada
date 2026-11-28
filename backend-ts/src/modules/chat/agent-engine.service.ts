@@ -2010,7 +2010,7 @@ export class AgentEngine {
       name: string;
       content?: string;
       isError?: boolean;
-      outcome?: "success" | "error" | "rejected" | "skipped";
+      outcome?: "success" | "error" | "rejected" | "aborted" | "skipped";
       meta?: Record<string, any>;
     },
   ): Promise<void> {
@@ -2163,11 +2163,14 @@ export class AgentEngine {
       // 保证下面按 res.toolCallId 建消息的循环不会因 undefined 抛 TypeError（那会丢掉整批结果）
       toolResponses.push(...results.filter((result) => !!result));
 
-      // 结果 outcome 回填到响应事件（瞬态；不写回内容块——块只承载模型产出）
+      // 结果 outcome 回填到响应事件（瞬态；不写回内容块——块只承载模型产出）。
+      // 已有 outcome 必须保留：aborted（用户中止）、skipped（参数残缺/未派发）
+      // 不能被粗化成 error，否则批量事件会覆盖掉实时事件已落定的终态。
       for (let i = 0; i < validToolCalls.length; i++) {
         const result = results[i];
         if (result) {
-          result.outcome = result?.isError ? "error" : "success";
+          result.outcome =
+            result.outcome ?? (result.isError ? "error" : "success");
         }
       }
     }
@@ -2207,7 +2210,7 @@ export class AgentEngine {
       name: string;
       content: string;
       toolCallId: string;
-      outcome?: 'success' | 'error' | 'rejected' | 'skipped';
+      outcome?: 'success' | 'error' | 'rejected' | 'aborted' | 'skipped';
       images?: FileRef[];
     }> = [];
 

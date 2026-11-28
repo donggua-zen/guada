@@ -114,8 +114,12 @@
           <MaxTokensPopover v-model:visible="settingsPopoverVisible" :anchor-el="settingsButtonRef"
             :current-value="props.config?.maxTokensLimit ?? null" @change="handleMaxTokensChange" />
           <!-- 停止/发送按钮（单按钮）：流式中无输入=停止，有输入/附件=发送（投递时机由排队项按钮选择） -->
-          <button v-if="streaming && !inputContent.trim() && uploadFiles.length === 0" v-tooltip="t('chat.input.stopGenerating')" class="send-btn stop-btn" @click="abortResponse">
-              <Stop24Filled class="w-4.5 h-4.5" />
+          <button v-if="streaming && !inputContent.trim() && uploadFiles.length === 0" v-tooltip="props.stopping ? t('chat.input.stopping') : t('chat.input.stopGenerating')" class="send-btn stop-btn" :disabled="props.stopping" @click="abortResponse">
+              <svg v-if="props.stopping" class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" stroke-opacity="0.25" />
+                <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+              </svg>
+              <Stop24Filled v-else class="w-4.5 h-4.5" />
             </button>
           <button v-else v-tooltip="sendBusy ? t('chat.input.sending') : t('chat.input.send')" class="send-btn" :class="{ 'send-btn--pending': sendBusy }"
               :aria-busy="sendBusy || undefined" @click="sendMessage"
@@ -359,6 +363,8 @@ const props = defineProps({
   value: { type: String, default: '' },
   files: { type: Array as PropType<ChatFileView[]>, default: () => [] },
   streaming: { type: Boolean, default: false },
+  /** 停止请求已发出、等待回合收尾：停止按钮转圈并禁用，避免重复点击 */
+  stopping: { type: Boolean, default: false },
   /**
    * 父组件发送中（附件上传完、等服务端确认接收）。
    * 本组件不再自行清空输入：只有父组件在服务端确认后清空 v-model 值；
@@ -2000,6 +2006,12 @@ defineExpose({ insertText, insertBadge, focus: focusEditor });
 
 .send-btn.stop-btn:active {
   background-color: var(--gd-color-danger-active);
+}
+
+/* 停止请求已发出：保持红底但转圈+禁用，明确「已收到、正在收尾」 */
+.send-btn.stop-btn:disabled {
+  cursor: progress;
+  opacity: 0.75;
 }
 
 .send-btn.queue-btn {

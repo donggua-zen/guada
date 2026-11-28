@@ -141,7 +141,7 @@ export interface ToolCallsResponseEvent {
     name: string;
     content: string;
     toolCallId: string;
-    outcome?: 'success' | 'error' | 'rejected' | 'skipped';
+    outcome?: 'success' | 'error' | 'rejected' | 'aborted' | 'skipped';
     /** 工具产出的图片引用（物化后的 FileRef；前端据此渲染缩略图/大图） */
     images?: FileRef[];
     /** UI 渲染元数据（仅前端消费，不进 LLM 上下文），来自工具返回的 meta */
@@ -169,7 +169,7 @@ export interface ToolCallResultEvent {
   name: string;
   /** 已做 spill/截断后的工具正文（与批量事件同口径） */
   content: string;
-  outcome: "success" | "error" | "rejected" | "skipped";
+  outcome: "success" | "error" | "rejected" | "aborted" | "skipped";
   /** UI 元数据（meta.link / meta.jobId / meta.stopReason 等） */
   meta?: Record<string, any>;
 }

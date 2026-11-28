@@ -100,8 +100,13 @@ class StdioRpc {
   }
 
   call(method, params, timeoutMs = 30000) {
+    return this.callWithId(method, params, timeoutMs).promise;
+  }
+
+  /** 发起请求并返回 { id, promise }：取消场景需要先拿到 requestId 再发 cancel */
+  callWithId(method, params, timeoutMs = 30000) {
     const id = `t${++this.seq}`;
-    return new Promise((resolve, reject) => {
+    const promise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`RPC 超时(${timeoutMs}ms): ${method}`));
@@ -118,6 +123,7 @@ class StdioRpc {
       });
       this.child.stdin.write(JSON.stringify({ id, method, params }) + "\n");
     });
+    return { id, promise };
   }
 
   close() {
@@ -213,6 +219,33 @@ function check(name, cond, detail) {
     check("glob: 命中 edit.txt", Array.isArray(g.files) && g.files.some((f) => f.path.includes("edit.txt")), JSON.stringify(g.files?.map((f) => f.path)));
     const gr = await rpc.call("grep", { pattern: "BETA", path: ROOT, maxResults: 10 });
     check("grep: 命中替换后内容", Array.isArray(gr) && gr.some((l) => String(l).includes("edit.txt")), JSON.stringify(gr));
+
+    // 6.1) grep 取消（agent ≥0.8.1）：cancel 应让远端扫描立即结束
+    await rpc.call("execute", {
+      command: "yes 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' | head -n 2000000 > big-scan.log",
+      cwd: ROOT,
+      timeout: 30000,
+    });
+    const scan = rpc.callWithId("grep", { pattern: "not-present", path: ROOT, maxResults: 10 }, 30000);
+    await new Promise((r) => setTimeout(r, 20));
+    const cancelRes = await rpc.call("cancel", { requestId: scan.id }, 5000);
+    check(
+      "grep cancel: cancel RPC 命中在途扫描",
+      cancelRes && cancelRes.status === "cancelled",
+      JSON.stringify(cancelRes),
+    );
+    let scanErr = null;
+    try {
+      await scan.promise;
+    } catch (e) {
+      scanErr = e;
+    }
+    check(
+      "grep cancel: grep 以 code=cancelled 结束",
+      scanErr && scanErr.code === "cancelled",
+      String(scanErr && scanErr.message),
+    );
+    await rpc.call("unlink", { path: "big-scan.log" });
 
     // 7) execute：正常/非零退出码/stderr/编码
     const ok = await rpc.call("execute", { command: "echo hello-from-container && pwd", cwd: ROOT, timeout: 15000 });

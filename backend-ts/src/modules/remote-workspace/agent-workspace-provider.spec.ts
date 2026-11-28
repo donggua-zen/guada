@@ -57,8 +57,30 @@ describe("AgentWorkspaceProvider", () => {
         ["**/node_modules/**"],
         5,
         2,
+        undefined,
       );
       expect(files).toEqual([{ path: "src/a.ts", size: 10 }]);
+    });
+
+    it("主路径透传 AbortSignal（停止生成 → 远端取消扫描）", async () => {
+      const { provider, agent } = buildProvider({
+        globRaw: jest.fn(async () => ({ files: [], hasMore: false })),
+      });
+      const controller = new AbortController();
+
+      await provider.glob("**/*", {
+        cwd: "/remote/proj",
+        signal: controller.signal,
+      });
+
+      expect(agent.globRaw).toHaveBeenCalledWith(
+        "**/*",
+        "/remote/proj",
+        undefined,
+        100,
+        undefined,
+        controller.signal,
+      );
     });
 
     it("globRaw 抛非 unknown method 错误 → 原样向上", async () => {
@@ -109,6 +131,21 @@ describe("AgentWorkspaceProvider", () => {
       const { provider, agent } = buildProvider(legacyAgent());
       await provider.glob("**/*", { cwd: "/remote/proj", deep: 2 });
       expect(agent.executeRaw.mock.calls[0][0]).toContain("-maxdepth 2");
+    });
+
+    it("旧版降级：AbortSignal 透传给 executeRaw", async () => {
+      const { provider, agent } = buildProvider(legacyAgent());
+      const controller = new AbortController();
+
+      await provider.glob("**/*", {
+        cwd: "/remote/proj",
+        signal: controller.signal,
+      });
+
+      expect(agent.executeRaw).toHaveBeenCalledWith(expect.any(String), {
+        timeoutMs: 60000,
+        signal: controller.signal,
+      });
     });
 
     it("模式含单引号 → 拒绝（防注入）", async () => {
@@ -168,10 +205,35 @@ describe("AgentWorkspaceProvider", () => {
         maxResults: 10,
         ignore: ["**/node_modules/**"],
       });
-      expect(agent.grepRaw).toHaveBeenCalledWith("\\d+", "/remote/proj", 10, [
-        "**/node_modules/**",
-      ]);
+      expect(agent.grepRaw).toHaveBeenCalledWith(
+        "\\d+",
+        "/remote/proj",
+        10,
+        ["**/node_modules/**"],
+        undefined,
+      );
       expect(lines).toEqual(["code.go:2: port := 8080"]);
+    });
+
+    it("主路径透传 AbortSignal（停止生成 → 远端取消扫描）", async () => {
+      const { provider, agent } = buildProvider({
+        grepRaw: jest.fn(async () => []),
+      });
+      const controller = new AbortController();
+
+      await provider.grep("port", {
+        path: "/remote/proj",
+        maxResults: 10,
+        signal: controller.signal,
+      });
+
+      expect(agent.grepRaw).toHaveBeenCalledWith(
+        "port",
+        "/remote/proj",
+        10,
+        undefined,
+        controller.signal,
+      );
     });
 
     it("旧版 agent → 降级 shell grep（--exclude-dir + head 截断）", async () => {
@@ -196,6 +258,31 @@ describe("AgentWorkspaceProvider", () => {
       expect(cmd).toContain("--exclude-dir='node_modules'");
       expect(cmd).toContain("| head -n 5");
       expect(lines).toEqual(["code.go:2: port := 8080", "docs/x.md:1: port 9"]);
+    });
+
+    it("旧版降级：AbortSignal 透传给 executeRaw", async () => {
+      const { provider, agent } = buildProvider({
+        grepRaw: jest.fn(async () => {
+          throw unknownMethod("grep");
+        }),
+        executeRaw: jest.fn(async () => ({
+          kind: "completed",
+          output: "",
+          exitCode: 0,
+          uptimeMs: 1,
+        })),
+      });
+      const controller = new AbortController();
+
+      await provider.grep("port", {
+        path: "/remote/proj",
+        signal: controller.signal,
+      });
+
+      expect(agent.executeRaw).toHaveBeenCalledWith(expect.any(String), {
+        timeoutMs: 60000,
+        signal: controller.signal,
+      });
     });
 
     it("无匹配 → 空数组", async () => {

@@ -5,6 +5,7 @@ export default {
     readonlyPlaceholder: '子代理会话为只读模式',
     tokenLimit: 'Token 上限',
     stopGenerating: '停止生成',
+    stopping: '正在停止…',
     enqueue: '加入队列',
     send: '发送',
     sending: '发送中',

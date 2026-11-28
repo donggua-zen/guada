@@ -200,7 +200,8 @@ export class ToolExecutor {
         content:
           "Error: tool call not executed (request aborted before dispatch). Retry only read-only/idempotent operations.",
         isError: true,
-        outcome: "error",
+        // 未派发 ≠ 执行失败：UI 显示「已跳过」，不把中止渲染成红色错误
+        outcome: "skipped",
       });
     }
 
@@ -412,6 +413,21 @@ export class ToolExecutor {
       };
     } catch (error: any) {
       const errorMsg = error instanceof Error ? error.message : String(error);
+      // 用户中止（AbortError）不是"工具执行失败"：并发批次的其他工具可能还在跑，
+      // 这里给这条调用一个独立的 aborted 终态，前端据此显示「已终止」而不是红色报错。
+      // 同时要求信号确实已中止，避免把工具内部同名错误误判成用户取消。
+      if (abortSignal?.aborted && error?.name === "AbortError") {
+        this.logger.log(
+          `Tool ${fullToolName} aborted by user (id=${toolCallId || "(no-id)"})`,
+        );
+        return {
+          toolCallId,
+          name: fullToolName,
+          content: "Request aborted by user",
+          isError: true,
+          outcome: "aborted",
+        };
+      }
       this.logger.error(`Error executing tool ${fullToolName}: ${errorMsg}`);
       // 统一交互拒绝（AskDeniedError）：feedback 携带用户自定义回复/拒绝语义，
       // 原样反馈模型（区别于普通执行错误），模型据此自行调整

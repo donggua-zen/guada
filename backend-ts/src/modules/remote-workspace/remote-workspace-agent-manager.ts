@@ -838,6 +838,8 @@ export class RemoteAgent {
     deep: number | undefined,
     signal?: AbortSignal,
   ): Promise<{ files: { path: string; size: number }[]; hasMore: boolean }> {
+    // 唯一 requestId：见 grepRaw（agent 侧取消注册表 + 多连接共享 RPCHandler）
+    const requestId = `glob-${crypto.randomUUID()}`;
     const r = await this.rpc.call<{
       files?: { path: string; size: number }[];
       hasMore?: boolean;
@@ -851,6 +853,8 @@ export class RemoteAgent {
         deep,
       },
       signal,
+      undefined,
+      requestId,
     );
     return { files: r?.files ?? [], hasMore: !!r?.hasMore };
   }
@@ -936,10 +940,15 @@ export class RemoteAgent {
     const absPath = searchPath
       ? this.resolveRemotePath(searchPath)
       : this.basePath;
+    // 唯一 requestId：agent 侧可取消请求注册表按 id 索引，且 WS 的 RPCHandler
+    // 由多连接共享；默认 r{N} 在重连后会复用，可能与未清理的取消墓碑/在途请求相撞。
+    const requestId = `grep-${crypto.randomUUID()}`;
     const results = await this.rpc.call<string[]>(
       "grep",
       { pattern, path: absPath, maxResults, ignore: ignore || [] },
       signal,
+      undefined,
+      requestId,
     );
     return results || [];
   }
