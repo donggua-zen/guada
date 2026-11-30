@@ -604,7 +604,7 @@ export class SessionsController {
     }
 
     if (!filePath) {
-      throw new Error("File path is required");
+      throw new BadRequestException("File path is required");
     }
 
     // 确定工作目录路径（已自动确保目录存在）
@@ -614,17 +614,19 @@ export class SessionsController {
     const resolvedPath = this.workspaceService.resolveFilePath(filePath, workspaceDir);
 
     // 确保文件在工作目录内
+    // 用 HttpException 子类而不是裸 Error：AllExceptionsFilter 只认 HttpException，
+    // 裸 Error 会被压成 500，前端取图时无法区分「图不存在」与「服务异常」。
     if (!resolvedPath.startsWith(workspaceDir + path.sep) && resolvedPath !== workspaceDir) {
-      throw new Error("Access denied: File is outside workspace directory");
+      throw new ForbiddenException("Access denied: File is outside workspace directory");
     }
 
     if (!fs.existsSync(resolvedPath)) {
-      throw new Error("File not found");
+      throw new NotFoundException("File not found");
     }
 
     const stat = fs.statSync(resolvedPath);
     if (stat.isDirectory()) {
-      throw new Error("Cannot read directory as file");
+      throw new BadRequestException("Cannot read directory as file");
     }
 
     // 根据扩展名设置 Content-Type（音视频/位图/pdf 走前后端契约表，否则 .mp4 会发成

@@ -1278,7 +1278,8 @@ html.gd-resizing .ts-dot-matrix,
 html.gd-resizing .animate-spin,
 html.gd-resizing .animate-pulse,
 html.gd-resizing .gd-run-shimmer,
-html.gd-resizing .is-shimmer {
+html.gd-resizing .is-shimmer,
+html.gd-resizing .markdown-image-card__spinner {
   animation-play-state: paused !important;
 }
 

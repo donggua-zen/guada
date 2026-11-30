@@ -14,6 +14,12 @@ import { useDiffDOM } from "../../composables/useDiffDOM";
 import { useThrottledValue } from "../../composables/useThrottledValue";
 import { createGroupedBlockRenderer, type GroupedRenderResult } from "../../utils/markdownImageBlocks";
 import { applyImageNaturalSize, renderMarkdownImageCard, type MarkdownImageResolution } from "../../utils/markdownImages";
+import {
+    loadImageObjectUrl,
+    peekImageObjectUrl,
+    invalidateImageObjectUrl,
+    releaseSessionImageUrls,
+} from "../../utils/markdownImageLoader";
 import { DiffDOM } from 'diff-dom';
 import { perfStart } from '../../utils/perf';
 import { toast } from '@/components/ui/toastService';
@@ -36,10 +42,20 @@ const props = withDefaults(defineProps<{
      * 生产链路不要传，交给 sessionId 走会话工作目录解析。
      */
     resolveImage?: (src: string) => MarkdownImageResolution;
+    /**
+     * 可选：图片地址 → 已知原始尺寸。
+     *
+     * 正文里的图片只是文本（模型写的 `![](path)`），拿不到工具结果的 FileRef；
+     * 调用方若有 `images: FileRef[]`（工具产图，含 width/height），把它映射进来，
+     * 卡片就能在字节到达前用 aspect-ratio 占好位置，避免加载后跳版。
+     * 缺省 = 不做预留，加载后按 naturalWidth 定尺寸（现状行为）。
+     */
+    imageSizes?: (src: string) => { width?: number; height?: number } | undefined;
 }>(), {
     streaming: false,
     sessionId: '',
     resolveImage: undefined,
+    imageSizes: undefined,
 });
 
 const emit = defineEmits<{
@@ -92,7 +108,8 @@ const imageRetries = new Map<string, number>();
 function retryImage(card: HTMLElement) {
     const source = card.dataset.mdImageSrc;
     if (!source) return;
-    imageRetries.set(source, (imageRetries.get(source) || 0) + 1);
+    const nextRetry = (imageRetries.get(source) || 0) + 1;
+    imageRetries.set(source, nextRetry);
     // 调用方可能需要切换图片来源（预览页模拟「文件稍后生成」）；
     // 必须在重渲染前通知，渲染时才能拿到新来源。
     emit('retryImage', source);
@@ -100,6 +117,22 @@ function retryImage(card: HTMLElement) {
     blockRenderer.reset();
     lastRenderedHTML = '';
     renderWithDiffDOM();
+    // 重试时 HTML 可能完全没变（同地址同 retry 之外的属性一致），
+    // renderWithDiffDOM 会在 newHTML === lastRenderedHTML 处早退，
+    // 因此必须显式把当前 DOM 里的卡片复位并重新取字节。
+    const container = markdownContainerRef.value;
+    container?.querySelectorAll<HTMLElement>('.markdown-image-card').forEach((el) => {
+        if (el.dataset.mdImageSrc !== source) return;
+        el.dataset.mdImageState = 'loading';
+        const image = el.querySelector<HTMLImageElement>('img[data-md-image-blob]');
+        if (!image) return;
+        image.removeAttribute('src');
+        image.dataset.mdImageBlob = 'pending';
+        blobCardInflight.delete(image);
+        const ref = readBlobTarget(image);
+        if (ref) invalidateImageObjectUrl(ref.target);
+        void hydrateOneCard(image);
+    });
 }
 
 function openImagePreview(card: HTMLElement) {
@@ -130,7 +163,128 @@ function handleImageEvent(event: Event) {
     syncImageCard(event.target, event);
 }
 
-/** diff 之后补同步：patch 出来的新 img 可能已经完成加载，不再触发 load 事件 */
+/** 每张卡片在 loader 里的引用状态，卸载/重渲染时按此减引用 */
+interface BlobCardRef {
+    target: { url: string; sessionId: string; fileKey: string }
+    retry: number
+}
+
+/** img 元素 → 它持有的 loader 引用（同一 img 只会有一个） */
+const blobCardRefs = new WeakMap<HTMLImageElement, BlobCardRef>();
+/** 正在取字节的 img，避免 diff 后重复下发 */
+const blobCardInflight = new WeakSet<HTMLImageElement>();
+/** 等待进入视口后再取字节的卡片（替代 loading="lazy"） */
+const pendingBlobCards = new Set<HTMLImageElement>();
+
+/** 从 data 属性还原 loader 需要的 target */
+function readBlobTarget(image: HTMLImageElement): BlobCardRef | null {
+    const url = image.dataset.mdImageUrl;
+    const sessionId = image.dataset.mdImageSession;
+    const fileKey = image.dataset.mdImageKey;
+    if (!url || !sessionId || !fileKey) return null;
+    const card = image.closest<HTMLElement>('.markdown-image-card');
+    const retry = card ? (imageRetries.get(card.dataset.mdImageSrc || '') ?? 0) : 0;
+    return { target: { url, sessionId, fileKey }, retry };
+}
+
+/** 把 blob URL 写进 img（若已被 diff 替换成别的节点则放弃） */
+function applyBlobToImage(image: HTMLImageElement, ref: BlobCardRef, url: string) {
+    if (!image.isConnected) return;
+    image.src = url;
+    image.dataset.mdImageBlob = 'ready';
+    const card = image.closest<HTMLElement>('.markdown-image-card');
+    if (card && card.dataset.mdImageState === 'loading') {
+        // load 事件会补 ready 与尺寸；这里只兜底清掉 pending 标记
+        void card;
+    }
+    // 记录引用，卸载时按此减
+    const existing = blobCardRefs.get(image);
+    if (!existing) blobCardRefs.set(image, ref);
+}
+
+/** 单张卡片取字节（失败落 error 态，可点重试） */
+async function hydrateOneCard(image: HTMLImageElement) {
+    if (blobCardInflight.has(image)) return;
+    const ref = readBlobTarget(image);
+    if (!ref) return;
+
+    // 命中缓存：同步写入，避免 Any 闪烁
+    const cached = peekImageObjectUrl(ref.target, ref.retry);
+    if (cached) {
+        applyBlobToImage(image, ref, cached);
+        return;
+    }
+
+    blobCardInflight.add(image);
+    try {
+        const url = await loadImageObjectUrl(ref.target, { retry: ref.retry });
+        applyBlobToImage(image, ref, url);
+    } catch (error) {
+        const card = image.closest<HTMLElement>('.markdown-image-card');
+        if (card) card.dataset.mdImageState = 'error';
+        console.warn('[MarkdownContent] 图片取字节失败', {
+            sessionId: ref.target.sessionId,
+            key: ref.target.fileKey,
+            error: error instanceof Error ? error.message : String(error),
+        });
+    } finally {
+        blobCardInflight.delete(image);
+        pendingBlobCards.delete(image);
+    }
+}
+
+/**
+ * 水合：给「未写 src 的 blob 卡片」取字节。
+ *
+ * 必须在**每次** innerHTML / diffDOM 之后调用——diff 会替换掉 img 节点，
+ * 旧节点上的 src 与 WeakMap 记录都不会跟过来。
+ *
+ * 视口门控：走 fetch 后 `loading="lazy"` 失效，长会话（25+ 张图）会一次性全拉，
+ * 所以复用一个独立的 IntersectionObserver，进入视口才真正请求。
+ */
+function hydrateImageCards() {
+    const container = markdownContainerRef.value;
+    if (!container) return;
+    const observer = ensureBlobCardObserver();
+
+    container.querySelectorAll<HTMLImageElement>('img[data-md-image-blob="pending"]').forEach((image) => {
+        // 已缓存：立即显示，不必等视口
+        const ref = readBlobTarget(image);
+        if (!ref) return;
+        const cached = peekImageObjectUrl(ref.target, ref.retry);
+        if (cached) {
+            applyBlobToImage(image, ref, cached);
+            return;
+        }
+        if (observer) {
+            pendingBlobCards.add(image);
+            observer.observe(image);
+            return;
+        }
+        // 无 IntersectionObserver（测试/老环境）：直接取
+        void hydrateOneCard(image);
+    });
+}
+
+let blobCardObserver: IntersectionObserver | null = null;
+
+function ensureBlobCardObserver(): IntersectionObserver | null {
+    if (blobCardObserver) return blobCardObserver;
+    if (typeof IntersectionObserver === 'undefined') return null;
+    blobCardObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const image = entry.target as HTMLImageElement;
+            blobCardObserver?.unobserve(image);
+            if (!pendingBlobCards.has(image)) continue;
+            pendingBlobCards.delete(image);
+            void hydrateOneCard(image);
+        }
+    }, { rootMargin: '200px 0px', threshold: 0 });
+    return blobCardObserver;
+}
+
+/** 把 blob URL 写进 img（若已被 diff 替换成别的节点则放弃） */
 function syncAllImageCards() {
     markdownContainerRef.value?.querySelectorAll<HTMLImageElement>('.markdown-image-card img').forEach((image) => {
         const card = image.closest<HTMLElement>('.markdown-image-card');
@@ -160,6 +314,8 @@ const marked = imageContextEnabled.value
             sessionId: props.sessionId,
             resolveImage: props.resolveImage,
             retry: imageRetries.get(src) || 0,
+            // 已知尺寸时用于加载前预留（来自工具结果 FileRef.width/height）
+            ...(props.imageSizes?.(src) ?? {}),
         }),
     })
     : sharedMarked;
@@ -181,6 +337,56 @@ const markdownContainerRef = ref<HTMLElement | null>(null);
 let lastRenderedHTML = ''; // 保存上一次渲染的完整 HTML
 let diffEngine: DiffDOM | null = null; // diff-dom 实例
 
+// ── 离屏图片卡片：暂停无限 spinner ──
+// 卡片 img 带 loading="lazy"：离屏图不会被浏览器取，也就永远不触发 load/error，
+// data-md-image-state 停在 loading，spinner 的 infinite 动画在屏外持续空转。
+// 实测一个长会话里有 25 张这样的卡片：1.8 秒内 111 次样式重算 / 216 次绘制，
+// 全部暂停后降到 4 / 0。这里只打属性（CSS 负责暂停），不移除节点、不改布局；
+// 滚回视口立即摘掉属性，spinner 恢复。
+const OFFSCREEN_CARD_ATTR = 'data-md-image-offscreen';
+const OFFSCREEN_CARD_ROOT_MARGIN = '200px 0px';
+let offscreenCardObserver: IntersectionObserver | null = null;
+const observedCardEls = new Set<HTMLElement>();
+
+function ensureOffscreenCardObserver(): IntersectionObserver | null {
+    if (offscreenCardObserver) return offscreenCardObserver;
+    if (typeof IntersectionObserver === 'undefined') return null;
+    offscreenCardObserver = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+            const card = entry.target as HTMLElement;
+            if (entry.isIntersecting) card.removeAttribute(OFFSCREEN_CARD_ATTR);
+            else card.setAttribute(OFFSCREEN_CARD_ATTR, 'true');
+        }
+    }, {
+        rootMargin: OFFSCREEN_CARD_ROOT_MARGIN,
+        threshold: 0,
+    });
+    return offscreenCardObserver;
+}
+
+/**
+ * 与容器内容对齐观察集合。必须每次渲染后调用：
+ * innerHTML / diff-dom 会替换卡片节点（DOM-only 属性也可能被 diff 丢掉），
+ * 这里同时回收已离开容器的旧节点，避免 IO 强引用导致泄漏。
+ */
+function syncOffscreenCards() {
+    const container = markdownContainerRef.value;
+    if (!container) return;
+    const observer = ensureOffscreenCardObserver();
+    if (!observer) return;
+    const cards = new Set(container.querySelectorAll<HTMLElement>('.markdown-image-card'));
+    for (const el of observedCardEls) {
+        if (cards.has(el)) continue;
+        observer.unobserve(el);
+        observedCardEls.delete(el);
+    }
+    for (const card of cards) {
+        if (observedCardEls.has(card)) continue;
+        observedCardEls.add(card);
+        observer.observe(card);
+    }
+}
+
 // 生命周期：初始化 diff-dom
 onMounted(() => {
     diffEngine = useDiffDOM();
@@ -199,6 +405,7 @@ const initialRender = () => {
         blockRenderer.reset();
         container.innerHTML = '';
         lastRenderedHTML = '';
+        syncOffscreenCards();
         return;
     }
 
@@ -225,6 +432,8 @@ const initialRender = () => {
         domSpan?.end({ chars });
     }
     syncAllImageCards();
+    hydrateImageCards();
+    syncOffscreenCards();
 };
 
 /**
@@ -245,6 +454,7 @@ const renderWithDiffDOM = () => {
             container.innerHTML = '';
             lastRenderedHTML = '';
         }
+        syncOffscreenCards();
         return;
     }
 
@@ -301,6 +511,8 @@ const renderWithDiffDOM = () => {
         diffSpan?.end({ html: newHTML.length });
     }
     syncAllImageCards();
+    hydrateImageCards();
+    syncOffscreenCards();
 };
 
 // 监听渲染值变化（流式时是节流后的值）
@@ -313,6 +525,15 @@ watch(
 
 onBeforeUnmount(() => {
     imageRetries.clear();
+    offscreenCardObserver?.disconnect();
+    offscreenCardObserver = null;
+    observedCardEls.clear();
+    blobCardObserver?.disconnect();
+    blobCardObserver = null;
+    pendingBlobCards.clear();
+    // 释放本会话的 blob URL：组件销毁后不再有消费者（查看器另有自己的引用）
+    const sid = props.sessionId;
+    if (sid) releaseSessionImageUrls(sid);
 });
 </script>
 

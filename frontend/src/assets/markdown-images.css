@@ -53,6 +53,15 @@
   min-height: 0;
 }
 
+/* 已知原始尺寸时，加载中就按比例占好位置——图片到位后不再撑开布局，
+   整段正文不会因为图片 load 而跳动。
+   宽高比由 renderMarkdownImageCard 以 CSS 变量 --md-image-ratio 写在卡片上
+   （attr() 的数值类型支持尚不稳定，变量是更可靠的通道）。 */
+.markdown-image-card[data-md-image-ratio='true'] .markdown-image-card__body {
+  aspect-ratio: var(--md-image-ratio);
+  min-height: 0;
+}
+
 .markdown-image-card img {
   display: block;
   width: 100%;
@@ -83,6 +92,14 @@
   border-top-color: var(--gd-color-primary);
   border-radius: 50%;
   animation: md-image-spin 0.8s linear infinite;
+}
+
+/* 离屏卡片由 MarkdownContent 的 IntersectionObserver 打标记：暂停无限 spinner。
+   背景：img 走 loading="lazy"，离屏图不会被取图，也就永远不触发 load/error，
+   状态停在 loading、spinner 在屏外持续空转（实测 25 张卡片带来 111 次样式重算 /
+   216 次绘制每 1.8 秒）。只暂停动画，不移除节点、不改布局；滚回视口即恢复。 */
+.markdown-image-card[data-md-image-offscreen='true'] .markdown-image-card__spinner {
+  animation-play-state: paused;
 }
 
 .markdown-image-card__retry {

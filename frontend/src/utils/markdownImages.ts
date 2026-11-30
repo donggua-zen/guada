@@ -31,6 +31,28 @@ export interface MarkdownImageResolution {
   rejectedReason?: string
 }
 
+/**
+ * 图片应如何被加载。
+ *
+ * - `blob`  ：自家端点，运行时取字节转 blob URL（JWT 走请求头，不进 URL）
+ * - `direct`：外部图（http/https/data/blob），浏览器直连——第三方图床无 CORS，
+ *             不能盲目 fetch，否则一张都显示不出来
+ * - `blocked`：路径越界/协议非法，渲染占位说明
+ */
+export type MarkdownImageTarget =
+  | { kind: 'blob'; url: string; sessionId: string; fileKey: string }
+  | { kind: 'direct'; url: string }
+  | { kind: 'blocked'; reason: string }
+
+export interface MarkdownImagePlan {
+  target: MarkdownImageTarget
+  /** 落盘文件名，作为卡片角标（也是无障碍文案的兜底） */
+  fileName: string
+  /** 已知的原始像素尺寸（用于加载前预留空间，避免跳版） */
+  width?: number
+  height?: number
+}
+
 /** 词法归一：拒绝上跳越出工作目录的引用（跨平台，不依赖后端返回 403 再报错） */
 export function normalizeWorkspaceRelativePath(raw: string): string | null {
   const segments: string[] = []
@@ -98,6 +120,106 @@ export function resolveMarkdownImage(src: string, sessionId: string): MarkdownIm
   return { url: apiService.getWorkspaceRawFileUrl(sessionId, relative), fileName: fileNameOf(relative) }
 }
 
+/**
+ * 解析图片地址 → 加载计划（含加载方式、文件名、可选尺寸）。
+ *
+ * 与 {@link resolveMarkdownImage} 的差别：这里**不产出带 token 的成品 URL**，
+ * 而是说明"该用哪种方式加载"。自家端点走 `blob`（取字节时用 Authorization 头），
+ * 外部图保持 `direct`，这样登录凭证不会出现在消息文本里。
+ *
+ * @param src Markdown 里的原始地址
+ * @param sessionId 该消息所属会话（不是当前激活会话）
+ * @param meta 可选的已知尺寸（来自 FileRef / 插件 imageRefs），用于加载前预留空间
+ */
+export function resolveMarkdownImageTarget(
+  src: string,
+  sessionId: string,
+  meta?: { width?: number; height?: number },
+): MarkdownImagePlan {
+  const raw = src.trim()
+  const fileNameOf = (value: string) => baseNameOf(value) || value
+  const size = {
+    ...(Number.isFinite(meta?.width) && (meta?.width ?? 0) > 0 ? { width: meta!.width } : {}),
+    ...(Number.isFinite(meta?.height) && (meta?.height ?? 0) > 0 ? { height: meta!.height } : {}),
+  }
+
+  if (!raw) {
+    return { target: { kind: 'blocked', reason: '图片地址为空' }, fileName: '图片' }
+  }
+
+  // 外部地址直连：第三方图床没有 CORS，fetch 会整片失败
+  if (isExternalImageSource(raw)) {
+    return { target: { kind: 'direct', url: raw }, fileName: fileNameOf(raw), ...size }
+  }
+
+  const scheme = raw.match(/^([A-Za-z][A-Za-z0-9+.-]*):/)
+  const isDriveLetter = Boolean(scheme && scheme[1]!.length === 1)
+  if (scheme && !isDriveLetter && !/^file:/i.test(raw)) {
+    return {
+      target: { kind: 'blocked', reason: `不支持的图片协议：${scheme[1]}:` },
+      fileName: fileNameOf(raw),
+    }
+  }
+
+  // sessions/<id>/... 自包含引用：直接拼附件端点（不带 token）
+  if (raw.startsWith('sessions/')) {
+    const match = raw.match(/^sessions\/([^/]+)\/(.+)$/)
+    if (!match) {
+      return { target: { kind: 'blocked', reason: '会话图片引用格式不正确' }, fileName: fileNameOf(raw) }
+    }
+    const [, ownerId, rel] = match
+    return {
+      target: {
+        kind: 'blob',
+        // 注意：不带 `/api/v1` 前缀——这份 URL 交给 apiService._request，
+        // axios 实例的 baseURL 已经含 `/api/v1`，重复拼接会得到 /api/v1/api/v1/... 而 404。
+        url: `/sessions/${encodeURIComponent(ownerId)}/attachments/raw-file?path=${encodeURIComponent(rel)}`,
+        sessionId: ownerId,
+        fileKey: rel,
+      },
+      fileName: fileNameOf(rel),
+      ...size,
+    }
+  }
+
+  // file:// 与绝对路径：会话目录内的走附件端点，其余交给工作区端点
+  const localAbsolute = fileUrlToPath(raw) ?? (isAbsoluteLocalPath(raw) ? raw.replace(/\\/g, '/') : null)
+  if (localAbsolute) {
+    const attachment = toSessionAttachmentStoragePath(localAbsolute, sessionId)
+    if (attachment) {
+      const plan = resolveMarkdownImageTarget(attachment, sessionId, meta)
+      return { ...plan, fileName: fileNameOf(localAbsolute) }
+    }
+    return {
+      target: {
+        kind: 'blob',
+        // 同上：交给 apiService 时不要再带 /api/v1
+        url: `/sessions/${encodeURIComponent(sessionId)}/workspace/raw-file?path=${encodeURIComponent(localAbsolute)}`,
+        sessionId,
+        fileKey: `workspace:${localAbsolute}`,
+      },
+      fileName: fileNameOf(localAbsolute),
+      ...size,
+    }
+  }
+
+  const relative = normalizeWorkspaceRelativePath(raw)
+  if (!relative) {
+    return { target: { kind: 'blocked', reason: '图片路径越出工作目录' }, fileName: fileNameOf(raw) }
+  }
+  return {
+    target: {
+      kind: 'blob',
+      // 同上：交给 apiService 时不要再带 /api/v1
+      url: `/sessions/${encodeURIComponent(sessionId)}/workspace/raw-file?path=${encodeURIComponent(relative)}`,
+      sessionId,
+      fileKey: `workspace:${relative}`,
+    },
+    fileName: fileNameOf(relative),
+    ...size,
+  }
+}
+
 /** 重试计数追加到查询串（`raw-file` 忽略未知参数，值变化即触发浏览器重新请求） */
 export function withRetryParam(url: string, retry: number): string {
   if (!retry) return url
@@ -121,9 +243,13 @@ export interface MarkdownImageRenderInput {
   sessionId: string
   /** 该图片的重试次数（0 表示首次） */
   retry: number
+  /** 已知原始尺寸（用于加载前预留空间，避免跳版） */
+  width?: number
+  height?: number
   /**
    * 地址解析器覆盖：默认按会话工作目录解析（生产路径）。
    * 临时预览页用它注入演示图片，从而与正式实现共用同一套卡片/分组/交互代码。
+   * 返回旧形态（MarkdownImageResolution）时走「直连 src」路径，保持预览页兼容。
    */
   resolveImage?: (src: string) => MarkdownImageResolution
 }
@@ -134,31 +260,42 @@ const BLOCKED_IMAGE_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="current
 /**
  * 单张图片的卡片标记。行为由 MarkdownContent 的事件委托承担：
  * - 点击卡片 → 预览（同组内左右切换）
- * - 点击重试 → 换一个带 `_mdRetry` 的地址重新渲染
+ * - 点击重试 → 丢弃缓存重新取字节
  * 尺寸（原尺寸 / 单图半宽 / 长图收窄）由图片 load 事件后的 DOM 同步补上。
  *
- * 被拦截（例如越出工作目录、不支持的协议）时不发请求，直接渲染占位图 + 原因，
- * 让用户看到「这里本该有一张图，但被拒绝了」，而不是一块空白。
+ * 两种渲染路径：
+ * - `resolveImage` 覆盖（预览页）：直接写 `src`，行为与改造前一致
+ * - 默认（生产）：自家端点**不写 src**，只留 `data-md-image-blob="pending"`，
+ *   由 MarkdownContent 水合时取字节转 blob URL 再赋值。这样登录 token 不会
+ *   进入消息文本/浏览器缓存；外部图仍直连（第三方图床无 CORS）。
  */
 export function renderMarkdownImageCard(input: MarkdownImageRenderInput): string {
-  const resolved = (input.resolveImage ?? ((src: string) => resolveMarkdownImage(src, input.sessionId)))(input.src)
-  const label = input.alt.trim() || resolved.fileName
-  const url = withRetryParam(resolved.url, input.retry)
-  const blocked = !resolved.url
+  const plan = resolvePlan(input)
+  const label = input.alt.trim() || plan.fileName
+  const blockedTarget = plan.target.kind === 'blocked' ? plan.target : null
+  const blocked = blockedTarget !== null
   const state = blocked ? 'blocked' : 'loading'
   const titleAttr = input.title ? ` title="${escapeHtmlAttribute(input.title)}"` : ''
-  const reason = resolved.rejectedReason ?? ''
+  const reason = blockedTarget?.reason ?? ''
   const labelAttr = escapeHtmlAttribute(label)
+
+  // 已知尺寸时先按比例占位，避免图片加载完成后撑开导致整段跳动。
+  // 用 CSS 变量而不是 attr()：attr() 的数值类型支持在浏览器间不稳定。
+  const ratioAttrs = plan.width && plan.height
+    ? ` data-md-image-ratio="true" style="--md-image-ratio:${plan.width} / ${plan.height}"`
+    : ''
 
   // 被拦截的卡片不可点击、不可聚焦：它不是「可预览的图片」，只是说明为什么没有图
   const interactiveAttrs = blocked
     ? `role="img" aria-label="图片不可用：${escapeHtmlAttribute(reason)}"`
     : `tabindex="0" role="button" aria-label="查看图片：${labelAttr}" title="${labelAttr}"`
 
-  return `<span class="markdown-image-card" data-md-image-src="${escapeHtmlAttribute(input.src)}" data-md-image-state="${state}" ${interactiveAttrs}>
+  const imgTag = blocked ? '' : renderImageTag(plan, labelAttr, titleAttr)
+
+  return `<span class="markdown-image-card" data-md-image-src="${escapeHtmlAttribute(input.src)}" data-md-image-state="${state}"${ratioAttrs} ${interactiveAttrs}>
   <span class="markdown-image-card__body">
     ${blocked ? `<span class="markdown-image-card__blocked">${BLOCKED_IMAGE_ICON}<span class="markdown-image-card__blocked-title">图片不可用</span><span class="markdown-image-card__blocked-reason">${escapeHtmlAttribute(reason)}</span></span>` : ''}
-    ${!blocked ? `<img src="${escapeHtmlAttribute(url)}" alt="${labelAttr}"${titleAttr} loading="lazy" decoding="async" />` : ''}
+    ${imgTag}
     ${blocked ? '' : `<span class="markdown-image-card__placeholder">
       <span class="markdown-image-card__spinner" aria-hidden="true"></span>
       <span class="markdown-image-card__message">正在加载图片…</span>
@@ -166,8 +303,36 @@ export function renderMarkdownImageCard(input: MarkdownImageRenderInput): string
     </span>`}
     <span class="markdown-image-card__expand" aria-hidden="true">↗</span>
   </span>
-  <span class="markdown-image-card__caption"><span>${labelAttr}</span><span class="markdown-image-card__file">${escapeHtmlAttribute(resolved.fileName)}</span></span>
+  <span class="markdown-image-card__caption"><span>${labelAttr}</span><span class="markdown-image-card__file">${escapeHtmlAttribute(plan.fileName)}</span></span>
 </span>`
+}
+
+/** 统一入口：既支持「预览页注入旧形态」，也支持新 target 计划 */
+function resolvePlan(input: MarkdownImageRenderInput): MarkdownImagePlan {
+  if (!input.resolveImage) return resolveMarkdownImageTarget(input.src, input.sessionId, input)
+
+  const legacy = input.resolveImage(input.src)
+  if (!legacy.url) {
+    return { target: { kind: 'blocked', reason: legacy.rejectedReason ?? '图片不可用' }, fileName: legacy.fileName }
+  }
+  return {
+    target: { kind: 'direct', url: withRetryParam(legacy.url, input.retry) },
+    fileName: legacy.fileName,
+    ...(input.width ? { width: input.width } : {}),
+    ...(input.height ? { height: input.height } : {}),
+  }
+}
+
+function renderImageTag(plan: MarkdownImagePlan, labelAttr: string, titleAttr: string): string {
+  if (plan.target.kind === 'direct') {
+    return `<img src="${escapeHtmlAttribute(plan.target.url)}" alt="${labelAttr}"${titleAttr} loading="lazy" decoding="async" />`
+  }
+  if (plan.target.kind === 'blob') {
+    // 关键：不写 src。水合时才取字节并赋 blob URL，
+    // 这样 token 不会出现在 HTML/消息文本里。
+    return `<img data-md-image-blob="pending" data-md-image-url="${escapeHtmlAttribute(plan.target.url)}" data-md-image-session="${escapeHtmlAttribute(plan.target.sessionId)}" data-md-image-key="${escapeHtmlAttribute(plan.target.fileKey)}" alt="${labelAttr}"${titleAttr} decoding="async" />`
+  }
+  return ''
 }
 
 /** 画廊卡片宽度：按缩略图高度反推比例，宽图占得宽、竖图占得窄，避免整行空出一大片 */

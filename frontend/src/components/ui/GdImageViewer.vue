@@ -151,7 +151,9 @@ function handleKeydown(event: KeyboardEvent) {
   if (closing.value || !props.visible) { event.preventDefault(); return }
   if (event.key === 'Tab') {
     const buttons = [...root.value!.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')].filter(button => button.getClientRects().length)
-    const first = buttons[0], last = buttons.at(-1)
+    // 用下标取末项而不是 `at(-1)`：tsconfig 的 lib 是 ES2020，`Array.prototype.at`
+    // 属 ES2022，类型检查会报 TS2550（运行时虽可用，但会让 vue-tsc 整体失败）。
+    const first = buttons[0], last = buttons[buttons.length - 1]
     const focused = document.activeElement
     if (event.shiftKey && (focused === first || focused === root.value || !root.value!.contains(focused))) {
       event.preventDefault(); last?.focus()
