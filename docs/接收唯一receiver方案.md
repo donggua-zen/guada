@@ -33,7 +33,7 @@ CRUD、jobs、bot、队列、todo/goal…）也全量广播。客户端用 `sess
 
 | 名称 | 含义 | 用途 |
 |---|---|---|
-| `logSeq` | 发布时刻**未钳制**的真实落库 seq | 推进已应用水位 `appliedSeq` |
+| `logSeq` | 发布时刻**未钳制**的真实落库 seq（日志尾） | 快照尾部覆盖判断；**不推进**已应用水位 |
 | `baseSeq` | **传输区间基座**（可能被单调钳制） | 重放去重、缺口判定 |
 | `chunkSeq` | 同一 `baseSeq` 区间内第 n 个帧（1 起，区间前进时归零） | 与 `baseSeq` 组成去重元组 |
 
@@ -47,7 +47,11 @@ CRUD、jobs、bot、队列、todo/goal…）也全量广播。客户端用 `sess
 
 ## 三、已应用水位 `appliedSeq`
 
-- 只由**实际应用进树的持久化事件**推进：live 帧的 `logSeq`、增量批的 `endSeq`、事件页的 `endSeq`。
+- 只由**可证明连续的持久化事件**推进：整页快照的 `endSeq`、通过接缝/批内连续性校验的增量批 `endSeq`。
+- **live 帧不推进**：`logSeq` 是发布时刻的日志尾，不是该帧对应的持久化事件 seq（delta 不落盘，
+  一条 assistant 消息在 LLM 调用结束后才整条落盘，多个 delta 共享同一 `logSeq`）。收到一帧
+  不能证明 `seq <= logSeq` 的事件都已应用——推进会把从未下发的持久化修复事件（完整块、
+  metadata、工具图片等）永久跳过；`setAppliedSeq` 又是 max 单调，只能靠整页快照下调。
 - 写入必须在投影**之后**：投影抛错时 hub 的 try/catch 会吞掉异常，若水位先推进，这条事件
   既没进树、也不会被下次增量取回——静默永久丢失。
 - `setAppliedSeq` 取 max（并发路径乱序保护）；整页重建走 `resetAppliedSeq`（可降），

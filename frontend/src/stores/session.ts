@@ -1048,8 +1048,13 @@ export const useSessionStore = defineStore('session', () => {
     /**
      * 已应用水位（本地树已反映到的最高持久化 seq）
      *
-     * 单调递增：并发路径（live logSeq / 增量批 endSeq / 整页 endSeq）谁先到都不会回退，
-     * 避免"回退水位 → 重复拉取同一段"或"跳过缺口"。
+     * 单调递增：并发路径谁先到都不会回退，避免"回退水位 → 重复拉取同一段"或"跳过缺口"。
+     *
+     * **覆盖承诺**：只有"连续性可证明"的路径可以推进——整页快照 endSeq（resetAppliedSeq）
+     * 与通过接缝/批内连续性校验的增量批 endSeq。**live 帧不得推进**：logSeq 只是发布时刻
+     * 的日志尾，不是该帧对应的持久化事件 seq（delta 不落盘，一条 assistant 消息在 LLM
+     * 调用结束后才整条落盘），收到帧不能证明中间持久化事件都已应用；多承诺会让补拉永久
+     * 跳过从未应用的修复事件，且 max 语义只能靠整页快照降回。
      */
     const setAppliedSeq = (sessionId: string, seq: number): void => {
         if (!Number.isFinite(seq) || seq < 0) return

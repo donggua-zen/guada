@@ -19,6 +19,7 @@ import type { PendingAsk } from "@/types/session";
  * - 重复应用幂等（reasoning 时长不翻倍）
  * - 已收尾回合不被重新标成工作中
  * - 批次从回合中间开始时用未闭合回合播种游标
+ * - 水位停在更早回合 / 拉取期间回合切换 → 回退整页重拉（防上一轮内容挂进当前回合）
  * - 水位缺失 / 多未闭合回合 / 缺口超批 / 应用失败 → 回退整页重拉
  */
 
@@ -656,5 +657,135 @@ describe("catchUpIncrementally：增量优先 / 回退判定", () => {
     });
 
     expect(store.state.appliedSeq).toBe(21);
+  });
+});
+
+describe("catchUpIncrementally：跨回合批次的归因守卫", () => {
+  // 与真实落库事件同形：assistant/message 不带 turnId，归属只由 turn 括号界定。
+  const domainTurnStart = (turnId: string, seq: number) =>
+    ({ type: "turn/start", seq, data: { turnId } }) as any;
+  const domainTurnFinish = (turnId: string, seq: number) =>
+    ({ type: "turn/finish", seq, data: { turnId, finishReason: "stop" } }) as any;
+  const domainAssistant = (messageId: string, seq: number, text: string) =>
+    ({
+      type: "assistant/message",
+      seq,
+      data: { messageId, content: [{ type: "text", text }], metadata: {} },
+    }) as any;
+
+  const liveTurnStart = (store: ReturnType<typeof createStore>, turnId: string) =>
+    applyLiveChunk(store, "s1", { type: "turn_start", turnId } as any);
+  const liveTurnEnd = (store: ReturnType<typeof createStore>, turnId: string) =>
+    applyLiveChunk(store, "s1", { type: "turn_end", turnId } as any);
+  const messagesOf = (store: ReturnType<typeof createStore>, turnId: string) =>
+    ((store.state.turns as any[]).find((t) => t.id === turnId)?.messages ?? []) as any[];
+
+  it("水位停在上一回合中间：不得把上一回合尾部消息挂进当前回合", async () => {
+    const store = createStore();
+    // 本地树由 live 帧推进：T1 已收尾，T2 流式中（唯一未闭合回合）
+    liveTurnStart(store, "t1");
+    liveTurnEnd(store, "t1");
+    liveTurnStart(store, "t2");
+    // 初始快照页尾落在 T1 中间（例如打开会话时 T1 正在流式）
+    store.state.appliedSeq = 2;
+
+    const res = await catchUpIncrementally({
+      store,
+      sessionId: "s1",
+      fetchTail: async () =>
+        batch([
+          domainAssistant("m1-tail", 3, "上一轮尾部"),
+          domainTurnFinish("t1", 4),
+          domainTurnStart("t2", 5),
+          domainAssistant("m2", 6, "当前轮"),
+        ]),
+    });
+
+    // 批首事件属于更早回合 T1，用 T2 播种会把 T1 的尾部消息挂进当前轮 → 必须整页重拉
+    expect(res.status).toBe("needs-full-reload");
+    expect(res.reason).toBe("batch-starts-before-open-turn");
+    expect(messagesOf(store, "t2").map((m) => m.messageId)).not.toContain("m1-tail");
+    // 未应用任何事件，水位原地不动（由整页快照重建后再复位）
+    expect(store.getAppliedSeq("s1")).toBe(2);
+  });
+
+  it("水位在当前回合中间，首个边界是本回合的 turn/finish → 仍走增量", async () => {
+    const store = createStore();
+    liveTurnStart(store, "t1");
+    store.state.appliedSeq = 3;
+
+    const res = await catchUpIncrementally({
+      store,
+      sessionId: "s1",
+      fetchTail: async () =>
+        batch([domainAssistant("m1", 4, "补"), domainTurnFinish("t1", 5)]),
+    });
+
+    expect(res.status).toBe("applied");
+    expect(messagesOf(store, "t1").map((m) => m.messageId)).toEqual(["m1"]);
+    expect(store.state.turns[0].state.isWorking).toBe(false);
+  });
+
+  it("水位在当前回合中间、批内无回合边界 → 仍走增量", async () => {
+    const store = createStore();
+    liveTurnStart(store, "t1");
+    store.state.appliedSeq = 3;
+
+    const res = await catchUpIncrementally({
+      store,
+      sessionId: "s1",
+      fetchTail: async () =>
+        batch([domainAssistant("m1", 4, "a"), domainAssistant("m2", 5, "b")]),
+    });
+
+    expect(res.status).toBe("applied");
+    expect(messagesOf(store, "t1").map((m) => m.messageId)).toEqual(["m1", "m2"]);
+  });
+
+  it("批内完成当前回合并开启下一回合：消息各归各回合", async () => {
+    const store = createStore();
+    liveTurnStart(store, "t1");
+    store.state.appliedSeq = 3;
+
+    const res = await catchUpIncrementally({
+      store,
+      sessionId: "s1",
+      fetchTail: async () =>
+        batch([
+          domainAssistant("m1", 4, "当前轮尾部"),
+          domainTurnFinish("t1", 5),
+          domainTurnStart("t2", 6),
+          domainAssistant("m2", 7, "下一轮"),
+        ]),
+    });
+
+    expect(res.status).toBe("applied");
+    expect(messagesOf(store, "t1").map((m) => m.messageId)).toEqual(["m1"]);
+    expect(messagesOf(store, "t2").map((m) => m.messageId)).toEqual(["m2"]);
+  });
+
+  it("拉取期间回合集合变化（当前回合结束并开新回合）→ 回退整页重拉", async () => {
+    const store = createStore();
+    liveTurnStart(store, "t1");
+    store.state.appliedSeq = 3;
+
+    const res = await catchUpIncrementally({
+      store,
+      sessionId: "s1",
+      fetchTail: async () => {
+        // 拉取等待期间 live 帧先到：T1 收尾、T2 开始 → 拉取前的归因假设失效
+        liveTurnEnd(store, "t1");
+        liveTurnStart(store, "t2");
+        return batch([domainAssistant("m1", 4, "补")]);
+      },
+    });
+
+    expect(res.status).toBe("needs-full-reload");
+    expect(res.reason).toBe("turn-changed-during-fetch");
+    expect(messagesOf(store, "t1")).toHaveLength(0);
+    // 批次没有进入 eventLog（否则之后 load-more re-fold 会按错误顺序折叠）
+    expect(
+      store.state.eventLog.filter((e: any) => typeof e.seq === "number"),
+    ).toHaveLength(0);
   });
 });

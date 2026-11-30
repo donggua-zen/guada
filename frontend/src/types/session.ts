@@ -306,8 +306,9 @@ export interface SessionState {
     /**
      * 已应用水位：本地树已反映到的最高持久化事件 seq（不持久化）。
      * 断点续传据此只拉缺失尾部（`seq > appliedSeq`）；未加载过内容时缺省。
-     * 只由"实际应用进树的持久化事件"推进（初始页 endSeq / 增量批 endSeq / live logSeq）；
-     * 整页重建时用 resetAppliedSeq 直接赋值（日志回绕后需要能下调）。
+     * 只由"可证明连续的持久化事件"推进（整页快照 endSeq / 通过接缝与批内连续性校验的
+     * 增量批 endSeq）；**live 帧不推进**——logSeq 只是发布时刻的日志尾，不能证明中间
+     * 持久化事件都已应用。整页重建时用 resetAppliedSeq 直接赋值（日志回绕后需要能下调）。
      */
     appliedSeq?: number
     inputMessage: InputMessageState

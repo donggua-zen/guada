@@ -509,7 +509,8 @@ export type WireStreamEvent = SessionStreamEvent & {
    * 传输区间基座：与 chunkSeq 组成去重位置 `(baseSeq, chunkSeq)`。
    *
    * 后端 manager 会做单调钳制（抵御并发 publish 乱序），因此它可能不等于真实落库游标。
-   * **推进已应用水位用 logSeq**（`useSessionEvents`），本字段只用于重放去重与区间归属。
+   * 本字段只用于重放去重与区间归属，**不推进已应用水位**（水位只由整页快照与
+   * 通过连续性校验的增量批推进）。
    */
   baseSeq?: number;
   /**
