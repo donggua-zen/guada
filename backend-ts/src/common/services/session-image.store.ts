@@ -78,6 +78,9 @@ export class SessionImageStore {
         previewUrl: `sessions/${sessionId}/previews/${previewRes.relativePath}`,
         fileExtension: 'jpg',
         refType: 'session',
+        // 尺寸随 ref 透出：前端据此在字节到达前预留布局，避免加载后跳版
+        width: image.width,
+        height: image.height,
       },
       absolutePath: imageRes.filePath,
     };

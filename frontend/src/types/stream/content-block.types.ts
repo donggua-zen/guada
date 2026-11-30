@@ -29,6 +29,12 @@ export interface FileRef {
   /** 扩展名（不带点，如 png；文件展示用） */
   fileExtension?: string;
   /**
+   * 图片原始像素尺寸（仅图片有值，来自后端 TranscodeResult）。
+   * 用于渲染时在字节到达前预留布局，避免加载完成后跳版。
+   */
+  width?: number;
+  height?: number;
+  /**
    * 用户原始本机绝对路径（Electron 能取到 getPathForFile 时才有值）。
    * 仅作模型可见的路径提示：不参与字节/展示解析（那仍是 url + refType），
    * 缺省即回落为 url 解析出的路径。与后端 FileRef.originalPath 同构。

@@ -33,6 +33,17 @@ export interface FileRef {
   /** 扩展名（不带点，如 png；前端文件展示用） */
   fileExtension?: string;
   /**
+   * 图片原始像素尺寸（仅图片有值）。
+   *
+   * 用途：前端渲染时**在字节到达前就能占好位置**，避免图片加载完成后撑开布局
+   * 导致整段正文跳动。转码阶段本来就会解出尺寸（TranscodeResult.width/height），
+   * 此前只是没往 ref 上带。
+   *
+   * 缺省（历史 JSONL、外部图、非图片）→ 前端退化为「加载后按 naturalWidth 定尺寸」。
+   */
+  width?: number;
+  height?: number;
+  /**
    * 用户原始本机绝对路径（Electron 能取到 `getPathForFile` 时才有值）。
    *
    * 语义严格限定为「**模型可见的路径提示**」：L1 管线的路径注解 / 纯文本占位 /
