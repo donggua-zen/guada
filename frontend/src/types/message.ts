@@ -134,9 +134,12 @@ export interface TurnState {
     /** 是否工作中：turn_start/turn_resume 置位，turn_end 复位 */
     isWorking?: boolean
     /**
-     * 工作时长秒表锚点（turn_start 置位时记录本地时钟，纯前端瞬态）：
+     * 工作时长秒表锚点（turn_start 置位时记录起点，纯前端瞬态）：
      * 流式期间 useElapsedTicker 从该锚点跳动展示已耗时；
      * 回合结束以服务端 turn.metadata.totalDurationMs 为准覆盖（本地锚点不再参与）。
+     *
+     * 起点来源分两路：live 的 turn_start 用本地收包时钟；历史重放（切会话/刷新/
+     * load-more 重折）用事件落盘时间 turn/start.time —— 故秒表不会因刷新或切走切回而归零。
      */
     startedAt?: number
     /**

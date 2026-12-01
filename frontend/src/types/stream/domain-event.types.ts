@@ -45,6 +45,14 @@ export type DomainEvent =
   | {
       type: "turn/start";
       seq: number;
+      /**
+       * 事件落盘时间（Unix 毫秒；JSONL `BaseEvent.time`）。旧事件可能缺省。
+       *
+       * 前端唯一的「回合真实起点」来源：历史重放（切会话/刷新/load-more）用它作
+       * 工作时长秒表锚点，避免把 `Date.now()` 当起点导致秒表归零。live 的
+       * turn_start 无此字段（实时收到，本地时钟即为起点）。
+       */
+      time?: number;
       data: {
         turnId: string;
         kind?: string;
@@ -53,7 +61,13 @@ export type DomainEvent =
         modelName?: string;
       };
     }
-  | { type: "turn/resume"; seq: number; data: { turnId: string } }
+  | {
+      type: "turn/resume";
+      seq: number;
+      /** 事件落盘时间（Unix 毫秒）；语义同 turn/start.time */
+      time?: number;
+      data: { turnId: string };
+    }
   | {
       type: "turn/finish";
       seq: number;

@@ -22,6 +22,7 @@ import {
 import {
   foldEvents,
   applyLiveChunk,
+  applyEventsIncremental,
   projectChunk,
   resetTurnTransientState,
   resetSessionTurnsTransientState,
@@ -1381,5 +1382,83 @@ describe("projectChunk 会话级交互卡先于缓存门控", () => {
       (b: any) => b.metadata?.toolCalls?.length,
     );
     expect(oldTool?.metadata?.toolCallsResponse).toBeUndefined();
+  });
+});
+
+// ── 工作时长秒表锚点 ──
+// 「已工作 N 秒」流式期间读 turn.state.startedAt。历史重放会把整棵回合树推倒重建，
+// 若锚点仍按 Date.now() 置位，切会话 / 刷新 / load-more 都会让秒表归零。
+// 修复：重放路径用事件落盘时间（turn/start.time）作锚点；live 路径无此字段，仍用本地时钟。
+describe("工作时长秒表锚点", () => {
+  let store: ReturnType<typeof createStore>;
+  beforeEach(() => { store = createStore(); });
+
+  /** 未收尾回合：领域事件里没有 turn/finish（模拟流式中途重放） */
+  function openTurnPage(tid: string, time?: number): any[] {
+    return [
+      {
+        type: "turn/start",
+        seq: 1,
+        ...(time != null ? { time } : {}),
+        data: { turnId: tid, modelName: "m1" },
+      },
+      {
+        type: "user/message",
+        seq: 2,
+        data: { messageId: `${tid}_u`, kind: "user", blocks: [{ type: "text", text: "你好" }], metadata: {} },
+      },
+    ];
+  }
+
+  it("重放用事件落盘时间作锚点（切会话/刷新不归零）", () => {
+    foldEvents(store as any, "s1", openTurnPage("T1", 1000));
+    expect(store.state.turns[0].state.startedAt).toBe(1000);
+  });
+
+  it("重放时间缺失（旧事件）时回落本地时钟，不为 undefined", () => {
+    const before = Date.now();
+    foldEvents(store as any, "s1", openTurnPage("T1"));
+    const startedAt = store.state.turns[0].state.startedAt;
+    expect(startedAt).toBeGreaterThanOrEqual(before);
+    expect(startedAt).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("已收尾回合：锚点保留事件时间，展示走 totalDurationMs", () => {
+    foldEvents(store as any, "s1", [
+      ...openTurnPage("T1", 1000),
+      { type: "turn/finish", seq: 3, data: { turnId: "T1", finishReason: "stop", totalDurationMs: 42000 } },
+    ]);
+    const turn = store.state.turns[0];
+    expect(turn.metadata.finishReason).toBe("stop");
+    expect(turn.metadata.totalDurationMs).toBe(42000);
+    expect(turn.state.startedAt).toBe(1000);
+  });
+
+  it("增量补发的 turn/start 不覆写已收尾回合的锚点", () => {
+    foldEvents(store as any, "s1", [
+      ...openTurnPage("T1", 1000),
+      { type: "turn/finish", seq: 3, data: { turnId: "T1", finishReason: "stop", totalDurationMs: 42000 } },
+    ]);
+    // 断点续传重复下发 turn/start（同一回合）→ 已收尾，锚点不得被改成"此刻"
+    applyEventsIncremental(store as any, "s1", [
+      { type: "turn/start", seq: 1, time: 999999, data: { turnId: "T1", modelName: "m1" } },
+    ]);
+    expect(store.state.turns[0].state.startedAt).toBe(1000);
+    expect(store.state.turns[0].metadata.finishReason).toBe("stop");
+  });
+
+  it("live turn_start 无事件时间，锚点取本地时钟", () => {
+    const before = Date.now();
+    applyLiveChunk(store as any, "s1", { type: "turn_start", turnId: "T1" } as any);
+    const startedAt = store.state.turns[0].state.startedAt;
+    expect(startedAt).toBeGreaterThanOrEqual(before);
+    expect(startedAt).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("turn/resume 同样用事件落盘时间作锚点", () => {
+    foldEvents(store as any, "s1", [
+      { type: "turn/resume", seq: 1, time: 2500, data: { turnId: "T1" } },
+    ]);
+    expect(store.state.turns[0].state.startedAt).toBe(2500);
   });
 });

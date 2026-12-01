@@ -376,6 +376,33 @@ function messageToBundle(msg: WireMessage): MessageBundle {
 }
 
 /**
+ * 重放路径的秒表锚点校正：把 turn_start 期间置的本地时钟锚点（Date.now()）
+ * 覆写成事件落盘时间（JSONL `BaseEvent.time`，前端镜像为 `turn/start.time`）。
+ *
+ * 起因：历史重放（切会话、刷新、load-more 均经 foldEvents 整树重建）会对每个
+ * turn/start 重新置 `startedAt = Date.now()`，于是"流式中切走再切回"秒表归零。
+ * 事件自带落盘时间，用它即得真实起点，秒表接着原值走。
+ *
+ * 已收尾回合不覆写：结束时显示以 `metadata.totalDurationMs` 为准，锚点不再参与，
+ * 写它只会制造无人读取的状态。
+ */
+function anchorTurnStartFromEvent(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  turnId: string,
+  time: number | undefined,
+): void {
+  if (time == null || !Number.isFinite(time)) return;
+  const turn = (sessionStore.getTurns(sessionId) || []).find(
+    (t) => t.id === turnId,
+  );
+  if (!turn) return;
+  if (turn.metadata?.finishReason != null) return;
+  if (!turn.state) turn.state = {};
+  turn.state.startedAt = time;
+}
+
+/**
  * 领域事件折叠（事件页：JSONL 领域事件原样到达，前端自行折叠——零后端转码）。
  * - turn/start|resume、turn/finish、turn/delete、compaction/summary → 复用对应 live 语义
  * - user/message → 构造 user 消息束（text + 附件块，消息级字段挂 bundle）
@@ -398,6 +425,13 @@ function applyDomainEvent(
         turnId: ev.data.turnId,
         modelName: ev.data.modelName,
       }, mode);
+      // 秒表锚点校正：用落盘时间替代 applyChunkToStore 里的 Date.now()
+      anchorTurnStartFromEvent(
+        sessionStore,
+        sessionId,
+        ev.data.turnId,
+        ev.time,
+      );
       return;
     }
     case "turn/resume":
@@ -406,6 +440,12 @@ function applyDomainEvent(
         type: "turn_start",
         turnId: ev.data.turnId,
       }, mode);
+      anchorTurnStartFromEvent(
+        sessionStore,
+        sessionId,
+        ev.data.turnId,
+        ev.time,
+      );
       return;
     case "turn/finish": {
       // 回合收尾：finishReason/modelName/error/整轮耗时 直接来自事件数据（后端零预扫）。

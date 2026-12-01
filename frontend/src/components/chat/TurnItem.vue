@@ -664,8 +664,9 @@ const assistantTime = computed(() => {
 
 /**
  * 工作时长（ms）：单一来源，两态取值由秒表统一切换——
- * - 流式期间：从 turn.state.startedAt 锚点跳动（本地时钟，纯展示；
- *   此刻服务端耗时尚未产生，metadata.totalDurationMs 为 undefined）
+ * - 流式期间：从 turn.state.startedAt 锚点跳动（live 为本地收包时钟，重放为
+ *   turn/start 事件的落盘时间，故切会话/刷新不归零；此刻服务端耗时尚未产生，
+ *   metadata.totalDurationMs 为 undefined）
  * - 回合结束：自动切到服务端落库真值 turn.metadata.totalDurationMs
  *   （SSE turn_end 与历史事件页 turn/finish 同源 → 刷新后仍可展示）
  */
