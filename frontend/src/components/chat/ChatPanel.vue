@@ -297,7 +297,7 @@ let watchedSessionId: string | null = null
 function syncWatchedSession(next: string | null) {
   if (next === watchedSessionId) return
   if (watchedSessionId && apiService.unwatchSession(watchedSessionId)) {
-    // 离开后不再持续收内容，下次打开必须通过快照校准缓存。
+    // 离开后不再持续收内容：标脏，下次打开先按 appliedSeq 增量补齐，失败再整页快照。
     invalidateSessionHistory(sessionStore, watchedSessionId)
   }
   watchedSessionId = next
@@ -1654,7 +1654,7 @@ async function handleSessionResync(event: Event) {
     if (resyncLoadGeneration.get(sessionId) !== generation) return
     if (effectiveSessionId.value !== sessionId) return
     try {
-      await loadSession(sessionId)
+      await loadSession(sessionId, { skipIncremental: true })
     } catch {
       // loadSession 主路径自带 toast；这里只负责有界重试
     }
@@ -1861,8 +1861,14 @@ watch(() => isStreaming.value, async (newVal, oldVal) => {
 /**
   * 加载会话配置和消息（首次加载，只加载最近 N 条）
   */
-async function loadSession(sessionId: string) {
-  await loadMessages(sessionId, { isInitial: true });
+async function loadSession(
+  sessionId: string,
+  options: { skipIncremental?: boolean } = {},
+) {
+  await loadMessages(sessionId, {
+    isInitial: true,
+    skipIncremental: options.skipIncremental,
+  });
   traceSessionOpen(sessionId, 'panel:load-messages-done');
   // 上下文占用：逆向扫描事件日志最后一个锚点（turn/finish / compaction/end 等）填充环形指示器。
   // 无锚点 → 显示 0，绝不访问 token-stats（唯一 REST 入口 = 记忆弹窗打开时按需拉取 breakdown）。
@@ -1924,7 +1930,12 @@ function describeInvalidEventsPage(page: unknown): string {
  */
 async function loadMessages(
   sessionId: string,
-  options: { isInitial?: boolean; beforeSeq?: number } = {},
+  options: {
+    isInitial?: boolean;
+    beforeSeq?: number;
+    /** resync 已确认需要整页时不要在这里重复尝试增量 */
+    skipIncremental?: boolean;
+  } = {},
 ) {
   const isInitial = options.isInitial ?? true;
 
@@ -1943,6 +1954,43 @@ async function loadMessages(
       hasMoreMessages.value = sessionState.turnsHasMore ?? true;
       traceSessionOpen(sessionId, 'panel:cache-hit');
       return;
+    }
+  }
+
+  // 切回已缓存会话：loaded 被 unwatch 置 false，但树和水位还在。
+  // 先按 appliedSeq 补尾部；连续则就地应用，不重建、不发 WS open。
+  if (isInitial && !options.skipIncremental) {
+    const openState = sessionStore.getSessionState(sessionId);
+    const appliedSeq = sessionStore.getAppliedSeq(sessionId);
+    if ((openState.turns?.length ?? 0) > 0 && appliedSeq !== undefined) {
+      try {
+        const incremental = await catchUpIncrementally({
+          store: sessionStore,
+          sessionId,
+          fetchTail: (opts) => apiService.fetchSessionEventsTail(sessionId, opts),
+          hasStreamGap: (sid) => streamEventHub.hasPendingGap(sid),
+        });
+        if (incremental.status === "applied") {
+          openState.loaded = true;
+          clearSessionHistoryStale(sessionId);
+          hasMoreMessages.value = openState.turnsHasMore ?? true;
+          traceSessionOpen(sessionId, "panel:open-incremental-apply", {
+            events: incremental.events?.length ?? 0,
+          });
+          return;
+        }
+        if (incremental.reason === "log-rewound") {
+          streamEventHub.cleanup(sessionId);
+        }
+        console.warn(
+          `[ChatPanel] 打开缓存会话回退整页重载（${incremental.reason ?? "unknown"}）: ${sessionId} appliedSeq=${appliedSeq}`,
+        );
+      } catch (error) {
+        console.warn(
+          `[ChatPanel] 打开缓存会话增量补拉失败，回退整页: ${sessionId}`,
+          error,
+        );
+      }
     }
   }
 
