@@ -51,8 +51,8 @@ const SETTINGS_GROUP = 'browser'
 /** 尺寸合法性校验（整数、范围内，供设置中心与工具栏保存前调用） */
 export function isValidViewportSize(width: number, height: number): boolean {
   return (
-    Number.isFinite(width) &&
-    Number.isFinite(height) &&
+    Number.isInteger(width) &&
+    Number.isInteger(height) &&
     width >= VIEWPORT_MIN.width &&
     width <= VIEWPORT_MAX.width &&
     height >= VIEWPORT_MIN.height &&
@@ -80,10 +80,11 @@ export function extractBrowserSettings(
 ): BrowserGroupSettings {
   const result: BrowserGroupSettings = {}
 
-  const width = Number(response?.viewportWidth)
-  const height = Number(response?.viewportHeight)
+  // 设置中心允许输入小数，落库/应用前统一取整；isValidViewportSize 只接受整数。
+  const width = Math.round(Number(response?.viewportWidth))
+  const height = Math.round(Number(response?.viewportHeight))
   if (isValidViewportSize(width, height)) {
-    result.viewport = { width: Math.round(width), height: Math.round(height) }
+    result.viewport = { width, height }
   }
 
   const viewportMode = response?.viewportMode

@@ -85,7 +85,7 @@ let petState: PetStatePayload = {
   sessionId: null,
 };
 /**
- * 任务栏未读角标（原理参考 zcode packages/desktop/src/main/unreadBadge.ts）：
+ * 任务栏未读角标：
  * - Windows：app.setBadgeCount 是 no-op，走 BrowserWindow.setOverlayIcon；
  * - macOS：app.setBadgeCount 控制 Dock 角标。
  * 未读只有"有/无"两态（本项目 unread 是布尔语义），overlay 图构建一次缓存复用。
@@ -3323,6 +3323,29 @@ function setupIpcHandlers() {
       return { success: true, isVisible };
     } catch (error: any) {
       log.error("获取窗口可见性失败:", error.message);
+      return { success: false, error: error.message };
+    }
+  });
+
+  // renderer 工具栏/自适应回写：主进程是视口权威，renderer 只表达用户意图。
+  ipcMain.handle("browser:set-guest-viewport", async (_, payload) => {
+    try {
+      const windowId = typeof payload?.windowId === "string" ? payload.windowId : "";
+      if (!windowId) throw new Error("windowId is required");
+      const viewport =
+        payload?.viewport === null || payload?.viewport === undefined
+          ? null
+          : {
+              width: Number(payload.viewport.width),
+              height: Number(payload.viewport.height),
+            };
+      const applied = await windowManager!.setTabViewportFromRenderer(
+        windowId,
+        viewport,
+      );
+      return { success: true, viewport: applied };
+    } catch (error: any) {
+      log.error("设置浏览器视口失败:", error.message);
       return { success: false, error: error.message };
     }
   });

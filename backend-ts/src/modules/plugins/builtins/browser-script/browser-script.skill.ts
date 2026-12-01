@@ -134,13 +134,14 @@ tab-level convenience actions accept a locator or CSS selector:
     tab.elementState(target)
     tab.waitFor(target, { state?, timeout? })
     tab.setViewportSize({ width, height, tabId? })
+    tab.viewportSize()
     tab.title() / tab.url()
 
 Any element can be a target: button, link, heading, text, or custom div. The actionability check decides whether it can be clicked (visible, enabled, stable, inside the viewport, and not covered). fill still requires an editable element.
 
 ### Viewport
 
-tab.setViewportSize({ width, height, tabId? }) sets a fixed render viewport for the current tab (or the given tabId) and returns { ok, tabId, width, height, applied }. width/height must be integers within 320-3840 x 240-2160. It changes only the viewport: it does not navigate, reload, or activate the tab. Use it to test responsive layouts or mobile widths before taking a screenshot. applied=false means the guest had not reported the new size yet (the page may still be resizing).
+tab.setViewportSize({ width, height, tabId? }) sets the logical CSS viewport for the current tab (or the given tabId) and returns { ok, tabId, width, height, applied }. width/height must be integers within 320-3840 x 240-2160. It changes only the viewport: it does not navigate, reload, or activate the tab. It works for background/hidden tabs too. applied=true means the main process applied Chromium device metrics; applied=false is a hard failure (do not fall back to reading a stale innerWidth). Use tab.viewportSize() or browser.tabs.list() to read the effective viewport; both return the main-process value even when the pane is hidden. Use it to test responsive layouts or mobile widths before taking a screenshot.
 
 ### Strictness
 
@@ -214,7 +215,8 @@ Rules:
 - tab.snapshot -> { type, url, title, tree, source?, stats? }
 - tab.waitForLoadState -> { state }
 - tab.screenshot -> { ok, width, height, savedTo? }
-- tab.setViewportSize -> { ok, tabId, width, height, applied }
+- tab.setViewportSize -> { ok, tabId, width, height, applied, actualWidth?, actualHeight? }
+- tab.viewportSize -> { width, height } | null
 - tab.title -> string (current tab title, Playwright page.title())
 - tab.url -> string (current tab URL, Playwright page.url())
 - tab.back / forward / reload -> { ok, url }
@@ -224,13 +226,13 @@ Rules:
 - browser.tabs.select -> TabInfo
 - browser.tabs.close -> { ok, closedTabId, currentTabId, tabs? }
 - browser.tabs.closeAll -> { ok, closedCount, tabs? }
-- browser.current / tab.info -> { index, tabId, url, title, isCurrent } or null
+- browser.current / tab.info -> { index, tabId, url, title, viewport, isCurrent } or null
 - tab.getDialog -> { type: "alert"|"confirm"|"prompt"|"beforeunload", message, defaultPrompt? } | null
 - tab.handleDialog -> { ok: true, handled: boolean }
 - tab.waitForDownload -> DownloadRecord | null
 - tab.downloads -> DownloadRecord[]
 
-TabInfo = { index, tabId, url, title, isCurrent }.
+TabInfo = { index, tabId, url, title, viewport: { width, height }, isCurrent }.
 TabSummary = { count, limit, current, items?, warning? }.
 DownloadRecord = { id, filename, path, state: "completed"|"cancelled"|"interrupted"|"pending", receivedBytes, totalBytes, mime, url }.
 

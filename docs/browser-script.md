@@ -89,7 +89,8 @@ LLM
 | `tab.waitForLoadState("domcontentloaded" \| "load", { timeout? })` | 默认 3 秒；`networkidle` 明确拒绝 |
 | `tab.evaluate(fnOrExpression, arg?)` | 页面 JS |
 | `tab.screenshot({ fullPage?, saveTo? })` | 截图只落一份到会话附件目录；工具结果给出绝对路径，最近 6 张附图；`saveTo` 额外导出原始 PNG 到工作区 |
-| `tab.setViewportSize({ width, height, tabId? })` | 设置固定渲染视口（整数，宽 320–3840、高 240–2160）；不导航、不激活标签；返回实际生效尺寸与 `applied` |
+| `tab.setViewportSize({ width, height, tabId? })` | 设置逻辑 CSS 视口（整数，宽 320–3840、高 240–2160）；不导航、不激活标签；后台/隐藏 tab 同样生效；返回 `{ok,tabId,width,height,applied}` |
+| `tab.viewportSize()` | 当前 tab 的逻辑视口 `{width,height}` 或 `null` |
 | `tab.console({ clear? })` | 默认只读日志；`clear:true` 才清空 |
 | `tab.title()` / `tab.url()` | 当前标签的标题/URL（对应 Playwright `page.title()` / `page.url()`） |
 | `tab.back()` / `forward()` / `reload()` | 历史导航 |
@@ -170,6 +171,7 @@ type TabInfo = {
   tabId: string;
   url: string;
   title: string;
+  viewport: { width: number; height: number };
   isCurrent: boolean;
 };
 ```

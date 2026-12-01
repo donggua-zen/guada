@@ -1,4 +1,8 @@
 import type { WindowInfo } from "./browser-tab-manager";
+import {
+  DEFAULT_AGENT_BROWSER_VIEWPORT,
+  type BrowserViewportSize,
+} from "./browser-viewport-controller";
 
 /**
  * 每个 AI 会话（createdBy）的标签预算。
@@ -16,6 +20,7 @@ export interface BrowserTabInfo {
   tabId: string;
   url: string;
   title: string;
+  viewport: BrowserViewportSize;
   isCurrent: boolean;
 }
 
@@ -44,6 +49,7 @@ export function listCreatorTabs(
       tabId: window.windowId,
       url: window.url,
       title: window.title,
+      viewport: window.viewport ?? { ...DEFAULT_AGENT_BROWSER_VIEWPORT },
       isCurrent: window.windowId === currentTabId,
     }));
 }

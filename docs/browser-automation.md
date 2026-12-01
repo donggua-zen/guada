@@ -220,7 +220,7 @@ children: [e4, e5]
 | `browser_scroll` | `delta_x?, delta_y?, timeout?, created_by` | `{ok, action, deltaX, deltaY, scrollX, scrollY, url, title}` |
 | `browser_evaluate` | `code, timeout_ms?, mutates?, created_by` | 页面结果原值 |
 | `browser_screenshot` | `full_page?, wants_save?, created_by` | `{ok, data(base64 PNG), mime_type, width, height}` |
-| `browser_set_viewport` | `width, height, tab_id?, created_by` | `{ok, tabId, width, height, applied}` |
+| `browser_set_viewport` | `width, height, tab_id?, created_by` | `{ok, tabId, width, height, applied, actualWidth?, actualHeight?}`；主进程通过 Chromium device metrics 应用，后台/隐藏 tab 同样生效 |
 | `browser_console` | `created_by, clear?` | `string[]` |
 | `browser_dialog` | `action: "get"\|"handle", accept?, prompt_text?, created_by` | get: `{dialog: {type,message,defaultPrompt?}\|null}`；handle: `{ok:true}` |
 | `browser_download` | `action: "wait"\|"list", timeout?, created_by` | wait: `{ok, download: DownloadRecord\|null, timeout}`；list: `{ok, downloads: DownloadRecord[]}` |
@@ -230,7 +230,7 @@ children: [e4, e5]
 
 `browser_locator` 的 `descriptor` 支持 `role/text/label/placeholder/testid/altText/title/selector` 和 `index`（first/last/nth）；链式调用的父级放在可选的 `scope` 数组里（从外层到直接父级），宿主逐级在父元素内查询并按元素身份去重，`index` 只作用于所在那一级。不再接受 ref/generation。
 
-`TabInfo = { index, tabId, url, title, isCurrent }`。
+`TabInfo = { index, tabId, url, title, viewport: { width, height }, isCurrent }`。
 
 `TabSummary = { count, limit, current, items?, warning? }`：`count/limit/current` 总是返回；`items` 在新建标签或达到软提醒阈值（6）时返回；`warning` 从 6 个标签起提示清理。
 

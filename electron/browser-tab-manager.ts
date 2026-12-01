@@ -18,9 +18,34 @@ import { BrowserDialogTracker, type PendingDialog } from "./browser-dialogs";
 import { applyBrowserPermissionPolicy } from "./browser-permission-policy";
 import { BrowserDownloadTracker, type DownloadRecord } from "./browser-downloads";
 import { installWindowOpenHandler } from "./browser-popups";
+import {
+  DEFAULT_AGENT_BROWSER_VIEWPORT,
+  DEFAULT_BACKGROUND_BROWSER_VIEWPORT,
+  ElectronDeviceEmulationController,
+  isValidViewportSize,
+  type BrowserViewportController,
+  type BrowserViewportSize,
+} from "./browser-viewport-controller";
 
 /** 宿主释放键：Ctrl+Alt+R（macOS 为 Control+Option+R） */
 const RELEASE_SHORTCUT_CODE = "KeyR";
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timeout after ${timeoutMs}ms`)), timeoutMs);
+    (timer as { unref?: () => void }).unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
 
 /**
  * 在目标 frame 中执行：释放指针锁 / HTML 全屏 / 键盘锁。
@@ -131,6 +156,23 @@ export interface WindowInfo {
   isMainApp: boolean;
   isVisible: boolean; // 窗口是否可见（前台/后台模式）
   metadata?: Record<string, any>; // 元数据支持（用于 session 隔离和作用域标识）
+  /** 当前生效的逻辑视口；由 getWindowList 派生，不参与创建入参。 */
+  viewport?: BrowserViewportSize;
+}
+
+/**
+ * 单个 tab 的视口状态。
+ *
+ * desired 是唯一权威：undefined 表示跟随宿主/自适应尺寸。revision 用于
+ * 丢弃并发 apply 的旧结果；mutation 串行化同一 tab 的所有 controller 调用。
+ */
+interface TabViewportState {
+  desired?: BrowserViewportSize;
+  source: "default" | "agent" | "renderer";
+  revision: number;
+  backgroundFallback?: BrowserViewportSize;
+  natural?: BrowserViewportSize;
+  mutation: Promise<void>;
 }
 
 export type { DownloadRecord };
@@ -196,8 +238,17 @@ export class BrowserWebviewManager {
     timer?: ReturnType<typeof setTimeout>;
   } | null = null;
 
-  constructor(_maxWindows?: number) {
+  /** per-tab 逻辑视口状态；desired 是唯一权威。 */
+  private readonly viewportStates = new Map<string, TabViewportState>();
+  /** 只负责把视口写进 guest 的 device metrics；重放/fallback 在 manager 内。 */
+  private readonly viewportController: BrowserViewportController;
+
+  constructor(
+    _maxWindows?: number,
+    viewportController: BrowserViewportController = new ElectronDeviceEmulationController(),
+  ) {
     // 参数已忽略，不再限制窗口数量
+    this.viewportController = viewportController;
   }
 
   /**
@@ -272,6 +323,10 @@ export class BrowserWebviewManager {
     this.releaseScreenshotPresentation();
     this.dialogs.disposeAll();
     this.downloads.disposeAll();
+    for (const entry of this.webviews.values()) {
+      if (entry.webContents) this.viewportController.dispose(entry.webContents);
+    }
+    this.viewportStates.clear();
 
     this.webviews.clear();
   }
@@ -312,6 +367,16 @@ export class BrowserWebviewManager {
       this.pendingResolvers.delete(windowId);
       resolver.resolve(webviewWC);
     }
+
+    // attach 是重放 desired viewport 的唯一可靠起点；后续 dom-ready /
+    // did-finish-load 会再幂等重放一次，覆盖首屏 reflow。
+    void this.replayTabViewport(windowId, "attach").catch((error: unknown) => {
+      log.warn(
+        `[browser-viewport] attach replay failed window=${windowId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    });
   }
 
   /**
@@ -373,7 +438,7 @@ export class BrowserWebviewManager {
     log.info(`Custom User Agent set to Edge for webview ${windowId}`);
 
     // 拦截新窗口请求：永远不让 Chromium 开真实新窗。
-    // 白名单 URL 路由到新内部标签（对齐 zcode/浏览器习惯，原页面保留）；
+    // 白名单 URL 路由到新内部标签（与主流浏览器习惯一致，原页面保留）；
     // 发起标签没有 createdBy（用户手动打开）或路由失败时降级为当前页导航。
     installWindowOpenHandler(webviewWC, windowId, {
       onOpenInNewTab: (url, originWindowId) =>
@@ -413,7 +478,16 @@ export class BrowserWebviewManager {
     });
 
     // 尽早安装输入守卫，防止页面在宿主释放后立刻重新 requestPointerLock。
-    webviewWC.on("dom-ready", () => this.installInputGuard(webviewWC));
+    webviewWC.on("dom-ready", () => {
+      this.installInputGuard(webviewWC);
+      void this.replayTabViewport(windowId, "dom-ready").catch((error: unknown) => {
+        log.warn(
+          `[browser-viewport] dom-ready replay failed window=${windowId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      });
+    });
     webviewWC.on("did-frame-finish-load", () =>
       this.installInputGuard(webviewWC),
     );
@@ -425,6 +499,15 @@ export class BrowserWebviewManager {
         w.info.url = webviewWC.getURL();
       }
       const currentUrl = webviewWC.getURL();
+
+      // 文档提交后重放一次视口；导航/首帧/renderer 恢复都以这里为准。
+      void this.handleTabLoaded(windowId, "did-finish-load").catch((error: unknown) => {
+        log.warn(
+          `[browser-viewport] finish-load replay failed window=${windowId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      });
 
       // 注入新建标签页内容
       if (currentUrl === "about:newtab" || currentUrl === "about:blank") {
@@ -506,6 +589,8 @@ export class BrowserWebviewManager {
       this.pointerLockedWindows.delete(windowId);
       this.fullscreenWindows.delete(windowId);
       this.renderableLeases.releaseAll(windowId);
+      this.viewportController.dispose(webviewWC);
+      this.viewportStates.delete(windowId);
       this.dialogs.dispose(windowId);
       this.downloads.dispose(windowId);
       if (this.webviews.delete(windowId)) {
@@ -782,6 +867,19 @@ export class BrowserWebviewManager {
       partition,
     });
 
+    // Agent 创建的 tab 固定 1280×720（与人类预览偏好解耦）；人类 tab 跟随
+    // renderer 投影/自适应，主进程先不落 desired。
+    const initialViewport =
+      metadata?.openedBy === "user"
+        ? undefined
+        : { ...DEFAULT_AGENT_BROWSER_VIEWPORT };
+    this.viewportStates.set(windowId, {
+      desired: initialViewport,
+      source: initialViewport ? "default" : "renderer",
+      revision: 0,
+      mutation: Promise.resolve(),
+    });
+
     // 入队等待 did-attach-webview 匹配
     this.pendingAttachQueue.push(windowId);
 
@@ -792,6 +890,7 @@ export class BrowserWebviewManager {
       url: url || "about:blank",
       preloadUrl: this.getBrowserPreloadUrl(),
       metadata,
+      viewport: initialViewport ?? null,
     });
 
     log.info(`Webview window created: ${windowId} (total: ${this.webviews.size})`);
@@ -814,6 +913,7 @@ export class BrowserWebviewManager {
     }).catch((err) => {
       // attach 超时：清理记录，向上抛出
       this.webviews.delete(windowId);
+      this.viewportStates.delete(windowId);
       log.error(err.message);
       throw err;
     });
@@ -852,6 +952,8 @@ export class BrowserWebviewManager {
         });
       }
 
+      if (wv.webContents) this.viewportController.dispose(wv.webContents);
+      this.viewportStates.delete(windowId);
       this.webviews.delete(windowId);
 
       return true;
@@ -870,14 +972,16 @@ export class BrowserWebviewManager {
         ({ webContents }) => webContents && !webContents.isDestroyed(),
       )
       .map(({ info, webContents }) => {
+        const viewport = this.getTabViewport(info.windowId);
         if (webContents && !webContents.isDestroyed()) {
           return {
             ...info,
+            viewport,
             url: webContents.getURL() || info.url,
             title: webContents.getTitle() || info.title,
           };
         }
-        return info;
+        return { ...info, viewport };
       });
   }
 
@@ -1100,7 +1204,7 @@ export class BrowserWebviewManager {
 
   /**
    * 窗口隐藏到托盘时，为截图临时建立一次不可见的窗口 presentation。
-   * 可见/最小化窗口返回 undefined（最小化不做透明激活，与 zcode 一致）。
+   * 可见/最小化窗口返回 undefined（最小化不做透明激活）。
    */
   acquireScreenshotPresentation(): TransparentPresentation | undefined {
     const win = this.mainWindow;
@@ -1171,15 +1275,263 @@ export class BrowserWebviewManager {
   }
 
   /**
-   * 通知渲染层把某个 webview 的渲染视口设为固定尺寸。
-   * 主进程不保存尺寸副本：真实布局与 guest viewport 由前端 store 驱动。
+   * 纯通知：把当前生效视口同步给 owner renderer。
+   * 只用于 main → renderer 的视觉 frame 同步，不改变主进程 desired state。
    */
   setWebviewViewport(windowId: string, width: number, height: number): void {
+    const state = this.viewportStates.get(windowId);
+    this.sendWebviewViewport(windowId, { width, height }, state?.revision ?? 0, "agent");
+  }
+
+  /**
+   * 设置某个 tab 的逻辑视口。主进程 desired state 是唯一权威：
+   * 先写 desired/revision，再串行应用 controller，最后通知 renderer。
+   * 不依赖 webview 是否已 attach；attach 后会重放。
+   */
+  async setTabViewport(
+    windowId: string,
+    viewport: BrowserViewportSize,
+    source: "default" | "agent" | "renderer" = "agent",
+  ): Promise<BrowserViewportSize> {
+    const candidate = viewport as { width?: unknown; height?: unknown };
+    if (!isValidViewportSize(candidate)) {
+      throw new Error(
+        `Invalid viewport ${String(candidate.width)}x${String(candidate.height)}`,
+      );
+    }
+    const state = this.viewportStates.get(windowId);
+    if (!state) {
+      throw new Error(`Window ${windowId} not found`);
+    }
+
+    const target: BrowserViewportSize = {
+      width: candidate.width,
+      height: candidate.height,
+    };
+    state.desired = target;
+    state.source = source;
+    state.revision += 1;
+    state.backgroundFallback = undefined;
+    const revision = state.revision;
+
+    const run = async (): Promise<void> => {
+      const wc = this.getWebContents(windowId);
+      if (!wc) return;
+      await this.viewportController.apply(wc, target);
+      const current = this.viewportStates.get(windowId);
+      if (!current || current.revision !== revision || !current.desired) return;
+      this.sendWebviewViewport(windowId, target, revision, source);
+    };
+
+    state.mutation = state.mutation.catch(() => undefined).then(run);
+    await state.mutation;
+    log.info(
+      `[browser-viewport] set window=${windowId} ${target.width}x${target.height} source=${source} revision=${revision}`,
+    );
+    return target;
+  }
+
+  /** Renderer 工具栏/自适应回写：viewport=null 表示回到宿主自然尺寸。 */
+  async setTabViewportFromRenderer(
+    windowId: string,
+    viewport: BrowserViewportSize | null,
+  ): Promise<BrowserViewportSize | null> {
+    if (!this.webviews.has(windowId)) {
+      throw new Error(`Window ${windowId} not found`);
+    }
+    if (viewport === null) {
+      await this.clearTabViewport(windowId);
+      return null;
+    }
+    return this.setTabViewport(windowId, viewport, "renderer");
+  }
+
+  /** 清除固定视口，回到宿主自然尺寸。 */
+  async clearTabViewport(windowId: string): Promise<void> {
+    const state = this.viewportStates.get(windowId);
+    if (!state) return;
+
+    state.desired = undefined;
+    state.source = "renderer";
+    state.revision += 1;
+    state.backgroundFallback = undefined;
+    const revision = state.revision;
+
+    const run = async (): Promise<void> => {
+      const wc = this.getWebContents(windowId);
+      if (wc) await this.viewportController.clear(wc);
+      const current = this.viewportStates.get(windowId);
+      if (current && current.revision === revision) {
+        await this.rememberNaturalViewport(windowId);
+      }
+    };
+
+    state.mutation = state.mutation.catch(() => undefined).then(run);
+    await state.mutation;
+    log.info(`[browser-viewport] cleared window=${windowId}`);
+  }
+
+  /** 当前生效的逻辑视口：desired → fallback → natural → 默认 1280×720。 */
+  getTabViewport(windowId: string): BrowserViewportSize {
+    const state = this.viewportStates.get(windowId);
+    if (state?.desired) return { ...state.desired };
+    if (state?.backgroundFallback) return { ...state.backgroundFallback };
+    if (state?.natural) return { ...state.natural };
+    return { ...DEFAULT_AGENT_BROWSER_VIEWPORT };
+  }
+
+  /** 是否有显式固定视口（AI setViewportSize / renderer 固定尺寸）。 */
+  hasFixedViewport(windowId: string): boolean {
+    return Boolean(this.viewportStates.get(windowId)?.desired);
+  }
+
+  /**
+   * 生命周期钩子：attach / dom-ready / did-finish-load / show 时重放 desired。
+   * 只负责把已有状态再写一次，不读取/覆盖它。
+   */
+  async replayTabViewport(windowId: string, _reason: string): Promise<void> {
+    const state = this.viewportStates.get(windowId);
+    const wc = this.getWebContents(windowId);
+    if (!state || !wc) return;
+    if (state.desired) {
+      await this.viewportController.apply(wc, state.desired);
+      this.sendWebviewViewport(windowId, state.desired, state.revision, state.source);
+      return;
+    }
+    if (state.backgroundFallback) {
+      await this.viewportController.apply(wc, state.backgroundFallback);
+    }
+  }
+
+  /** 文档提交后：重放 desired；人类/自适应 tab 记录自然尺寸供 tabs.list 使用。 */
+  private async handleTabLoaded(windowId: string, _reason: string): Promise<void> {
+    const state = this.viewportStates.get(windowId);
+    const wc = this.getWebContents(windowId);
+    if (!state || !wc) return;
+    if (state.desired) {
+      await this.viewportController.apply(wc, state.desired);
+      this.sendWebviewViewport(windowId, state.desired, state.revision, state.source);
+      return;
+    }
+    if (state.backgroundFallback) {
+      await this.viewportController.apply(wc, state.backgroundFallback);
+      return;
+    }
+    await this.rememberNaturalViewport(windowId);
+  }
+
+  private async readGuestViewport(windowId: string): Promise<BrowserViewportSize | null> {
+    const wc = this.getWebContents(windowId);
+    if (!wc) return null;
+    try {
+      const value = await withTimeout(
+        wc.executeJavaScript(
+          "({ width: window.innerWidth, height: window.innerHeight })",
+          true,
+        ),
+        1500,
+        "readGuestViewport",
+      );
+      const width = Number(value?.width);
+      const height = Number(value?.height);
+      if (
+        Number.isFinite(width) &&
+        Number.isFinite(height) &&
+        width > 0 &&
+        height > 0
+      ) {
+        return { width: Math.round(width), height: Math.round(height) };
+      }
+    } catch {
+      // 隐藏/销毁中的 guest 读不到尺寸；由 fallback 兜底。
+    }
+    return null;
+  }
+
+  private async rememberNaturalViewport(windowId: string): Promise<void> {
+    const state = this.viewportStates.get(windowId);
+    if (!state) return;
+    const natural = await this.readGuestViewport(windowId);
+    if (natural) state.natural = natural;
+  }
+
+  /**
+   * 隐藏/0×0 面板：无 desired 时给后台 guest 一个稳定尺寸，避免 innerWidth=0
+   * 让页面布局坍缩。tab 回前台时由 clearBackgroundViewportFallback 清除。
+   */
+  private async ensureBackgroundViewportFallback(windowId: string): Promise<void> {
+    const state = this.viewportStates.get(windowId);
+    if (!state || state.desired || state.backgroundFallback) return;
+    const wc = this.getWebContents(windowId);
+    if (!wc) return;
+
+    const natural = await this.readGuestViewport(windowId);
+    if (natural) {
+      state.natural = natural;
+      return;
+    }
+    // 读取期间可能有用户/AI 的显式视口落地：desired 永远优先，不能再套 fallback。
+    if (state.desired || state.backgroundFallback) return;
+
+    const fallback = state.natural ?? { ...DEFAULT_BACKGROUND_BROWSER_VIEWPORT };
+    state.backgroundFallback = { ...fallback };
+    try {
+      if (state.desired) {
+        state.backgroundFallback = undefined;
+        return;
+      }
+      await this.viewportController.apply(wc, fallback);
+      log.info(
+        `[browser-viewport] background fallback window=${windowId} ${fallback.width}x${fallback.height}`,
+      );
+    } catch (error) {
+      state.backgroundFallback = undefined;
+      throw error;
+    }
+  }
+
+  private async clearBackgroundViewportFallback(windowId: string): Promise<void> {
+    const state = this.viewportStates.get(windowId);
+    const fallback = state?.backgroundFallback;
+    if (!state || !fallback || state.desired) return;
+    const wc = this.getWebContents(windowId);
+    if (!wc) {
+      state.backgroundFallback = undefined;
+      return;
+    }
+
+    await this.viewportController.clear(wc);
+    if (state.desired) {
+      state.backgroundFallback = undefined;
+      return;
+    }
+    const natural = await this.readGuestViewport(windowId);
+    if (state.desired) {
+      state.backgroundFallback = undefined;
+      return;
+    }
+    if (natural) {
+      state.natural = natural;
+      state.backgroundFallback = undefined;
+      return;
+    }
+    // renderer 还没完成可见布局：保留 fallback，避免退回 0×0。
+    await this.viewportController.apply(wc, fallback);
+  }
+
+  private sendWebviewViewport(
+    windowId: string,
+    viewport: BrowserViewportSize,
+    revision: number,
+    source: "default" | "agent" | "renderer",
+  ): void {
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
       this.mainWindow.webContents.send("browser:set-webview-viewport", {
         windowId,
-        width,
-        height,
+        width: viewport.width,
+        height: viewport.height,
+        revision,
+        source,
       });
     }
   }
@@ -1202,6 +1554,15 @@ export class BrowserWebviewManager {
         visible: false,
       });
     }
+    // 后台 guest 若被面板隐藏成 0×0，给它一个稳定的 fallback 尺寸；
+    // 固定视口（AI tab）不需要，ensure 会直接返回。
+    void this.ensureBackgroundViewportFallback(windowId).catch((error: unknown) => {
+      log.warn(
+        `[browser-viewport] background fallback failed window=${windowId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    });
     log.info(`Window ${windowId} hidden (background mode)`);
   }
 
@@ -1220,6 +1581,16 @@ export class BrowserWebviewManager {
         visible: true,
       });
     }
+    // 回前台：先清掉后台 fallback，再重放 desired（固定视口/自适应都幂等）。
+    void this.clearBackgroundViewportFallback(windowId)
+      .then(() => this.replayTabViewport(windowId, "show"))
+      .catch((error: unknown) => {
+        log.warn(
+          `[browser-viewport] show replay failed window=${windowId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      });
     log.info(`Window ${windowId} shown (foreground mode)`);
   }
 

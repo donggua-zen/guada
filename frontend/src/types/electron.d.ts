@@ -74,6 +74,8 @@ export interface WebviewCreatePayload {
   url: string
   preloadUrl: string
   metadata?: Record<string, unknown>
+  /** Agent tab 的初始逻辑视口；人类 tab 为 null/undefined。 */
+  viewport?: { width: number; height: number } | null
 }
 
 /** Webview 销毁事件载荷（主进程 → 前端） */
@@ -98,6 +100,9 @@ export interface WebviewViewportPayload {
   windowId: string
   width: number
   height: number
+  /** 主进程单调递增；renderer 只接受不低于本地已应用值的更新。 */
+  revision?: number
+  source?: 'default' | 'agent' | 'renderer'
 }
 
 /** 窗口图标更新事件载荷（主进程 → 前端） */
@@ -178,6 +183,12 @@ export interface ElectronAPI {
   showBrowserWindow: (windowId: string) => Promise<{ success: boolean }>
   toggleBrowserWindowVisibility: (windowId: string) => Promise<{ success: boolean; isVisible?: boolean }>
   getBrowserWindowVisibility: (windowId: string) => Promise<{ success: boolean; isVisible?: boolean }>
+
+  /** renderer 工具栏/自适应回写逻辑视口；viewport=null 表示回到宿主自然尺寸。 */
+  setGuestViewport: (payload: {
+    windowId: string
+    viewport: { width: number; height: number } | null
+  }) => Promise<{ success: boolean; viewport?: { width: number; height: number } | null; error?: string }>
 
   // 强制释放 webview 内被页面锁定的鼠标/键盘（Pointer Lock / Fullscreen）
   releaseBrowserInput: (

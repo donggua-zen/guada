@@ -345,4 +345,37 @@ describe("browserWebview 会话过滤", () => {
     expect(store.allWebviews.map((w) => w.windowId)).toEqual(["win_1"]);
     expect(store.sessionWebviews).toEqual([]);
   });
+
+  it("主进程视口回写：revision 较新才应用，旧回显被丢弃", () => {
+    const store = useBrowserWebviewStore();
+    addWindow(store);
+
+    store.applyRemoteViewport(WID, 390, 844, 2);
+    expect(store.getViewportSize(WID)).toEqual({ width: 390, height: 844 });
+    expect(store.viewportRevisions.get(WID)).toBe(2);
+    expect(store.lastRemoteViewports.get(WID)).toMatchObject({
+      width: 390,
+      height: 844,
+      revision: 2,
+    });
+
+    // 乱序到达的旧回显不能把 AI 刚设的尺寸回退。
+    store.applyRemoteViewport(WID, 1280, 800, 1);
+    expect(store.getViewportSize(WID)).toEqual({ width: 390, height: 844 });
+
+    store.applyRemoteViewport(WID, 1280, 800, 3);
+    expect(store.getViewportSize(WID)).toEqual({ width: 1280, height: 800 });
+  });
+
+  it("关闭网页清理视口 revision / remote 状态", () => {
+    const store = useBrowserWebviewStore();
+    addWindow(store);
+
+    store.applyRemoteViewport(WID, 390, 844, 2);
+    store.removeWebview(WID);
+
+    expect(store.viewportOverrides.has(WID)).toBe(false);
+    expect(store.viewportRevisions.has(WID)).toBe(false);
+    expect(store.lastRemoteViewports.has(WID)).toBe(false);
+  });
 });

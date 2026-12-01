@@ -102,6 +102,12 @@ export const useBrowserWebviewStore = defineStore('browserWebview', () => {
    */
   const viewportOverrides = ref<Map<string, ViewportOverride>>(new Map())
 
+  /** 主进程下发 viewport 的单调 revision；用来丢弃乱序/过期回显。 */
+  const viewportRevisions = ref<Map<string, number>>(new Map())
+
+  /** 最近一次由主进程确认的视口；投影层用它与本地 effective 做 diff，避免回环。 */
+  const lastRemoteViewports = ref<Map<string, ViewportSize & { revision: number }>>(new Map())
+
   /** 活跃 webview 的导航状态（由 BrowserWebviewLayer 从 webview 事件同步） */
   const canGoBack = ref(false)
   const canGoForward = ref(false)
@@ -126,6 +132,16 @@ export const useBrowserWebviewStore = defineStore('browserWebview', () => {
       const next = new Map(viewportOverrides.value)
       next.delete(windowId)
       viewportOverrides.value = next
+    }
+    if (viewportRevisions.value.has(windowId)) {
+      const next = new Map(viewportRevisions.value)
+      next.delete(windowId)
+      viewportRevisions.value = next
+    }
+    if (lastRemoteViewports.value.has(windowId)) {
+      const next = new Map(lastRemoteViewports.value)
+      next.delete(windowId)
+      lastRemoteViewports.value = next
     }
     // 清理该网页的自适应冻结尺寸
     if (frozenAdaptiveSizes.value.has(windowId)) {
@@ -336,6 +352,32 @@ export const useBrowserWebviewStore = defineStore('browserWebview', () => {
   }
 
   /**
+   * 主进程确认的视口回写（AI setViewportSize / attach replay / fallback）。
+   * revision 低于本地已应用值的通知直接丢弃；写入后记录 lastRemote，
+   * 供投影层判断“这次变化已经来自主进程”，避免 IPC 回环。
+   */
+  function applyRemoteViewport(
+    windowId: string,
+    width: number,
+    height: number,
+    revision?: number,
+  ): void {
+    const lastRevision = viewportRevisions.value.get(windowId) ?? -1
+    const nextRevision = revision ?? lastRevision + 1
+    if (nextRevision < lastRevision) return
+
+    const nextRevisions = new Map(viewportRevisions.value)
+    nextRevisions.set(windowId, nextRevision)
+    viewportRevisions.value = nextRevisions
+
+    const nextRemote = new Map(lastRemoteViewports.value)
+    nextRemote.set(windowId, { width, height, revision: nextRevision })
+    lastRemoteViewports.value = nextRemote
+
+    setWebviewViewportExact(windowId, width, height)
+  }
+
+  /**
    * 设置某网页是否自适应预览面板（预览工具栏入口，仅当前网页生效、不持久化）。
    * 与全局默认一致时不落覆盖项，保持"跟随默认"语义。
    */
@@ -379,6 +421,8 @@ export const useBrowserWebviewStore = defineStore('browserWebview', () => {
     renderableOverrides.value.clear()
     renderableOverrides.value = new Set()
     viewportOverrides.value = new Map()
+    viewportRevisions.value = new Map()
+    lastRemoteViewports.value = new Map()
     frozenAdaptiveSizes.value = new Map()
     pointerLockedWindows.value = new Set()
   }
@@ -435,6 +479,8 @@ export const useBrowserWebviewStore = defineStore('browserWebview', () => {
     lastAdaptiveSize,
     frozenAdaptiveSizes,
     viewportOverrides,
+    viewportRevisions,
+    lastRemoteViewports,
     canGoBack,
     canGoForward,
     isLoading,
@@ -462,6 +508,7 @@ export const useBrowserWebviewStore = defineStore('browserWebview', () => {
     getViewportSize,
     setWebviewViewport,
     setWebviewViewportExact,
+    applyRemoteViewport,
     setWebviewAdaptive,
     setActiveWebviewEl,
     setNavState,

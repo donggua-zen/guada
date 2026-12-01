@@ -123,6 +123,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getBrowserWindowVisibility: (windowId: string) =>
     ipcRenderer.invoke('browser:get-window-visibility', { windowId }),
 
+  // renderer 工具栏/自适应回写逻辑视口；viewport=null 表示回到宿主自然尺寸
+  setGuestViewport: (payload: {
+    windowId: string
+    viewport: { width: number; height: number } | null
+  }) => ipcRenderer.invoke('browser:set-guest-viewport', payload),
+
   // 强制释放 webview 内被页面锁定的鼠标/键盘（Pointer Lock / Fullscreen）
   releaseBrowserInput: (windowId: string, options?: { focusHost?: boolean }) =>
     ipcRenderer.invoke('browser:release-input', { windowId, ...options }),
@@ -135,7 +141,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // Webview 生命周期事件（主进程 → 前端）
-  onCreateWebview: (callback: (event: any, data: { windowId: string; partition: string; url: string; preloadUrl: string; metadata?: any }) => void) => {
+  onCreateWebview: (callback: (event: any, data: { windowId: string; partition: string; url: string; preloadUrl: string; metadata?: any; viewport?: { width: number; height: number } | null }) => void) => {
     ipcRenderer.on('browser:create-webview', callback)
   },
   onDestroyWebview: (callback: (event: any, data: { windowId: string }) => void) => {
@@ -147,7 +153,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onSetWebviewRenderable: (callback: (event: any, data: { windowId: string; renderable: boolean }) => void) => {
     ipcRenderer.on('browser:set-webview-renderable', callback)
   },
-  onSetWebviewViewport: (callback: (event: any, data: { windowId: string; width: number; height: number }) => void) => {
+  onSetWebviewViewport: (callback: (event: any, data: { windowId: string; width: number; height: number; revision?: number; source?: "default" | "agent" | "renderer" }) => void) => {
     ipcRenderer.on('browser:set-webview-viewport', callback)
   },
   onWindowFaviconUpdated: (callback: (event: any, data: { windowId: string; favicon: string }) => void) => {

@@ -14,7 +14,7 @@ vi.mock("@/services/ApiService", () => ({
   apiService: { fetchGroupSettings: fetchMock },
 }));
 
-import { extractBrowserSettings } from "./browserViewport";
+import { extractBrowserSettings, isValidViewportSize } from "./browserViewport";
 
 /**
  * browser 分组加载测试
@@ -155,5 +155,18 @@ describe("loadBrowserSettings", () => {
     fetchMock.mockResolvedValueOnce({ linkOpenMode: "external" });
     expect(await loadBrowserSettings()).toEqual({ linkOpenMode: "external" });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("isValidViewportSize", () => {
+  it("接受边界整数，拒绝小数/越界/非有限值", () => {
+    expect(isValidViewportSize(320, 240)).toBe(true);
+    expect(isValidViewportSize(3840, 2160)).toBe(true);
+    expect(isValidViewportSize(390.5, 844)).toBe(false);
+    expect(isValidViewportSize(390, 844.5)).toBe(false);
+    expect(isValidViewportSize(319, 844)).toBe(false);
+    expect(isValidViewportSize(390, 239)).toBe(false);
+    expect(isValidViewportSize(Number.NaN, 844)).toBe(false);
+    expect(isValidViewportSize(Number.POSITIVE_INFINITY, 844)).toBe(false);
   });
 });

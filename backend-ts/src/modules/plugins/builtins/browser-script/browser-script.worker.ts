@@ -213,7 +213,7 @@ var TAB_METHODS = [
   'goto', 'snapshot', 'click', 'dblclick', 'focus', 'clear', 'fill', 'hover',
   'press', 'scroll', 'selectOption',
   'check', 'uncheck', 'elementState', 'waitFor', 'waitForLoadState', 'evaluate',
-  'screenshot', 'title', 'url', 'getDialog', 'handleDialog', 'waitForDownload',
+  'screenshot', 'title', 'url', 'viewportSize', 'getDialog', 'handleDialog', 'waitForDownload',
   'downloads', 'setViewportSize', 'console', 'back', 'forward', 'reload',
   'getByRole', 'getByText', 'getByLabel', 'getByPlaceholder', 'getByTestId',
   'getByAltText', 'getByTitle', 'locator', 'info',
@@ -550,6 +550,11 @@ const tab = Object.freeze({
   url: function () {
     return hostCall('info', {}).then(function (info) {
       return info ? String(info.url || '') : '';
+    });
+  },
+  viewportSize: function () {
+    return hostCall('info', {}).then(function (info) {
+      return info && info.viewport ? info.viewport : null;
     });
   },
   getDialog: function () {

@@ -110,7 +110,7 @@ function createBridge() {
             tabId: params.tab_id || "t1",
             width: params.width,
             height: params.height,
-            applied: true,
+            applied: params.width !== 999,
           };
         case "browser_console":
           return ["log one", "log two"];
@@ -124,6 +124,7 @@ function createBridge() {
                 tabId: "t1",
                 url: "https://a.example",
                 title: "A",
+                viewport: { width: 1280, height: 720 },
                 isCurrent: true,
               },
               {
@@ -131,6 +132,7 @@ function createBridge() {
                 tabId: "t2",
                 url: "https://b.example",
                 title: "B",
+                viewport: { width: 390, height: 844 },
                 isCurrent: false,
               },
             ];
@@ -141,6 +143,7 @@ function createBridge() {
               tabId: "t1",
               url: "https://a.example",
               title: "A",
+              viewport: { width: 1280, height: 720 },
               isCurrent: true,
             };
           }
@@ -538,6 +541,25 @@ return { title, url };
     expect(unknown.error?.message).toContain("tab.getAttribute");
     expect(unknown.error?.message).toContain("title, url");
     expect(unknown.error?.message).toContain("tab.evaluate");
+  });
+
+  it("tab.viewportSize 返回当前标签逻辑视口", async () => {
+    const { bridge } = createBridge();
+    const result = await runScript(bridge, `return await tab.viewportSize();`);
+
+    expect(result.status).toBe("completed");
+    expect(result.value).toEqual({ width: 1280, height: 720 });
+  });
+
+  it("setViewportSize applied=false 抛 VIEWPORT_NOT_APPLIED", async () => {
+    const { bridge } = createBridge();
+    const result = await runScript(
+      bridge,
+      `return await tab.setViewportSize({ width: 999, height: 600 });`,
+    );
+
+    expect(result.status).toBe("failed");
+    expect(result.error?.code).toBe("VIEWPORT_NOT_APPLIED");
   });
 
   it("locator 基础读取与 dblclick/focus/clear 走同一 state/动作通道", async () => {

@@ -8,7 +8,7 @@
       :style="getWebviewStyle(wv.windowId)">
       <webview
         :ref="(el: Element | ComponentPublicInstance | null) => setWebviewRef(wv.windowId, el as HTMLElement | null)"
-        :partition="wv.partition" :preload="wv.preloadUrl" autosize="on" allowpopups
+        :partition="wv.partition" :preload="wv.preloadUrl" allowpopups
         @did-navigate="onNavigate($event, wv.windowId)" @did-navigate-in-page="onNavigateInPage($event, wv.windowId)"
         @page-title-updated="onTitleUpdated($event, wv.windowId)" @did-stop-loading="onStopLoading($event, wv.windowId)"
         @did-start-loading="onStartLoading($event, wv.windowId)" />
@@ -42,10 +42,18 @@ import { useLayoutStore } from '@/stores/layout'
 import { useTabStore } from '@/stores/tab'
 import { getAutoShowSidebar } from '@/utils/workspacePreview'
 import { isValidViewportSize } from '@/utils/browserViewport'
+import { useBrowserViewportProjection } from '@/composables/useBrowserViewportProjection'
 import { t } from '@/locales'
 
 const store = useBrowserWebviewStore()
 const tabStore = useTabStore()
+useBrowserViewportProjection()
+
+/** create 事件早于 viewport 通知时暂存，等 webview 注册后再应用。 */
+const pendingViewports = new Map<
+  string,
+  { width: number; height: number; revision?: number }
+>()
 
 /** 宿主窗口尺寸：截图表面按它等比缩小，窗口 resize 时保持不超出可见区域 */
 const hostViewport = ref({
@@ -397,6 +405,19 @@ function handleCreateWebview(_event: unknown, data: WebviewCreatePayload): void 
     store.setWebviewAdaptive(data.windowId, true)
   }
 
+  // 主进程在 create payload 里带 AI tab 的初始 1280×720；若 viewport 通知早于
+  // create 到达，则以 pending 的最新值为准。user tab 的 data.viewport 为 null。
+  const pending = pendingViewports.get(data.windowId)
+  pendingViewports.delete(data.windowId)
+  const initial = pending ?? data.viewport
+  if (initial) {
+    const width = Math.round(Number(initial.width))
+    const height = Math.round(Number(initial.height))
+    if (isValidViewportSize(width, height)) {
+      store.applyRemoteViewport(data.windowId, width, height, pending?.revision)
+    }
+  }
+
   // 新建标签：属于当前会话的窗口，根据设置决定是否自动展开侧边栏。
   // 说明：这是 AI 路径唯一的确定性触发源（主进程创建 webview 后不会主动 setActive）。
   // 用户路径（previewUrl/createNewBrowserWindow）会再幂等执行一次 selectTab，无害。
@@ -413,6 +434,7 @@ function handleCreateWebview(_event: unknown, data: WebviewCreatePayload): void 
 
 function handleDestroyWebview(_event: unknown, data: WebviewDestroyPayload): void {
   webviewEls.delete(data.windowId)
+  pendingViewports.delete(data.windowId)
   store.removeWebview(data.windowId)
 }
 
@@ -430,16 +452,26 @@ function handleSetRenderable(_event: unknown, data: WebviewRenderablePayload): v
   store.setRenderableOverride(data.windowId, data.renderable)
 }
 
-/** AI/主进程按网页设置固定渲染视口（browser_set_viewport） */
+/** AI/主进程按网页设置固定渲染视口（browser_set_viewport / attach replay） */
 function handleSetViewport(_event: unknown, data: WebviewViewportPayload): void {
   if (!data?.windowId) return
-  // 主进程可能在 webview 创建前下发；忽略孤儿事件，避免留下无人认领的覆盖
-  if (!store.webviews.has(data.windowId)) return
   const width = Math.round(Number(data.width))
   const height = Math.round(Number(data.height))
   if (!isValidViewportSize(width, height)) return
-  // AI 设置是显式覆盖：即使等于全局默认也保留，避免后续默认变更影响该页
-  store.setWebviewViewportExact(data.windowId, width, height)
+
+  // 主进程可能在 webview 创建前下发：先暂存，create 后消费；不再静默丢弃。
+  if (!store.webviews.has(data.windowId)) {
+    pendingViewports.set(data.windowId, {
+      width,
+      height,
+      revision: data.revision,
+    })
+    return
+  }
+
+  // AI 设置是显式覆盖：即使等于全局默认也保留，避免后续默认变更影响该页。
+  // revision 由主进程单调递增，store 会丢弃乱序/过期回显。
+  store.applyRemoteViewport(data.windowId, width, height, data.revision)
 }
 
 function handlePointerLockChanged(_event: unknown, data: BrowserPointerLockPayload): void {

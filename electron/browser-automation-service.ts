@@ -9,6 +9,7 @@ import {
   measureSimpleTree,
 } from "./accessibility-snapshot";
 import { BrowserBridgeError } from "./browser-errors";
+import { DEFAULT_AGENT_BROWSER_VIEWPORT } from "./browser-viewport-controller";
 import { assertNavigableUrl } from "./browser-url";
 import {
   buildTabSummary,
@@ -72,9 +73,6 @@ const MIN_VIEWPORT_WIDTH = 320;
 const MAX_VIEWPORT_WIDTH = 3840;
 const MIN_VIEWPORT_HEIGHT = 240;
 const MAX_VIEWPORT_HEIGHT = 2160;
-/** 渲染层应用视口是异步的：有界回读 guest 尺寸，避免事件发出即返回 */
-const VIEWPORT_APPLY_TIMEOUT_MS = 2000;
-const VIEWPORT_APPLY_POLL_MS = 50;
 /** 截图总预算：取帧等待 + CDP 重试共用，超时返回结构化错误 */
 const SCREENSHOT_DEADLINE_MS = 15_000;
 /** 单次 CDP 截图超时：页面卡死时不再无限挂起 */
@@ -476,6 +474,15 @@ export class BrowserAutomationService {
     // 拒绝 javascript: 协议（安全风险，且会导致等待挂起）
     // 统一白名单已在方法入口校验；这里保留注释说明历史原因。
 
+    // 导航会创建新文档；先重放一次固定视口，尽量让首屏就用正确尺寸。
+    try {
+      await this.windowManager.replayTabViewport(wid, "navigate");
+    } catch (error: any) {
+      log.warn(
+        `[browser-viewport] navigate replay failed tab=${wid}: ${error?.message || error}`,
+      );
+    }
+
     let navError: Error | null = null;
     const navigation = webContents.loadURL(url).catch((err: any) => {
       if (this.isAbortedNavigationError(err)) return;
@@ -581,6 +588,18 @@ export class BrowserAutomationService {
       throw new BrowserBridgeError("TAB_NOT_FOUND", `Tab ${wid} not found`);
     }
 
+    const viewportManager = manager as unknown as {
+      getTabViewport?: (windowId: string) => { width: number; height: number };
+      hasFixedViewport?: (windowId: string) => boolean;
+      replayTabViewport?: (windowId: string, reason: string) => Promise<void>;
+    };
+    const expectedViewport = viewportManager.getTabViewport
+      ? viewportManager.getTabViewport(wid)
+      : ((await this.readViewportSize(wid)) ?? { width: 0, height: 0 });
+    const strictViewport = viewportManager.hasFixedViewport
+      ? viewportManager.hasFixedViewport(wid)
+      : false;
+
     // 标签可见 ≠ 能产帧：宿主窗口失焦/被遮挡时 Chromium 会压低帧生产；
     // 关闭到托盘时窗口根本不可见。这两种情况都按“后台截图”处理。
     const tabVisible = manager.isWindowVisible(wid);
@@ -600,6 +619,60 @@ export class BrowserAutomationService {
 
     try {
       await this.waitForPageLoad(webContents);
+
+      // 截图前确认 guest 的 CSS viewport 与主进程 desired 一致。固定视口
+      // 不一致是硬错误；人类/自适应 tab 只记日志，并用实际尺寸做归一化目标。
+      let actualViewport: { width: number; height: number } | null = null;
+      if (
+        strictViewport &&
+        expectedViewport.width > 0 &&
+        expectedViewport.height > 0
+      ) {
+        actualViewport = await this.waitForViewportSize(wid, expectedViewport, 350);
+        if (
+          !actualViewport ||
+          actualViewport.width !== expectedViewport.width ||
+          actualViewport.height !== expectedViewport.height
+        ) {
+          if (viewportManager.replayTabViewport) {
+            await viewportManager.replayTabViewport(wid, "screenshot").catch(() => undefined);
+          }
+          actualViewport = await this.waitForViewportSize(wid, expectedViewport, 600);
+        }
+        if (
+          !actualViewport ||
+          actualViewport.width !== expectedViewport.width ||
+          actualViewport.height !== expectedViewport.height
+        ) {
+          throw new BrowserBridgeError(
+            "SCREENSHOT_VIEWPORT_MISMATCH",
+            `Screenshot viewport mismatch: expected ${expectedViewport.width}x${expectedViewport.height}, actual ${
+              actualViewport
+                ? `${actualViewport.width}x${actualViewport.height}`
+                : "unknown"
+            }`,
+            {
+              expected: expectedViewport,
+              actual: actualViewport,
+              tabVisible,
+              hostForeground,
+            },
+          );
+        }
+      } else {
+        actualViewport = await this.readViewportSize(wid);
+        if (
+          actualViewport &&
+          expectedViewport.width > 0 &&
+          expectedViewport.height > 0 &&
+          (actualViewport.width !== expectedViewport.width ||
+            actualViewport.height !== expectedViewport.height)
+        ) {
+          log.warn(
+            `[browser-viewport] screenshot viewport drift tab=${wid} expected=${expectedViewport.width}x${expectedViewport.height} actual=${actualViewport.width}x${actualViewport.height}`,
+          );
+        }
+      }
 
       if (backgroundCapture) {
         // 隐藏/遮挡时 Chromium 不产帧：
@@ -622,13 +695,34 @@ export class BrowserAutomationService {
       }
 
       const deadline = Date.now() + SCREENSHOT_DEADLINE_MS;
-      const captured = backgroundCapture
+      // 固定 viewport 的 tab 统一走 CDP：capturePage 取的是宿主窗口内可见的
+      // surface，DPR/面板较小时会被裁剪；CDP 取 emulated viewport 的完整帧。
+      const useCdpCapture = backgroundCapture || strictViewport;
+      const captured = useCdpCapture
         ? await this.captureViaCdpWithRetry(webContents, fullPage, deadline)
         : await this.captureForeground(webContents, fullPage, deadline);
 
-      let buffer = captured.buffer;
-      let imgWidth = captured.width;
-      let imgHeight = captured.height;
+      // viewport 截图（非 fullPage、非显式导出）统一归一化到 CSS px：
+      // capturePage 在 Retina/宿主缩放下会返回设备像素，模型需要的是与
+      // innerWidth 一致的尺寸。fullPage/clip 保留内容尺寸，不做强制缩放。
+      const viewportTarget = actualViewport ?? expectedViewport;
+      const normalized =
+        !fullPage && !wantsSave
+          ? normalizeViewportRaster(
+              captured.buffer,
+              captured.width,
+              captured.height,
+              viewportTarget,
+            )
+          : {
+              buffer: captured.buffer,
+              width: captured.width,
+              height: captured.height,
+            };
+
+      let buffer = normalized.buffer;
+      let imgWidth = normalized.width;
+      let imgHeight = normalized.height;
 
       // 降采样：模型侧转码目标就是最长边 1920，先在捕获端收敛可显著减小
       // base64 过桥体积（视口截图约 0.1–0.4MB），且不损失模型可见质量。
@@ -652,7 +746,9 @@ export class BrowserAutomationService {
     } catch (error: any) {
       if (
         error instanceof BrowserBridgeError &&
-        (error.code === "SCREENSHOT_FAILED" || error.code === "INVALID_ARGUMENT")
+        (error.code === "SCREENSHOT_FAILED" ||
+          error.code === "INVALID_ARGUMENT" ||
+          error.code === "SCREENSHOT_VIEWPORT_MISMATCH")
       ) {
         throw error;
       }
@@ -2066,6 +2162,7 @@ export class BrowserAutomationService {
       tabId: w.windowId,
       url: w.url,
       title: w.title,
+      viewport: w.viewport ?? { ...DEFAULT_AGENT_BROWSER_VIEWPORT },
       isCurrent: w.windowId === currentTabId,
     });
 
@@ -2560,11 +2657,11 @@ export class BrowserAutomationService {
   // ── 渲染视口 ──
 
   /**
-   * 设置某个标签的固定渲染视口。
+   * 设置某个标签的逻辑视口。
    *
-   * 真实布局盒由前端 store 驱动：主进程只发 IPC，渲染层写入 per-tab override，
-   * webview 布局盒变化后 guest 的 window.innerWidth/innerHeight 才会更新。
-   * 这里在有界时间内回读 guest 尺寸，返回真实生效值（applied=false 表示超时未确认）。
+   * 视口权威在主进程：desired state 写进 BrowserWebviewManager，controller
+   * 直接改 guest 的 Chromium device metrics，不再依赖前端布局盒是否及时重排。
+   * 不再用 2s innerWidth 轮询判定失败；一次 readback 只做诊断，不阻塞返回。
    */
   async setViewport(
     width: number,
@@ -2594,33 +2691,44 @@ export class BrowserAutomationService {
       throw new BrowserBridgeError("CALL_FAILED", "WindowManager not initialized");
     }
 
-    this.windowManager.setWebviewViewport(wid, w, h);
-
-    const deadline = Date.now() + VIEWPORT_APPLY_TIMEOUT_MS;
-    let actual = await this.readViewportSize(wid);
-    while (
-      Date.now() < deadline &&
-      (!actual || actual.width !== w || actual.height !== h)
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, VIEWPORT_APPLY_POLL_MS));
-      actual = await this.readViewportSize(wid);
+    let target: { width: number; height: number };
+    try {
+      target = await this.windowManager.setTabViewport(
+        wid,
+        { width: w, height: h },
+        "agent",
+      );
+    } catch (error: any) {
+      throw new BrowserBridgeError(
+        "VIEWPORT_FAILED",
+        `Failed to apply viewport ${w}x${h}: ${error?.message || error}`,
+        {
+          windowId: wid,
+          width: w,
+          height: h,
+          cause: error?.message || String(error),
+        },
+      );
     }
 
-    const applied = !!actual && actual.width === w && actual.height === h;
-    if (!applied) {
+    // 单次诊断读：仅用于日志/返回值，不参与 applied 判定。
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const actual = await this.readViewportSize(wid);
+    if (actual && (actual.width !== w || actual.height !== h)) {
       log.warn(
-        `Viewport ${w}x${h} not confirmed for ${wid}; actual=${
-          actual ? `${actual.width}x${actual.height}` : "unknown"
-        }`,
+        `[browser-viewport] readback mismatch tab=${wid} expected=${w}x${h} actual=${actual.width}x${actual.height}`,
       );
     }
 
     return {
       ok: true,
       tabId: wid,
-      width: actual?.width ?? w,
-      height: actual?.height ?? h,
-      applied,
+      width: target.width,
+      height: target.height,
+      applied: true,
+      ...(actual
+        ? { actualWidth: actual.width, actualHeight: actual.height }
+        : {}),
     };
   }
 
@@ -2631,9 +2739,13 @@ export class BrowserAutomationService {
     const wc = this.windowManager?.getWebContents(windowId);
     if (!wc) return null;
     try {
-      const value = await wc.executeJavaScript(
-        "({ width: window.innerWidth, height: window.innerHeight })",
-        true,
+      const value = await this.withTimeout(
+        wc.executeJavaScript(
+          "({ width: window.innerWidth, height: window.innerHeight })",
+          true,
+        ),
+        1500,
+        "readViewportSize timeout",
       );
       const width = Number(value?.width);
       const height = Number(value?.height);
@@ -2643,6 +2755,26 @@ export class BrowserAutomationService {
     } catch {
       return null;
     }
+  }
+
+  /** 有界等待 guest 进入目标视口；用于截图前的硬校验。 */
+  private async waitForViewportSize(
+    windowId: string,
+    expected: { width: number; height: number },
+    timeoutMs: number,
+  ): Promise<{ width: number; height: number } | null> {
+    const deadline = Date.now() + timeoutMs;
+    let actual = await this.readViewportSize(windowId);
+    while (
+      Date.now() < deadline &&
+      (!actual ||
+        actual.width !== expected.width ||
+        actual.height !== expected.height)
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      actual = await this.readViewportSize(windowId);
+    }
+    return actual;
   }
 
   /**
@@ -2908,6 +3040,49 @@ function normalizeLocatorWaitState(value: unknown): LocatorWaitState {
 const SCREENSHOT_MAX_EDGE = 1920;
 /** 像素上限（16MP）：超长整页截图先收敛，避免 base64 过桥体积失控 */
 const SCREENSHOT_MAX_PIXELS = 16 * 1024 * 1024;
+
+/**
+ * viewport 截图归一化到 CSS px。
+ *
+ * capturePage 可能返回设备像素（Retina/宿主缩放），而模型需要的是与
+ * window.innerWidth/Height 一致的尺寸。只在宽高比一致时缩放；如果截图
+ * 本身被宿主窗口裁剪（比例不一致），保持原图并交给上层日志，避免拉伸。
+ */
+function normalizeViewportRaster(
+  buffer: Buffer,
+  width: number,
+  height: number,
+  target: { width: number; height: number },
+): { buffer: Buffer; width: number; height: number } {
+  if (
+    width === target.width &&
+    height === target.height
+  ) {
+    return { buffer, width, height };
+  }
+  if (width <= 0 || height <= 0 || target.width <= 0 || target.height <= 0) {
+    return { buffer, width, height };
+  }
+  const aspect = width / height;
+  const targetAspect = target.width / target.height;
+  if (!Number.isFinite(aspect) || Math.abs(aspect - targetAspect) > 0.02) {
+    return { buffer, width, height };
+  }
+
+  try {
+    const image = nativeImage.createFromBuffer(buffer);
+    if (image.isEmpty()) return { buffer, width, height };
+    const resized = image.resize({
+      width: target.width,
+      height: target.height,
+      quality: "best",
+    });
+    const size = resized.getSize();
+    return { buffer: resized.toPNG(), width: size.width, height: size.height };
+  } catch {
+    return { buffer, width, height };
+  }
+}
 
 /**
  * 按模型侧预算把截图栅格收敛到 ≤1920 长边 / ≤16MP。

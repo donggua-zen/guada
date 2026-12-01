@@ -863,8 +863,9 @@ export class BrowserScriptRuntime {
   }
 
   /**
-   * 设置当前标签（或显式 tabId）的固定渲染视口。
-   * 仅接受整数与固定范围；实际生效值由 Electron 回读 guest 后返回。
+   * 设置当前标签（或显式 tabId）的逻辑视口。
+   * 仅接受整数与固定范围；主进程通过 device metrics 直接应用到 guest，
+   * 不再依赖前端布局盒/回读轮询。
    */
   private async setViewport(
     params: any,
@@ -893,7 +894,7 @@ export class BrowserScriptRuntime {
         ? params.tabId.trim()
         : undefined;
 
-    return this.bridge.request(
+    const result = await this.bridge.request(
       "browser_set_viewport",
       {
         width,
@@ -903,6 +904,17 @@ export class BrowserScriptRuntime {
       },
       signal,
     );
+
+    // 新主进程在 controller 应用成功后返回 applied:true；false 只可能是
+    // 兼容旧主进程或明确的失败信号，不能静默让脚本继续读旧 innerWidth。
+    if (result && result.applied === false) {
+      throw new BrowserScriptError(
+        "VIEWPORT_NOT_APPLIED",
+        `setViewportSize ${width}x${height} was not applied`,
+        result,
+      );
+    }
+    return result;
   }
 
   private async handleHistory(
