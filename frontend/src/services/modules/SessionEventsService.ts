@@ -80,7 +80,15 @@ const STATE_PING_INTERVAL_MS = 60_000;
 const RECONNECT_BASE_DELAY_MS = 2_000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
 const RECONNECT_MIN_INTERVAL_MS = 1_000;
-const SNAPSHOT_TIMEOUT_MS = 10_000;
+/**
+ * 带内快照（历史页 + 在飞尾部）等待上限。
+ *
+ * 移动端唤醒/弱网下，读 15 个回合的事件页可能超过 10s；超时只会让调用方丢弃
+ * 本次结果并重试（loaded 保持 false），所以放宽到 60s，与 REST 全局 timeout 对齐。
+ * 注意：这只是客户端等待上限——服务端 open 屏障没有超时，客户端放弃后屏障
+ * 仍要等读页完成才排空（见 docs/接收唯一receiver方案.md 已知残留）。
+ */
+export const SNAPSHOT_TIMEOUT_MS = 60_000;
 
 export class SessionEventsService {
   private ws: WebSocket | null = null;

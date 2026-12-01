@@ -27,6 +27,7 @@ import {
 } from "./modules/WorkspaceWatcherService";
 import {
   SessionEventsService,
+  SNAPSHOT_TIMEOUT_MS,
   type SessionEvent,
   type SessionEventType,
   type SidebarStateListener,
@@ -432,7 +433,7 @@ class ApiService {
   async requestSessionSnapshot(
     sessionId: string,
     options: { turns?: number; beforeSeq?: number } = {},
-    timeoutMs = 10_000,
+    timeoutMs = SNAPSHOT_TIMEOUT_MS,
   ): Promise<SessionSnapshotPayload> {
     await this.sessionEventsService.waitUntilConnected();
     if (!this.sessionEventsService.isConnected()) {
