@@ -17,6 +17,7 @@ import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { insecureFetch } from "../utils/tls.util";
 import { withRequestBodyCompression } from "../utils/compression.util";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
+import { resolveReasoningHistoryRelay } from "../thinking/reasoning-relay";
 import { attachmentToPart, fileBlockToText } from "../utils/attachment.util";
 import { assertNoImageContent } from "../utils/content.util";
 import { StreamBlockTracker } from "../utils/block-lifecycle.util";
@@ -137,7 +138,19 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     );
 
     const client = this.createClient(params.providerConfig);
-    const formattedInput = await this.formatInput(params.messages, params.system);
+    // 思考历史回传：仅“要求 assistant 持续携带思考”的模型族（显式 compat 或
+    // DeepSeek V4/V4.1 系）在 Responses input 里发 reasoning item。其他模型不发
+    // summary-only 的 reasoning item——直连 OpenAI 官方会因缺少 id/encrypted_content
+    // 拒绝，且历史思考会显著增加每条请求的 token。
+    const replayReasoning = resolveReasoningHistoryRelay(
+      params.model,
+      resolveEffectiveThinkingCompat(params.providerConfig),
+    );
+    const formattedInput = await this.formatInput(
+      params.messages,
+      params.system,
+      replayReasoning,
+    );
     const requestParams = this.buildRequestParam(params, formattedInput);
 
     // 条目 thinkingEffortsPatch：拼装完成后整体打 patch（RFC 7386，patch 优先）
@@ -194,11 +207,19 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
   /**
    * 将内部三层消息格式转换为 Responses API 输入格式
    *
-   * Responses API 使用扁平化的 item 数组结构，支持 message、function_call、function_call_output 三种类型
-   * 工具调用结果通过 function_call_output 类型传递，需要关联 call_id
-   * 多模态内容（文本、图片）统一映射为 input_text 和 input_image 类型
+   * Responses API 使用扁平化的 item 数组结构，支持 message、function_call、
+   * function_call_output，以及（replayReasoning 时）reasoning 四种类型。
+   * 工具调用结果通过 function_call_output 类型传递，需要关联 call_id；
+   * 多模态内容（文本、图片）统一映射为 input_text 和 input_image 类型。
+   *
+   * replayReasoning：要求 assistant 历史携带思考的模型族（见 reasoning-relay），
+   * 在每个 assistant 的 message/function_call item 之前插入 reasoning item。
    */
-  private async formatInput(messages: Message[], system?: string): Promise<any[]> {
+  private async formatInput(
+    messages: Message[],
+    system?: string,
+    replayReasoning = false,
+  ): Promise<any[]> {
     const items: any[] = [];
     // Responses API：system 以首条 message item 形式出现（无 system 时不插）
     if (system) {
@@ -218,6 +239,20 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
           output: tr?.content ?? "",
         });
         continue;
+      }
+
+      // 思考历史回传（DeepSeek V4/V4.1 族）：Responses 用独立 reasoning item 承载，
+      // 必须排在该 assistant 的 message / function_call item 之前。空 summary 跳过
+      // （管线为 relay 模型补的空块不应上 wire）。
+      if (replayReasoning && msg.role === "assistant") {
+        for (const block of msg.content) {
+          if (block.type === "reasoning" && block.summary) {
+            items.push({
+              type: "reasoning",
+              summary: [{ type: "summary_text", text: block.summary }],
+            });
+          }
+        }
       }
 
       const baseMessage: any = {
