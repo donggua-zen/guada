@@ -706,7 +706,7 @@ describe("catchUpIncrementally：跨回合批次的归因守卫", () => {
     expect(res.reason).toBe("batch-starts-before-open-turn");
     expect(messagesOf(store, "t2").map((m) => m.messageId)).not.toContain("m1-tail");
     // 未应用任何事件，水位原地不动（由整页快照重建后再复位）
-    expect(store.getAppliedSeq("s1")).toBe(2);
+    expect(store.state.appliedSeq).toBe(2);
   });
 
   it("水位在当前回合中间，首个边界是本回合的 turn/finish → 仍走增量", async () => {
