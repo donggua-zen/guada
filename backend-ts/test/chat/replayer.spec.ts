@@ -216,6 +216,14 @@ describe('replayer 折叠 - 视图占用锚点（OccupancyAnchor）', () => {
     expect(withUsage.occupancyAnchor).toEqual({ kind: 'usage' });
   });
 
+  it('全零 promptTokens 的助手消息不设 usage 锚点（上游未填 usage 的防御）', () => {
+    const state = foldEvents([
+      turnStart('t1', 1),
+      assistantWithUsage('a1', 2, 0),
+    ]);
+    expect(state.occupancyAnchor).toBeNull();
+  });
+
   it('compaction/end 携带 usedTokens+heuristicTokens → 压缩锚点覆盖此前的 usage 锚点', () => {
     const state = foldEvents([
       turnStart('t1', 1),

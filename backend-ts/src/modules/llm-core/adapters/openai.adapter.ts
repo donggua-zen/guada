@@ -52,6 +52,7 @@ import {
 } from "../utils/upstream-errors";
 import { getRetryAfterFromError } from "../utils/retry.util";
 import { normalizeTransportError } from "../utils/retry-on-error.util";
+import { extractCachedTokens } from "../utils/usage.util";
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
 } from "../utils/stream-timeout.util";
@@ -783,32 +784,12 @@ export class OpenAIAdapter implements IProtocolAdapter {
 }
 
 /**
- * 从 OpenAI 协议 usage 对象中提取缓存 token 字段
- * 兼容两种格式：
- * - OpenAI 官方: usage.prompt_tokens_details.cached_tokens
- * - DeepSeek 风格: usage.prompt_cache_hit_tokens / prompt_cache_miss_tokens
+ * 从 OpenAI 协议 usage 对象中提取缓存 token 字段。
+ * 兼容 Chat 的 prompt_tokens_details、Responses 的 input_tokens_details 与
+ * DeepSeek 的 prompt_cache_hit_tokens（实现见 utils/usage.util）。
  */
 function extractOpenAICachedTokens(
   rawUsage: any,
 ): { read?: number; missed?: number } | undefined {
-  const cachedTokens: { read?: number; missed?: number } = {};
-
-  // DeepSeek 风格: usage.prompt_cache_hit_tokens (flat in usage)
-  // 优先使用此格式，若存在则不再检查 prompt_tokens_details
-  if (rawUsage.prompt_cache_hit_tokens != null) {
-    cachedTokens.read = Number(rawUsage.prompt_cache_hit_tokens);
-    if (rawUsage.prompt_cache_miss_tokens != null) {
-      cachedTokens.missed = Number(rawUsage.prompt_cache_miss_tokens);
-    }
-  } else {
-    // OpenAI 官方格式: usage.prompt_tokens_details.cached_tokens
-    const details = rawUsage.prompt_tokens_details;
-    if (details?.cached_tokens != null) {
-      cachedTokens.read = Number(details.cached_tokens);
-    }
-  }
-
-  return cachedTokens.read !== undefined || cachedTokens.missed !== undefined
-    ? cachedTokens
-    : undefined;
+  return extractCachedTokens(rawUsage);
 }

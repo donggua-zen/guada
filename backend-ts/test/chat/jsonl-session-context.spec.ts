@@ -530,6 +530,41 @@ describe('JsonlSessionContext 上下文占用锚点', () => {
     expect(await ctx.getTokenCount()).toBe(600);
   });
 
+  it('全零 usage 的助手消息不算占用锚点（退化为纯启发式）', async () => {
+    const { ctx, messageStore } = createContext();
+    await ctx.initialize();
+    messageStore.loadContext.mockResolvedValue([
+      makeMsg('u1', 'user', { metadata: { _t: 100 } }),
+      makeMsg('a1', 'assistant', {
+        metadata: { _t: 200, usage: { promptTokens: 0 }, modelName: 'test-model' },
+      }),
+      makeMsg('u2', 'user', { metadata: { _t: 100 } }),
+    ]);
+    // 0 只可能是上游没填/聚合层置零 → 不做锚点，heuristicNow = 400
+    expect(await ctx.getTokenCount()).toBe(400);
+    expect((await ctx.getTokenDiagnostics()).path).toBe('heuristic');
+  });
+
+  it('0 值压缩锚点视为无效（历史 bug 落库的 usedTokens=0 不再钉死占用）', async () => {
+    const { ctx, messageStore } = createContext({
+      messageStore: {
+        getOccupancyAnchor: jest.fn(async () => ({
+          kind: 'compaction',
+          usedTokens: 0,
+          heuristicTokens: 300,
+        })),
+      },
+    });
+    await ctx.initialize();
+    messageStore.loadContext.mockResolvedValue([
+      makeMsg('u1', 'user', { metadata: { _t: 100 } }),
+      makeMsg('u2', 'user', { metadata: { _t: 100 } }),
+    ]);
+    // 坏锚点会算出 0 + (200-300) → max(0) = 0；有效化后走纯启发式 200
+    expect(await ctx.getTokenCount()).toBe(200);
+    expect((await ctx.getTokenDiagnostics()).path).toBe('heuristic');
+  });
+
   it('recordContextAnchor：扣减被 provider 锚点抵消的裁剪节省（锚点之后的节省不重复扣）', async () => {
     const { ctx, messageStore } = createContext();
     messageStore.appendContextStats = jest.fn(async () => 5);

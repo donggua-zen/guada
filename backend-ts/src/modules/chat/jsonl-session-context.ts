@@ -20,6 +20,10 @@ import {
   IMessageStore,
   MESSAGE_STORE_TOKEN,
 } from '../../common/persistence/message-store.interface';
+import {
+  hasProviderPromptUsage,
+  isUsablePromptTokens,
+} from '../../common/persistence/usage-metadata.util';
 import type { Message, FileRef, ContentBlock } from '../../common/types/conversation.types';
 import { TokenBreakdown, TurnFinish } from './interfaces';
 import { ProviderFileStore } from '../llm-core/provider-file.store';
@@ -498,13 +502,11 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
       addedView,
     );
     const addedTokens = perMsg.map((x) => x.tokens);
-    // 增量追加的助手消息带 provider usage → 它比此前的压缩锚点更新，接管为 usage 锚点
-    const hasUsage = addedView.some((m) => {
-      if (m.role !== 'assistant') return false;
-      const pt = (m.metadata?.usage as { promptTokens?: unknown } | undefined)
-        ?.promptTokens;
-      return typeof pt === 'number' && Number.isFinite(pt) && pt >= 0;
-    });
+    // 增量追加的助手消息带 provider usage → 它比此前的压缩锚点更新，接管为 usage 锚点。
+    // 全零 usage 不算（上游没填/聚合层置零），否则占用会被钉成 0。
+    const hasUsage = addedView.some(
+      (m) => m.role === 'assistant' && hasProviderPromptUsage(m.metadata),
+    );
     this.snapshot = {
       revision,
       transformKey: this.snapshot.transformKey,
@@ -1405,15 +1407,22 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
 
     const compactionAnchor = snap.occupancyAnchor;
     if (compactionAnchor?.kind === 'compaction') {
-      return {
-        ...common,
-        total: Math.max(
-          0,
-          compactionAnchor.usedTokens +
-            (heuristicNow - compactionAnchor.heuristicTokens),
-        ),
-        path: 'compaction_anchor',
-      };
+      // 0 值压缩锚点视为无效（历史 bug 落库：占用被 0 usage 锚点带塌后再写成 context/stats）：
+      // 真实空会话不会出现「启发式量 > 0 却 0 prompt token」。降级走后续 usage/heuristic，
+      // 否则 total = 0 + (heuristicNow - 锚点启发式) 会把占用再钉死一次。
+      const anchorUsable =
+        compactionAnchor.usedTokens > 0 || compactionAnchor.heuristicTokens <= 0;
+      if (anchorUsable) {
+        return {
+          ...common,
+          total: Math.max(
+            0,
+            compactionAnchor.usedTokens +
+              (heuristicNow - compactionAnchor.heuristicTokens),
+          ),
+          path: 'compaction_anchor',
+        };
+      }
     }
 
     const anchor = this.findUsageAnchor(snap.view);
@@ -1498,16 +1507,14 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
       if (msg.role !== 'assistant') continue;
       const meta = (msg.metadata || {}) as any;
       const promptTokens = meta?.usage?.promptTokens;
-      if (promptTokens != null) {
-        const pt = Number(promptTokens);
-        if (Number.isFinite(pt) && pt >= 0) {
-          return {
-            promptTokens: pt,
-            // 锚点归属模型：usage 内 modelName 优先，其次消息级 metadata.modelName，最后当前模型
-            model: meta?.usage?.modelName ?? meta?.modelName ?? this.currentModelName(),
-            index: i,
-          };
-        }
+      // 全零 usage 不是可信真值（上游未填/聚合层置零），继续向前找。
+      if (isUsablePromptTokens(promptTokens)) {
+        return {
+          promptTokens,
+          // 锚点归属模型：usage 内 modelName 优先，其次消息级 metadata.modelName，最后当前模型
+          model: meta?.usage?.modelName ?? meta?.modelName ?? this.currentModelName(),
+          index: i,
+        };
       }
     }
     return undefined;

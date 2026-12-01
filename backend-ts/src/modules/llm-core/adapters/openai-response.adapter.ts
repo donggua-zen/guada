@@ -34,6 +34,7 @@ import {
 import { getRetryAfterFromError } from "../utils/retry.util";
 import { createAbortError } from "../utils/abort-error.util";
 import { normalizeTransportError } from "../utils/retry-on-error.util";
+import { extractCachedTokens } from "../utils/usage.util";
 import {
   ProviderConfig,
   ConnectionTestResult,
@@ -1128,26 +1129,13 @@ function isRetryableResponseFailure(
   return false;
 }
 
+/**
+ * 从 Responses/OpenAI 协议 usage 对象中提取缓存 token 字段。
+ * 兼容 Responses 的 input_tokens_details、Chat 的 prompt_tokens_details 与
+ * DeepSeek 的 prompt_cache_hit_tokens（实现见 utils/usage.util）。
+ */
 function extractOpenAICachedTokens(
   rawUsage: any,
 ): { read?: number; missed?: number } | undefined {
-  const cachedTokens: { read?: number; missed?: number } = {};
-
-  // DeepSeek 风格: usage.prompt_cache_hit_tokens (flat in usage)
-  if (rawUsage.prompt_cache_hit_tokens != null) {
-    cachedTokens.read = Number(rawUsage.prompt_cache_hit_tokens);
-    if (rawUsage.prompt_cache_miss_tokens != null) {
-      cachedTokens.missed = Number(rawUsage.prompt_cache_miss_tokens);
-    }
-  } else {
-    // OpenAI 官方格式: usage.prompt_tokens_details.cached_tokens
-    const details = rawUsage.prompt_tokens_details;
-    if (details?.cached_tokens != null) {
-      cachedTokens.read = Number(details.cached_tokens);
-    }
-  }
-
-  return cachedTokens.read !== undefined || cachedTokens.missed !== undefined
-    ? cachedTokens
-    : undefined;
+  return extractCachedTokens(rawUsage);
 }

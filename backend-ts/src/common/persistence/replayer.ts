@@ -40,6 +40,7 @@ import type {
   FileRef,
 } from '../types/conversation.types';
 import { normalizeMediaType, isVisionImageMediaType } from '../utils/media-type.util';
+import { hasProviderPromptUsage } from './usage-metadata.util';
 
 /**
  * 创建初始回放状态（纯扁平消息 surface——LLM 折叠态，零 turn 结构）。
@@ -533,11 +534,10 @@ export function foldEvents(
 
 /**
  * 消息元数据是否携带 provider prompt usage（占用真值锚点判据，与
- * JsonlSessionContext.findUsageAnchor 同式：有限且 >= 0 的 promptTokens）。
+ * JsonlSessionContext.findUsageAnchor 同式：有限且 > 0 的 promptTokens）。
  */
 function hasPromptUsage(metadata: unknown): boolean {
-  const usage = (metadata as { usage?: { promptTokens?: unknown } } | null | undefined)?.usage;
-  return isNonNegativeNumber(usage?.promptTokens);
+  return hasProviderPromptUsage(metadata);
 }
 
 function isNonNegativeNumber(v: unknown): v is number {
