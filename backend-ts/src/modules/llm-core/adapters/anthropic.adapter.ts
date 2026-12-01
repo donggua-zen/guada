@@ -573,19 +573,29 @@ export class AnthropicAdapter implements IProtocolAdapter {
       if (msg.role === "assistant") {
         const blocks: any[] = [];
 
-        // 如果有 reasoning 且包含签名，回传 thinking block
+        // reasoning：有签名回传 thinking；无签名（跨模型降级/流中断）降级为可见文本。
+        // thinking/redacted_thinking 能否回传由 L1 reasoning 管线决定：被剥离的消息
+        // 此处理应已无 reasoning 块、metadata 中也无 signature/redactedData。
         const signature = msg.metadata?.signature;
         const redactedData = msg.metadata?.redactedData;
-        const reasoning = msg.content.find(
-          (b): b is Extract<ContentBlock, { type: "reasoning" }> =>
-            b.type === "reasoning",
-        );
-        if (reasoning && signature) {
+        const reasoningText = msg.content
+          .filter(
+            (b): b is Extract<ContentBlock, { type: "reasoning" }> =>
+              b.type === "reasoning",
+          )
+          .map((b) => b.summary)
+          .filter((s) => typeof s === "string" && s.length > 0)
+          .join("\n");
+        if (reasoningText && signature) {
           blocks.push({
             type: "thinking",
-            thinking: reasoning.summary,
+            thinking: reasoningText,
             signature,
           });
+        } else if (reasoningText) {
+          // 无签名思考不能作为 thinking 块回传（官方要求签名），降级为可见文本，
+          // 与 DSH/pi-ai 的「unsigned thinking → text」一致。
+          blocks.push({ type: "text", text: reasoningText });
         }
         // 如果有 redactedData，原样回传 redacted_thinking block
         if (redactedData) {

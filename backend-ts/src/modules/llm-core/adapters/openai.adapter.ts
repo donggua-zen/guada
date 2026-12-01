@@ -53,6 +53,7 @@ import {
 import { getRetryAfterFromError } from "../utils/retry.util";
 import { normalizeTransportError } from "../utils/retry-on-error.util";
 import { extractCachedTokens } from "../utils/usage.util";
+import { resolveBackfillReasoningContent } from "../thinking/reasoning-relay";
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
 } from "../utils/stream-timeout.util";
@@ -296,7 +297,19 @@ export class OpenAIAdapter implements IProtocolAdapter {
     );
 
     const client = this.createClient(params.providerConfig);
-    const filterMessages = await this.formatMessages(params.messages, params.system);
+    // DSH 语义：requiresReasoningContentOnAssistantMessages 只负责「字段占位」，
+    // 每条 assistant 消息缺 reasoning_content 时补空串（模型必须具备思考能力）。
+    const backfillReasoningContent =
+      params.modelCapabilities?.supportsReasoning === true &&
+      resolveBackfillReasoningContent(
+        params.model,
+        resolveEffectiveThinkingCompat(params.providerConfig),
+      );
+    const filterMessages = await this.formatMessages(
+      params.messages,
+      params.system,
+      backfillReasoningContent,
+    );
 
     // 构建最终请求参数
     const requestParams = this.buildRequestParam({
@@ -369,7 +382,11 @@ export class OpenAIAdapter implements IProtocolAdapter {
     }
   }
 
-  private async formatMessages(messages: Message[], system?: string) {
+  private async formatMessages(
+    messages: Message[],
+    system?: string,
+    backfillReasoningContent = false,
+  ) {
     const result: any[] = [];
     // OpenAI 协议：system 必须作为消息数组首条（无 system 时不插）
     if (system) {
@@ -398,12 +415,23 @@ export class OpenAIAdapter implements IProtocolAdapter {
         content: await this.resolveLocalImageParts(msg.content),
       };
 
-      // reasoning 块 → reasoning_content
-      const reasoning = msg.content.find(
-        (b): b is Extract<ContentBlock, { type: "reasoning" }> =>
-          b.type === "reasoning",
-      );
-      if (reasoning) filtered.reasoning_content = reasoning.summary;
+      // reasoning 块 → reasoning_content（多块按出现顺序拼接；仅 assistant 承载）
+      if (msg.role === "assistant") {
+        const reasoningText = msg.content
+          .filter(
+            (b): b is Extract<ContentBlock, { type: "reasoning" }> =>
+              b.type === "reasoning",
+          )
+          .map((b) => b.summary)
+          .filter((s) => typeof s === "string" && s.length > 0)
+          .join("\n");
+        if (reasoningText) {
+          filtered.reasoning_content = reasoningText;
+        } else if (backfillReasoningContent) {
+          // 字段占位：有字段、无思考（空串，不能用空格——会被网关当成真实思维链哈希）
+          filtered.reasoning_content = "";
+        }
+      }
 
       // tool-call 块 → tool_calls
       const toolCalls = msg.content.filter(

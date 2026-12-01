@@ -82,7 +82,6 @@ import {
 } from './injection-baseline.util';
 import {
   TransformContext,
-  isFullReasoningRelayModel,
   createDefaultMessageTransformPipeline,
 } from './message-transform.pipeline';
 
@@ -369,24 +368,17 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
       supportsImageInput:
         this.modelConfig.config.inputCapabilities?.includes('image') ?? false,
       thinkingMode: !!shouldLoadReasoning,
+      // 能力与开关分离：菜单为空才是「不能思考」；用户选 none 只是本次不发思考参数，
+      // 历史思考仍按同模型策略回放（对齐 DSH：thinking disabled 不剥离历史）。
+      reasoningCapable:
+        (this.modelConfig.thinkingEfforts?.length ?? 0) > 0,
+      replayReasoningHistory: this.modelConfig.replayReasoningHistory !== false,
       currentTurnId: this.currentTurnId,
-      fullReasoningRelay: this.resolveFullReasoningRelay(),
       providerProtocol: this.modelConfig.provider?.protocol,
       modelName: this.modelConfig.modelName,
       // 'workspace' 形态附件引用的桥接基准（见 file-path-bridge 步骤）
       workspaceDir: this._workspacePath ?? null,
     };
-  }
-
-  /**
-   * 全量思考回传判定：声明式 compat（requiresReasoningContentOnAssistantMessages）
-   * 优先，未声明回退 DeepSeek V4/V4.1 系名字启发式（含改名后的 deepseek-flash /
-   * deepseek-pro，存量行为兜底）。
-   */
-  private resolveFullReasoningRelay(): boolean {
-    const declared = this.modelConfig.requiresReasoningRelay;
-    if (declared !== undefined) return declared;
-    return isFullReasoningRelayModel(this.modelConfig.modelName);
   }
 
   /** 变换上下文指纹：模型能力/思考模式/协议/回传策略/回合/工作目录变化即失效重建 */
@@ -399,7 +391,12 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
         ? 'think'
         : 'nothink',
       this.currentTurnId ?? '-',
-      this.resolveFullReasoningRelay() ? 'relay-all' : 'relay-last',
+      // 同模型判定按模型名比较：切换模型必须重建快照（签名/回传策略随模型变化）。
+      this.modelConfig.modelName ?? '-',
+      (this.modelConfig.thinkingEfforts?.length ?? 0) > 0
+        ? 'reasoning'
+        : 'no-reasoning',
+      this.modelConfig.replayReasoningHistory === false ? 'replay-last' : 'replay-all',
       this.modelConfig.provider?.protocol ?? '-',
       // 工作目录参与指纹：'workspace' 形态附件引用桥接出的绝对路径由它派生，
       // 沿用旧快照会让模型拿到已经失效的路径。
@@ -1630,8 +1627,9 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
       provider: toRuntimeProviderConfig(model.provider),
       modelType: model.modelType,
       thinkingEfforts: model.thinkingEfforts || [],
-      requiresReasoningRelay:
-        model.thinkingCompat?.requiresReasoningContentOnAssistantMessages,
+      supportsReasoning: (model.thinkingEfforts?.length ?? 0) > 0,
+      replayReasoningHistory:
+        model.thinkingCompat?.replayReasoningHistory,
       config: {
         contextWindow: model.config?.contextWindow,
         maxOutputTokens: model.config?.maxOutputTokens,

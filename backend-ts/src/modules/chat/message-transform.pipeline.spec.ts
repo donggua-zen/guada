@@ -62,6 +62,7 @@ const reasoning = (summary: string): ContentBlock => ({
 const baseCtx: TransformContext = {
   supportsImageInput: true,
   thinkingMode: false,
+  reasoningCapable: false,
 };
 
 // 桥接依赖 UPLOAD_ROOT_DIR（与运行时 Electron/standalone 注入同源），测试内指向临时目录
@@ -292,111 +293,131 @@ describe('image-path-annotation step', () => {
 });
 
 describe('reasoning-policy step', () => {
-  it('思考模式：无 reasoning 的 assistant 消息补占位块', () => {
-    const msgs = [makeMsg('assistant', [text('hi')])];
-    const out = reasoningPolicyStep.apply(msgs, { ...baseCtx, thinkingMode: true });
-    expect(out[0].content).toHaveLength(2);
-    expect(out[0].content[1]).toMatchObject({ type: 'reasoning', summary: '' });
-  });
-
-  it('思考模式：summary 为空时填充空串（不用空格）', () => {
-    const msgs = [makeMsg('assistant', [reasoning(''), text('hi')])];
-    const out = reasoningPolicyStep.apply(msgs, { ...baseCtx, thinkingMode: true });
-    expect(out[0].content[0]).toMatchObject({ type: 'reasoning', summary: '' });
-  });
-
-  it('非思考模式：剥离 reasoning 块', () => {
-    const msgs = [makeMsg('assistant', [reasoning('deep thought'), text('hi')])];
-    const out = reasoningPolicyStep.apply(msgs, { ...baseCtx, thinkingMode: false });
+  it('无思考能力：剥离 reasoning 块与签名元数据', () => {
+    const msgs = [
+      makeMsg('assistant', [reasoning('deep thought'), text('hi')], {
+        metadata: { signature: 'sig', usage: { promptTokens: 1, completionTokens: 0, totalTokens: 1 } },
+      }),
+    ];
+    const out = reasoningPolicyStep.apply(msgs, {
+      ...baseCtx,
+      thinkingMode: true,
+      reasoningCapable: false,
+    });
     expect(out[0].content).toHaveLength(1);
     expect(out[0].content[0].type).toBe('text');
+    expect(out[0].metadata.signature).toBeUndefined();
+    expect(out[0].metadata.usage).toEqual({ promptTokens: 1, completionTokens: 0, totalTokens: 1 });
+  });
+
+  it('有思考能力但用户选 none（thinkingMode=false）：历史仍保留（DSH 语义）', () => {
+    const msgs = [
+      makeMsg('assistant', [reasoning('kept'), text('hi')], {
+        source: { kind: 'model', provider: 'p', model: 'm1' },
+      }),
+    ];
+    const out = reasoningPolicyStep.apply(msgs, {
+      ...baseCtx,
+      thinkingMode: false,
+      reasoningCapable: true,
+      modelName: 'm1',
+    });
+    expect(out[0].content[0]).toMatchObject({ type: 'reasoning', summary: 'kept' });
   });
 
   it('非 assistant 消息不受影响', () => {
     const msgs = [makeMsg('user', [text('q')])];
-    const out = reasoningPolicyStep.apply(msgs, { ...baseCtx, thinkingMode: false });
+    const out = reasoningPolicyStep.apply(msgs, baseCtx);
     expect(out[0].content).toHaveLength(1);
   });
 });
 
-describe('reasoning-policy step — 最后一轮判定（currentTurnId）', () => {
+describe('reasoning-policy step — 同模型全量 / 跨模型降级', () => {
   const thinkCtx = (overrides: Partial<TransformContext> = {}): TransformContext => ({
     ...baseCtx,
     thinkingMode: true,
+    reasoningCapable: true,
     ...overrides,
   });
+  const sameModelMsg = (summary: string, turnId: string, model = 'm1') =>
+    makeMsg('assistant', [reasoning(summary), text('a')], {
+      turnId,
+      source: { kind: 'model', provider: 'p', model },
+      metadata: { signature: `sig-${summary}`, redactedData: 'redacted', usage: { promptTokens: 3, completionTokens: 0, totalTokens: 3 } },
+    });
 
-  it('思考模式：最后一轮保留原文思考，历史轮次剥离', () => {
-    const msgs = [
-      makeMsg('assistant', [reasoning('old thought'), text('a1')], { turnId: 'T1' }),
-      makeMsg('user', [text('q2')], { turnId: 'T2' }),
-      makeMsg('assistant', [reasoning('fresh thought'), text('a2')], { turnId: 'T2' }),
-    ];
-    const out = reasoningPolicyStep.apply(msgs, thinkCtx({ currentTurnId: 'T2' }));
-    expect(out[0].content).toHaveLength(1); // T1 思考已剥离
-    expect(out[0].content[0].type).toBe('text');
-    expect(out[2].content).toHaveLength(2); // T2 思考保留
-    expect(out[2].content[0]).toMatchObject({ type: 'reasoning', summary: 'fresh thought' });
+  it('同模型：全部轮次保留原样（思考 + 签名元数据）', () => {
+    const msgs = [sameModelMsg('old thought', 'T1'), sameModelMsg('fresh thought', 'T2')];
+    const out = reasoningPolicyStep.apply(msgs, thinkCtx({ currentTurnId: 'T2', modelName: 'm1' }));
+    expect(out[0].content[0]).toMatchObject({ type: 'reasoning', summary: 'old thought' });
+    expect(out[0].metadata.signature).toBe('sig-old thought');
+    expect(out[1].content[0]).toMatchObject({ type: 'reasoning', summary: 'fresh thought' });
+    expect(out[1].metadata.signature).toBe('sig-fresh thought');
   });
 
-  it('思考模式：最后一轮无 reasoning 补占位、空 summary 填空串；同回合多条 assistant 均填充', () => {
-    const msgs = [
-      makeMsg('assistant', [text('tool-call-round')], { turnId: 'T2' }),
-      makeMsg('assistant', [reasoning(''), text('final')], { turnId: 'T2' }),
-    ];
-    const out = reasoningPolicyStep.apply(msgs, thinkCtx({ currentTurnId: 'T2' }));
-    expect(out[0].content[1]).toMatchObject({ type: 'reasoning', summary: '' });
-    expect(out[1].content[0]).toMatchObject({ type: 'reasoning', summary: '' });
+  it('跨模型：全部轮次保留思考文本，但剥离签名/redactedData（降级回放）', () => {
+    const msgs = [sameModelMsg('old thought', 'T1', 'm0')];
+    const out = reasoningPolicyStep.apply(msgs, thinkCtx({ currentTurnId: 'T2', modelName: 'm1' }));
+    expect(out[0].content[0]).toMatchObject({ type: 'reasoning', summary: 'old thought' });
+    expect(out[0].metadata.signature).toBeUndefined();
+    expect(out[0].metadata.redactedData).toBeUndefined();
+    expect(out[0].metadata.usage).toEqual({ promptTokens: 3, completionTokens: 0, totalTokens: 3 });
   });
 
-  it('思考模式：currentTurnId 在视图中无消息时历史全部剥离（无位置歧义）', () => {
-    const msgs = [
-      makeMsg('assistant', [reasoning('history thought'), text('a1')], { turnId: 'T1' }),
-      makeMsg('user', [text('q1')], { turnId: 'T1' }),
-    ];
-    const out = reasoningPolicyStep.apply(msgs, thinkCtx({ currentTurnId: 'T2' }));
+  it('来源未知（source.model 与 metadata.modelName 皆空）：按跨模型降级', () => {
+    const msgs = [makeMsg('assistant', [reasoning('unknown'), text('a')], { metadata: { signature: 's' } })];
+    const out = reasoningPolicyStep.apply(msgs, thinkCtx({ modelName: 'm1' }));
+    expect(out[0].content[0]).toMatchObject({ type: 'reasoning', summary: 'unknown' });
+    expect(out[0].metadata.signature).toBeUndefined();
+  });
+
+  it('metadata.modelName 可作为产出模型来源（冷回放路径）', () => {
+    const msgs = [makeMsg('assistant', [reasoning('r'), text('a')], { metadata: { modelName: 'm1', signature: 's' } })];
+    const out = reasoningPolicyStep.apply(msgs, thinkCtx({ modelName: 'm1' }));
+    expect(out[0].metadata.signature).toBe('s');
+  });
+
+  it('无 reasoning 的消息不做填充（空字段回填已下放 adapter）', () => {
+    const msgs = [makeMsg('assistant', [text('plain')])];
+    const out = reasoningPolicyStep.apply(msgs, thinkCtx({ modelName: 'm1' }));
     expect(out[0].content).toHaveLength(1);
-    expect(out[0].content[0].type).toBe('text');
-  });
-
-  it('思考模式：currentTurnId 缺省 → 全部视为最后一轮（保守回退 = 现状填充行为）', () => {
-    const msgs = [
-      makeMsg('assistant', [text('a1')], { turnId: 'T1' }),
-      makeMsg('assistant', [reasoning('kept'), text('a2')], { turnId: 'T2' }),
-    ];
-    const out = reasoningPolicyStep.apply(msgs, thinkCtx());
-    expect(out[0].content[1]).toMatchObject({ type: 'reasoning', summary: '' });
-    expect(out[1].content[0]).toMatchObject({ type: 'reasoning', summary: 'kept' });
   });
 });
 
-describe('reasoning-policy step — fullReasoningRelay 例外（deepseek-v4/v4.1 系）', () => {
-  const relayCtx = (overrides: Partial<TransformContext> = {}): TransformContext => ({
+describe('reasoning-policy step — replayReasoningHistory=false（仅当前轮）', () => {
+  const legacyCtx = (overrides: Partial<TransformContext> = {}): TransformContext => ({
     ...baseCtx,
     thinkingMode: true,
-    currentTurnId: 'T2',
+    reasoningCapable: true,
+    replayReasoningHistory: false,
     ...overrides,
   });
 
-  it('思考模式 + relay：全部轮次保留思考，缺失填充', () => {
+  it('当前轮保留、历史剥离（含签名元数据）', () => {
     const msgs = [
-      makeMsg('assistant', [reasoning('old thought'), text('a1')], { turnId: 'T1' }),
-      makeMsg('assistant', [text('a2')], { turnId: 'T2' }),
+      makeMsg('assistant', [reasoning('old'), text('a1')], {
+        turnId: 'T1',
+        source: { kind: 'model', provider: 'p', model: 'm1' },
+        metadata: { signature: 's1' },
+      }),
+      makeMsg('assistant', [reasoning('fresh'), text('a2')], {
+        turnId: 'T2',
+        source: { kind: 'model', provider: 'p', model: 'm1' },
+        metadata: { signature: 's2' },
+      }),
     ];
-    const out = reasoningPolicyStep.apply(msgs, relayCtx({ fullReasoningRelay: true }));
-    expect(out[0].content[0]).toMatchObject({ type: 'reasoning', summary: 'old thought' });
-    expect(out[1].content[1]).toMatchObject({ type: 'reasoning', summary: '' });
+    const out = reasoningPolicyStep.apply(msgs, legacyCtx({ currentTurnId: 'T2', modelName: 'm1' }));
+    expect(out[0].content).toHaveLength(1);
+    expect(out[0].metadata.signature).toBeUndefined();
+    expect(out[1].content[0]).toMatchObject({ type: 'reasoning', summary: 'fresh' });
+    expect(out[1].metadata.signature).toBe('s2');
   });
 
-  it('非思考模式 + relay：仍剥离全部 reasoning（relay 仅在思考模式生效）', () => {
-    const msgs = [makeMsg('assistant', [reasoning('t'), text('a')], { turnId: 'T2' })];
-    const out = reasoningPolicyStep.apply(msgs, {
-      ...baseCtx,
-      thinkingMode: false,
-      fullReasoningRelay: true,
-    });
-    expect(out[0].content).toHaveLength(1);
-    expect(out[0].content[0].type).toBe('text');
+  it('currentTurnId 缺省：全部视为当前轮', () => {
+    const msgs = [makeMsg('assistant', [reasoning('kept'), text('a')], { metadata: { signature: 's' } })];
+    const out = reasoningPolicyStep.apply(msgs, legacyCtx());
+    expect(out[0].content[0]).toMatchObject({ type: 'reasoning', summary: 'kept' });
+    expect(out[0].metadata.signature).toBe('s');
   });
 });
 

@@ -393,7 +393,7 @@ describe('JsonlSessionContext 读取层直通', () => {
     expect(assistant.content.some((b) => b.type === 'reasoning')).toBe(true);
   });
 
-  it('思考模式读取时保留 reasoning 并补占位；切换模式不丢数据', async () => {
+  it('思考模式读取时保留同模型 reasoning（不补占位）；切换模式不丢数据', async () => {
     const { ctx, messageStore } = createContext({
       session: {
         model: {
@@ -420,9 +420,10 @@ describe('JsonlSessionContext 读取层直通', () => {
     const h = await ctx.getHistory();
     const a1 = h.find((m) => m.id === 'a1')!;
     const a2 = h.find((m) => m.id === 'a2')!;
-    // 思考模式：保留真实 reasoning + 无 reasoning 的补占位
+    // 同模型：保留真实 reasoning；无 reasoning 的消息不再补占位块
+    // （空字段回填已按 DSH 语义下放到 chat adapter）
     expect(a1.content.some((b) => b.type === 'reasoning')).toBe(true);
-    expect(a2.content.some((b) => b.type === 'reasoning')).toBe(true);
+    expect(a2.content.some((b) => b.type === 'reasoning')).toBe(false);
     // 存储对象未被污染（a2 原 content 仍只有 text）
     expect(noReasoning.content.some((b) => b.type === 'reasoning')).toBe(false);
   });

@@ -17,7 +17,7 @@ import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { insecureFetch } from "../utils/tls.util";
 import { withRequestBodyCompression } from "../utils/compression.util";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
-import { resolveReasoningHistoryRelay } from "../thinking/reasoning-relay";
+import { isSameReasoningModel } from "../thinking/reasoning-relay";
 import { attachmentToPart, fileBlockToText } from "../utils/attachment.util";
 import { assertNoImageContent } from "../utils/content.util";
 import { StreamBlockTracker } from "../utils/block-lifecycle.util";
@@ -138,18 +138,16 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     );
 
     const client = this.createClient(params.providerConfig);
-    // 思考历史回传：仅“要求 assistant 持续携带思考”的模型族（显式 compat 或
-    // DeepSeek V4/V4.1 系）在 Responses input 里发 reasoning item。其他模型不发
-    // summary-only 的 reasoning item——直连 OpenAI 官方会因缺少 id/encrypted_content
-    // 拒绝，且历史思考会显著增加每条请求的 token。
-    const replayReasoning = resolveReasoningHistoryRelay(
-      params.model,
-      resolveEffectiveThinkingCompat(params.providerConfig),
-    );
+    // 思考历史回传（对齐 DSH）：逐条 assistant 消息比较产出模型与当前模型——
+    // 同模型走 reasoning item（保真）；跨模型/来源未知降级为可见文本，避免
+    // summary-only reasoning item 被官方 OpenAI 拒绝。官方加密模式
+    // （includeEncryptedReasoning=true）当前不存 encrypted_content，同样走文本降级。
+    const compat = resolveEffectiveThinkingCompat(params.providerConfig);
     const formattedInput = await this.formatInput(
       params.messages,
       params.system,
-      replayReasoning,
+      params.model,
+      compat.includeEncryptedReasoning === true,
     );
     const requestParams = this.buildRequestParam(params, formattedInput);
 
@@ -208,17 +206,20 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
    * 将内部三层消息格式转换为 Responses API 输入格式
    *
    * Responses API 使用扁平化的 item 数组结构，支持 message、function_call、
-   * function_call_output，以及（replayReasoning 时）reasoning 四种类型。
+   * function_call_output，以及 reasoning item。
    * 工具调用结果通过 function_call_output 类型传递，需要关联 call_id；
    * 多模态内容（文本、图片）统一映射为 input_text 和 input_image 类型。
    *
-   * replayReasoning：要求 assistant 历史携带思考的模型族（见 reasoning-relay），
-   * 在每个 assistant 的 message/function_call item 之前插入 reasoning item。
+   * currentModel：当前请求模型。逐条 assistant 消息比较产出模型：
+   * - 同模型且非官方加密模式 → 在该消息前插入 reasoning item（保真回放）；
+   * - 跨模型/来源未知/官方加密模式（当前不存 encrypted_content）→ 降级为
+   *   output_text 可见文本，避免 summary-only reasoning item 被官方 OpenAI 拒绝。
    */
   private async formatInput(
     messages: Message[],
-    system?: string,
-    replayReasoning = false,
+    system: string | undefined,
+    currentModel: string | undefined,
+    degradeReasoningToText: boolean,
   ): Promise<any[]> {
     const items: any[] = [];
     // Responses API：system 以首条 message item 形式出现（无 system 时不插）
@@ -241,17 +242,28 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
         continue;
       }
 
-      // 思考历史回传（DeepSeek V4/V4.1 族）：Responses 用独立 reasoning item 承载，
-      // 必须排在该 assistant 的 message / function_call item 之前。空 summary 跳过
-      // （管线为 relay 模型补的空块不应上 wire）。
-      if (replayReasoning && msg.role === "assistant") {
-        for (const block of msg.content) {
-          if (block.type === "reasoning" && block.summary) {
-            items.push({
-              type: "reasoning",
-              summary: [{ type: "summary_text", text: block.summary }],
-            });
-          }
+      // 思考历史：同模型 → 独立 reasoning item（必须排在该 assistant 的
+      // message / function_call item 之前）；跨模型/来源未知/官方加密模式 →
+      // 降级为可见文本 part。空 summary 跳过。
+      const reasoningTexts =
+        msg.role === "assistant"
+          ? msg.content
+              .filter(
+                (b): b is Extract<ContentBlock, { type: "reasoning" }> =>
+                  b.type === "reasoning",
+              )
+              .map((b) => b.summary)
+              .filter((s) => typeof s === "string" && s.length > 0)
+          : [];
+      const sameModel = isSameReasoningModel(msg, currentModel);
+      const replayAsReasoningItem =
+        reasoningTexts.length > 0 && sameModel && !degradeReasoningToText;
+      if (replayAsReasoningItem) {
+        for (const text of reasoningTexts) {
+          items.push({
+            type: "reasoning",
+            summary: [{ type: "summary_text", text }],
+          });
         }
       }
 
@@ -268,6 +280,12 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
 
       // 按 ContentBlock 块拆分 content
       const contentParts: any[] = [];
+      // 降级思考文本放在正文之前（与 thinking 块的位置语义一致）
+      if (reasoningTexts.length > 0 && !replayAsReasoningItem) {
+        for (const text of reasoningTexts) {
+          contentParts.push({ type: textPartType, text });
+        }
+      }
       for (const block of msg.content) {
         if (block.type === "text") {
           if (block.text) contentParts.push({ type: textPartType, text: block.text });

@@ -36,12 +36,16 @@ export interface ModelConfig {
    */
   thinkingEfforts: string[];
   /**
-   * 全量思考回传声明（requiresReasoningContentOnAssistantMessages）：
-   * true = 思考模式下历史轮次 reasoning 也回传；false = 仅最后一轮；
-   * undefined = 未声明，回退 DeepSeek V4/V4.1 系名字启发式（含改名后的
-   * deepseek-flash / deepseek-pro）。
+   * 是否具备思考能力（thinkingEfforts 菜单非空）。
+   * 非思考模型一律剥离历史思考；有能力的模型按同模型/跨模型策略回放。
    */
-  requiresReasoningRelay?: boolean;
+  supportsReasoning?: boolean;
+  /**
+   * 历史思考回传的显式覆盖（compat.replayReasoningHistory）：
+   * undefined/true = 同模型全量回传、跨模型降级为无签名文本；
+   * false = 仅当前轮保留（旧行为）。
+   */
+  replayReasoningHistory?: boolean;
   /** 完整模型参数（含原生配置和运行时调用参数） */
   config: {
     contextWindow?: number;

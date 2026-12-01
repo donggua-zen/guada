@@ -106,6 +106,10 @@ export function buildSessionLlmParams(
     providerConfig: modelConfig.provider,
     modelCapabilities: {
       supportsImageInput,
+      // 思考能力（菜单非空）：chat 适配器的 reasoning_content 空字段回填按它判定
+      supportsReasoning:
+        modelConfig.supportsReasoning ??
+        (modelConfig.thinkingEfforts?.length ?? 0) > 0,
     },
     stream: opts.stream ?? true,
     thinkingEffort: ctx.getThinkingEffort(),

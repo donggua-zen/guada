@@ -1,18 +1,18 @@
 import { OpenAIResponseAdapter } from '../../src/modules/llm-core/adapters/openai-response.adapter';
 import {
   isFullReasoningRelayModel,
-  resolveReasoningHistoryRelay,
+  isSameReasoningModel,
+  resolveBackfillReasoningContent,
 } from '../../src/modules/llm-core/thinking/reasoning-relay';
 import type { Message } from '../../src/common/types/conversation.types';
 
 /**
- * Responses 协议的思考历史回传。
+ * Responses 协议的思考历史回传（DSH 对齐版）。
  *
- * 背景：session-682efe44（deepseek-v4.1-flash，openai-response 协议）里模型看不到
- * 自己之前的思考。存储与 L1 管线都保留了 reasoning 块（DeepSeek V4 族全量回传），
- * 但 `formatInput` 只序列化 message/function_call/function_call_output，思考块
- * 从未进入 `input`。本组用例锁定：relay 族模型在 assistant item 之前插入标准
- * reasoning item，其他模型保持原样。
+ * 规则：逐条 assistant 消息比较产出模型与当前模型——
+ * - 同模型且非官方加密模式 → 独立 reasoning item（保真回放）；
+ * - 跨模型 / 来源未知 / 官方加密模式 → 降级为 output_text 可见文本，
+ *   避免 summary-only reasoning item 被官方 OpenAI 拒绝。
  */
 
 function makeAdapter(): OpenAIResponseAdapter {
@@ -21,12 +21,14 @@ function makeAdapter(): OpenAIResponseAdapter {
 
 async function formatInput(
   messages: Message[],
-  replayReasoning: boolean,
+  currentModel: string | undefined,
+  degradeReasoningToText = false,
 ): Promise<any[]> {
   return (makeAdapter() as any).formatInput(
     messages,
     undefined,
-    replayReasoning,
+    currentModel,
+    degradeReasoningToText,
   );
 }
 
@@ -41,19 +43,23 @@ function userMsg(text: string): Message {
   } as Message;
 }
 
-function assistantMsg(content: any[]): Message {
+function assistantMsg(
+  content: any[],
+  opts: { model?: string; metadata?: Record<string, unknown> } = {},
+): Message {
+  const model = opts.model ?? 'deepseek-v4.1-flash';
   return {
     id: 'a1',
     role: 'assistant',
     kind: 'model',
-    source: { kind: 'model', provider: 'p1', model: 'deepseek-v4.1-flash' },
-    metadata: {},
+    source: { kind: 'model', provider: 'p1', model },
+    metadata: opts.metadata ?? {},
     content,
   } as Message;
 }
 
 describe('OpenAIResponseAdapter 思考历史回传', () => {
-  it('replay=true：reasoning item 排在 assistant message item 之前', async () => {
+  it('同模型：reasoning item 排在 assistant message item 之前', async () => {
     const items = await formatInput(
       [
         userMsg('上一问'),
@@ -62,7 +68,7 @@ describe('OpenAIResponseAdapter 思考历史回传', () => {
           { type: 'text', text: '上一答' },
         ]),
       ],
-      true,
+      'deepseek-v4.1-flash',
     );
 
     expect(items.map((x) => x.type)).toEqual(['message', 'reasoning', 'message']);
@@ -87,7 +93,7 @@ describe('OpenAIResponseAdapter 思考历史回传', () => {
           },
         ]),
       ],
-      true,
+      'deepseek-v4.1-flash',
     );
 
     expect(items.map((x) => x.type)).toEqual([
@@ -116,7 +122,7 @@ describe('OpenAIResponseAdapter 思考历史回传', () => {
           { type: 'text', text: '答' },
         ]),
       ],
-      true,
+      'deepseek-v4.1-flash',
     );
 
     expect(items.filter((x) => x.type === 'reasoning')).toEqual([
@@ -125,31 +131,72 @@ describe('OpenAIResponseAdapter 思考历史回传', () => {
     ]);
   });
 
-  it('replay=false（非 relay 族）不输出 reasoning item，行为与修复前一致', async () => {
+  it('跨模型：不发 reasoning item，思考降级为 output_text 文本 part', async () => {
     const items = await formatInput(
       [
-        userMsg('问'),
-        assistantMsg([
-          { type: 'reasoning', summary: '不应上 wire' },
-          { type: 'text', text: '答' },
-        ]),
+        assistantMsg(
+          [
+            { type: 'reasoning', summary: '旧模型的思考' },
+            { type: 'text', text: '上一答' },
+          ],
+          { model: 'deepseek-v4-pro' },
+        ),
       ],
-      false,
+      'glm-5.3-flash',
     );
 
     expect(items.some((x) => x.type === 'reasoning')).toBe(false);
-    expect(items.filter((x) => x.type === 'message')).toHaveLength(2);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ role: 'assistant' });
+    expect(items[0].content).toEqual([
+      { type: 'output_text', text: '旧模型的思考' },
+      { type: 'output_text', text: '上一答' },
+    ]);
+  });
+
+  it('来源未知（source.model 空、metadata 无 modelName）：按跨模型降级', async () => {
+    const msg = assistantMsg([{ type: 'reasoning', summary: '来历不明' }], {
+      model: '',
+    });
+    const items = await formatInput([msg], 'glm-5.3-flash');
+
+    expect(items.some((x) => x.type === 'reasoning')).toBe(false);
+    expect(items[0].content).toBe('来历不明');
+  });
+
+  it('metadata.modelName 可作为产出模型来源（冷回放）', async () => {
+    const msg = assistantMsg([{ type: 'reasoning', summary: '冷回放思考' }], {
+      model: '',
+      metadata: { modelName: 'deepseek-v4.1-flash' },
+    });
+    const items = await formatInput([msg], 'deepseek-v4.1-flash');
+
+    expect(items[0]).toEqual({
+      type: 'reasoning',
+      summary: [{ type: 'summary_text', text: '冷回放思考' }],
+    });
+  });
+
+  it('官方加密模式（degradeReasoningToText）：同模型也降级为文本', async () => {
+    const items = await formatInput(
+      [assistantMsg([{ type: 'reasoning', summary: '加密模式思考' }])],
+      'deepseek-v4.1-flash',
+      true,
+    );
+
+    expect(items.some((x) => x.type === 'reasoning')).toBe(false);
+    expect(items[0].content).toBe('加密模式思考');
   });
 
   it('reasoning 块在 user 消息上不输出（防御：只认 assistant）', async () => {
     const msg = userMsg('问');
     (msg as any).content.push({ type: 'reasoning', summary: '异常块' });
-    const items = await formatInput([msg], true);
+    const items = await formatInput([msg], 'deepseek-v4.1-flash');
     expect(items.some((x) => x.type === 'reasoning')).toBe(false);
   });
 });
 
-describe('resolveReasoningHistoryRelay', () => {
+describe('resolveBackfillReasoningContent（DSH 语义：只补空字段）', () => {
   it('DeepSeek V4 族名字启发式命中（含改名后的 flash/pro）', () => {
     expect(isFullReasoningRelayModel('deepseek-v4.1-flash')).toBe(true);
     expect(isFullReasoningRelayModel('deepseek-flash')).toBe(true);
@@ -160,21 +207,39 @@ describe('resolveReasoningHistoryRelay', () => {
 
   it('显式 compat 覆盖名字启发式', () => {
     expect(
-      resolveReasoningHistoryRelay('deepseek-v4.1-flash', {
+      resolveBackfillReasoningContent('deepseek-v4.1-flash', {
         requiresReasoningContentOnAssistantMessages: false,
       }),
     ).toBe(false);
     expect(
-      resolveReasoningHistoryRelay('gpt-5', {
+      resolveBackfillReasoningContent('gpt-5', {
         requiresReasoningContentOnAssistantMessages: true,
       }),
     ).toBe(true);
   });
 
   it('未声明 compat 时回退名字启发式', () => {
-    expect(resolveReasoningHistoryRelay('deepseek-v4.1-flash', undefined)).toBe(
-      true,
-    );
-    expect(resolveReasoningHistoryRelay('gpt-5', {})).toBe(false);
+    expect(
+      resolveBackfillReasoningContent('deepseek-v4.1-flash', undefined),
+    ).toBe(true);
+    expect(resolveBackfillReasoningContent('gpt-5', {})).toBe(false);
+  });
+});
+
+describe('isSameReasoningModel', () => {
+  it('source.model 优先；metadata.modelName 兜底；空来源不算同模型', () => {
+    const fromSource = assistantMsg([], { model: 'm1' });
+    expect(isSameReasoningModel(fromSource, 'm1')).toBe(true);
+    expect(isSameReasoningModel(fromSource, 'm2')).toBe(false);
+
+    const fromMeta = assistantMsg([], {
+      model: '',
+      metadata: { modelName: 'm1' },
+    });
+    expect(isSameReasoningModel(fromMeta, 'm1')).toBe(true);
+
+    const unknown = assistantMsg([], { model: '' });
+    expect(isSameReasoningModel(unknown, 'm1')).toBe(false);
+    expect(isSameReasoningModel(unknown, undefined)).toBe(false);
   });
 });

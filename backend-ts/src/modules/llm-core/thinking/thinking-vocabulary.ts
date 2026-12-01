@@ -165,10 +165,17 @@ export interface ThinkingCompatConfig {
   /** 强度值是否上 wire；缺省 = 该 format 的默认 */
   supportsReasoningEffort?: boolean;
   /**
-   * 助手消息必须携带 reasoning_content（缺则补空串）。
-   * requiresReasoningContentOnAssistantMessages 的语义（DeepSeek 系跨轮回传）。
+   * assistant 消息必须携带 reasoning_content：缺字段时补空串 `""`（仅字段占位，
+   * 不补思考文本）。对齐 DSH/pi-ai 语义；未声明时按 DeepSeek 族名字启发式。
    */
   requiresReasoningContentOnAssistantMessages?: boolean;
+  /**
+   * 历史思考回传策略的显式覆盖：
+   * - 缺省（undefined）= 同模型全量回传（所有历史轮次保留；跨模型降级为无签名文本）；
+   * - false = 仅当前轮保留（旧行为），其余历史剥离；
+   * - true = 同缺省（显式声明用）。
+   */
+  replayReasoningHistory?: boolean;
   /** baseten 的 chat_template_args（原样写入请求体） */
   chatTemplateArgs?: Record<string, unknown>;
   /** chat-template 的 chat_template_kwargs（原样写入请求体） */
@@ -206,6 +213,10 @@ export function parseThinkingCompat(
     typeof src.requiresReasoningContentOnAssistantMessages === 'boolean'
       ? src.requiresReasoningContentOnAssistantMessages
       : undefined;
+  const replayReasoningHistory =
+    typeof src.replayReasoningHistory === 'boolean'
+      ? src.replayReasoningHistory
+      : undefined;
   const chatTemplateKwargs = parseTemplateValues(src.chatTemplateKwargs);
   const chatTemplateArgs = parseTemplateValues(src.chatTemplateArgs);
   const includeEncryptedReasoning =
@@ -216,6 +227,7 @@ export function parseThinkingCompat(
     thinkingFormat === undefined &&
     supportsReasoningEffort === undefined &&
     requiresReasoningContentOnAssistantMessages === undefined &&
+    replayReasoningHistory === undefined &&
     chatTemplateKwargs === undefined &&
     chatTemplateArgs === undefined &&
     includeEncryptedReasoning === undefined
@@ -229,6 +241,9 @@ export function parseThinkingCompat(
       : {}),
     ...(requiresReasoningContentOnAssistantMessages !== undefined
       ? { requiresReasoningContentOnAssistantMessages }
+      : {}),
+    ...(replayReasoningHistory !== undefined
+      ? { replayReasoningHistory }
       : {}),
     ...(chatTemplateKwargs !== undefined ? { chatTemplateKwargs } : {}),
     ...(chatTemplateArgs !== undefined ? { chatTemplateArgs } : {}),

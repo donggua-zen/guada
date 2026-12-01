@@ -18,10 +18,10 @@
  *   3. file-path-bridge   — 'workspace' 形态的 file 块引用（会话工作目录相对路径）
  *                          → 绝对路径副本，使 adapter 侧的 fileBlockToText 无需会话上下文；
  *                          存储层仍保留相对引用（工作目录迁移后仍可重新桥接）
- *   4. reasoning-policy   — 思考模式：最后一轮（currentTurnId）完整携带/填充思考，
- *                          历史轮次剥离；fullReasoningRelay（DeepSeek V4/V4.1 系，含
- *                          改名后的 deepseek-flash / deepseek-pro）例外全量携带；
- *                          非思考模式剥离全部 reasoning 块
+ *   4. reasoning-policy   — 无思考能力 → 剥离全部 reasoning；有思考能力 →
+ *                          逐消息按产出模型判定：同模型保真保留（含签名），
+ *                          跨模型/来源未知降级（保留文本、剥离签名）；
+ *                          replayReasoningHistory=false 时仅当前轮保留
  *                          （剥离含 metadata 中的 signature/redactedData 思考私有元数据）
  *   5. empty-content-compat — assistant 空 content 兼容（KIMI 等，重建为 '\n' 文本块）
  */
@@ -34,9 +34,9 @@ import {
 } from '../../common/types/conversation.types';
 import { resolveModelVisiblePath, resolveRefPhysicalPath, normalizeRefType } from '../llm-core/utils/attachment.util';
 import { kbRefsToText } from '../../common/utils/kb-ref.util';
-import { isFullReasoningRelayModel } from '../llm-core/thinking/reasoning-relay';
+import { isSameReasoningModel } from '../llm-core/thinking/reasoning-relay';
 
-// 模型族判定已迁至 llm-core（Responses 适配器也要用），此处保留原导出路径兼容既有引用。
+// 模型族判定已迁至 llm-core（chat adapter 的 backfill 默认值要用），此处保留原导出路径兼容既有引用。
 export { isFullReasoningRelayModel } from '../llm-core/thinking/reasoning-relay';
 
 // ═══ 上下文 ═══
@@ -48,20 +48,26 @@ export interface TransformContext {
   /** 是否处于思考模式（thinkingEffort 存在且非 'none'） */
   thinkingMode: boolean;
   /**
+   * 模型是否具备思考能力（thinkingEfforts 菜单非空）。
+   * false → 历史思考一律剥离；true → 按同模型/跨模型策略回放。
+   * 与 thinkingMode 分离：用户把档位选成 none 只影响本次请求参数，不剥离历史。
+   */
+  reasoningCapable: boolean;
+  /**
+   * 历史思考回传策略（compat.replayReasoningHistory）：
+   * - true（缺省）= 同模型全量回传、跨模型降级为无签名文本；
+   * - false = 仅当前轮保留（旧行为）。
+   */
+  replayReasoningHistory?: boolean;
+  /**
    * 当前（最后一轮）回合 id：由会话层在 beginTurn 时记录。
-   * 思考模式下仅该回合的 assistant 消息完整携带思考，历史轮次剥离；
-   * 缺省/为 null 时全部视为最后一轮（保守回退 = 历史全量携带行为）。
+   * 仅在 replayReasoningHistory=false 时用于「仅当前轮保留」判定；
+   * 缺省/为 null 时全部视为最后一轮（保守回退）。
    */
   currentTurnId?: string | null;
-  /**
-   * 该模型家族要求全部轮次完整回传思考（如 DeepSeek V4/V4.1 系端点，
-   * 含改名后的 deepseek-flash / deepseek-pro）：
-   * 思考模式下历史轮次也不剥离（缺失填充）。由会话层依据 modelName 派生。
-   */
-  fullReasoningRelay?: boolean;
   /** 供应商协议（'openai' | 'anthropic' | 'gemini' ...，仅日志/未来分支用） */
   providerProtocol?: string;
-  /** 模型名（仅日志用；能力派生由会话层完成，本层不读模型名） */
+  /** 当前请求的模型名：与每条 assistant 消息的产出模型比较（同模型保真/跨模型降级） */
   modelName?: string;
   /**
    * 会话工作目录的绝对路径。'workspace' 形态的附件引用（会话工作目录内的相对引用）
@@ -254,49 +260,26 @@ export const filePathBridgeStep: TransformStep = {
 
 /**
  * 步骤 2：reasoning 策略（存储原样保留，读取时按当前模式过滤）。
- * - 非思考模式 → 剥离全部 reasoning 块；
- * - 思考模式 + fullReasoningRelay（DeepSeek V4/V4.1 系，端点要求 reasoning 跨轮持续回传）
- *   → 全部 assistant 消息保留/填充（无块补 `{summary:''}`、空 summary 填 `''`）；
- * - 思考模式（默认）→ 仅最后一轮（turnId === ctx.currentTurnId 的 assistant 消息）
- *   保留/填充，历史轮次剥离。currentTurnId 缺省时全部视为最后一轮（保守回退）。
  *
- * 填充值用空串而非空格：端点要求该字段存在时，对缺失思考
- * 填 `reasoning_content: ""`；空格是非空字符串，会被取思维链哈希的网关当成真实思考
- * 内容参与重建、也可能被模型当作一段（空白）思考。空串语义为"有字段、无思考"。
+ * 对齐 DSH 的三分策略：
+ * - 模型无思考能力（reasoningCapable=false）→ 剥离全部 reasoning 块与私有元数据；
+ * - replayReasoningHistory=false（显式关闭）→ 仅最后一轮（turnId === currentTurnId）
+ *   保留，历史轮次剥离；currentTurnId 缺省时全部视为最后一轮（保守回退）；
+ * - 默认（同模型全量）→ 逐 assistant 消息比较产出模型与当前模型：
+ *     · 同模型 → 原样保留（含 signature/redactedData，保真回放）；
+ *     · 跨模型/来源未知 → 保留 reasoning 文本，剥离 signature/redactedData
+ *       （降级回放：chat 发 reasoning_content，anthropic 改走可见文本）。
  *
- * 剥离时同步清理消息 metadata 中的思考私有元数据（signature/redactedData）：
- * 二者是产生该思考的模型私有凭证，仅对其来源模型有效；若残留，
- * anthropic.adapter 会依据 metadata 仍注入 thinking/redacted_thinking，
- * 导致已被策略剥离的消息继续向（可能已切换的）新模型回传。
+ * 注意：思考能力存在但用户把档位选成 none 时不再剥离历史（DSH：thinking disabled
+ * 只影响请求参数）。空字段回填（requiresReasoningContentOnAssistantMessages）
+ * 已下放到 chat adapter，本步骤不再注入合成空 reasoning 块。
+ *
+ * 剥离私有元数据的原因：signature/redactedData 是产生该思考的模型私有凭证，
+ * 仅对其来源模型有效；残留会让 anthropic.adapter 继续注入 thinking/redacted_thinking。
  */
 export const reasoningPolicyStep: TransformStep = {
   name: 'reasoning-policy',
   apply(messages, ctx) {
-    // 逐消息判定是否走「填充」分支；填充策略与历史行为一致
-    const shouldFill = (msg: Message): boolean => {
-      if (ctx.fullReasoningRelay) return true;
-      if (ctx.currentTurnId == null) return true;
-      const turnId = (msg as { turnId?: string | null }).turnId ?? null;
-      return turnId === ctx.currentTurnId;
-    };
-    const fillReasoning = (msg: Message): Message => {
-      const hasReasoning = msg.content.some((b) => b.type === 'reasoning');
-      if (!hasReasoning) {
-        return {
-          ...msg,
-          content: [
-            ...msg.content,
-            { type: 'reasoning' as const, summary: '' },
-          ],
-        };
-      }
-      return {
-        ...msg,
-        content: msg.content.map((b) =>
-          b.type === 'reasoning' ? { ...b, summary: b.summary || '' } : b,
-        ),
-      };
-    };
     // 剥离 = content 块 + 思考私有元数据一并清理；无思考元数据时不复制 metadata
     const stripReasoning = (msg: Message): Message => {
       const { signature, redactedData, ...restMetadata } = msg.metadata ?? {};
@@ -309,11 +292,27 @@ export const reasoningPolicyStep: TransformStep = {
         content: msg.content.filter((b) => b.type !== 'reasoning'),
       };
     };
+    // 降级 = 保留思考文本，只清理模型私有的签名/加密元数据
+    const degradeReasoning = (msg: Message): Message => {
+      const { signature, redactedData, ...restMetadata } = msg.metadata ?? {};
+      if (signature === undefined && redactedData === undefined) return msg;
+      return { ...msg, metadata: restMetadata };
+    };
+    const isCurrentTurn = (msg: Message): boolean => {
+      if (ctx.currentTurnId == null) return true;
+      const turnId = (msg as { turnId?: string | null }).turnId ?? null;
+      return turnId === ctx.currentTurnId;
+    };
 
     return messages.map((msg) => {
       if (msg.role !== 'assistant') return msg;
-      if (!ctx.thinkingMode) return stripReasoning(msg);
-      return shouldFill(msg) ? fillReasoning(msg) : stripReasoning(msg);
+      if (!ctx.reasoningCapable) return stripReasoning(msg);
+      if (ctx.replayReasoningHistory === false) {
+        return isCurrentTurn(msg) ? msg : stripReasoning(msg);
+      }
+      return isSameReasoningModel(msg, ctx.modelName)
+        ? msg
+        : degradeReasoning(msg);
     });
   },
 };

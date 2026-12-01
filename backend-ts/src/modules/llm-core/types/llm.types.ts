@@ -88,6 +88,8 @@ export interface LLMCompletionParams {
   /** 模型能力声明（由会话层从 modelConfig 派生）：adapter 据此做 fail-loud 断言 */
   modelCapabilities?: {
     supportsImageInput?: boolean;
+    /** 模型是否具备思考能力（thinkingEfforts 菜单非空）；chat 空字段回填判定用 */
+    supportsReasoning?: boolean;
   };
   stream?: boolean;
   /**
