@@ -421,7 +421,7 @@ export class ClaudeImportService {
         const parsed = JSON.parse(trimmed);
         if (parsed && typeof parsed === "object") records.push(parsed as ClaudeJsonlRecord);
       } catch {
-        // 单行坏不整体失败：记录后跳过（对齐 zcode 的宽容读取）
+        // 单行坏不整体失败：记录后跳过（宽容读取）
         this.logger.debug(`跳过坏行 ${filePath}:${i + 1}`);
       }
     }

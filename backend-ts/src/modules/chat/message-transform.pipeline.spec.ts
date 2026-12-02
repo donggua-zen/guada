@@ -310,7 +310,7 @@ describe('reasoning-policy step', () => {
     expect(out[0].metadata.usage).toEqual({ promptTokens: 1, completionTokens: 0, totalTokens: 1 });
   });
 
-  it('有思考能力但用户选 none（thinkingMode=false）：历史仍保留（DSH 语义）', () => {
+  it('有思考能力但用户选 none（thinkingMode=false）：历史仍保留（档位只影响请求参数）', () => {
     const msgs = [
       makeMsg('assistant', [reasoning('kept'), text('hi')], {
         source: { kind: 'model', provider: 'p', model: 'm1' },

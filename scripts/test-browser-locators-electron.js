@@ -317,7 +317,7 @@ async function main() {
   console.log("LOCATOR_OK basic readers and actions");
 
   // 焦点零接触：自动化输入绝不调用 webContents.focus()——那会顶掉用户
-  // 正在输入的宿主输入框（对齐 zcode：trusted 输入投递不依赖窗口焦点）。
+  // 正在输入的宿主输入框（trusted 输入投递不依赖窗口焦点）。
   const originalGuestFocus = win.webContents.focus.bind(win.webContents);
   let guestFocusCalls = 0;
   win.webContents.focus = () => {

@@ -1,7 +1,7 @@
 /**
  * CompressionEngine 单元测试
  *
- * 覆盖（对齐 deepseek-harness compaction 语义，消息级遮蔽）：
+ * 覆盖（压缩语义，消息级遮蔽）：
  * - 触发判断（triggerRatio）与 force 强制路径
  * - 一级裁剪（prune）只裁剪超长 tool-result、保护最近 N 条（就地改写消息）
  * - 二级摘要（compact）：messages 前缀 token 预算保留 + tool-pairing 平衡 + 收敛校验
@@ -771,7 +771,7 @@ describe('LLMSummaryProvider', () => {
       shadowed: [shadowedMsg],
     });
     const call = llmService.completions.mock.calls[0][0];
-    // system 走 envelope 独立字段（对齐 DSH SummarizationInput），消息序列 = 遮蔽区 + 指令
+    // system 走 envelope 独立字段（摘要输入形状），消息序列 = 遮蔽区 + 指令
     expect(call.system).toBe('system prompt');
     expect(call.messages.length).toBe(2);
     expect(call.messages[0].id).toBe('m0');
@@ -1430,7 +1430,7 @@ describe('CompressionEngine — 摘要输入硬预算与超窗恢复阶梯', () 
     expect(calls.length).toBeGreaterThanOrEqual(2);
     const lastInput = calls[calls.length - 1][0];
     expect(estimateTokensFor(lastInput.shadowed) + 600).toBeLessThanOrEqual(60_000);
-    // 首条为 assistant → 截断标记（zcode 同款文案）
+    // 首条为 assistant → 截断标记（固定文案）
     expect(lastInput.shadowed[0].role).toBe('user');
     expect(JSON.stringify(lastInput.shadowed[0].content)).toContain(
       'earlier conversation truncated for compaction retry',

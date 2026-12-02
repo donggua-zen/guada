@@ -166,7 +166,7 @@ export interface ThinkingCompatConfig {
   supportsReasoningEffort?: boolean;
   /**
    * assistant 消息必须携带 reasoning_content：缺字段时补空串 `""`（仅字段占位，
-   * 不补思考文本）。对齐 DSH/pi-ai 语义；未声明时按 DeepSeek 族名字启发式。
+   * 不补思考文本）。未声明时按 DeepSeek 族名字启发式。
    */
   requiresReasoningContentOnAssistantMessages?: boolean;
   /**

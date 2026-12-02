@@ -36,7 +36,7 @@ export interface TransparentPresentationOptions {
   log?(message: string): void;
 }
 
-/** showInactive 后 Viz surface 建立前的有界等待（与 zcode 保持一致） */
+/** showInactive 后 Viz surface 建立前的有界等待 */
 export const PRESENTATION_GRACE_MS = 100;
 
 export function acquireTransparentPresentation(
@@ -44,7 +44,7 @@ export function acquireTransparentPresentation(
   options: TransparentPresentationOptions = {},
 ): TransparentPresentation | undefined {
   if (win.isDestroyed() || win.isVisible?.() !== false) return undefined;
-  // 最小化窗口无法安全地用 showInactive 拿帧，直接放弃（与 zcode 一致）。
+  // 最小化窗口无法安全地用 showInactive 拿帧，直接放弃。
   if (win.isMinimized?.() === true) return undefined;
   if (
     !win.isFocused ||

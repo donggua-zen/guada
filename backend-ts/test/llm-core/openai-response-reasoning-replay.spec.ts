@@ -7,7 +7,7 @@ import {
 import type { Message } from '../../src/common/types/conversation.types';
 
 /**
- * Responses 协议的思考历史回传（DSH 对齐版）。
+ * Responses 协议的思考历史回传。
  *
  * 规则：逐条 assistant 消息比较产出模型与当前模型——
  * - 同模型且非官方加密模式 → 独立 reasoning item（保真回放）；
@@ -196,7 +196,7 @@ describe('OpenAIResponseAdapter 思考历史回传', () => {
   });
 });
 
-describe('resolveBackfillReasoningContent（DSH 语义：只补空字段）', () => {
+describe('resolveBackfillReasoningContent（只补空字段）', () => {
   it('DeepSeek V4 族名字启发式命中（含改名后的 flash/pro）', () => {
     expect(isFullReasoningRelayModel('deepseek-v4.1-flash')).toBe(true);
     expect(isFullReasoningRelayModel('deepseek-flash')).toBe(true);

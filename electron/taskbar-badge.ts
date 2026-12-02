@@ -1,7 +1,7 @@
 /**
  * 任务栏未读角标（Windows overlay / macOS Dock）
  *
- * 原理参考 zcode（packages/desktop/src/main/unreadBadge.ts）：
+ * 实现原理：
  * - Windows 的 app.setBadgeCount 是 no-op，任务栏角标必须走
  *   BrowserWindow.setOverlayIcon(nativeImage, description)；
  * - overlay 图由主进程纯像素绘制（无第三方依赖），输出预乘 alpha 的 BGRA，
@@ -14,7 +14,7 @@
  *   图标角上（画布内居中），否则形成二次偏移。
  */
 
-/** zcode 实测的任务栏角标红色（Material Red 600）。 */
+/** 任务栏角标红（Material Red 600）。 */
 const BADGE_DOT_COLOR = { red: 229, green: 57, blue: 53 } as const;
 
 export type TaskbarOverlayLayout = "windows-10" | "windows-11";

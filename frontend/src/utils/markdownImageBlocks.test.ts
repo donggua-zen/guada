@@ -3,7 +3,7 @@ import { createMarkedInstance } from '@/composables/useMarkdown'
 import { createGroupedBlockRenderer, isImageOnlyInline } from './markdownImageBlocks'
 
 /**
- * 图片分组的行为契约（对齐 zcode 的 MarkdownImageParagraph）：
+ * 图片分组的行为契约：
  * 只有「相邻的纯图片段落」才合并成画廊；文字段落、代码围栏、单图都不受影响。
  */
 

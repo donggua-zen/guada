@@ -17,7 +17,7 @@ export interface WindowOpenHandlerOptions {
  *
  * 永远 deny 原生新窗口（Chromium 若真开窗会脱离 webview 管理体系）；
  * 白名单 URL 交给调用方开新内部标签，失败降级为当前页导航；
- * 非白名单协议直接拒绝。与 zcode 的 setWindowOpenHandler 语义一致。
+ * 非白名单协议直接拒绝（setWindowOpenHandler 语义）。
  */
 export function installWindowOpenHandler(
   webContents: Electron.WebContents,

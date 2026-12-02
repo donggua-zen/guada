@@ -171,7 +171,7 @@ describe('openai adapter thinkingFormat → wire 矩阵', () => {
       expect(p.enable_thinking).toBe(true);
       expect(p.reasoning_effort).toBe('high');
     });
-    it('supportsReasoningEffort=false → 只发布尔（DSH 阿里云 deepseek-v3.2/kimi-k2.5 形态）', () => {
+    it('supportsReasoningEffort=false → 只发布尔（阿里云 deepseek-v3.2/kimi-k2.5 形态）', () => {
       const p = buildParams({ level: 'high', format: 'qwen', supportsReasoningEffort: false });
       expect(p.enable_thinking).toBe(true);
       expect(p.reasoning_effort).toBeUndefined();
@@ -319,7 +319,7 @@ describe('openai adapter thinkingFormat → wire 矩阵', () => {
     it('强度档 → reasoning:{effort}', () => {
       expect(buildResponseParams('high').reasoning).toEqual({ effort: 'high' });
     });
-    it('关闭且可关 → reasoning:{effort: none}（DSH Responses 无独立开关）', () => {
+    it('关闭且可关 → reasoning:{effort: none}（Responses 协议无独立开关）', () => {
       expect(buildResponseParams('none').reasoning).toEqual({ effort: 'none' });
     });
     it('关闭但不可关 → 不发', () => {

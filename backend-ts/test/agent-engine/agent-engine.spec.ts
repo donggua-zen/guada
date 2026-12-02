@@ -28,7 +28,7 @@ jest.mock('../../src/modules/llm-core/utils/retry-on-error.util', () => {
 /**
  * 有界 LLM 生成器：第 1 轮返回工具调用，之后返回纯文本收尾。
  *
- * 轮次上限已移除（对齐 ZCode：主循环不设轮次上限，靠模型自行收手），
+ * 轮次上限已移除（主循环不设轮次上限，靠模型自行收手），
  * 因此 mock 不能再无限重放同一批含工具调用的 chunks——那会让 ReAct 循环永不退出。
  * 测试必须模拟"模型最终会停止调用工具"这一真实行为。
  */
@@ -582,7 +582,7 @@ describe('AgentEngine - completions', () => {
     });
   });
 
-  describe('Turn Stopping Hook（turn.stopping，对齐 DSH turn-stopping + steer）', () => {
+  describe('Turn Stopping Hook（turn.stopping，回合停止 + 转向）', () => {
     it('订阅者返回 continue 消息 → 注入 hidden user 并触发新一轮 LLM（随后正常收尾）', async () => {
       const chunks = loadChunksFromJsonl(
         path.join(__dirname, 'fixtures/chunks-text-only.jsonl'),

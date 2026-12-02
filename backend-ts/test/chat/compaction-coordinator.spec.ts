@@ -1,7 +1,7 @@
 /**
  * CompactionCoordinatorService 单元测试（v1.3：编排委托 CompactionService）
  *
- * 覆盖（对齐 DSH agent 钩子语义）：
+ * 覆盖（压缩协调器的钩子语义）：
  * - onPreStep：压力触发返回 enter.messages / 未触发旁路（undefined）+ 重置溢出计数
  * - onRequestError：非溢出旁路；溢出 force 压缩返回 retry；溢出重试上限后保留错误
  * - maybeCompress：经 sessionContext.publishStream 直发 compression_start/error；把钩子
@@ -175,7 +175,7 @@ describe('CompactionCoordinatorService', () => {
       expect(events[1].seq).toBeUndefined();
     });
 
-    it('微压缩先于 LLM 压缩执行（同一订阅者内显式串行，对齐 zcode）', async () => {
+    it('微压缩先于 LLM 压缩执行（同一订阅者内显式串行）', async () => {
       const ctx = createContext();
       const callOrder: string[] = [];
       const microcompactService = {

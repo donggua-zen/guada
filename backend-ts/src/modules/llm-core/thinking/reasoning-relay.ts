@@ -8,7 +8,7 @@ import type { ThinkingCompatConfig } from './thinking-vocabulary';
  * （deepseek-v4-flash → deepseek-flash、deepseek-v4-pro → deepseek-pro）。
  *
  * 用途：`requiresReasoningContentOnAssistantMessages` 的默认值（DeepSeek 系
- * assistant 消息必须携带 reasoning_content 字段），对齐 DSH/pi-ai 对 deepseek
+ * assistant 消息必须携带 reasoning_content 字段），用于 deepseek
  * provider 的自动探测。
  */
 export const FULL_REASONING_RELAY_PATTERNS: readonly RegExp[] = [
@@ -27,7 +27,7 @@ export function isFullReasoningRelayModel(modelName?: string): boolean {
 /**
  * assistant 消息是否必须携带 `reasoning_content` 字段（缺则补空串）。
  *
- * 显式 compat 优先；未声明回退 DeepSeek V4 系名字启发式（DSH 语义：这是
+ * 显式 compat 优先；未声明回退 DeepSeek V4 系名字启发式（这只是
  * **字段占位**，不决定思考文本是否回放）。
  */
 export function resolveBackfillReasoningContent(

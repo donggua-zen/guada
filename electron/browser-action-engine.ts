@@ -183,7 +183,7 @@ export class BrowserActionEngine {
       } catch (error: any) {
         // sendInputEvent 不依赖窗口焦点，失败时也没有安全的 CDP 兜底：
         // guest 主 frame 的 CDP dispatchKeyEvent 按整个窗口焦点路由，
-        // guest 无焦点时按键会漏进宿主（对齐 zcode runtime-semantics spec）。
+        // guest 无焦点时按键会漏进宿主（运行时语义约束）。
         throw new BrowserBridgeError(
           "ACTION_FAILED",
           `sendInputEvent key failed: ${error?.message || error}`,
@@ -462,9 +462,9 @@ export class BrowserActionEngine {
     await this.selectAll(webContents, selector);
 
     // 页面内写入（原生 setter + input/change 事件，等价 Playwright fill /
-    // zcode 的虚拟粘贴）。刻意不走 guest 主 frame 的 CDP Input.insertText：
+    // 虚拟粘贴）。刻意不走 guest 主 frame 的 CDP Input.insertText：
     // 它按整个窗口焦点路由，用户正在宿主输入框打字时文本会漏进宿主
-    // （对齐 zcode 2026-07-10 spec 的禁令）。
+    // （运行时语义的硬性禁令）。
     const filled = await this.setValueScript(webContents, selector, value);
 
     await sleep(DISPATCH_SETTLE_MS);
@@ -680,7 +680,7 @@ export class BrowserActionEngine {
     const electronModifiers = toElectronModifiers(modifiers);
     // sendInputEvent 直投 guest 自己的 RenderWidgetHost，不依赖窗口焦点。
     // 这里刻意不调用 webContents.focus()：它会把用户正在输入的宿主输入框
-    // 顶掉（对齐 zcode——自动化全程不抢 guest 焦点，也就无需还原）。
+    // 顶掉（自动化全程不抢 guest 焦点，也就无需还原）。
     webContents.sendInputEvent({
       type: "mouseMove",
       x: point.x,
@@ -822,7 +822,7 @@ export class BrowserActionEngine {
   }
 
   // 键盘没有 CDP 兜底：guest 主 frame 的 CDP dispatchKeyEvent 按整个窗口焦点
-  // 路由，guest 无焦点时按键会落进宿主应用（zcode runtime-semantics spec 禁止）。
+  // 路由，guest 无焦点时按键会落进宿主应用（运行时语义禁止）。
 
   private async dispatchKeyScript(
     webContents: Electron.WebContents,

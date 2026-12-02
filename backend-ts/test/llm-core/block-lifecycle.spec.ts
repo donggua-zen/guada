@@ -109,7 +109,7 @@ describe('StreamBlockTracker 通道切换闭块', () => {
     expect(types).toEqual(['block_start', 'text_delta', 'block_end']);
   });
 
-  // 对齐 ZCode：开块时不看空白，模型真的只输出空白也要原样保留。
+  // 开块时不看空白，模型真的只输出空白也要原样保留。
   it('纯空白文本照常开块并保留内容', () => {
     const tracker = new StreamBlockTracker();
     const chunks = [...tracker.textDelta(' '), ...tracker.closeAll()];

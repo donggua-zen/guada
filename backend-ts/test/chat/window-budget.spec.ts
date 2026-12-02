@@ -3,7 +3,7 @@ import {
   resolveContextWindowBudget,
 } from '../../src/modules/chat/compaction/window-budget';
 
-describe('resolveContextWindowBudget（zcode 式窗口预算）', () => {
+describe('resolveContextWindowBudget（上下文窗口预算）', () => {
   it('1M 窗口 + 384K 最大输出：只扣 21K 封顶预留，不扣完整最大输出', () => {
     expect(
       resolveContextWindowBudget({

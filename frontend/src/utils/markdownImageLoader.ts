@@ -10,7 +10,7 @@
  * - 刷新页面会重新取一次字节（blob 随组件生命周期），不会失效
  * - 代价：blob URL 只在本进程有效，不能复制地址分享（已与产品确认接受）
  *
- * 设计参照 deepseek-harness 的 HistoricalImageCache：
+ * 缓存设计：
  * - `pending` Map 做 in-flight 去重（同一张图并发只发一次请求）
  * - `refs` 引用计数（多卡片/查看器共享同一 URL，归零才 revoke）
  * - 作用域释放时统一回收，避免泄漏

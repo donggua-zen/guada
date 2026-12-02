@@ -1,5 +1,5 @@
 /**
- * MessageTransformPipeline reasoning 策略直通测试（DSH 对齐版）
+ * MessageTransformPipeline reasoning 策略直通测试
  *
  * 覆盖：
  * - 无思考能力：reasoning 块剥离，metadata.signature/redactedData 一并清理，

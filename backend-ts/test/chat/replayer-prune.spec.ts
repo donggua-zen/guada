@@ -63,7 +63,7 @@ describe('replayer compaction 前缀范围删除 + 头部摘要（消息级）',
     // 扁平：被遮蔽消息移除，摘要置头部
     expect(state.messages.map((n) => n.id)).toEqual(['sum_1']);
     const sum = state.messages[0];
-    // 检查点 = user 角色 + source.plugin='compact'（DSH 式可见检查点；二次压缩与前端按 source 识别）
+    // 检查点 = user 角色 + source.plugin='compact'（可见检查点；二次压缩与前端按 source 识别）
     expect(sum.role).toBe('user');
     expect(sum.kind).toBe('model');
     expect(sum.source).toMatchObject({ kind: 'plugin', plugin: 'compact' });
@@ -95,7 +95,7 @@ describe('replayer compaction 前缀范围删除 + 头部摘要（消息级）',
   });
 });
 
-describe('replayer 摘要原位还原（头部替换，对齐 DSH surface replace）', () => {
+describe('replayer 摘要原位还原（头部替换）', () => {
   // 压缩遮蔽第一回合的消息（u1/a1），但压缩发生时当前回合是 t2——
   // 摘要必须置于消息头（被遮蔽消息原位置），而非当前回合（t2）末尾
   const events: BaseEvent[] = [

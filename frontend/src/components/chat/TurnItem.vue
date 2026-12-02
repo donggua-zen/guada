@@ -416,7 +416,7 @@ const isLastActive = (groupIndex: number): boolean => {
   return streamingState.value.isStreaming && groupIndex === activeGroupIndex.value;
 };
 
-// ── 工作段折叠（对齐 zcode 的 assistant history 折叠）─────────────────
+// ── 工作段折叠（把最终回答之前的过程收进折叠区）─────────────────
 /**
  * 折叠切分：最后一个锚点组（正文 / 计划卡）留在折叠区外，它之前的工作组整体收起。
  * 判定全部在纯函数里（utils/workFold），组件只负责渲染与交互。

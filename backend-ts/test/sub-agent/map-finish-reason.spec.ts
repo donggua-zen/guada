@@ -1,7 +1,7 @@
 /**
  * mapFinishReason —— SubAgentManager 的纯映射函数，此前未导出、无测试。
  *
- * 语义要紧的是「未知原因不误报成功」（对齐 DSH 的 SubagentStopReason）：
+ * 语义要紧的是「未知原因不误报成功」（子代理停止原因分类）：
  * 缺失/空视为正常完成，但任何非空未知值都必须保守降级为 error。
  */
 import { mapFinishReason } from "../../src/modules/sub-agent/sub-agent.manager";

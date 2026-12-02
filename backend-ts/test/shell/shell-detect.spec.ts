@@ -302,7 +302,7 @@ describe("resolveWindowsShell", () => {
     });
   });
 
-  it("固定 Git Bash 路径清单与 zcode 保持一致（两种 Program Files 布局）", () => {
+  it("固定 Git Bash 路径清单（覆盖两种 Program Files 布局）", () => {
     expect([...WINDOWS_GIT_BASH_PATHS]).toEqual([
       "C:\\Program Files\\Git\\bin\\bash.exe",
       "C:\\Program Files (x86)\\Git\\bin\\bash.exe",

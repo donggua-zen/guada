@@ -2,7 +2,7 @@ import { OpenAIAdapter } from '../../src/modules/llm-core/adapters/openai.adapte
 import type { Message } from '../../src/common/types/conversation.types';
 
 /**
- * Chat Completions 的思考历史序列化（DSH 对齐版）。
+ * Chat Completions 的思考历史序列化。
  *
  * - 同模型思考块 → reasoning_content（多块按顺序拼接，不再只取第一块）；
  * - backfill 旗标（requiresReasoningContentOnAssistantMessages 或 DeepSeek 族

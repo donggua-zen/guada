@@ -4,7 +4,7 @@ import * as path from "path";
 import log from "electron-log/main";
 
 /**
- * 下载跟踪（对齐 zcode IAB 的 will-download 语义）。
+ * 下载跟踪（Electron will-download 语义）。
  *
  * 下载自动落盘系统 Downloads 目录：一旦注册 will-download 监听却不调用
  * setSavePath，Chromium 会弹原生「另存为」对话框挂住自动化；所以这里总是

@@ -5,7 +5,7 @@ import { ProviderFileStore } from '../../src/modules/llm-core/provider-file.stor
 import { BundledCatalogService } from '../../src/modules/llm-core/bundled-catalog.service';
 
 /**
- * 继承 + 覆盖合并语义（对齐 DSH「route inherits catalog, user layer overrides」）
+ * 继承 + 覆盖合并语义（用户层覆盖目录层）
  *
  * bundled 类型卡 = 随应用版本分发的模型目录；实例文件只存覆盖项：
  * - 目录条目未覆盖 → 原样继承（目录更新自动流到实例）

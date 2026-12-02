@@ -756,7 +756,7 @@ describe('OpenAIResponseAdapter 流式工具参数', () => {
   // 紧接着再发一个**不带标记**、同样只有一个空格的 message item，之后才是
   // reasoning，最后才是真正文。旧实现把所有文本塞进同一条通道，空格先占住
   // 正文块，真正文被并进去 → 最终顺序「正文 → 思考」。
-  // 对齐 ZCode：空白块照常保留（内容不丢），只是按 item_id 自成一块。
+  // 空白块照常保留（内容不丢），只是按 item_id 自成一块。
   it('前导空格 message 自成一块：真正文排在思考之后，空白原样保留', async () => {
     const { chunks, error } = await runCollecting([
       {

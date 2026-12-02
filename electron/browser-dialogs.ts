@@ -3,7 +3,7 @@ import { BrowserBridgeError } from "./browser-errors";
 /**
  * JS 原生弹窗（alert/confirm/prompt/beforeunload）跟踪。
  *
- * 对齐 zcode 的语义：不做预置自动消解，页面调用 alert() 会真实挂起 JS，
+ * 语义：不做预置自动消解，页面调用 alert() 会真实挂起 JS，
  * 由模型通过 getDialog/handleDialog 决策。CDP `Page.javascriptDialogOpening`
  * 把弹窗内容存入 pendingDialogs，`Page.handleJavaScriptDialog` 处理。
  *

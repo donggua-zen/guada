@@ -249,7 +249,7 @@ describe('预设库：档位与兜底的边界', () => {
   });
 });
 
-describe('预设库：规格抽样（对照 DSH 目录）', () => {
+describe('预设库：规格抽样', () => {
   it('MiMo v2.5 为 1M 多模态', () => {
     const s = specOf('mimo-v2.5')!;
     expect(s.ctx).toBe(1000000);

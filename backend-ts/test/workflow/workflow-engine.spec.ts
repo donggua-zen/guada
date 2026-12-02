@@ -1,7 +1,7 @@
 /**
  * WorkflowEngineService 单测
  *
- * 覆盖（对齐 DSH workflow 引擎的关键不变量）：
+ * 覆盖（workflow 引擎的关键不变量）：
  * - meta 纯 JSON 校验（META_INVALID 立即失败）
  * - 脚本预解析（SCRIPT_PARSE 立即失败）
  * - 正常完成：return 值 + agentCount + 事件序列（run-start → agent-start/end → run-end）

@@ -9,7 +9,7 @@
  *     "Unable to move the cache: 拒绝访问 (0x5)" / "Unable to create cache"
  * 因此清理端口之外，必须单独把 Electron 也收掉。
  *
- * 只杀命令行里带本仓库路径的 electron 进程，不会误伤 VS Code、ZCode 等其它 Electron 应用。
+ * 只杀命令行里带本仓库路径的 electron 进程，不会误伤 VS Code 等其它 Electron 应用。
  *
  * 用法：
  *   node scripts/kill-dev-electron.js           结束本仓库的 Electron dev 实例

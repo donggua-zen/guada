@@ -138,7 +138,7 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     );
 
     const client = this.createClient(params.providerConfig);
-    // 思考历史回传（对齐 DSH）：逐条 assistant 消息比较产出模型与当前模型——
+    // 思考历史回传：逐条 assistant 消息比较产出模型与当前模型——
     // 同模型走 reasoning item（保真）；跨模型/来源未知降级为可见文本，避免
     // summary-only reasoning item 被官方 OpenAI 拒绝。官方加密模式
     // （includeEncryptedReasoning=true）当前不存 encrypted_content，同样走文本降级。

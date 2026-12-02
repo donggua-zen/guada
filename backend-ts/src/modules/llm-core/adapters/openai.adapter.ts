@@ -297,7 +297,7 @@ export class OpenAIAdapter implements IProtocolAdapter {
     );
 
     const client = this.createClient(params.providerConfig);
-    // DSH 语义：requiresReasoningContentOnAssistantMessages 只负责「字段占位」，
+    // requiresReasoningContentOnAssistantMessages 只负责「字段占位」，
     // 每条 assistant 消息缺 reasoning_content 时补空串（模型必须具备思考能力）。
     const backfillReasoningContent =
       params.modelCapabilities?.supportsReasoning === true &&

@@ -594,7 +594,7 @@ export class AnthropicAdapter implements IProtocolAdapter {
           });
         } else if (reasoningText) {
           // 无签名思考不能作为 thinking 块回传（官方要求签名），降级为可见文本，
-          // 与 DSH/pi-ai 的「unsigned thinking → text」一致。
+          // unsigned thinking 不能带签名 → 降级为可见文本。
           blocks.push({ type: "text", text: reasoningText });
         }
         // 如果有 redactedData，原样回传 redacted_thinking block

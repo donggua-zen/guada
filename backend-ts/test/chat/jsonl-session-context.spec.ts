@@ -421,7 +421,7 @@ describe('JsonlSessionContext 读取层直通', () => {
     const a1 = h.find((m) => m.id === 'a1')!;
     const a2 = h.find((m) => m.id === 'a2')!;
     // 同模型：保留真实 reasoning；无 reasoning 的消息不再补占位块
-    // （空字段回填已按 DSH 语义下放到 chat adapter）
+    // （空字段回填已下放到 chat adapter）
     expect(a1.content.some((b) => b.type === 'reasoning')).toBe(true);
     expect(a2.content.some((b) => b.type === 'reasoning')).toBe(false);
     // 存储对象未被污染（a2 原 content 仍只有 text）

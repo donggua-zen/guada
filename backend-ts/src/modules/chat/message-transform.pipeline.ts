@@ -261,7 +261,7 @@ export const filePathBridgeStep: TransformStep = {
 /**
  * 步骤 2：reasoning 策略（存储原样保留，读取时按当前模式过滤）。
  *
- * 对齐 DSH 的三分策略：
+ * 三分策略：
  * - 模型无思考能力（reasoningCapable=false）→ 剥离全部 reasoning 块与私有元数据；
  * - replayReasoningHistory=false（显式关闭）→ 仅最后一轮（turnId === currentTurnId）
  *   保留，历史轮次剥离；currentTurnId 缺省时全部视为最后一轮（保守回退）；
@@ -270,7 +270,7 @@ export const filePathBridgeStep: TransformStep = {
  *     · 跨模型/来源未知 → 保留 reasoning 文本，剥离 signature/redactedData
  *       （降级回放：chat 发 reasoning_content，anthropic 改走可见文本）。
  *
- * 注意：思考能力存在但用户把档位选成 none 时不再剥离历史（DSH：thinking disabled
+ * 注意：思考能力存在但用户把档位选成 none 时不再剥离历史（thinking disabled
  * 只影响请求参数）。空字段回填（requiresReasoningContentOnAssistantMessages）
  * 已下放到 chat adapter，本步骤不再注入合成空 reasoning 块。
  *

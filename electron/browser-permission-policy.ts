@@ -1,7 +1,7 @@
 import log from "electron-log/main";
 
 /**
- * 内置浏览器 partition 的权限治理（对齐 zcode 的 fail-closed 策略）。
+ * 内置浏览器 partition 的权限治理（fail-closed 策略）。
  *
  * Electron 未注册 permission handler 的 session 会自动批准所有权限请求：
  * 恶意页面可静默拿到摄像头/麦克风/地理位置/剪贴板读取；设备类 API 未监听
