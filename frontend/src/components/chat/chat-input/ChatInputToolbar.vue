@@ -181,6 +181,7 @@ const handleWorkspaceSelect = (workspacePath: string | null) => {
   padding: 0 8px;
   display: flex;
   align-items: center;
+  gap: 4px;
   transition: all 0.2s;
   border-radius: var(--gd-size-dialog-rounded-radius);
 }
