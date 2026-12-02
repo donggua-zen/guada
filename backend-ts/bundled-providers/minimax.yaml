@@ -4,7 +4,7 @@
 # 专注于通用人工智能，提供高质量的语言模型和语音合成服务。
 # API Key 获取: https://platform.minimaxi.com/user-center/basic-information/interface-key
 #
-# M2 系列走 MiniMax 的 Anthropic 兼容端点（对齐 DSH/pi-ai：api.minimax.io/anthropic）。
+# M2 系列走 MiniMax 的 Anthropic 兼容端点（api.minimax.io/anthropic）。
 # 思考声明：M2 无思考档位（默认始终思考）→ thinkingEfforts: false；
 # Anthropic 适配器对无档位模型不发 thinking 参数，模型按默认行为思考。
 type: minimax

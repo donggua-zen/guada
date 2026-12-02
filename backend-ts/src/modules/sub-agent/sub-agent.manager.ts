@@ -560,17 +560,40 @@ export class SubAgentManager implements OnModuleInit {
       },
     });
 
-    // 工具调用 ↔ 子会话的关联键，走流通道（进 eventBuffer）：
-    // 前台 spawn 会阻塞到子代理跑完，这段时间工具结果尚未落库（meta.link 还不存在），
-    // 客户端若在此时刷新只能靠 SSE 建连重放这条事件找回关联。
-    // 必须在创建瞬间发布——等 spawn 返回再发就与 meta.link 同时到达，失去意义。
+    // 工具调用 ↔ 子会话的关联键：**先落库，再发流帧**。
+    // 1) 落库（sub_agent/link）：前端切会话/刷新时按事件页重建"会话级索引"，这是唯一
+    //    能被重算的来源；只走流帧的话，任何一次整树重建都会把它永久抹掉。
+    //    顺序必须先于 publish——流帧的 logSeq 取"发布时刻的日志尾"，先落库才能覆盖自身。
+    // 2) 流帧（subagent_link）：给正在看这个会话的客户端**立即**提供入口。
+    // 两段都 fail-soft：spawn 是启动路径，审计/广播失败不能拖垮子代理。
     if (params.toolCallId) {
-      await parentContext.publishStream({
-        type: "subagent_link",
-        toolCallId: params.toolCallId,
-        subSessionId: subSession.id,
-        name: params.name,
-      });
+      try {
+        await parentContext.appendSubAgentLink?.({
+          toolCallId: params.toolCallId,
+          subSessionId: subSession.id,
+          name: params.name,
+        });
+      } catch (error) {
+        this.logger.warn(
+          `子 Agent 关联落库失败（不影响启动）: ${subSession.id}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+      try {
+        await parentContext.publishStream({
+          type: "subagent_link",
+          toolCallId: params.toolCallId,
+          subSessionId: subSession.id,
+          name: params.name,
+        });
+      } catch (error) {
+        this.logger.warn(
+          `subagent_link 流帧发布失败: ${subSession.id}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
     }
 
     this.getOrCreateState(parentSessionId);

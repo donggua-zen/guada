@@ -440,6 +440,30 @@ export interface WorkflowEvent {
  * 它比工具结果早到——前台 spawn 阻塞期间工具结果尚未落库，只有这条流事件能建立关联；
  * 走流通道（进 eventBuffer）故随 SSE 建连重放回来，刷新不丢。
  */
+/**
+ * 在飞块的**绝对态**（补发 / 快照尾部专用；不落库、不进 live、不进 eventLog）。
+ *
+ * 应用语义是**覆盖**该块（走 applyCompleteBlock），因此：
+ * - 同一帧重复应用幂等；客户端游标落在中间也不会出现重复前缀；
+ * - 帧数 = 在飞块数，与 delta 数量无关。
+ */
+export interface BlockStateEvent {
+  type: "block_state";
+  /** 所属回合外壳 id */
+  turnId: string;
+  /** 所属 assistant 消息 id */
+  messageId: string;
+  /** 块在消息内的序号 */
+  index: number;
+  blockType: "text" | "reasoning" | "tool";
+  /** text / reasoning 的当前全文 */
+  text?: string;
+  /** tool：调用 id / 名称 / 绝对参数 */
+  toolCallId?: string;
+  name?: string;
+  arguments?: string;
+}
+
 export interface SubAgentLinkEvent {
   type: "subagent_link";
   /** 派生子代理的那次工具调用 id */
@@ -500,6 +524,7 @@ export type SessionStreamEvent =
   | SubAgentLinkEvent
   | PlanModeChangedEvent
   | ToolImagePruneEvent
+  | BlockStateEvent
   | MessageChunkEvent;
 
 /** 传输层事件（chat-runner 注入 logSeq；session-events 信封注入 sessionId；publish 盖戳 chunkSeq/logSeq/streamBootId） */

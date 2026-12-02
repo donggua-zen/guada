@@ -108,8 +108,6 @@ export interface ToolCallEntry {
     arguments?: string
     /** 工具执行结果（toolCallsResponse / tool/result 写入） */
     outcome?: 'success' | 'error' | 'rejected' | 'aborted' | 'skipped'
-    /** 子代理关联（subagent_link 事件写入） */
-    subAgentLink?: { subSessionId: string; name?: string }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 白名单：动态边界，见上方说明
     metadata?: Record<string, any>
 }

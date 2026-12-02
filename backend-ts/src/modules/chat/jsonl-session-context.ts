@@ -26,6 +26,7 @@ import {
 } from '../../common/persistence/usage-metadata.util';
 import type { Message, FileRef, ContentBlock } from '../../common/types/conversation.types';
 import { TokenBreakdown, TurnFinish } from './interfaces';
+import { AUTO_DURABLE_FRAMES, persistAutoDurableFrame } from './stream-durability';
 import { ProviderFileStore } from '../llm-core/provider-file.store';
 import { PluginManager } from '../plugins/plugin.manager';
 import { SessionStreamManager } from './session-stream.manager';
@@ -369,7 +370,7 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
         this.modelConfig.config.inputCapabilities?.includes('image') ?? false,
       thinkingMode: !!shouldLoadReasoning,
       // 能力与开关分离：菜单为空才是「不能思考」；用户选 none 只是本次不发思考参数，
-      // 历史思考仍按同模型策略回放（对齐 DSH：thinking disabled 不剥离历史）。
+      // 历史思考仍按同模型策略回放（thinking disabled 不剥离历史）。
       reasoningCapable:
         (this.modelConfig.thinkingEfforts?.length ?? 0) > 0,
       replayReasoningHistory: this.modelConfig.replayReasoningHistory !== false,
@@ -953,6 +954,30 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
   }
 
   /**
+   * 记录子代理关联事件（透传 messageStore）：工具调用 → 子会话的一次性事实源。
+   * 调用方负责"先本方法、后 publishStream"的顺序。
+   */
+  async appendSubAgentLink(
+    data: import('../../common/persistence/types').SubAgentLinkData,
+  ): Promise<number> {
+    return this.messageStore.appendSubAgentLink(this.sessionId, data);
+  }
+
+  /** 记录轮次重试事件（透传 messageStore；由 publishStream 在发布前自动调用） */
+  async appendTurnRetry(
+    data: import('../../common/persistence/types').TurnRetryData,
+  ): Promise<number> {
+    return this.messageStore.appendTurnRetry(this.sessionId, data);
+  }
+
+  /** 记录上下文窗口变化提示（透传 messageStore；由 publishStream 在发布前自动调用） */
+  async appendContextWindowChanged(
+    data: import('../../common/persistence/types').ContextWindowChangedData,
+  ): Promise<number> {
+    return this.messageStore.appendContextWindowChanged(this.sessionId, data);
+  }
+
+  /**
    * 发布流式事件（唯一发布面：引擎/钩子/审批等深层模块直发入口）。
    *
    * 组装 logSeq 落库游标（"先入库后发事件"：读本会话最后一条已入库事件的 seq）
@@ -962,6 +987,20 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
   async publishStream(
     chunk: import('./types/event-chunk.types').SessionStreamEvent,
   ): Promise<void> {
+    // 持久态帧先落库（当前：retry / context_window_changed）：
+    // logSeq 取"发布时刻的日志尾"，先入库才能让这条帧的水位覆盖自身，
+    // 补发与去重才自洽。写失败只 warn——丢一条提示 < 卡住整条流。
+    if (AUTO_DURABLE_FRAMES.has(chunk.type)) {
+      try {
+        await persistAutoDurableFrame(this, chunk);
+      } catch (error) {
+        this.logger.warn(
+          `持久化流帧失败（继续实时）: ${chunk.type}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
     const logSeq = await this.messageStore.getLastProcessedSeq(this.sessionId);
     this.streamManager.publish(this.sessionId, {
       ...chunk,

@@ -201,6 +201,30 @@ export interface ISessionContext {
     data: import("../../common/persistence/types").SessionModeChangedData,
   ): Promise<void>;
 
+  /**
+   * 记录子代理关联（工具调用 → 子会话，一次性状态的事实源）。
+   *
+   * **必须在 publishStream(subagent_link) 之前调用**：流帧的 logSeq 取发布时刻的日志尾，
+   * 先落库才能让该帧水位覆盖自身。返回写入后的 seq。
+   * 用 `?` 是因为并非所有会话上下文实现都需要持久化能力。
+   */
+  appendSubAgentLink?(
+    data: import("../../common/persistence/types").SubAgentLinkData,
+  ): Promise<number>;
+
+  /**
+   * 记录轮次重试事件（turn/retry）。由 publishStream 在发布 retry 流帧前自动调用，
+   * 保证 logSeq 覆盖自身；刷新后前端据此重建重试徽标。
+   */
+  appendTurnRetry?(
+    data: import("../../common/persistence/types").TurnRetryData,
+  ): Promise<number>;
+
+  /** 记录上下文窗口变化提示（context/window_changed），同上由 publishStream 自动调用 */
+  appendContextWindowChanged?(
+    data: import("../../common/persistence/types").ContextWindowChangedData,
+  ): Promise<number>;
+
   // === 流事件发布（唯一发布面，深层直发） ===
   /**
    * 发布流式事件到会话活跃流（deep 层模块直发入口：引擎、钩子订阅者、审批服务等）。

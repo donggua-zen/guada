@@ -219,7 +219,55 @@ export type DomainEvent =
         beforeTokens?: number;
       };
     }
+  | {
+      /** 轮次重试信号（持久形态）：重放时按同一套 apply 逻辑恢复徽标 */
+      type: "turn/retry";
+      seq: number;
+      data: {
+        turnId: string;
+        messageId?: string;
+        retrySource?: string;
+        retryReason: string;
+        retryAttempt: number;
+        retryMaxAttempts: number;
+        retryDelayMs: number;
+        anchorId?: string;
+        failedRequestId?: string;
+        message?: string;
+      };
+    }
+  | {
+      /** 上下文窗口变化提示（持久形态）：对话流提示卡刷新后仍在 */
+      type: "context/window_changed";
+      seq: number;
+      data: {
+        reason: "model-switch" | "token-limit" | "model-config" | "over-window";
+        previousModelId?: string;
+        previousModelName?: string;
+        modelId?: string;
+        modelName?: string;
+        previousEffectiveContextWindow?: number;
+        effectiveContextWindow?: number;
+        totalContextWindow?: number;
+        outputReserveTokens?: number;
+        usedTokens?: number;
+        triggerRatio?: number;
+        willAutoCompact?: boolean;
+        overWindow?: boolean;
+      };
+    }
   | { type: "workflow/event"; seq: number; data: import("./workflow.types").WorkflowEventData }
+  | {
+      /** 工具调用 ↔ 子会话关联（一次性状态的事实源；切会话/刷新后据此重建索引） */
+      type: "sub_agent/link";
+      seq: number;
+      data: {
+        /** 触发 spawn 的工具调用 id（父会话 assistant 消息里的 tool-call 块 id） */
+        toolCallId: string;
+        subSessionId: string;
+        name?: string;
+      };
+    }
   | { type: "session/init"; seq: number; data: Record<string, unknown> }
   | { type: "session/rotate"; seq: number; data: Record<string, unknown> }
   | { type: "envelope"; seq: number; data: Record<string, unknown> };

@@ -212,11 +212,18 @@ const openWorkspaceFile = inject<((filePath: string) => void) | null>(
 
 /** 每行可跳转的子代理会话（null = 该行无唯一目标，不显示入口/不可点）。
  *  与面板入口可用性解耦：行组件需要 link.name 渲染名称，宿主无入口时也要解析。 */
-const subAgentLinks = computed(() =>
-  props.toolCalls.map((tool, index) =>
-    resolveSubAgentLink(tool, findToolResponse(tool, index, props.toolResponses)),
-  ),
-);
+const subAgentLinks = computed(() => {
+  // 会话级索引（subagent_link 流帧 + sub_agent/link 事件双写）：不随回合树重建而丢失。
+  // 纯读访问器：渲染路径不能走 getSessionState（会创建缓存 → 递归更新）。
+  const indexed = sessionStore.peekSubAgentLinks(props.sessionId || '');
+  return props.toolCalls.map((tool, index) =>
+    resolveSubAgentLink(
+      tool,
+      findToolResponse(tool, index, props.toolResponses),
+      tool.id ? indexed?.[tool.id] : undefined,
+    ),
+  );
+});
 
 const openSubAgentPanel = (index: number): void => {
   const link = subAgentLinks.value[index];

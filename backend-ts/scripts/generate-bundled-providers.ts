@@ -1,7 +1,7 @@
 /**
  * 生成 bundled-providers/*.yaml 供应商类型目录卡
  *
- * bundled 文件 = 随应用版本分发的「类型目录」数据（对齐 DSH pi-ai catalog）：
+ * bundled 文件 = 随应用版本分发的「类型目录」数据：
  * metadata + thinking 默认 + 全量模型条目卡（含逐模型 thinkingEfforts）。
  * 用户实例文件（providers/*.yaml）不复制目录内容，运行时按 modelName
  * 条目级继承 + 覆盖；目录随应用升级自动流到未覆盖的实例。

@@ -1,7 +1,7 @@
 // stores/session.ts
 import { defineStore } from 'pinia'
 import { ref, type Ref } from 'vue'
-import type { Session, SessionState, QueuedMessage, StreamStatus, InputMessageState, SessionSettings, SessionPlanItem, PendingAsk, ProjectGroup, QueuePauseReason, UserQueueSnapshot, UserQueueSnapshotItem } from '@/types/session'
+import type { Session, SessionState, QueuedMessage, StreamStatus, InputMessageState, SessionSettings, SessionPlanItem, PendingAsk, ProjectGroup, QueuePauseReason, UserQueueSnapshot, UserQueueSnapshotItem, SubAgentLink } from '@/types/session'
 import type { Turn } from '@/types/message'
 import { resolveProjectBucketId } from '@/utils/projectGroupBucket'
 
@@ -891,6 +891,45 @@ export const useSessionStore = defineStore('session', () => {
         }
     }
 
+    // ─── 子代理关联索引（toolCallId → 子会话；会话级，不挂回合/块）───
+    //
+    // 关联只在子会话创建瞬间产生一次，工具结果的 meta.link 要等子代理跑完才有。
+    // 所以它不能挂在会被重建的消息树上（重放 assistant/message 会换掉块对象），
+    // 必须放在会话级：切会话/刷新/整页重拉都能从 sub_agent/link 事件重建。
+
+    /** 写入/覆盖一条关联（流帧与持久事件双写，幂等） */
+    const upsertSubAgentLink = (
+        sessionId: string,
+        toolCallId: string,
+        link: SubAgentLink,
+    ): void => {
+        if (!toolCallId || !link?.subSessionId) return
+        const state = getSessionState(sessionId)
+        if (!state.subAgentLinks) state.subAgentLinks = {}
+        state.subAgentLinks[toolCallId] = { ...link }
+    }
+
+    /** 纯读单条（渲染路径专用，不创建缓存——同 peekSessionPendingAskQueue 的约束） */
+    const peekSubAgentLink = (
+        sessionId: string,
+        toolCallId: string,
+    ): SubAgentLink | undefined => {
+        return sessions.value.get(sessionId)?.subAgentLinks?.[toolCallId]
+    }
+
+    /** 纯读整表（渲染路径批量 join 用） */
+    const peekSubAgentLinks = (
+        sessionId: string,
+    ): Record<string, SubAgentLink> | undefined => {
+        return sessions.value.get(sessionId)?.subAgentLinks
+    }
+
+    /** 清空某个会话的关联索引（清空消息 / 整页重折前） */
+    const clearSubAgentLinks = (sessionId: string): void => {
+        const state = sessions.value.get(sessionId)
+        if (state?.subAgentLinks) state.subAgentLinks = undefined
+    }
+
     // ─── 计划模式（协作状态；UI 投影，事实源是会话设置）───
 
     /** 读取会话的计划模式开关 */
@@ -1109,6 +1148,8 @@ export const useSessionStore = defineStore('session', () => {
             state.isStreaming = false
             state.isCompressing = false
             state.pendingAsks = undefined
+            // 子代理关联随内容一起清空：否则清空后仍能点到已被删除会话对应的子代理入口
+            state.subAgentLinks = undefined
             state.inputMessage = {
                 content: '',
                 files: [],
@@ -1154,6 +1195,10 @@ export const useSessionStore = defineStore('session', () => {
         peekSessionPendingAskQueue,
         clearSessionPendingAsks,
         clearAllPendingAsks,
+        upsertSubAgentLink,
+        peekSubAgentLink,
+        peekSubAgentLinks,
+        clearSubAgentLinks,
         sessionPlanEnabled,
         setSessionPlanEnabled,
         applyRemotePlanEnabled,

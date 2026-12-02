@@ -41,6 +41,7 @@ function createStore() {
     turns: [] as any[],
     eventLog: [] as any[],
     pendingAsks: undefined as ProjectorSessionState["pendingAsks"],
+    subAgentLinks: undefined as ProjectorSessionState["subAgentLinks"],
   };
   // refreshPlans 必须显式实现：它是可选成员（投影器用 ?. 调用），缺省会静默 no-op，
   // 让"重放期是否误触发计划列表刷新"这一整类 bug 在测试里完全不可观测
@@ -69,6 +70,12 @@ function createStore() {
     clearSessionPendingAsks: () => { state.pendingAsks = undefined; },
     peekSessionPendingAskQueue: () => Object.values(state.pendingAsks ?? {}),
     sessionPendingAskQueue: () => Object.values(state.pendingAsks ?? {}),
+    upsertSubAgentLink: (_sid: string, toolCallId: string, link: any) => {
+      state.subAgentLinks = { ...(state.subAgentLinks ?? {}), [toolCallId]: link };
+    },
+    clearSubAgentLinks: () => {
+      state.subAgentLinks = undefined;
+    },
   } satisfies ProjectorSessionStore & {
     state: typeof state;
     refreshPlans: typeof refreshPlans;
@@ -352,7 +359,7 @@ describe("StreamProjector 折叠器", () => {
     expect(missing).toHaveLength(0);
   });
 
-  it("subagent_link 把关联键写到对应 tool-call 条目上（工具结果落库前即可用）", () => {
+  it("subagent_link 写会话级索引（工具结果落库前即可用，且不挂树）", () => {
     const events: WireStreamEvent[] = [
       { type: "turn_start", turnId: "T1" } as any,
       { type: "block_start", messageId: "T1_a", turnId: "T1", index: 0, blockType: "tool-call" } as any,
@@ -362,11 +369,12 @@ describe("StreamProjector 折叠器", () => {
       { type: "subagent_link", toolCallId: "tc1", subSessionId: "sub-9", name: "分析架构" } as any,
     ];
     foldEvents(store as any, "s1", events);
-    const block = blocksOf(store.state.turns[0]).find((b: any) => b.role === "assistant");
-    expect(block.metadata.toolCalls[0].subAgentLink).toEqual({
+    // 会话级索引：不挂在工具条目上（块对象会被重建，挂上去必丢）
+    expect(store.state.subAgentLinks?.tc1).toEqual({
       subSessionId: "sub-9",
       name: "分析架构",
     });
+    const block = blocksOf(store.state.turns[0]).find((b: any) => b.role === "assistant");
     // 结果还没到：不应误建 toolCallsResponse
     expect(block.metadata.toolCallsResponse).toBeUndefined();
   });
@@ -1460,5 +1468,108 @@ describe("工作时长秒表锚点", () => {
       { type: "turn/resume", seq: 1, time: 2500, data: { turnId: "T1" } },
     ]);
     expect(store.state.turns[0].state.startedAt).toBe(2500);
+  });
+});
+describe("持久化的瞬态帧重放（turn/retry · context/window_changed）", () => {
+  // 本 describe 在上一个 describe 作用域之外：需要自行建 store（原 describe 的 beforeEach 不外溢）
+  let store: ReturnType<typeof createStore>;
+
+  beforeEach(() => {
+    store = createStore();
+  });
+
+  it("turn/retry 重放：重试信息恢复到回合上", () => {
+    // 重试只可能发生在流式中：session 视为 streaming，否则 fold 收尾会复位瞬态（这是正确行为）
+    store.sessionIsStreaming = () => true;
+    foldEvents(store as any, "s1", [
+      { type: "turn/start", seq: 1, data: { turnId: "T1" } },
+      {
+        type: "turn/retry",
+        seq: 2,
+        data: {
+          turnId: "T1",
+          retrySource: "transport",
+          retryReason: "network_error",
+          retryAttempt: 2,
+          retryMaxAttempts: 5,
+          retryDelayMs: 1200,
+          message: "网络重试",
+        },
+      },
+    ] as any);
+
+    const turn = store.state.turns.find((t: any) => t.id === "T1");
+    expect(turn.state.retry).toMatchObject({
+      retryReason: "network_error",
+      retryAttempt: 2,
+      message: "网络重试",
+    });
+    expect(turn.state.isWorking).toBe(true);
+  });
+
+  it("已闭合回合的 turn/retry 不得复活工作态（守卫）", () => {
+    // 故意乱序：finish 先到、retry 后到（增量补拉/跨页重放可能出现）
+    // 保持 streaming=true，让"复位瞬态"不参与，单独验证 retry 分支的 finishReason 守卫
+    store.sessionIsStreaming = () => true;
+    foldEvents(store as any, "s1", [
+      { type: "turn/start", seq: 1, data: { turnId: "T1" } },
+      { type: "turn/finish", seq: 2, data: { turnId: "T1", finishReason: "stop" } },
+      {
+        type: "turn/retry",
+        seq: 3,
+        data: {
+          turnId: "T1",
+          retryReason: "network_error",
+          retryAttempt: 1,
+          retryMaxAttempts: 3,
+          retryDelayMs: 500,
+        },
+      },
+    ] as any);
+
+    const turn = store.state.turns.find((t: any) => t.id === "T1");
+    expect(turn.state?.isWorking).not.toBe(true);
+  });
+
+  it("context/window_changed 重放：提示卡存在且只保留最近一条", () => {
+    foldEvents(store as any, "s1", [
+      { type: "turn/start", seq: 1, data: { turnId: "T1" } },
+      {
+        type: "context/window_changed",
+        seq: 2,
+        data: {
+          reason: "model-switch",
+          modelName: "short",
+          effectiveContextWindow: 128000,
+          usedTokens: 450000,
+          triggerRatio: 0.9,
+          willAutoCompact: true,
+          overWindow: true,
+        },
+      },
+      {
+        type: "context/window_changed",
+        seq: 3,
+        data: {
+          reason: "token-limit",
+          modelName: "short",
+          effectiveContextWindow: 64000,
+          usedTokens: 450000,
+          triggerRatio: 0.9,
+          willAutoCompact: true,
+          overWindow: true,
+        },
+      },
+      { type: "turn/finish", seq: 4, data: { turnId: "T1", finishReason: "stop" } },
+    ] as any);
+
+    const notices = store.state.turns
+      .flatMap((t: any) => t.messages ?? [])
+      .filter(
+        (m: any) =>
+          m.role === "event" && m.metadata?.eventType === "context-notice",
+      );
+    expect(notices).toHaveLength(1);
+    expect(notices[0].metadata.contextNotice.reason).toBe("token-limit");
   });
 });

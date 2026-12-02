@@ -21,16 +21,19 @@ describe('SessionStreamManager publish（唯一发布入口）', () => {
     mgr = new SessionStreamManager();
   });
 
-  it('publish：eventBuffer 入缓存 + relay 直投', () => {
+  it('publish：delta 累积为绝对态（不进 buffer）+ relay 直投（live 不变）', () => {
     startStream(mgr, 's1');
     const relay = jest.fn();
     mgr.setStreamRelay(relay);
 
-    mgr.publish('s1', chunkEvent({ type: 'text_delta', messageId: 'm1', text: '你好' }));
+    mgr.publish('s1', chunkEvent({ type: 'text_delta', messageId: 'm1', turnId: 't1', index: 0, text: '你好' } as any));
 
-    // 进程内可见状态：缓冲 + 状态查询
-    expect(mgr.getStreamStatus('s1')?.bufferedEventCount).toBe(1);
-    // 直投：单账户，无需用户维度
+    // delta 不再进入缓冲（补发由绝对态承担），缓冲计数保持 0
+    expect(mgr.getStreamStatus('s1')?.bufferedEventCount).toBe(0);
+    expect(mgr.getInFlightBlockStates('s1')).toEqual([
+      expect.objectContaining({ type: 'block_state', messageId: 'm1', blockType: 'text', text: '你好' }),
+    ]);
+    // 直投：单账户，无需用户维度；live 通道仍收到原始 delta
     expect(relay).toHaveBeenCalledTimes(1);
     expect(relay).toHaveBeenCalledWith('s1', expect.objectContaining({ type: 'text_delta' }));
   });
@@ -132,38 +135,39 @@ describe('SessionStreamManager 在飞尾部（带内 snapshot 用）', () => {
     expect(mgr.getInFlightTail('s1')).toEqual([]);
   });
 
-  it('只取最后一个 checkpoint 之后的帧', () => {
+  it('只取最后一个 checkpoint 之后的帧 + 在飞块绝对态', () => {
     startStream(mgr, 's1');
     mgr.publish('s1', { type: 'text_delta', messageId: 'm1', text: 'old' } as StreamEvent);
     mgr.publish('s1', { type: 'finish', messageId: 'm1' } as StreamEvent);
     mgr.publish('s1', { type: 'turn_start', turnId: 't2' } as StreamEvent);
-    mgr.publish('s1', { type: 'text_delta', messageId: 'm2', text: 'new' } as StreamEvent);
+    mgr.publish('s1', { type: 'text_delta', messageId: 'm2', turnId: 't2', index: 0, text: 'new' } as StreamEvent);
 
-    // finish 本身代表该段落已落盘，不重放
-    expect(mgr.getInFlightTail('s1').map((e) => e.type)).toEqual([
-      'turn_start',
-      'text_delta',
-    ]);
+    // finish 本身代表该段落已落盘，不重放；正文以 absolute state 给出
+    const tail = mgr.getInFlightTail('s1');
+    expect(tail.map((e) => e.type)).toEqual(['turn_start', 'block_state']);
+    expect((tail[1] as any).text).toBe('new');
   });
 
-  it('找不到 checkpoint → 返回整个 buffer（避免放弃在飞内容）', () => {
+  it('找不到 checkpoint → 返回整个 buffer + 在飞块绝对态', () => {
     startStream(mgr, 's1');
     mgr.publish('s1', { type: 'turn_start', turnId: 't1' } as StreamEvent);
-    mgr.publish('s1', { type: 'text_delta', messageId: 'm1', text: 'x' } as StreamEvent);
+    mgr.publish('s1', { type: 'text_delta', messageId: 'm1', turnId: 't1', index: 0, text: 'x' } as StreamEvent);
 
-    expect(mgr.getInFlightTail('s1').map((e) => e.type)).toEqual([
-      'turn_start',
-      'text_delta',
-    ]);
+    const tail = mgr.getInFlightTail('s1');
+    expect(tail.map((e) => e.type)).toEqual(['turn_start', 'block_state']);
+    expect((tail[1] as any).text).toBe('x');
   });
 
   it('返回副本：跨异步读页期间不被后续 publish 修改', () => {
     startStream(mgr, 's1');
-    mgr.publish('s1', { type: 'text_delta', messageId: 'm1', text: 'a' } as StreamEvent);
+    mgr.publish('s1', { type: 'text_delta', messageId: 'm1', turnId: 't1', index: 0, text: 'a' } as StreamEvent);
 
     const tail = mgr.getInFlightTail('s1');
-    mgr.publish('s1', { type: 'text_delta', messageId: 'm1', text: 'b' } as StreamEvent);
+    mgr.publish('s1', { type: 'text_delta', messageId: 'm1', turnId: 't1', index: 0, text: 'b' } as StreamEvent);
 
+    // 已取的尾部是快照：内容仍是发布 'b' 之前的绝对态
     expect(tail).toHaveLength(1);
+    expect((tail[0] as any).text).toBe('a');
+    expect((mgr.getInFlightTail('s1')[0] as any).text).toBe('ab');
   });
 });

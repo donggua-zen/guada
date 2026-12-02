@@ -32,9 +32,6 @@ export interface ToolCall {
   args?: string | Record<string, unknown>;
   outcome?: 'success' | 'error' | 'rejected' | 'aborted' | 'skipped';
   metadata?: Record<string, unknown>;
-  /** 子代理关联（由流事件 subagent_link 折叠写入）：工具结果落库前即可用，
-   *  供工具行提供"打开子代理面板"入口 */
-  subAgentLink?: { subSessionId: string; name?: string };
 }
 
 /** 定制渲染器配置（kind → 前端 tool-renderers 通用组件） */

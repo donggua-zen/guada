@@ -261,6 +261,85 @@ describe("SubAgentManager workflow 子代理生命周期", () => {
     });
     expect(streams.find((s) => s.type === "subagent_status")).toBeUndefined();
   });
+
+  it("spawn 先落库 sub_agent/link 再发流帧（水位必须覆盖自身）", async () => {
+    stubStream(workflowResult());
+    const order: string[] = [];
+    const appended: any[] = [];
+    const ctx = parentContext();
+    ctx.appendSubAgentLink = async (data: any) => {
+      order.push("append");
+      appended.push(data);
+      return 7;
+    };
+    ctx.publishStream = async (chunk: any) => {
+      if (chunk.type === "subagent_link") order.push("publish");
+    };
+
+    const result = await manager.spawn(
+      {
+        parentContext: ctx,
+        name: "member-order",
+        task: "do order",
+        toolCallId: "tc-order-1",
+      },
+      "foreground",
+    );
+
+    expect(order).toEqual(["append", "publish"]);
+    expect(appended[0]).toMatchObject({
+      toolCallId: "tc-order-1",
+      subSessionId: result.subSessionId,
+      name: "member-order",
+    });
+  });
+
+  it("关联落库失败不影响 spawn（fail-soft），流帧照常发出", async () => {
+    stubStream(workflowResult());
+    const streams: any[] = [];
+    const ctx = parentContext();
+    ctx.appendSubAgentLink = async () => {
+      throw new Error("log write failed");
+    };
+    ctx.publishStream = async (chunk: any) => {
+      streams.push(chunk);
+    };
+
+    const result = await manager.spawn(
+      {
+        parentContext: ctx,
+        name: "member-failsoft",
+        task: "do failsoft",
+        toolCallId: "tc-failsoft-1",
+      },
+      "foreground",
+    );
+
+    expect(result.status).toBe("completed");
+    expect(streams.find((s) => s.type === "subagent_link")).toMatchObject({
+      toolCallId: "tc-failsoft-1",
+    });
+  });
+
+  it("没有 toolCallId 时既不留痕也不发流帧", async () => {
+    stubStream(workflowResult());
+    const calls: string[] = [];
+    const ctx = parentContext();
+    ctx.appendSubAgentLink = async () => {
+      calls.push("append");
+      return 1;
+    };
+    ctx.publishStream = async (chunk: any) => {
+      if (chunk.type === "subagent_link") calls.push("publish");
+    };
+
+    await manager.spawn(
+      { parentContext: ctx, name: "member-noid", task: "do noid" },
+      "foreground",
+    );
+
+    expect(calls).toEqual([]);
+  });
 });
 
 describe("mapFinishReason 口径", () => {

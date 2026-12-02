@@ -108,8 +108,14 @@ describe("SessionEventsService 连接与订阅", () => {
     ]);
     expect(payloads.slice(1, 3).map((e: any) => e.method)).toEqual([
       "stream/turn_start",
-      "stream/text_delta",
+      "stream/block_state",
     ]);
+    expect(payloads[2].payload).toMatchObject({
+      messageId: "m1",
+      index: 0,
+      blockType: "text",
+      text: "你",
+    });
     expect(payloads[3]).toMatchObject({
       type: "stream_status_changed",
       payload: { status: "running", kind: "chat" },

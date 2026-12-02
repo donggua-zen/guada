@@ -46,7 +46,10 @@ export type EventType =
   | 'ask/answered'
   | 'session/mode_changed'
   | 'context/stats'
-  | 'goal/change';
+  | 'goal/change'
+  | 'sub_agent/link'
+  | 'turn/retry'
+  | 'context/window_changed';
 
 // ─── 基础事件 ───
 
@@ -537,6 +540,81 @@ export interface SessionModeChangedData {
   source: 'user' | 'tool';
   /** source='tool' 时的关联工具调用 id */
   toolCallId?: string;
+}
+
+// ─── 子代理关联（工具调用 ↔ 子会话，UI 与审计共用）───
+
+/**
+ * 子代理创建瞬间的关联键：`toolCallId`（父会话里触发 spawn 的那次调用）→ `subSessionId`。
+ *
+ * 为什么必须落库：它是**一次性状态**——工具结果里的 `meta.link` 要等子代理跑完才有，
+ * 而前端在"切会话/刷新/整树重建"时会重放事件页；只走内存流帧的关联没有任何重建来源，
+ * 一重建就永久丢失（见 subAgentLinks 会话级索引的前端实现）。
+ *
+ * 时序约束：必须在 `publishStream(subagent_link)` **之前** append，
+ * 否则该流帧的 logSeq 落后于自身、客户端水位不自洽。
+ */
+export interface SubAgentLinkData {
+  /** 触发 spawn 的工具调用 id（父会话 assistant 消息里的 tool-call 块 id） */
+  toolCallId: string;
+  /** 子代理会话 id */
+  subSessionId: string;
+  /** 显示名（spawn 参数里的 name，可缺省） */
+  name?: string;
+}
+
+// ─── 轮次级重试信号（turn/retry）───
+
+/**
+ * LLM 流重试信号（引擎级，非模型输出）的**持久形态**。
+ *
+ * 为什么必须落库：它原本只作为流帧存在（回合内瞬态），刷新/新窗口即丢；
+ * 而"上一次请求在重试"对用户是可见状态（徽标/倒计时/原因），没有别的重建来源。
+ * 落库后：前端重放时按同一套应用逻辑恢复（已闭合回合不得被置回工作态）。
+ */
+export interface TurnRetryData {
+  /** 所属回合外壳 id */
+  turnId: string;
+  /** 本次尝试的 assistant 消息 id（流恢复时是即将被丢弃的尝试） */
+  messageId?: string;
+  /** 重试来源：transport=传输层 / stream_recovery=流恢复 / continuation=长度续写 */
+  retrySource?: string;
+  /** 重试原因分类 */
+  retryReason: string;
+  /** 当前重试次数（1-based） */
+  retryAttempt: number;
+  /** 最大重试次数 */
+  retryMaxAttempts: number;
+  /** 等待毫秒数 */
+  retryDelayMs: number;
+  /** 流恢复 anchor（前一条消息 / 最后一个已提交工具结果） */
+  anchorId?: string;
+  /** 触发恢复的上游请求 id */
+  failedRequestId?: string;
+  /** 展示文案（后端生成，含原因） */
+  message?: string;
+}
+
+// ─── 上下文窗口变化提示（context/window_changed）───
+
+/**
+ * 上下文窗口变化提示的**持久形态**（换模型 / 调整会话上限 / 窗口配置变化后，
+ * 历史相对新窗口过大时给出）。纯 UI 提示，不影响请求；落库后刷新仍能看到。
+ */
+export interface ContextWindowChangedData {
+  reason: 'model-switch' | 'token-limit' | 'model-config' | 'over-window';
+  previousModelId?: string;
+  previousModelName?: string;
+  modelId?: string;
+  modelName?: string;
+  previousEffectiveContextWindow?: number;
+  effectiveContextWindow?: number;
+  totalContextWindow?: number;
+  outputReserveTokens?: number;
+  usedTokens?: number;
+  triggerRatio?: number;
+  willAutoCompact?: boolean;
+  overWindow?: boolean;
 }
 
 // ─── 会话目标（goal：唯一事实源是 JSONL 事件日志）───

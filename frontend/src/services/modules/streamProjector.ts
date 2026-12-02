@@ -47,6 +47,8 @@ export interface ProjectorSessionState {
   turns?: Turn[];
   eventLog?: Array<WireStreamEvent | DomainEvent>;
   pendingAsks?: SessionState["pendingAsks"];
+  /** 工具调用 → 子会话关联（会话级，不随回合树重建） */
+  subAgentLinks?: SessionState["subAgentLinks"];
 }
 
 export interface ProjectorSessionStore {
@@ -64,6 +66,14 @@ export interface ProjectorSessionStore {
   clearSessionPendingAsks(sessionId: string): void;
   /** 纯读待答队列（tool_calls_response 按 toolCallId 收卡用）；可选：测试替身可省略 */
   peekSessionPendingAskQueue?(sessionId: string): PendingAsk[];
+  /** 写入工具调用 → 子会话关联（流帧与持久事件双写，幂等）；可选：测试替身可省略 */
+  upsertSubAgentLink?(
+    sessionId: string,
+    toolCallId: string,
+    link: { subSessionId: string; name?: string },
+  ): void;
+  /** 清空该会话的关联索引（整页重折前）；可选：测试替身可省略 */
+  clearSubAgentLinks?(sessionId: string): void;
   /** 模型发起的计划模式变更（同时更新投影与会话设置）；可选：无此概念的实现可省略 */
   applyRemotePlanEnabled?(sessionId: string, enabled: boolean): void;
   /** 计划列表缓存刷新（plan_mode_changed / turn_end 触发）；可选：无此概念的实现可省略 */
@@ -410,6 +420,28 @@ function anchorTurnStartFromEvent(
  * - tool/result → 挂 toolCallsResponse 到对应 tool-call 块
  * - command/*、message/prune、message/meta、approval/*、compaction/start|end、session/*、envelope → 暂不处理（忽略）
  */
+/**
+ * 工具调用 ↔ 子会话关联（流帧与持久事件共用一处写入）。
+ *
+ * 为什么写会话级索引而不是挂工具条目：`subagent_link` 只在子会话创建瞬间发生一次，
+ * 工具结果的 meta.link 要等子代理跑完；而重放 `assistant/message` 会把块对象整体重建，
+ * 挂在上面的字段没有任何重建来源。会话级索引不随回合树重建，且 replay 时可从
+ * `sub_agent/link` 事件重新折出来。
+ */
+function applySubAgentLink(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  toolCallId: string,
+  subSessionId: string,
+  name?: string,
+): void {
+  if (!toolCallId || !subSessionId) return;
+  sessionStore.upsertSubAgentLink?.(sessionId, toolCallId, {
+    subSessionId,
+    ...(name ? { name } : {}),
+  });
+}
+
 function applyDomainEvent(
   sessionStore: ProjectorSessionStore,
   sessionId: string,
@@ -548,6 +580,49 @@ function applyDomainEvent(
         content.state.isStreaming = false;
         content.state.isThinking = false;
       });
+      return;
+    }
+    case "turn/retry": {
+      // 持久化的重试信号：复用 live 的应用逻辑（含 alreadyFinished 守卫）
+      const data = ev.data;
+      applyChunkToStore(
+        sessionStore,
+        sessionId,
+        {
+          type: "retry",
+          turnId: data.turnId,
+          messageId: data.messageId,
+          retrySource: data.retrySource,
+          retryReason: data.retryReason,
+          retryAttempt: data.retryAttempt,
+          retryMaxAttempts: data.retryMaxAttempts,
+          retryDelayMs: data.retryDelayMs,
+          anchorId: data.anchorId,
+          failedRequestId: data.failedRequestId,
+          message: data.message,
+        } as unknown as ProjectorChunk,
+        mode,
+      );
+      return;
+    }
+    case "context/window_changed": {
+      // 持久化的窗口变化提示：与 live 同一个 upsert（先摘旧卡再插，重放天然去重）
+      upsertContextNotice(sessionStore, sessionId, {
+        type: "context_window_changed",
+        ...ev.data,
+      } as never);
+      return;
+    }
+    case "sub_agent/link": {
+      // 工具调用 ↔ 子会话关联（一次性状态的事实地基）：写会话级索引，不写消息树。
+      // 与实时帧 subagent_link 双写；本事件在**切会话/刷新/整页重拉**时负责重建。
+      applySubAgentLink(
+        sessionStore,
+        sessionId,
+        ev.data.toolCallId,
+        ev.data.subSessionId,
+        ev.data.name,
+      );
       return;
     }
     case "tool/result": {
@@ -1038,6 +1113,28 @@ function toPendingAsk(
 /** 按事件类型定位更新 store(无闭包,直接改响应式 store)。
  *  `mode` 必填：两个入口（applyLiveChunk / foldEvents）都必须显式声明自己是实时还是重放，
  *  漏改会在编译期暴露，不会静默保留重放期的实时副作用。 */
+/**
+ * 绝对态帧 → 完整块（复用 applyCompleteBlock 的转换，不另造一套应用逻辑）。
+ *
+ * tool 的 `arguments` 已是绝对参数（后端拼接完成），不是 delta。
+ */
+function blockStateToBlock(
+  chunk: Extract<ProjectorChunk, { type: "block_state" }>,
+): ContentBlock {
+  if (chunk.blockType === "tool") {
+    return {
+      type: "tool-call",
+      toolCallId: chunk.toolCallId ?? "",
+      name: chunk.name ?? "",
+      arguments: chunk.arguments ?? "",
+    } as ContentBlock;
+  }
+  if (chunk.blockType === "reasoning") {
+    return { type: "reasoning", summary: chunk.text ?? "" } as ContentBlock;
+  }
+  return { type: "text", text: chunk.text ?? "" } as ContentBlock;
+}
+
 function applyChunkToStore(
   sessionStore: ProjectorSessionStore,
   sessionId: string,
@@ -1297,11 +1394,13 @@ function applyChunkToStore(
     return;
   }
   if (chunk.type === "retry") {
-    // LLM 流重试瞬态（回合级）：挂 turn.state.retry（与 isWorking 同层，不落库、不进块 metadata）。
-    // 重试成功后消息级 chunk 到达 / turn_end 时清除。
+    // LLM 流重试信号（回合级，与 isWorking 同层）。
+    // 持久化后会被重放：**已收尾回合不得被重新置成工作中**（否则刷新后已完成回合永久转圈），
+    // 与 turn_start 的 alreadyFinished 守卫同一口径。
     const turns = sessionStore.getTurns(sessionId) || [];
     const turn = turns.find((t) => t.id === chunk.turnId);
     if (turn) {
+      if (turn.metadata?.finishReason != null) return;
       if (!turn.state) turn.state = {};
       turn.state.isWorking = true;
       turn.state.retry = {
@@ -1373,20 +1472,34 @@ function applyChunkToStore(
     return;
   }
   if (chunk.type === "subagent_link") {
-    // 子代理创建 → 把"工具调用 ↔ 子会话"关联键写到对应工具调用条目上（渲染层据此提供
-    // "打开子代理面板"入口）。它比工具结果早到：前台 spawn 阻塞期间结果尚未落库，
-    // 只有这条流事件能建立关联；刷新时它随 SSE 建连重放 + 暂存消费回到这里。
-    const turns = sessionStore.getTurns(sessionId) || [];
-    const target = findBlockByToolCallId(turns, chunk.toolCallId);
-    const tc = ((target?.metadata?.toolCalls || []) as ToolCallEntry[]).find(
-      (c) => c.id === chunk.toolCallId,
+    // 子代理创建 → 写"工具调用 ↔ 子会话"会话级索引（渲染层据此提供"打开面板"入口）。
+    // 不写消息树：重放 assistant/message 会换掉块对象，挂在上面必丢。持久重建见
+    // applyDomainEvent 的 sub_agent/link 分支。
+    applySubAgentLink(
+      sessionStore,
+      sessionId,
+      chunk.toolCallId,
+      chunk.subSessionId,
+      chunk.name,
     );
-    if (tc) {
-      tc.subAgentLink = {
-        subSessionId: chunk.subSessionId,
-        ...(chunk.name ? { name: chunk.name } : {}),
-      };
-    }
+    return;
+  }
+  if (chunk.type === "block_state") {
+    // 在飞块的绝对态（补发/快照尾部）：覆盖该块内容，**不是增量追加**。
+    // 幂等 → 不需要位置戳，也不受"页已含"过滤影响；重复应用结果不变。
+    const turns = sessionStore.getTurns(sessionId) || [];
+    const turn =
+      turns.find((t) => t.id === chunk.turnId) ??
+      turns.find((t) =>
+        (t.messages ?? []).some((m) => m.messageId === chunk.messageId),
+      );
+    if (!turn) return;
+    const bundle = ensureBundle(turn, chunk.messageId, "assistant");
+    const content = ensureBlockInBundle(bundle, chunk.index);
+    if (!content) return;
+    applyCompleteBlock(content, blockStateToBlock(chunk));
+    // 绝对态描述的是"仍在输出的块"：保持流式视觉，终态由 block_end / assistant/message 收口
+    content.state.isStreaming = true;
     return;
   }
   if (chunk.type === "tool_call_result") {
@@ -1530,7 +1643,10 @@ function isTerminalEvent(type: string): boolean {
     type === "block_start" ||
     type === "text_delta" ||
     type === "reasoning_delta" ||
-    type === "tool_call_delta"
+    type === "tool_call_delta" ||
+    // 绝对态是"在飞快照"，与 delta 同类：不记 eventLog。
+    // 记进去会在 load-more re-fold 时用它覆盖已落库的 assistant/message（旧态覆盖新态）。
+    type === "block_state"
   );
 }
 
@@ -1671,6 +1787,9 @@ export function foldEvents(
   try {
     currentTurnBySession.set(sessionId, undefined);
     sessionStore.setTurns(sessionId, []);
+    // 关联索引由 sub_agent/link 事件重建：先清空再折，避免整页快照替换 eventLog 后
+    // 残留"上一页有、本页没有"的旧条目。
+    sessionStore.clearSubAgentLinks?.(sessionId);
     for (const chunk of chunks) {
       applyChunkToStore(sessionStore, sessionId, chunk, "replay");
     }

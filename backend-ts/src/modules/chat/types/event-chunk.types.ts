@@ -362,6 +362,31 @@ export interface ToolImagePruneEvent {
   prunedTokens: number;
 }
 
+/**
+ * 在飞块的**绝对态**（只出现在补发/尾部通道，不进 live、不落库）。
+ *
+ * 为什么需要它：delta 串是"增量历史"，单个长块会超出缓冲上限，且补发体积按帧数增长。
+ * 本帧给出该块当前完整内容，应用语义是**覆盖**而非追加（幂等）：
+ * - 帧数 = 在飞块数，与 delta 数量无关；
+ * - 允许重复下发、允许客户端游标落在中间（不会出现重复前缀）。
+ */
+export interface BlockStateEvent {
+  type: "block_state";
+  /** 所属回合外壳 id（前端定位回合用） */
+  turnId: string;
+  /** 所属 assistant 消息 id */
+  messageId: string;
+  /** 块在消息内的序号（与 block_start/block_end 的 index 同语义） */
+  index: number;
+  blockType: "text" | "reasoning" | "tool";
+  /** text / reasoning 的当前全文 */
+  text?: string;
+  /** tool：工具调用 id / 名称 / 绝对参数（已拼接完成） */
+  toolCallId?: string;
+  name?: string;
+  arguments?: string;
+}
+
 export type MessageChunkEvent = StreamChunk & {
   /** 所属 assistant 消息 id（= 落库消息 id） */
   messageId: string;
@@ -391,6 +416,7 @@ export type SessionStreamEvent =
   | SubAgentLinkEvent
   | PlanModeChangedEvent
   | ToolImagePruneEvent
+  | BlockStateEvent
   | MessageChunkEvent;
 
 /** 传输层事件（chat-runner 注入 logSeq；session-events 信封注入 sessionId；publish 盖戳 chunkSeq/logSeq/streamBootId） */

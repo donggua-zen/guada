@@ -1,38 +1,34 @@
 import { type ToolCall, resolveToolName } from './toolDisplay';
 import { SUB_AGENT_TOOLS } from './subAgentTools';
 import type { ToolCallResponseEntry } from '@/types/message';
+import type { SubAgentLink } from '@/types/session';
 
-export interface SubAgentLink {
-  subSessionId: string;
-  /** 子代理名称，仅用于展示（后端 meta 提供） */
-  name?: string;
-}
+export type { SubAgentLink };
 
 /**
  * 解析工具调用对应的子代理会话，供工具行 / 结果通知提供"打开面板"入口。
  *
- * 关联键优先级（前两个同源、值相同，顺序只为可读性；关键是它们覆盖的时间窗不同）：
- * 1. `tool.subAgentLink` —— 由流事件 `subagent_link` 在**子会话创建瞬间**折叠写入，
- *    进 eventBuffer 故随 SSE 建连重放回来。前台 spawn 会阻塞到子代理跑完，这段时间
- *    工具结果还没落库，只有它能建立关联（刷新也不丢）。
- * 2. `response.meta.link` —— 后端子代理工具回传、随 tool/result 落库，覆盖回合结束后
- *    的长尾（eventBuffer 随回合销毁，此后靠它）。
+ * 关联键优先级（覆盖的时间窗不同，不是互斥）：
+ * 1. `indexed` —— 会话级索引 `SessionState.subAgentLinks[toolCallId]`：由流帧 `subagent_link`
+ *    与持久事件 `sub_agent/link` **双写**。前者负责"创建瞬间即可点"，后者负责"切会话/刷新/
+ *    整页重拉后重建"。它不挂在消息树上，因此块对象重建不会把它抹掉。
+ * 2. `response.meta.link` —— 后端子代理工具回传、随 `tool/result` 落库：覆盖旧会话
+ *    （没有 `sub_agent/link` 事件）与回合结束后的长尾。
  *
- * 返回 null = 该行没有唯一可跳转的目标：非子代理工具、多目标等待（一行只能开一个面板，
- * 不猜）、以及结果尚未到达的调用中工具。
+ * 返回 null = 该行没有唯一可跳转的目标：非子代理工具、以及结果尚未到达的调用中工具。
  */
 export function resolveSubAgentLink(
   tool: ToolCall,
   response?: Partial<ToolCallResponseEntry>,
+  indexed?: SubAgentLink | undefined,
 ): SubAgentLink | null {
   const toolName = resolveToolName(tool);
   if (!SUB_AGENT_TOOLS.has(toolName)) return null;
 
-  const streamLink = tool.subAgentLink;
-  if (typeof streamLink?.subSessionId === 'string' && streamLink.subSessionId) {
+  if (typeof indexed?.subSessionId === 'string' && indexed.subSessionId) {
     return {
-      subSessionId: streamLink.subSessionId,
-      ...(streamLink.name ? { name: streamLink.name } : {}),
+      subSessionId: indexed.subSessionId,
+      ...(indexed.name ? { name: indexed.name } : {}),
     };
   }
 

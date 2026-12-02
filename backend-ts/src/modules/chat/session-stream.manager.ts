@@ -18,6 +18,32 @@ interface StreamSubscriber {
 }
 
 /**
+ * 在飞块的绝对态累积记录（补发/尾部的数据源；不落库、不进 eventBuffer）。
+ *
+ * 与 delta 的区别：delta 是"增量历史"，本记录是"该块此刻的完整内容"。
+ * 应用语义是覆盖（幂等），因此帧数 = 在飞块数，与 token 数无关。
+ */
+interface BlockStateRecord {
+  turnId: string;
+  messageId: string;
+  index: number;
+  blockType: "text" | "reasoning" | "tool";
+  /** text / reasoning 的当前全文 */
+  text?: string;
+  /** tool：调用 id / 名称 / 绝对参数 */
+  toolCallId?: string;
+  name?: string;
+  arguments?: string;
+  /** 已收到 block_end：之后的迟到 delta 一律忽略（block_end 是权威值） */
+  completed?: boolean;
+}
+
+/** 块记录键：同一消息内按 blockIndex 唯一 */
+function blockStateKey(messageId: string, index: number): string {
+  return `${messageId}\u0000${index}`;
+}
+
+/**
  * 活跃流任务
  */
 interface ActiveStream {
@@ -25,6 +51,8 @@ interface ActiveStream {
   abortController: AbortController;
   subscribers: Map<string, StreamSubscriber>;
   eventBuffer: StreamEvent[];
+  /** 在飞块的绝对态（key = messageId\0index） */
+  blockStates: Map<string, BlockStateRecord>;
   maxBufferSize: number;
   isRunning: boolean;
   startedAt: Date;
@@ -135,6 +163,7 @@ export class SessionStreamManager {
       abortController,
       subscribers: new Map(),
       eventBuffer: [],
+      blockStates: new Map(),
       maxBufferSize: this.DEFAULT_MAX_BUFFER_SIZE,
       isRunning: true,
       startedAt: new Date(),
@@ -221,6 +250,11 @@ export class SessionStreamManager {
       this.cleanupIntermediateEvents(stream, event.messageId);
     }
 
+    // 在飞块绝对态：delta 只累积、不进 buffer（缓冲不再随 token 数增长）；
+    // block_end 用完整块覆盖；finish 清掉该消息的记录（终态由 assistant/message 收口）。
+    // 返回值 = "已被绝对态吸收" → 跳过 eventBuffer，但仍照常转发给在线订阅者。
+    const absorbedByBlockState = this.accumulateBlockState(stream, event);
+
     // 真实落库游标（生产者赋值、未钳制）：终态墓碑与 SSE logSeq 共用
     const rawLog =
       typeof event.logSeq === "number" && Number.isFinite(event.logSeq)
@@ -252,10 +286,12 @@ export class SessionStreamManager {
       streamBootId: this.bootId,
     };
 
-    // 缓存事件
-    stream.eventBuffer.push(stamped);
-    if (stream.eventBuffer.length > stream.maxBufferSize) {
-      stream.eventBuffer.shift();
+    // 缓存事件（已被绝对态吸收的 delta 不进 buffer：补发改由 block_state 承担）
+    if (!absorbedByBlockState) {
+      stream.eventBuffer.push(stamped);
+      if (stream.eventBuffer.length > stream.maxBufferSize) {
+        stream.eventBuffer.shift();
+      }
     }
 
     // 广播到所有订阅者
@@ -272,6 +308,149 @@ export class SessionStreamManager {
 
     // SSE 直投：所有在线客户端（单账户，多窗口）
     this.streamRelay?.(sessionId, stamped);
+  }
+
+  /**
+   * 维护"在飞块绝对态"（补发 / 快照尾部的数据源）。
+   *
+   * - 三类 delta 累积成全文 / 全参数，**返回 true**（不进 eventBuffer）；
+   * - `block_end` 用完整块覆盖记录（权威值），仍进 buffer（新订阅者可用它直接建块）；
+   * - `finish` 清掉该消息的全部记录（终态已由 assistant/message 收口）。
+   */
+  private accumulateBlockState(
+    stream: ActiveStream,
+    event: StreamEvent,
+  ): boolean {
+    if (
+      event.type === "text_delta" ||
+      event.type === "reasoning_delta" ||
+      event.type === "tool_call_delta"
+    ) {
+      const { messageId, index, turnId } = event as {
+        messageId?: string;
+        index?: number;
+        turnId?: string;
+      };
+      if (!messageId || typeof index !== "number") return true;
+      const key = blockStateKey(messageId, index);
+      const kind: BlockStateRecord["blockType"] =
+        event.type === "tool_call_delta"
+          ? "tool"
+          : event.type === "text_delta"
+            ? "text"
+            : "reasoning";
+      let record = stream.blockStates.get(key);
+      if (!record) {
+        record = { turnId: turnId ?? "", messageId, index, blockType: kind };
+        stream.blockStates.set(key, record);
+      }
+      // 同一 index 换块类型不应发生：保持首个记录的类型，避免内容串块
+      if (record.blockType !== kind) return true;
+      // 已收 block_end（完整块）之后到达的迟到 delta：忽略，避免把权威值再拼长
+      if (record.completed) return true;
+      if (!record.turnId && turnId) record.turnId = turnId;
+      if (kind === "tool") {
+        const { toolCallId, name, argumentsDelta } = event as {
+          toolCallId?: string;
+          name?: string;
+          argumentsDelta?: string;
+        };
+        if (toolCallId) record.toolCallId = toolCallId;
+        if (name) record.name = name;
+        if (argumentsDelta) {
+          record.arguments = (record.arguments ?? "") + argumentsDelta;
+        }
+      } else {
+        const { text } = event as { text?: string };
+        record.text = (record.text ?? "") + (text ?? "");
+      }
+      return true;
+    }
+
+    if (event.type === "block_end") {
+      const { messageId, index, turnId, block } = event as {
+        messageId?: string;
+        index?: number;
+        turnId?: string;
+        block?: {
+          type?: string;
+          text?: string;
+          summary?: string;
+          toolCallId?: string;
+          name?: string;
+          arguments?: string;
+        };
+      };
+      if (!messageId || typeof index !== "number" || !block) return false;
+      const kind =
+        block.type === "tool-call"
+          ? ("tool" as const)
+          : block.type === "reasoning"
+            ? ("reasoning" as const)
+            : block.type === "text"
+              ? ("text" as const)
+              : null;
+      // 图片 / KB 引用等块不需要"在飞绝对态"（终态消息会带完整块）
+      if (!kind) return false;
+      const key = blockStateKey(messageId, index);
+      const prev = stream.blockStates.get(key);
+      const record: BlockStateRecord = {
+        turnId: turnId ?? prev?.turnId ?? "",
+        messageId,
+        index,
+        blockType: kind,
+        completed: true,
+      };
+      if (kind === "tool") {
+        record.toolCallId = block.toolCallId ?? prev?.toolCallId;
+        record.name = block.name ?? prev?.name;
+        record.arguments = block.arguments ?? prev?.arguments ?? "";
+      } else if (kind === "reasoning") {
+        record.text = block.summary ?? block.text ?? prev?.text ?? "";
+      } else {
+        record.text = block.text ?? "";
+      }
+      stream.blockStates.set(key, record);
+      return false;
+    }
+
+    if (event.type === "finish") {
+      const { messageId } = event as { messageId?: string };
+      if (messageId) {
+        for (const [key, record] of [...stream.blockStates]) {
+          if (record.messageId === messageId) stream.blockStates.delete(key);
+        }
+      }
+      return false;
+    }
+
+    return false;
+  }
+
+  /** 把当前在飞块导出为绝对态帧（补发 / 快照尾部共用；不带传输位置，客户端按幂等覆盖应用） */
+  private blockStateFrames(stream: ActiveStream): StreamEvent[] {
+    if (stream.blockStates.size === 0) return [];
+    const frames: StreamEvent[] = [];
+    for (const record of stream.blockStates.values()) {
+      const base = {
+        type: "block_state" as const,
+        turnId: record.turnId,
+        messageId: record.messageId,
+        index: record.index,
+        blockType: record.blockType,
+      };
+      if (record.blockType === "tool") {
+        frames.push({
+          ...base,
+          ...(record.toolCallId ? { toolCallId: record.toolCallId } : {}),
+          ...(record.name ? { name: record.name } : {}),
+          arguments: record.arguments ?? "",
+        } as StreamEvent);
+      } else {
+        frames.push({ ...base, text: record.text ?? "" } as StreamEvent);
+      }
+    }
+    return frames;
   }
 
   /**
@@ -449,7 +628,16 @@ export class SessionStreamManager {
    */
   getInFlightTail(sessionId: string): StreamEvent[] {
     const stream = this.activeStreams.get(sessionId);
-    if (!stream || stream.eventBuffer.length === 0) return [];
+    if (!stream) return [];
+    // 回合级/块级非增量帧（turn_start、block_start/end、usage、finish、subagent_link…）
+    const frames = this.tailFrames(stream);
+    // 在飞内容以"绝对态"下发：帧数 = 在飞块数，与 delta 数量无关；
+    // 不带传输位置 → 客户端去重 fail-open，重复应用幂等（覆盖而非追加）。
+    return [...frames, ...this.blockStateFrames(stream)];
+  }
+
+  /** 尾部非增量帧：最后一个 checkpoint（finish / turn_end）之后的缓冲内容 */
+  private tailFrames(stream: ActiveStream): StreamEvent[] {
     for (let i = stream.eventBuffer.length - 1; i >= 0; i -= 1) {
       const type = stream.eventBuffer[i].type;
       if (type === "finish" || type === "turn_end") {
@@ -457,6 +645,12 @@ export class SessionStreamManager {
       }
     }
     return stream.eventBuffer.slice();
+  }
+
+  /** 在飞块绝对态（连接补发用；与快照尾部同源，不带传输位置） */
+  getInFlightBlockStates(sessionId: string): StreamEvent[] {
+    const stream = this.activeStreams.get(sessionId);
+    return stream ? this.blockStateFrames(stream) : [];
   }
 
   /**

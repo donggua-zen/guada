@@ -248,6 +248,13 @@ export interface PendingAsk {
     questions: import('./stream/event-chunk.types').AskQuestion[]
 }
 
+/** 工具调用 → 子代理会话的关联（会话级索引的元素；`subSessionId` 是唯一跳转目标） */
+export interface SubAgentLink {
+    subSessionId: string
+    /** 子代理显示名（spawn 参数或后端 meta 提供，可缺省） */
+    name?: string
+}
+
 export interface SessionState {
     turns: Turn[]  // 回合外壳列表（后端 getTurns 直连，渲染用）
     isStreaming: boolean
@@ -270,6 +277,15 @@ export interface SessionState {
      * key = requestId；`Record` 保留插入顺序，即"到达顺序"（展示取队首）。
      */
     pendingAsks?: Record<string, PendingAsk>
+    /**
+     * 工具调用 ↔ 子会话关联（会话级索引，key = toolCallId）。
+     *
+     * 为什么不挂在消息树/工具条目上：关联只在子会话创建瞬间产生一次，工具结果的
+     * `meta.link` 要等子代理跑完才有；而重放 `assistant/message` 会把块对象整体重建，
+     * 挂在上面的字段会被抹掉且没有第二次写入机会。放在会话级后，流帧（立即）与
+     * 持久事件 `sub_agent/link`（重建）双写，切会话/刷新/整页重拉都不丢。
+     */
+    subAgentLinks?: Record<string, SubAgentLink>
     /**
      * 计划模式（协作状态，正交于安全档位）。事实源是会话设置；
      * 本字段是 UI 投影——用户从界面开关时乐观写入，模型经 submit_plan 审批通过后

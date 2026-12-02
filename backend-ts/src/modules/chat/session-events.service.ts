@@ -100,7 +100,22 @@ interface PendingSnapshot {
   requestId: string;
   sessionId: string;
   queue: Array<{ data: string; logSeq?: number }>;
+  /** 队列被非内容帧撑爆：本次快照不再排空队列（内容由绝对态补齐） */
+  resyncRequired?: boolean;
 }
+
+/**
+ * 增量帧（内容历史）。
+ *
+ * 读页（快照屏障）期间**不排队**：内容改由 `block_state` 的绝对态在 commit 时补发，
+ * 因此队列只装非内容帧，不会随 token 数量增长，也不存在"丢最旧帧"。
+ */
+const INCREMENTAL_STREAM_TYPES: ReadonlySet<string> = new Set([
+  "block_start",
+  "text_delta",
+  "reasoning_delta",
+  "tool_call_delta",
+]);
 
 /**
  * 实时事件连接（一条 WebSocket）。
@@ -307,7 +322,7 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
       } as unknown as SessionEvent),
     );
 
-    // 活跃流 eventBuffer 重放（cleanupIntermediateEvents 已把已完成 delta 换成 block_end）
+    // 活跃流非增量帧重放（delta 不进 buffer：内容由下面的 block_state 承担）
     for (const stream of activeStreams) {
       for (const chunk of stream.eventBuffer) {
         const unified = createUnifiedEvent(
@@ -315,6 +330,17 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
           { sessionId: stream.sessionId, ...chunk } as Record<string, any>,
         );
         events.push(this.wrapEvent(unified));
+      }
+      // 在飞块的绝对态：新连接/重连据此重建当前内容（帧数 = 块数，幂等覆盖）
+      for (const state of this.streamManager.getInFlightBlockStates(stream.sessionId)) {
+        events.push(
+          this.wrapEvent(
+            createUnifiedEvent(
+              this.mapStreamMethod(state.type),
+              { sessionId: stream.sessionId, ...state } as Record<string, any>,
+            ),
+          ),
+        );
       }
     }
 
@@ -663,24 +689,29 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
   /**
    * 唯一投递函数：有 pendingSnapshot 时入队，否则直接写 WebSocket。
    *
-   * 快照读页期间入队的帧在 commitSnapshot 里按原序排空；`logSeq` 供排空时
-   * 丢弃"事件页已覆盖"的持久化帧（delta 不带 seq，保留）。
+   * 读页期间：**增量帧直接丢弃**（内容由 commit 时的 block_state 绝对态补发），
+   * 队列只装非内容帧，因此不会被 token 数量撑爆、也不存在"丢最旧帧"。
+   * 队列仍溢出（只可能是非内容帧）时清空并标记 resyncRequired，绝不逐帧 shift。
    */
   private deliver(
     connection: EventConnection,
     message: string,
     logSeq?: number,
+    contentType?: string,
   ): void {
     const pending = connection.pendingSnapshot;
     if (!pending) {
       connection.send(message);
       return;
     }
+    if (contentType && INCREMENTAL_STREAM_TYPES.has(contentType)) return;
     pending.queue.push({ data: message, logSeq });
     if (pending.queue.length > MAX_PENDING_SNAPSHOT_QUEUE) {
-      pending.queue.shift();
+      // 非内容帧撑爆（内容帧已在上方丢弃）：清空并标记，绝不逐帧 shift 静默缺事件。
+      pending.queue.length = 0;
+      pending.resyncRequired = true;
       this.logger.warn(
-        `[snapshot] queue overflow for ${connection.clientId}, dropping oldest frame`,
+        `[snapshot] queue overflow for ${connection.clientId}, requiring resync`,
       );
     }
   }
@@ -786,7 +817,14 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
 
     try {
       connection.send(
-        JSON.stringify({ kind: "snapshot", requestId, payload }),
+        JSON.stringify({
+          kind: "snapshot",
+          requestId,
+          // resyncRequired：读页期间非内容帧队列被撑爆，本次未排空（内容仍由下面的绝对态补齐）
+          payload: pending.resyncRequired
+            ? { ...payload, resyncRequired: true }
+            : payload,
+        }),
       );
     } catch {
       this.unsubscribe(connection);
@@ -803,6 +841,24 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
         this.unsubscribe(connection);
         return;
       }
+    }
+
+    // 读页期间的在飞内容以"绝对态"补发：排空队列之后发一次当前块状态（幂等覆盖）。
+    // 队列里的 delta 已在 deliver 阶段丢弃（见 pushStreamEvent 的 contentType 分支）——
+    // 内容以这里的绝对态为准，既不会丢，也不会因队列积压溢出。
+    try {
+      for (const state of this.streamManager.getInFlightBlockStates(payload.sessionId)) {
+        connection.send(
+          this.wrapEvent(
+            createUnifiedEvent(
+              this.mapStreamMethod(state.type),
+              { sessionId: payload.sessionId, ...state } as Record<string, any>,
+            ),
+          ),
+        );
+      }
+    } catch {
+      this.unsubscribe(connection);
     }
   }
 
@@ -829,7 +885,7 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
       try {
-        this.deliver(connection, message, logSeq);
+        this.deliver(connection, message, logSeq, chunk.type);
       } catch {
         this.logger.warn(
           `Failed to send stream event to ${connection.clientId}, removing`,
@@ -868,6 +924,8 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
       case "plan_mode_changed": return EVENT_METHOD.STREAM_PLAN_MODE_CHANGED;
       // 工具截图裁剪完成（维护操作事件卡）
       case "tool_image_prune": return EVENT_METHOD.STREAM_TOOL_IMAGE_PRUNE;
+      // 在飞块绝对态（补发/尾部专用；不带传输位置，客户端按幂等覆盖应用）
+      case "block_state": return EVENT_METHOD.STREAM_BLOCK_STATE;
       // 消息级:StreamChunk 直通
       case "block_start": return EVENT_METHOD.STREAM_BLOCK_START;
       case "text_delta": return EVENT_METHOD.STREAM_TEXT_DELTA;

@@ -285,6 +285,34 @@ export interface IMessageStore {
   ): Promise<void>;
 
   /**
+   * 追加子代理关联事件（sub_agent/link，**一次性状态的事实源**）。
+   * 前端据此在会话级索引里重建「工具调用 → 子会话」，与流帧 `subagent_link` 双写。
+   * @returns 写入后的 seq（调用方据此决定流帧发布时机）
+   */
+  appendSubAgentLink(
+    sessionId: string,
+    data: import('./types').SubAgentLinkData,
+  ): Promise<number>;
+
+  /**
+   * 追加轮次重试事件（turn/retry）：重试徽标/原因是可见状态，刷新后靠它重建。
+   * @returns 写入后的 seq
+   */
+  appendTurnRetry(
+    sessionId: string,
+    data: import('./types').TurnRetryData,
+  ): Promise<number>;
+
+  /**
+   * 追加上下文窗口变化提示（context/window_changed）：对话流提示卡刷新后仍在。
+   * @returns 写入后的 seq
+   */
+  appendContextWindowChanged(
+    sessionId: string,
+    data: import('./types').ContextWindowChangedData,
+  ): Promise<number>;
+
+  /**
    * 追加会话目标变更事件（goal/change，**事实源**）。
    *
    * CAS 门在 runExclusive 临界区内完成「读折叠态 → 校验 expectedRevision/goalId

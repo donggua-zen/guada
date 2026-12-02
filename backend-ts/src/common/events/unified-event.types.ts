@@ -42,6 +42,8 @@ export const EVENT_METHOD = {
   STREAM_SUBAGENT_LINK: "stream/subagent_link",
   STREAM_PLAN_MODE_CHANGED: "stream/plan_mode_changed",
   STREAM_TOOL_IMAGE_PRUNE: "stream/tool_image_prune",
+  /** 在飞块绝对态（补发/尾部专用；不落库、不参与 dedupe） */
+  STREAM_BLOCK_STATE: "stream/block_state",
 
   // ---- 会话状态事件(带 sessionId) ----
   SESSION_CREATED: "session/created",

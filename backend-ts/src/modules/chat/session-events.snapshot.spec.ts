@@ -83,7 +83,7 @@ describe("SessionEventsService 带内历史快照", () => {
     expect(connection.watchedSessions.has("s1")).toBe(true);
   });
 
-  it("排空时丢弃 logSeq < endSeq 的帧，保留 delta/无 seq 帧", async () => {
+  it("读页期间 delta 不排队：commit 后以绝对态补发；非内容帧照常排空", async () => {
     const { connection, received } = connect();
 
     await service.openSnapshot(connection, "s1", "req-1", async () => {
@@ -106,12 +106,20 @@ describe("SessionEventsService 带内历史快照", () => {
       return page(5);
     });
 
-    const texts = events(received)
-      .filter((e: any) => e.method?.startsWith("stream/"))
-      .map((e: any) => e.payload?.text ?? e.payload?.type);
-    expect(texts).not.toContain("covered");
-    expect(texts).toContain("after");
-    expect(texts).toContain("error");
+    const streamEvents = events(received).filter((e: any) =>
+      e.method?.startsWith("stream/"),
+    );
+    // 增量帧不进队列（内容以绝对态为准），也不会重复补发
+    expect(streamEvents.map((e: any) => e.method)).not.toContain(
+      "stream/text_delta",
+    );
+    // 绝对态包含读页期间累积的全部内容
+    const state = streamEvents.find(
+      (e: any) => e.payload?.type === "block_state",
+    );
+    expect(state?.payload?.text).toBe("coveredafter");
+    // 非内容帧照常排空
+    expect(streamEvents.map((e: any) => e.payload?.type)).toContain("error");
   });
 
   it("同一连接的 open 串行执行（第二个在读页前等待）", async () => {

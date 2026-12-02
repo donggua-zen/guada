@@ -9,48 +9,40 @@ import type { ToolCall } from "./toolDisplay";
  * 工具调用 → 子代理会话的关联解析测试
  *
  * 覆盖：
- * - resolveSubAgentLink：两段关联键（流事件 subAgentLink → 落库 meta.link）、
+ * - resolveSubAgentLink：两段关联键（会话级索引 → 落库 meta.link）、
  *   非子代理工具/无目标返回 null、legacy tool_use 二跳
  * - findToolResponse：按 toolCallId 匹配（并行调用结果乱序）、id 缺失回退下标
  */
 describe("resolveSubAgentLink", () => {
-  it("流事件 subAgentLink 命中：工具结果未到达（前台 spawn 阻塞中）也能跳", () => {
-    const tool: ToolCall = {
-      id: "call_1",
-      name: "subagent_spawn",
-      subAgentLink: { subSessionId: "sub-live", name: "分析架构" },
-    };
-    expect(resolveSubAgentLink(tool)).toEqual({
+  it("会话级索引命中：工具结果未到达（前台 spawn 阻塞中）也能跳", () => {
+    const tool: ToolCall = { id: "call_1", name: "subagent_spawn" };
+    expect(
+      resolveSubAgentLink(tool, undefined, { subSessionId: "sub-live", name: "分析架构" }),
+    ).toEqual({
       subSessionId: "sub-live",
       name: "分析架构",
     });
   });
 
-  it("优先级：流事件 subAgentLink 先于 meta.link（正常两者同值）", () => {
-    const tool: ToolCall = {
-      id: "call_1",
-      name: "subagent_spawn",
-      subAgentLink: { subSessionId: "sub-live" },
-    };
+  it("优先级：会话级索引先于 meta.link（正常两者同值）", () => {
+    const tool: ToolCall = { id: "call_1", name: "subagent_spawn" };
     const response = {
       meta: { link: { type: "sub_agent", subSessionId: "sub-meta", name: "n" } },
     };
-    expect(resolveSubAgentLink(tool, response)?.subSessionId).toBe("sub-live");
+    expect(
+      resolveSubAgentLink(tool, response, { subSessionId: "sub-index" })?.subSessionId,
+    ).toBe("sub-index");
   });
 
-  it("流事件缺失时回落到 meta.link（回合结束、eventBuffer 已销毁）", () => {
+  it("索引缺失时回落到 meta.link（旧会话无 sub_agent/link 事件）", () => {
     const tool: ToolCall = { id: "call_1", name: "subagent_spawn" };
     const response = { meta: { link: { type: "sub_agent", subSessionId: "sub-meta" } } };
     expect(resolveSubAgentLink(tool, response)?.subSessionId).toBe("sub-meta");
   });
 
-  it("subAgentLink 里 subSessionId 为空时不算命中", () => {
-    const tool: ToolCall = {
-      id: "call_1",
-      name: "subagent_spawn",
-      subAgentLink: { subSessionId: "" },
-    };
-    expect(resolveSubAgentLink(tool)).toBeNull();
+  it("索引里 subSessionId 为空时不算命中", () => {
+    const tool: ToolCall = { id: "call_1", name: "subagent_spawn" };
+    expect(resolveSubAgentLink(tool, undefined, { subSessionId: "" })).toBeNull();
   });
 
   it("meta.link 命中：spawn 结果回传的跳转信息", () => {

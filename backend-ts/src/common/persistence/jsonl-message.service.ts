@@ -26,6 +26,9 @@ import {
   AskAskedData,
   AskAnsweredData,
   SessionModeChangedData,
+  SubAgentLinkData,
+  TurnRetryData,
+  ContextWindowChangedData,
   ContextStatsData,
   CompactionDegradationData,
   CompactionErrorData,
@@ -1421,6 +1424,116 @@ export class JsonlMessageService implements IMessageStore {
         source: data.source,
         ...(data.toolCallId === undefined ? {} : { toolCallId: data.toolCallId }),
       },
+    });
+  }
+
+  /**
+   * 追加子代理关联事件（sub_agent/link）：工具调用 → 子会话的一次性事实源。
+   *
+   * 必须在对应的 `subagent_link` 流帧**之前**调用：流帧的 logSeq 取"发布时刻的日志尾"，
+   * 先落库才能让该帧的水位覆盖自身，客户端的补发/去重才自洽。
+   */
+  async appendSubAgentLink(
+    sessionId: string,
+    data: SubAgentLinkData,
+  ): Promise<number> {
+    return this.runExclusive(sessionId, () =>
+      this.appendSubAgentLinkInternal(sessionId, data),
+    );
+  }
+
+  private async appendSubAgentLinkInternal(
+    sessionId: string,
+    data: SubAgentLinkData,
+  ): Promise<number> {
+    const finalized = await this.append(sessionId, {
+      type: 'sub_agent/link',
+      time: Date.now(),
+      data: {
+        toolCallId: data.toolCallId,
+        subSessionId: data.subSessionId,
+        ...(data.name === undefined ? {} : { name: data.name }),
+      },
+    });
+    return finalized.seq;
+  }
+
+  /**
+   * 追加轮次重试事件（turn/retry）：重试徽标/原因/次数对用户可见，刷新后靠它重建。
+   * 由 `publishStream` 在发布 retry 流帧之前调用（保证 logSeq 覆盖自身）。
+   */
+  async appendTurnRetry(
+    sessionId: string,
+    data: TurnRetryData,
+  ): Promise<number> {
+    return this.runExclusive(sessionId, async () => {
+      const finalized = await this.append(sessionId, {
+        type: 'turn/retry',
+        time: Date.now(),
+        data: {
+          turnId: data.turnId,
+          retryReason: data.retryReason,
+          retryAttempt: data.retryAttempt,
+          retryMaxAttempts: data.retryMaxAttempts,
+          retryDelayMs: data.retryDelayMs,
+          ...(data.messageId === undefined ? {} : { messageId: data.messageId }),
+          ...(data.retrySource === undefined ? {} : { retrySource: data.retrySource }),
+          ...(data.anchorId === undefined ? {} : { anchorId: data.anchorId }),
+          ...(data.failedRequestId === undefined
+            ? {}
+            : { failedRequestId: data.failedRequestId }),
+          ...(data.message === undefined ? {} : { message: data.message }),
+        },
+      });
+      return finalized.seq;
+    });
+  }
+
+  /**
+   * 追加上下文窗口变化提示（context/window_changed）：对话流提示卡刷新后仍在。
+   * 由 `publishStream` 在发布同名流帧之前调用。
+   */
+  async appendContextWindowChanged(
+    sessionId: string,
+    data: ContextWindowChangedData,
+  ): Promise<number> {
+    return this.runExclusive(sessionId, async () => {
+      const finalized = await this.append(sessionId, {
+        type: 'context/window_changed',
+        time: Date.now(),
+        data: {
+          reason: data.reason,
+          ...(data.previousModelId === undefined
+            ? {}
+            : { previousModelId: data.previousModelId }),
+          ...(data.previousModelName === undefined
+            ? {}
+            : { previousModelName: data.previousModelName }),
+          ...(data.modelId === undefined ? {} : { modelId: data.modelId }),
+          ...(data.modelName === undefined ? {} : { modelName: data.modelName }),
+          ...(data.previousEffectiveContextWindow === undefined
+            ? {}
+            : { previousEffectiveContextWindow: data.previousEffectiveContextWindow }),
+          ...(data.effectiveContextWindow === undefined
+            ? {}
+            : { effectiveContextWindow: data.effectiveContextWindow }),
+          ...(data.totalContextWindow === undefined
+            ? {}
+            : { totalContextWindow: data.totalContextWindow }),
+          ...(data.outputReserveTokens === undefined
+            ? {}
+            : { outputReserveTokens: data.outputReserveTokens }),
+          ...(data.usedTokens === undefined ? {} : { usedTokens: data.usedTokens }),
+          ...(data.triggerRatio === undefined
+            ? {}
+            : { triggerRatio: data.triggerRatio }),
+          ...(data.willAutoCompact === undefined
+            ? {}
+            : { willAutoCompact: data.willAutoCompact }),
+          ...(data.overWindow === undefined ? {} : { overWindow: data.overWindow }),
+        },
+      });
+      return finalized.seq;
     });
   }
 
