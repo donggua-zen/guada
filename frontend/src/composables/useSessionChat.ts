@@ -4,7 +4,7 @@ import type { Session } from "@/types/session";
 
 /** 标题生成所需的 ApiService 结构切片（调用方传全局单例，按最小依赖声明） */
 type TitleApiService = {
-  generateSessionTitle(sessionId: string): Promise<{ title: string; skipped?: boolean }>;
+  generateSessionTitle(sessionId: string): Promise<{ title: string; skipped?: boolean; reason?: string }>;
 };
 
 export function useSessionChat(
@@ -38,6 +38,8 @@ export function useSessionChat(
         if (!result.skipped && result.title && currentSession.value) {
           currentSession.value.title = result.title;
           sessionStore.updateSessionTitle(sessionId, result.title);
+        } else if (result.skipped) {
+          console.debug(`生成会话标题跳过: ${result.reason ?? "unknown"}`);
         }
       } catch (error) {
         console.error("生成会话标题失败:", error);

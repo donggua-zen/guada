@@ -1842,13 +1842,14 @@ watch(
 watch(() => isStreaming.value, async (newVal, oldVal) => {
   // 当流式状态从 true 变为 false 时（即智能体回复完成）
   if (oldVal === true && newVal === false) {
-    // 首轮对话完成：可见回合恰为一个，且有 user 锚点 + 有内容的 assistant 回复
-    // （旧扁平模型判 messages.length == 2；回合制后改判回合，语义等价）
-    const firstTurn = visibleTurns.value[0];
+    // 首轮对话完成：可见用户回合恰为一个，且有内容的 assistant 回复。
+    // 只数真实用户回合——压缩占位等 kind:'event' 回合不应把自动标题卡死。
+    const userTurns = visibleTurns.value.filter((t) => !!userOfTurn(t));
+    const firstTurn = userTurns[0];
     const firstExchangeDone =
-      visibleTurns.value.length === 1 &&
-      !!userOfTurn(firstTurn) &&
-      (firstTurn?.messages || []).some(
+      userTurns.length === 1 &&
+      !!firstTurn &&
+      (firstTurn.messages || []).some(
         (m) => m.role === 'assistant' && m.blocks?.some((b) => hasVisibleText(b?.content)),
       );
     if (firstExchangeDone && !hasGeneratedTitle.value) {

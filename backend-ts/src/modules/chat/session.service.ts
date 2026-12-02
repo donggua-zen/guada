@@ -56,8 +56,15 @@ import { StreamStatusChangedEvent } from "../../common/events/stream.events";
 import { SessionReplayService } from "./session-replay.service";
 import { mergePlanModeSettings } from "./plan-mode-settings.util";
 import { normalizeSandboxMode } from "../../common/services/sandbox-policy";
-import { pickTitleMessages } from "./session-title.util";
+import {
+  SESSION_TITLE_SYSTEM_PROMPT,
+  buildTitleUserMessage,
+  cleanGeneratedTitle,
+  pickTitleInput,
+  titleMaxTokens,
+} from "./session-title.util";
 import { resolveThinkingEffort } from "../llm-core";
+import { RequestContext } from "../../common/context/request-context";
 import { SidebarStateService } from "./sidebar-state.service";
 
 @Injectable()
@@ -1168,75 +1175,31 @@ export class SessionService {
         };
       }
 
-      // 从全局设置中获取标题总结模型
-      const titleModelId = await this.settingsStorage.getSettingValue(
-        SG_MODELS,
-        SK_MOD_TITLE_MODEL,
-      );
-
-      if (!titleModelId) {
-        this.logger.log(
-          `No default title summary model configured in settings, skipping title generation for session ${sessionId}`,
+      // 解析模型：标题模型优先；失效/未配置时回退会话模型 → 智能体模型。
+      const resolved = await this.resolveAuxiliaryModel(sessionId, {
+        fallbackWhenTitleModelUnresolved: true,
+        session,
+      });
+      if ("reason" in resolved) {
+        this.logger.warn(
+          `No model available for title generation of session ${sessionId}: ${resolved.reason}`,
         );
         return {
           title: session.title,
           skipped: true,
-          reason: "no_title_model_configured",
+          reason: resolved.reason,
         };
       }
+      const { model, source: modelSource } = resolved;
 
-      // 取最近 6 条后过滤 hidden / 注入的 user 消息（计划模式完整提醒落库为
-      // role='user' + kind='model'），再取最后 2 条。助手消息同样是 kind='model'，
-      // 因此不能只按 kind 过滤，必须同时看 role。
-      const recentMessages = pickTitleMessages(
-        await this.contextManager.loadContext({
-          sessionId,
-          maxMessages: 6,
-        }),
-        2,
+      // 标题只取首条真实用户输入（非 assistant/tool-result/注入通知），
+      // 折叠空白并截断到 1200 字符，避免标题基于工具输出或后续回复。
+      const titleInput = pickTitleInput(
+        await this.contextManager.loadContext({ sessionId }),
       );
-
-      // 获取全局设置中的标题总结提示词（已暂时移除用户配置，使用固定提示词）
-      const titlePrompt =
-        "请根据以下对话内容，生成一个简洁、准确且具有描述性的会话标题（不超过 20 个字）。直接返回标题即可，不需要其他解释。";
-      // const titlePrompt = this.settingsStorage.getSettingValue(
-      //   SG_MODELS,
-      //   SK_MOD_TITLE_PROMPT,
-      //   "请根据以下对话内容，生成一个简洁、准确且具有描述性的会话标题（不超过 20 个字）。直接返回标题即可，不需要其他解释。",
-      // );
-
-      // 验证模型是否存在
-      const model = await this.modelStore.findModel(titleModelId);
-      if (!model) {
-        this.logger.error(`Title model ${titleModelId} not found in settings`);
-        return {
-          title: session.title,
-          skipped: true,
-          reason: "title_model_not_found",
-        };
-      }
-
-      // 遍历 recentMessages，构建简洁的消息数组（只保留 role 和 content）
-      const simplifiedMessages = recentMessages
-        .filter((m) => {
-          // 过滤掉空内容（三层 Message：提取 text/tool-result 块文本）
-          const text = m.content
-            .map((b) => (b.type === "text" ? b.text : b.type === "tool-result" ? b.content : ""))
-            .join("")
-            .trim();
-          return text.length > 0;
-        })
-        .map((m) => ({
-          role: m.role,
-          content: m.content
-            .map((b) => (b.type === "text" ? b.text : b.type === "tool-result" ? b.content : ""))
-            .join("")
-            .trim(),
-        }));
-
-      if (simplifiedMessages.length === 0) {
+      if (!titleInput) {
         this.logger.warn(
-          `Session ${sessionId} has no valid messages for title generation`,
+          `Session ${sessionId} has no valid user input for title generation`,
         );
         return {
           title: session.title,
@@ -1245,30 +1208,18 @@ export class SessionService {
         };
       }
 
-      // 序列化消息数组为字符串
-      const messagesText = JSON.stringify(simplifiedMessages, null, 2);
-
-      // 构建提示词
-      const prompt = `${titlePrompt}\n\n对话内容：\n${messagesText}\n\n生成的标题：`;
-
-      // 调用 LLM 生成标题（轨迹：step 括号留痕 source='session_title'，
-      // 标题输入为轻量序列化文本 → fullInput 全量记录；标题模型与会话 envelope 无关 → 不记 envelope）
-      // 注意：使用 model.id 或 model.code 作为 API 请求的模型标识，而非 name
-      const titleMessages = [
-        {
-          id: "title",
-          role: "user",
-          kind: "user",
-          source: { kind: "user" },
-          metadata: {},
-          content: [{ type: "text", text: prompt }],
-        } as import("../../common/types/conversation.types").Message,
-      ];
+      const titleMessages = [buildTitleUserMessage(titleInput)];
+      const maxTokens = titleMaxTokens(model.config);
       const titleStepWriter: StepBracketWriter = {
         sessionId,
         appendStepStart: (data) => this.contextManager.appendStepStart(sessionId, data),
         appendStepEnd: (data) => this.contextManager.appendStepEnd(sessionId, data),
       };
+      const timeoutSignal = AbortSignal.timeout(60_000);
+      const requestSignal = RequestContext.abortSignal();
+      const abortSignal = requestSignal
+        ? AbortSignal.any([timeoutSignal, requestSignal])
+        : timeoutSignal;
       const response = await withStepBracket(
         titleStepWriter,
         {
@@ -1284,13 +1235,18 @@ export class SessionService {
           const r = (await this.llmService.completions({
             model: model.modelName,
             messages: titleMessages,
+            system: SESSION_TITLE_SYSTEM_PROMPT,
             temperature: 0.3, // 较低的温度使输出更稳定
-            maxTokens: 50, // 限制输出长度
-            thinkingEffort: resolveThinkingEffort(model, "none"), // 禁用思考功能
+            // min(5000, 模型 maxOutputTokens)。思考模型的思维链
+            // 也计入 completion_tokens，固定 50 token 会在正文前被吃光。
+            maxTokens,
+            // 取模型最低可用档（无 off 档的强制思考模型会被 clamp 成最低非 off 档）
+            thinkingEffort: resolveThinkingEffort(model, "none"),
             stream: false,
             providerConfig: toRuntimeProviderConfig(model.provider),
             purpose: "session_title",
             usageContext: { sessionId },
+            abortSignal,
           })) as LLMCompletionResult;
           return {
             value: r,
@@ -1307,15 +1263,23 @@ export class SessionService {
         JSON.stringify(response),
       );
 
-      // 提取生成的标题
-      const newTitle = response.content?.trim() || null;
-
+      // 输出清洗：JSON / fenced JSON / 首行兜底，去思考痕迹、引号与末尾标点。
+      const newTitle = cleanGeneratedTitle(response.content);
       if (!newTitle) {
-        this.logger.warn(`Failed to generate title for session ${sessionId}`);
+        const completionTokens = response.usage?.completionTokens;
+        const truncated =
+          response.finishReason === "length" ||
+          (typeof completionTokens === "number" && completionTokens >= maxTokens);
+        const reason = truncated ? "output_truncated" : "generation_failed";
+        this.logger.warn(
+          `Failed to generate title for session ${sessionId} ` +
+            `(model=${model.modelName}, reason=${reason}, finishReason=${response.finishReason ?? "unknown"}, ` +
+            `completionTokens=${completionTokens ?? "unknown"}, contentChars=${response.content?.length ?? 0})`,
+        );
         return {
           title: session.title,
           skipped: true,
-          reason: "generation_failed",
+          reason,
         };
       }
 
@@ -1332,6 +1296,7 @@ export class SessionService {
         title: newTitle,
         skipped: false,
         old_title: session.title,
+        modelSource,
       };
     } catch (error: any) {
       this.logger.error(
@@ -1348,12 +1313,18 @@ export class SessionService {
   }
 
   /**
-   * 解析提交信息生成所用模型：标题总结模型优先，无则回退当前对话模型
-   * （会话自选 modelId → 智能体 modelId，与 JsonlSessionContext.resolveModel 同链）。
-   * 配置了但解析不到（模型已删除等）→ model_not_found，不静默换用其它模型。
+   * 解析辅助生成任务（自动标题 / 提交信息）所用模型。
+   *
+   * 标题总结模型优先；未配置或解析不到时按 fallbackWhenTitleModelUnresolved
+   * 决定是否回退当前对话模型（会话自选 modelId → 智能体 modelId）。
+   * 提交信息保持 fail-loud：显式配置了标题模型但解析不到 → model_not_found。
    */
-  private async resolveCommitMessageModel(
+  private async resolveAuxiliaryModel(
     sessionId: string,
+    opts: {
+      fallbackWhenTitleModelUnresolved?: boolean;
+      session?: any;
+    } = {},
   ): Promise<{ model: any; source: "title" | "chat" } | { reason: string }> {
     const titleModelId = await this.settingsStorage.getSettingValue(
       SG_MODELS,
@@ -1361,11 +1332,17 @@ export class SessionService {
     );
     if (titleModelId) {
       const model = this.modelStore.findModel(titleModelId);
-      return model ? { model, source: "title" } : { reason: "model_not_found" };
+      if (model) return { model, source: "title" };
+      if (!opts.fallbackWhenTitleModelUnresolved) {
+        return { reason: "model_not_found" };
+      }
+      this.logger.warn(
+        `Title summary model ${titleModelId} not found, falling back to session model`,
+      );
     }
 
     // 会话自选模型即用户当前对话所用模型；老会话未绑定时回退智能体模型。
-    const session = await this.getSessionById(sessionId);
+    const session = opts.session ?? (await this.getSessionById(sessionId));
     const sessionModelId = session?.modelId as string | undefined;
     if (sessionModelId) {
       const model = this.modelStore.findModel(sessionModelId);
@@ -1379,6 +1356,15 @@ export class SessionService {
     }
 
     return { reason: "no_model_configured" };
+  }
+
+  /** @deprecated 保留别名，内部统一走 resolveAuxiliaryModel */
+  private async resolveCommitMessageModel(
+    sessionId: string,
+  ): Promise<{ model: any; source: "title" | "chat" } | { reason: string }> {
+    return this.resolveAuxiliaryModel(sessionId, {
+      fallbackWhenTitleModelUnresolved: false,
+    });
   }
 
   /**

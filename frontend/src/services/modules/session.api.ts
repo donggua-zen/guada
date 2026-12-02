@@ -71,7 +71,7 @@ export interface SessionApi {
   archiveProjectGroup(groupId: string): Promise<ArchiveProjectGroupResult>;
   /** 删除项目：删除其下全部对话（工作目录与文件保留） */
   deleteProjectGroup(groupId: string): Promise<DeleteProjectGroupResult>;
-  generateSessionTitle(sessionId: string): Promise<{ title: string; skipped?: boolean }>;
+  generateSessionTitle(sessionId: string): Promise<{ title: string; skipped?: boolean; reason?: string }>;
   
 
 
