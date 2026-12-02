@@ -183,6 +183,7 @@ describe("useBackgroundJobs", () => {
       jobs: [
         job("job-shell", "npm run dev", Date.now(), "shell"),
         job("job-remote", "ls -la", Date.now(), "remote-shell"),
+        job("job-transfer", "remote_transfer upload big.iso", Date.now(), "transfer"),
         job("job-sub", "researcher", Date.now(), "subagent"),
         job("job-wf", "pipeline", Date.now(), "workflow"),
       ],
@@ -192,7 +193,11 @@ describe("useBackgroundJobs", () => {
     const api = scope.run(() => useBackgroundJobs(sid))!;
     await flush();
 
-    expect(api.processJobs.value.map((p) => p.kind)).toEqual(["shell", "remote-shell"]);
+    expect(api.processJobs.value.map((p) => p.kind)).toEqual([
+      "shell",
+      "remote-shell",
+      "transfer",
+    ]);
     expect(api.subagentJobs.value.map((p) => p.kind)).toEqual(["subagent"]);
     expect(api.subagentJobs.value[0]!.handle).toBeUndefined();
     scope.stop();

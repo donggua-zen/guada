@@ -84,6 +84,8 @@ let reloadGeneration = 0;
 const commandExpanded = ref(false);
 
 const job = computed(() => jobsStore.getJob(props.sessionId, props.jobId));
+/** transfer 的"日志"是每次重生成的进度报告：只能整段替换，不能按 offset 追加 */
+const isProgressJob = computed(() => job.value?.kind === 'transfer');
 const effectiveStatus = computed(() => job.value?.status ?? log.value?.status ?? '');
 const isRunning = computed(
     () => effectiveStatus.value === 'running' || effectiveStatus.value === 'stopping',
@@ -137,7 +139,8 @@ function stopRemoteFallback(): void {
 
 function syncRemoteFallback(): void {
     stopRemoteFallback();
-    if (job.value?.kind !== 'remote-shell' || !isRunning.value) return;
+    // remote-shell 与 transfer 的进度/日志都不是实时推送的：低频兜底轮询
+    if ((job.value?.kind !== 'remote-shell' && job.value?.kind !== 'transfer') || !isRunning.value) return;
     remotePollTimer = window.setInterval(() => {
         void fetchLog('incremental');
     }, 2000);
@@ -166,6 +169,17 @@ function applyOutput(res: UiJobOutput, mode: 'initial' | 'incremental' | 'settle
             content: res.text,
             logFilePath: res.logFilePath,
         };
+    } else if (isProgressJob.value) {
+        // 进度报告每次整体重生成：整段替换（追加会拼出不同时间点的碎片）
+        log.value = {
+            ...log.value,
+            status: res.status,
+            exitCode: res.exitCode,
+            size: res.size,
+            truncated: res.truncated,
+            content: res.text,
+            logFilePath: res.logFilePath ?? log.value.logFilePath,
+        };
     } else {
         log.value = {
             ...log.value,
@@ -191,7 +205,7 @@ async function fetchLog(mode: 'initial' | 'incremental' | 'settle' = 'incrementa
     if (!sessionId || !jobId) return;
     if (mode === 'initial') loading.value = true;
     try {
-        const res = mode === 'initial' || nextOffset.value === null
+        const res = mode === 'initial' || nextOffset.value === null || isProgressJob.value
             ? await apiService.getSessionJobOutput(sessionId, jobId)
             : await apiService.getSessionJobOutput(sessionId, jobId, { offset: nextOffset.value });
         if (generation !== reloadGeneration) return;

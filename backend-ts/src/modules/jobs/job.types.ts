@@ -29,7 +29,8 @@ export type JobKind =
   | "pty"
   | "subagent"
   | "workflow"
-  | "scheduler";
+  | "scheduler"
+  | "transfer";
 
 export type JobStatus =
   | "running"
@@ -74,8 +75,11 @@ export function defaultJobNotify(kind: JobKind): boolean {
 
 /**
  * 字节日志类 kind：输出有稳定字节空间（offset/nextOffset 可靠）。
- * shell / remote-shell / pty 追加写日志文件；subagent / workflow / scheduler 是
- * 内存文本（每次读取整体重生成），没有稳定的字节偏移，也不产生 logSize。
+ * shell / remote-shell / pty 追加写日志文件；subagent / workflow / scheduler / transfer
+ * 是内存文本（每次读取整体重生成），没有稳定的字节偏移，也不产生 logSize。
+ *
+ * transfer 是"进度报告"类：read() 每次都返回当前最新进度，天然适合内存文本语义，
+ * 不落日志文件（大文件写进度日志只会制造垃圾）。
  */
 export function isByteLogJobKind(kind: JobKind): boolean {
   return kind === "shell" || kind === "remote-shell" || kind === "pty";
@@ -99,7 +103,7 @@ export const JOB_MAX_CONCURRENT_PER_SESSION = 10;
 export const JOB_TERMINAL_TTL_MS = 10 * 60 * 1000;
 
 /**
- * 内存文本类 kind（subagent/workflow/scheduler）的终态保留时间。
+ * 内存文本类 kind（subagent/workflow/scheduler/transfer）的终态保留时间。
  *
  * 这类 job 的“输出”是每次读取重新生成的（subagent 读子会话 JSONL，workflow/scheduler
  * 读各自存储），记录本身只占一份元数据，没有字节日志 —— 10 分钟 TTL 会让模型手里的
@@ -166,6 +170,22 @@ export interface JobOutcome {
 }
 
 /**
+ * 作业进度快照（可选；目前只有 transfer 提供）。
+ *
+ * 与 logSize 的分工：logSize 是"已产出字节"（日志类语义），progress 是"任务进度"
+ * （done/total + 一句人读摘要），用于前端进度条与百分比。note 由执行器拼好
+ * （如 "17.3 MB/s · ETA 00:01:42"），前端不再重复算速率/本地化。
+ */
+export interface JobProgress {
+  /** 已完成量（字节 / 条目数，由执行器定义） */
+  done: number;
+  /** 总量；未知时不传（前端显示不确定态进度条） */
+  total?: number;
+  /** 简短摘要，供 UI 直接展示 */
+  note?: string;
+}
+
+/**
  * send 的投递回执词汇
  *
  * - delivered：已原样投递（字节流类写 stdin；hook 未返回结构化结果时的缺省）
@@ -220,6 +240,11 @@ export interface JobStartSpec {
   onDisposed?: () => void;
   /** 可选：实时日志大小（shell 用 fs.stat；remote 返回最后已知值） */
   getLogSize?: () => Promise<number | undefined>;
+  /**
+   * 可选：实时进度（同步、只读内存字段）。与 getLogSize 同一采样点（前端 1s 快照 ticker），
+   * 供 UI 画百分比/速率/ETA。缺省表示该执行器不提供进度。
+   */
+  getProgress?: () => JobProgress | undefined;
   /** 执行器结算时 resolve；reject 视为 failed */
   done: Promise<JobOutcome>;
 }
@@ -237,6 +262,8 @@ export interface JobSnapshot {
   exitCode?: number | null;
   logFilePath?: string;
   logSize?: number;
+  /** 实时进度（仅提供 getProgress 的执行器；running 时由 1s 快照刷新） */
+  progress?: JobProgress;
   reported: boolean;
 }
 

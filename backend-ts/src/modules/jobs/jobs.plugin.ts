@@ -382,7 +382,12 @@ export class JobsPlugin extends PluginBase {
         : "";
     const handle = job.handle ? `, handle ${job.handle}` : "";
     const log = job.logFilePath ? ` (log: ${job.logFilePath})` : "";
-    return `- ${job.id} [${job.kind}, ${job.status}${exit}${handle}] ${job.label}${log}`;
+    // 有进度的执行器（transfer）：给个百分比，模型一次 job_list 就能判断"该不该等"
+    const progress =
+      job.progress && job.progress.total && job.progress.total > 0
+        ? ` (progress ${Math.min(100, Math.round((job.progress.done / job.progress.total) * 100))}%)`
+        : "";
+    return `- ${job.id} [${job.kind}, ${job.status}${exit}${handle}]${progress} ${job.label}${log}`;
   }
 
   private statusText(job: JobSnapshot): string {

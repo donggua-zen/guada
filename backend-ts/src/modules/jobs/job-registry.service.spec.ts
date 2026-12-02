@@ -494,6 +494,41 @@ describe("JobRegistryService", () => {
     );
   });
 
+  it("snapshot 带 getProgress 采样（transfer 进度），终态冻结最后一次进度", async () => {
+    const progress = { done: 41, total: 100, note: "41% · 1.0MB/s" };
+    const getProgress = jest.fn(() => ({ ...progress }));
+    const done = deferred<JobOutcome>();
+    const jobId = registry.start({
+      kind: "transfer",
+      label: "remote_transfer upload big.iso → conn",
+      sessionId: "s1",
+      handle: "conn",
+      read: jest.fn(async () => ({
+        text: "progress",
+        offset: 0,
+        nextOffset: 8,
+        size: 8,
+        truncated: false,
+      })),
+      cancel: jest.fn(),
+      getProgress,
+      done: done.promise,
+    });
+
+    const snap = await registry.snapshot("s1");
+    expect(snap.jobs[0]).toMatchObject({
+      kind: "transfer",
+      progress: { done: 41, total: 100 },
+    });
+
+    progress.done = 100;
+    done.resolve({ status: "completed" });
+    await flushAsync();
+
+    // 终态：仍能拿到最后一份进度（前端/读取方不需要再依赖执行器存活）
+    expect(registry.get(jobId)!.progress).toMatchObject({ done: 100, total: 100 });
+  });
+
   it("disposeSession 同时触发 onReported 与 onDisposed", async () => {
     const onReported = jest.fn();
     const onDisposed = jest.fn();

@@ -45,14 +45,16 @@
 
 ```ts
 type JobId = `job-${string}`;
-type JobKind = "shell" | "remote-shell" | "pty" | "subagent" | "workflow" | "scheduler";
+type JobKind = "shell" | "remote-shell" | "pty" | "subagent" | "workflow" | "scheduler" | "transfer";
 type JobStatus = "running" | "stopping" | "completed" | "killed" | "failed" | "lost";
+
+interface JobProgress { done: number; total?: number; note?: string }
 
 interface JobSnapshot {
   id: JobId; kind: JobKind; label: string; sessionId: string;
   status: JobStatus; detail?: string; handle?: string;
   startedAt: number; finishedAt?: number; exitCode?: number | null;
-  logFilePath?: string; logSize?: number; reported: boolean; revision: number;
+  logFilePath?: string; logSize?: number; progress?: JobProgress; reported: boolean; revision: number;
 }
 
 interface JobStartSpec {
@@ -60,10 +62,15 @@ interface JobStartSpec {
   notify?: boolean;              // 默认 true；前台工具结果已交付时设 false
   read(opts: { offset?: number; maxBytes?: number }): Promise<JobOutputRead>;
   cancel(reason?: string): void | Promise<void>;
+  getProgress?(): JobProgress | undefined;  // 1s 快照采样点（transfer 用）
   isAlive?(): boolean;
   done: Promise<JobOutcome>;     // 执行器结算时 resolve
 }
 ```
+
+> `kind="transfer"`：remote_transfer 超过 5 分钟（或 `background:true`）转后台。内存文本类
+> （read 每次重新生成进度报告，不落日志文件），`getProgress` 给前端百分比/速率/ETA；
+> 工具级 abort 只在等待窗口内生效，转后台后由 job 的 cancel（`job_stop` / 会话销毁）中止。
 
 `JobRegistryService` 语义：
 

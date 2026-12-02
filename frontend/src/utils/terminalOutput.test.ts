@@ -46,6 +46,25 @@ describe("parseTerminalResult", () => {
     expect(info!.body).toBe("node server.js");
   });
 
+  it("新契约：remote_transfer 超时转后台（Transfer 标记同样提取 jobId）", () => {
+    const text =
+      '[Transfer exceeded 05:00, switched to background. Job ID: job-tr123, uptime: 05:01. Progress: 1.0GB / 3.0GB (33%). Use job_read ("job-tr123") for live percent/speed/ETA, or job_stop to abort. The transfer keeps running after this turn ends; do not re-run it.]';
+    const info = parseTerminalResult(text);
+    expect(info!.backgrounded).toBe(true);
+    expect(info!.jobId).toBe("job-tr123");
+    expect(info!.uptimeText).toBe("05:01");
+    expect(info!.body).toBe("");
+  });
+
+  it("新契约：remote_transfer 显式后台（Transfer moved to background）", () => {
+    const text =
+      'uploading big.iso\n[Transfer moved to background. Job ID: job-tr456, uptime: 00:00. Progress: 0B. Use job_read ("job-tr456") for live percent/speed/ETA, or job_stop to abort.]';
+    const info = parseTerminalResult(text);
+    expect(info!.backgrounded).toBe(true);
+    expect(info!.jobId).toBe("job-tr456");
+    expect(info!.body).toBe("uploading big.iso");
+  });
+
   it("历史会话：旧文案 processId 兼容提取", () => {
     const text =
       'node server.js\n[Process moved to background, processId: 12345, uptime: 1m 2s. Use job_output job-x to read the output (or job_kill to stop it).]';

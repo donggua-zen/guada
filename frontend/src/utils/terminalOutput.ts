@@ -42,8 +42,9 @@ const TRUNCATED_NOTE =
 // 沙盒提示行：新文案（denied，引导用户切档）+ 旧版"提权"文案（历史会话回放）
 const SANDBOX_HINT = /\[sandbox: (?:denied|escalation available)[^\]]*\]\n?/g;
 // 新文案带 jobId（Job ID: job-...）；旧文案（历史会话）带 processId。两者取其一。
+// transfer 走同一套 job 协议（remote_transfer 超时/显式转后台），标记同构。
 const BACKGROUND_MARKER =
-  /\[(?:Process moved to background|Command exceeded [^\]]*?switched to background)[^\]]*?(?:Job ID:\s*(job-[^\s,\]]+)|processId:\s*([^\s,\]]+))(?:, uptime: ([^\].]+))?\.?\s*[^\]]*\]\n?/;
+  /\[(?:Process moved to background|Command exceeded [^\]]*?switched to background|Transfer (?:moved to background|exceeded [^\]]*?switched to background))[^\]]*?(?:Job ID:\s*(job-[^\s,\]]+)|processId:\s*([^\s,\]]+))(?:, uptime: ([^\].]+))?\.?\s*[^\]]*\]\n?/;
 const STATUS_MARKER =
   /\[status: ([a-z]+)(?:, exit code: (\d+))?(?:, uptime: ([^\]]+?))?(?:, waited: ([^\]]+))?\]/g;
 const EXIT_MARKER = /\[exit code: (\d+)(?:, uptime: ([^\]]+?))?\]/g;

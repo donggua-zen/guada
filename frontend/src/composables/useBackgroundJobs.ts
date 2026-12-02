@@ -13,12 +13,13 @@ import { toast } from '@/components/ui/toastService';
 /**
  * 输入区运行时胶囊「后台任务」段的 job 分类。
  *
- * 后端 JobRegistry 把 shell 后台进程（kind: shell/remote-shell/pty）与后台子代理
- * （kind: subagent，background 模式或前台 20 分钟超时转后台）统一托管，快照/停止
- * 协议完全同构；前端只按 kind 拆组展示。workflow/scheduler 有各自的专属 UI 且
- * notify 静默，不进本胶囊——后续要并进来只需扩这两组常量。
+ * 后端 JobRegistry 把 shell 后台进程（kind: shell/remote-shell/pty）、后台传输
+ * （kind: transfer）与后台子代理（kind: subagent，background 模式或前台 20 分钟
+ * 超时转后台）统一托管，快照/停止协议完全同构；前端只按 kind 拆组展示。
+ * workflow/scheduler 有各自的专属 UI 且 notify 静默，不进本胶囊——后续要并进来
+ * 只需扩这两组常量。
  */
-export const PROCESS_JOB_KINDS = new Set(["shell", "remote-shell", "pty"]);
+export const PROCESS_JOB_KINDS = new Set(["shell", "remote-shell", "pty", "transfer"]);
 export const SUBAGENT_JOB_KINDS = new Set(["subagent"]);
 
 /**

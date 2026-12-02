@@ -1174,7 +1174,12 @@ export class RemoteAgent {
     return wrapped;
   }
 
-  async upload(localPath: string, remotePath: string, signal?: AbortSignal): Promise<string> {
+  async upload(
+    localPath: string,
+    remotePath: string,
+    signal?: AbortSignal,
+    onProgress?: (transferred: number, total: number) => void,
+  ): Promise<string> {
     const absRemote = remotePath.startsWith("/")
       ? remotePath
       : path.posix.join(this.basePath, remotePath);
@@ -1210,6 +1215,7 @@ export class RemoteAgent {
             signal,
           );
           position += bytesRead;
+          onProgress?.(position, stat.size);
         }
         const end = await this.rpc.call<{ bytes: number }>("uploadEnd", { uploadId }, signal);
         return `Uploaded: ${localPath} → ${absRemote} (${end.bytes} bytes)`;
@@ -1225,7 +1231,12 @@ export class RemoteAgent {
     }
   }
 
-  async download(remotePath: string, localPath: string, signal?: AbortSignal): Promise<string> {
+  async download(
+    remotePath: string,
+    localPath: string,
+    signal?: AbortSignal,
+    onProgress?: (transferred: number, total?: number) => void,
+  ): Promise<string> {
     const absRemote = remotePath.startsWith("/")
       ? remotePath
       : path.posix.join(this.basePath, remotePath);
@@ -1263,6 +1274,7 @@ export class RemoteAgent {
         await handle.write(buf, 0, buf.length, received);
         received += buf.length;
         offset += buf.length;
+        onProgress?.(received, start.totalBytes);
         if (chunk.isLast === "true") break;
       }
       await this.rpc.call("downloadEnd", { downloadId }, signal);

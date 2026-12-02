@@ -389,7 +389,8 @@ export type UiJobKind =
   | "pty"
   | "subagent"
   | "workflow"
-  | "scheduler";
+  | "scheduler"
+  | "transfer";
 
 export type UiJobStatus =
   | "running"
@@ -398,6 +399,14 @@ export type UiJobStatus =
   | "killed"
   | "failed"
   | "lost";
+
+/** 后端 JobProgress 的前端形态（目前只有 transfer 提供） */
+export interface UiJobProgress {
+  done: number;
+  total?: number;
+  /** 后端拼好的一句摘要，如 "41% · 17.3MB/s · ETA 00:01:42" */
+  note?: string;
+}
 
 /** 后端 JobSnapshot 的前端形态（GET /sessions/:id/jobs + jobs_snapshot） */
 export interface UiJobInfo {
@@ -413,6 +422,7 @@ export interface UiJobInfo {
   exitCode?: number | null;
   logFilePath?: string;
   logSize?: number;
+  progress?: UiJobProgress;
 }
 
 /** GET /sessions/:id/jobs/:jobId/output */

@@ -3,6 +3,7 @@ import { RemoteWorkspaceController } from "./remote-workspace.controller";
 import { RemoteWorkspaceService } from "./remote-workspace.service";
 import { RemoteWorkspacePlugin } from "./remote-workspace.plugin";
 import { RemoteAgentManager } from "./remote-workspace-agent-manager";
+import { RemoteTransferService } from "./remote-transfer.service";
 import { RemoteBindingStateService } from "./remote-binding-state.service";
 import { WorkspaceToolRouter } from "./workspace-router";
 import { AuthModule } from "../auth/auth.module";
@@ -15,6 +16,7 @@ import { JobsModule } from "../jobs/jobs.module";
   providers: [
     RemoteWorkspaceService,
     RemoteAgentManager,
+    RemoteTransferService,
     RemoteWorkspacePlugin,
     RemoteBindingStateService,
     WorkspaceToolRouter,
@@ -22,6 +24,7 @@ import { JobsModule } from "../jobs/jobs.module";
   exports: [
     RemoteWorkspaceService,
     RemoteAgentManager,
+    RemoteTransferService,
     RemoteBindingStateService,
     WorkspaceToolRouter,
   ],

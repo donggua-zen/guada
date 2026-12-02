@@ -168,6 +168,14 @@
                 </span>
                 <div class="csb-task-body">
                   <span class="csb-task-title csb-task-title--cmd">{{ shortCommand(p.label, 120) }}</span>
+                  <!-- 传输进度（transfer job）：细进度条 + 后端拼好的摘要（% · 速率 · ETA）。
+                       其它进程类 job 无 progress 字段，不占位。 -->
+                  <div v-if="p.progress && (p.progress.total || p.progress.note)" class="csb-task-progress">
+                    <span v-if="p.progress.total" class="csb-task-progress-track">
+                      <span class="csb-task-progress-fill" :style="{ width: jobPercent(p) + '%' }"></span>
+                    </span>
+                    <span v-if="p.progress.note" class="csb-task-progress-text">{{ p.progress.note }}</span>
+                  </div>
                   <div class="csb-task-meta">
                     <span class="csb-task-info">
                       <span class="csb-task-elapsed">{{ elapsedLabel(p.startedAt) }}</span>
@@ -290,6 +298,13 @@ const subagentStoppingCount = computed(
 const subagentFaceAnimating = computed(
   () => subagentJobs.value.some((j) => j.status === "running"),
 );
+
+/** 传输进度百分比（0~100）；无总量时给 0（进度条本身不渲染） */
+function jobPercent(job: UiJobInfo): number {
+  const p = job.progress;
+  if (!p || !p.total || p.total <= 0) return 0;
+  return Math.min(100, Math.max(0, (p.done / p.total) * 100));
+}
 
 /** 子代理 job.handle = 子会话 id：点击打开子代理标签的入参 */
 function subSessionIdOf(job: UiJobInfo): string {
@@ -809,6 +824,42 @@ function handleActivateBrowser(windowId: string): void {
   /* 12 × 16 = 192 整数 */
   line-height: 16px;
   color: var(--gd-color-text-gray);
+}
+
+/* 传输进度：细进度条 + 摘要（进度是"重生成"的，宽度用 transition 平滑） */
+.csb-task-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.csb-task-progress-track {
+  position: relative;
+  flex: 0 0 84px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--gd-color-border);
+  overflow: hidden;
+}
+.csb-task-progress-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: inherit;
+  background: var(--gd-color-primary);
+  transition: width 0.3s ease;
+}
+.csb-task-progress-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  /* 11 × 16 = 176 整数 */
+  line-height: 16px;
+  color: var(--gd-color-text-subtle);
+  font-variant-numeric: tabular-nums;
 }
 
 /* 元信息行：时长靠左、停止按钮靠右 */

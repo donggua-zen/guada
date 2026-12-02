@@ -26,6 +26,7 @@ import type { PluginApi } from "../plugins/api/plugin-api";
 import type { PluginContext } from "../plugins/types/plugin.types";
 import { RemoteWorkspaceService } from "./remote-workspace.service";
 import { RemoteAgentManager } from "./remote-workspace-agent-manager";
+import { RemoteTransferService } from "./remote-transfer.service";
 import langZh from "./remote-workspace.lang.zh.json";
 import langEn from "./remote-workspace.lang.en.json";
 
@@ -45,6 +46,7 @@ export class RemoteWorkspacePlugin extends PluginBase {
     private readonly workspaceService: RemoteWorkspaceService,
     private readonly manager: RemoteAgentManager,
     private readonly bindingState: RemoteBindingStateService,
+    private readonly transfer: RemoteTransferService,
   ) {
     super();
   }
@@ -125,7 +127,9 @@ export class RemoteWorkspacePlugin extends PluginBase {
       name: "remote_transfer",
       description: `Transfer files between local and remote SSH server.
 - Upload: {"action":"upload","connection":"xxx","local_path":"...","remote_path":"..."}
-- Download: {"action":"download","connection":"xxx","remote_path":"...","local_path":"..."}`,
+- Download: {"action":"download","connection":"xxx","remote_path":"...","local_path":"..."}
+Large transfers take a while: if a transfer exceeds 5 minutes it switches to a background job and returns a Job ID. Use job_read on that id for live progress (percent, speed, elapsed, ETA) and job_stop to abort; the transfer keeps running across turns, so do not re-issue it.
+Set background=true to skip the wait and get the Job ID immediately.`,
       inputSchema: z.object({
         action: z.enum(["upload", "download"]),
         connection: z
@@ -133,19 +137,25 @@ export class RemoteWorkspacePlugin extends PluginBase {
           .describe("Connection name (must match a bound connection exactly)"),
         local_path: z.string().describe("Local file path"),
         remote_path: z.string().describe("Remote file path"),
+        background: z
+          .boolean()
+          .optional()
+          .describe(
+            "Return immediately with a background Job ID instead of waiting up to 5 minutes",
+          ),
       }),
       execute: async (args: any, ctx: PluginContext, signal?: AbortSignal) => {
         const attachments = ctx.session.getSettings?.()?.attachments || {};
-        const agent = await this.manager.getAgent(
-          args.connection,
-          ctx.session.sessionId,
+        return this.transfer.run({
+          action: args.action,
+          connection: args.connection,
+          localPath: args.local_path,
+          remotePath: args.remote_path,
+          sessionId: ctx.session.sessionId,
           attachments,
-        );
-        if (args.action === "upload") {
-          return agent.upload(args.local_path, args.remote_path, signal);
-        } else {
-          return agent.download(args.remote_path, args.local_path, signal);
-        }
+          signal,
+          background: args.background === true,
+        });
       },
       display: {
         argsKey: "action",

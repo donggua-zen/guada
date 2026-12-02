@@ -22,6 +22,7 @@ import {
   type JobListSnapshot,
   type JobOutcome,
   type JobOutputRead,
+  type JobProgress,
   type JobReadOptions,
   type JobSendResult,
   type JobSettledEvent,
@@ -39,6 +40,8 @@ interface JobRecord {
   output?: string;
   logFilePath?: string;
   logSize?: number;
+  /** 最近一次进度采样（getProgress）；结算时冻结一份，供终态读取/UI 展示 */
+  progress?: JobProgress;
   startedAt: number;
   finishedAt?: number;
   reported: boolean;
@@ -238,6 +241,15 @@ export class JobRegistryService
     record.exitCode = outcome.exitCode;
     record.output = outcome.output;
     record.finishedAt = Date.now();
+    // 冻结终态进度：执行器可能在 onDisposed 后拿不到任务对象，UI 仍应显示"100%"。
+    if (record.spec.getProgress) {
+      try {
+        const progress = record.spec.getProgress();
+        if (progress) record.progress = progress;
+      } catch {
+        // 进度采样失败不影响结算
+      }
+    }
     this.clearCancelTimer(record);
     // 有等待者时，结算后的输出由等待者读取；先置 reported，避免同时再发通知。
     if (record.waiters > 0) this.markReported(record.id);
@@ -489,6 +501,7 @@ export class JobRegistryService
             // 日志文件可能已被 GC：沿用最后已知大小
           }
         }
+        // 进度采样放在 toSnapshot 里（job_list / job_read / 快照流共用同一处）
         return {
           ...this.toSnapshot(record),
           ...(logSize !== undefined ? { logSize } : {}),
@@ -803,6 +816,18 @@ export class JobRegistryService
   }
 
   private toSnapshot(record: JobRecord): JobSnapshot {
+    // 运行中的作业实时采样进度；终态已在 settleRecord 冻结一份（不覆盖）。
+    if (
+      record.spec.getProgress &&
+      (record.status === "running" || record.status === "stopping")
+    ) {
+      try {
+        const progress = record.spec.getProgress();
+        if (progress) record.progress = progress;
+      } catch {
+        // 采样失败沿用最后已知值，不影响快照
+      }
+    }
     return {
       id: record.id,
       kind: record.spec.kind,
@@ -820,6 +845,7 @@ export class JobRegistryService
         ? { logFilePath: record.logFilePath }
         : {}),
       ...(record.logSize !== undefined ? { logSize: record.logSize } : {}),
+      ...(record.progress !== undefined ? { progress: record.progress } : {}),
       reported: record.reported,
     };
   }
