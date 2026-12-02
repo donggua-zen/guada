@@ -4,21 +4,25 @@
  * 执行器（shell / subagent / workflow / remote / pty）只负责真正的工作；
  * JobRegistry 负责稳定 id、状态、读取、取消、归属和完成通知。
  *
- * ── 作业完成后的结果交付：四条路径，靠 `reported` 收口互斥 ──
- * 1. 回合内完成、且是 shell / remote-shell：
- *    回合「正常收尾」时由 turn.stopping 续跑钩子收割
- *    （shell.plugin.handleTurnStopping → processManager.drainCompleted /
- *    workspaceRouter.drainRemoteProcesses）。输出直接注入本轮并触发新一轮 LLM 调用，
- *    drain 时先 registry.markReported → 不会再发一条完成通知。
- * 2. settle 时会话仍在跑（subagent，以及未命中路径 1 的 kind）：
- *    markNoticePending；JobNotifier 在下一次 LLM 请求的工具边界（STEP_HANDOFF）
- *    自动注入带输出全文的 <system_reminder> 通知（不结束当前回合）。
- * 3. 回合正常收尾时仍未投出的挂起通知（含边界未及消费的）：
- *    JobNotifier 批量投递，以新回合送达（user_cancel / error 收尾不投递）。
- * 4. 模型主动 job_read：读到终态同样置 reported，抑制路径 1/2/3 的重复投递。
+ * ── 作业完成后的结果交付：三条路径，靠 `reported` 收口互斥 ──
+ * 不变量：**job 退出必须被 AI 知道，且恰好一次**。通知本质是"一次自动化的 job_read"——
+ * 正文由 registry.readIncremental 产出（有游标只给增量），读取推进已读游标但**不**认领终态。
+ *
+ * 1. settle 时会话仍在跑 → markNoticePending；JobNotifier 在下一次 LLM 请求的
+ *    工具边界（STEP_HANDOFF）落库为回合内消息（不结束当前回合）。
+ *    所有 kind 一视同仁（含 shell / remote-shell）——过去它们由进程层 turn.stopping
+ *    收割，那条通道已取消。
+ * 2. 会话空闲 → JobNotifier 立即投递，以新回合送达。
+ * 3. 回合正常收尾时仍未投出的挂起通知 → 批量投出（user_cancel / error 收尾不投递，
+ *    挂起保留到下一次边界/收尾机会，不会在回合开始时作废）。
+ * 4. 模型主动 job_read：**读到终态**才置 reported 并抑制上面的通知（内容已到手）；
+ *    仍 running 时只推进已读增量，绝不抑制。
+ *
+ * 同一批次（同一边界或同一次收尾）的多个作业合并成**一条消息、多个 text block**，
+ * 避免模型在一条消息里逐个处理 N 个独立请求（见 job-notice-batch.ts）。
  *
  * 注意：registry.takePendingNotices 在 STEP_HANDOFF 边界与回合收尾都会被调用；
- * turn.stopping 不碰这条队列，它在进程层就把输出消费掉了（见 markNoticePending 注释）。
+ * 标记 reported 只在消息落库/入队**成功之后**，失败则挂回 pending 重投。
  */
 
 export type JobId = `job-${string}`;
@@ -142,6 +146,30 @@ export interface JobReadOptions {
   offset?: number;
   /** 单次最多返回字节数 */
   maxBytes?: number;
+  /**
+   * 本次读取是否代表"观察者已看到终态"（缺省 true）。
+   *
+   * 执行器据此决定要不要把 job 标成已通告（reported），从而抑制完成通知。
+   * - 模型主动 job_read：true —— 内容已到手，不必再通知；
+   * - 通知构建：false —— 正文还没落库，此时标记会让失败后的重投被 rejected。
+   */
+  observe?: boolean;
+  /**
+   * 增量游标（内存文本类 job）：只返回该游标**之后**的内容。
+   *
+   * 与 offset 的分工：offset 是字节空间（字节日志类），cursor 是消息空间
+   * （子代理每轮一条 assistant 消息）。两者互斥，执行器按自己的 kind 选其一。
+   */
+  cursor?: string;
+  /**
+   * 本次是**增量**读取（job_read / 通知），不是"取当前结果"。
+   *
+   * 区别只在内存文本类（subagent）上有意义：
+   * - 非增量（`read`）：给"这个 job 的结果"（最后一条 assistant 正文），
+   *   供 settle 校验与外部读取使用；
+   * - 增量（`readIncremental`）：给"游标之后的全部未读"，即使游标尚未建立。
+   */
+  incremental?: boolean;
 }
 
 export interface JobOutputRead {
@@ -159,6 +187,14 @@ export interface JobOutputRead {
    */
   droppedBytes?: number;
   logFilePath?: string;
+  /**
+   * 下次增量读取的**消息级**游标（内存文本类 job 专用，目前只有 subagent）。
+   *
+   * 内存文本每次整体重生成，没有稳定的字节空间可推进，所以增量按"读到哪条消息"记。
+   * 执行器填本次交付到的最后一条消息 id，registry 存进 record.modelReadCursor；
+   * 字节日志类不填（继续用 offset/nextOffset）。
+   */
+  nextCursor?: string;
 }
 
 export interface JobOutcome {

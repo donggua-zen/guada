@@ -10,6 +10,7 @@ import { mintId } from "../../common/utils/id.util";
 import {
   JOB_CANCEL_WATCHDOG_MS,
   JOB_MAX_CONCURRENT_PER_SESSION,
+  JOB_NOTICE_MAX_BYTES,
   JOB_READ_DEFAULT_MAX_BYTES,
   JOB_READ_MAX_MAX_BYTES,
   JOB_READ_MIN_MAX_BYTES,
@@ -51,6 +52,15 @@ interface JobRecord {
    * 只挂模型路径；REST/前端继续显式传 offset，互不干扰。随 JobRecord 存灭。
    */
   modelReadOffset?: number;
+  /**
+   * 模型侧**消息级**游标（内存文本类 job 专用，目前只有 subagent}）：
+   * 上次 job_read 已交付到的 assistant 消息 id。undefined = 从未读过。
+   *
+   * 为什么不用 modelReadOffset：子代理的输出每次整体重生成（没有稳定字节空间），
+   * 按字节推进会让"上一次回答"在下一轮回答出现后被从读取视角冲掉。
+   * 按消息 id 记，就能保证「A+B 之后回了『收到』」时两次读取分别拿到 A+B 和「收到」。
+   */
+  modelReadCursor?: string;
   /**
    * 完成通知挂起标记：settle 时会话不空闲（运行中/队列非空）→ 不投递，
    * 等回合正常收尾或下一次空闲边界再投。回合开始时统一清除。
@@ -323,18 +333,37 @@ export class JobRegistryService
   async readIncremental(
     id: JobId,
     sessionId: string,
-    readOptions: { markReported?: boolean } = {},
+    readOptions: { markReported?: boolean; observe?: boolean } = {},
   ): Promise<{ output: JobOutputRead; job: JobSnapshot; incremental: boolean }> {
     const record = this.getRecord(id, sessionId);
+
+    // markReported 决定了"读完是否认领终态"；observe 透传给执行器做同一件事。
+    // 通知构建两者都传 false：正文先读、落库成功后才由 notifier 统一标记，
+    // 中途失败才能挂回 pending 重投（否则执行器已置 reported，markNoticePending 会被拒）。
+    const specOptions = readOptions.observe === false ? { observe: false } : {};
 
     if (!isByteLogJobKind(record.spec.kind)) {
       const result = await this.read(
         id,
         sessionId,
-        { maxBytes: JOB_READ_MAX_MAX_BYTES },
+        {
+          maxBytes: JOB_NOTICE_MAX_BYTES,
+          // 消息级游标：执行器据此只返回"上次读到的消息之后"的内容。
+          // incremental 明确告知执行器"这是增量读取"，即使游标尚未建立
+          // （首次读要拿全部未读，而不是"最后一条"）。
+          incremental: true,
+          ...(record.modelReadCursor !== undefined
+            ? { cursor: record.modelReadCursor }
+            : {}),
+          ...specOptions,
+        },
         readOptions,
       );
-      return { ...result, incremental: false };
+      // 只有本次真的交付了内容才推进游标；空读保持不动，否则新增内容会被跳过。
+      if (result.output.nextCursor !== undefined) {
+        record.modelReadCursor = result.output.nextCursor;
+      }
+      return { ...result, incremental: record.modelReadCursor !== undefined };
     }
 
     const maxBytes = JOB_READ_DEFAULT_MAX_BYTES;
@@ -345,7 +374,7 @@ export class JobRegistryService
     let result = await this.read(
       id,
       sessionId,
-      { offset: cursor, maxBytes },
+      { offset: cursor, maxBytes, ...specOptions },
       readOptions,
     );
     let droppedBytes = 0;
@@ -357,7 +386,7 @@ export class JobRegistryService
       result = await this.read(
         id,
         sessionId,
-        { offset: start, maxBytes },
+        { offset: start, maxBytes, ...specOptions },
         readOptions,
       );
     }
@@ -539,19 +568,72 @@ export class JobRegistryService
 
   /**
    * 完成通知挂起：settle 时会话不空闲（有活跃流）→ 不打断回合，等边界投递。
-   * 之后的交付有两条路：
+   * 之后的交付有两条路（所有 kind 一视同仁，不再有 shell 专属的进程层收割通道）：
    * ① 下一次 LLM 请求的工具边界（STEP_HANDOFF）由 JobNotifier 落库注入
-   *    （takePendingNotices；内存文本类带输出全文）；
-   * ② 回合正常收尾时 JobNotifier 批量投出（takePendingNotices）；
-   *    shell/remote-shell 的完成输出会先被 turn.stopping 续跑钩子在进程层收割，
-   *    收割时已 markReported —— 于是本标记在取出时因 reported 被跳过，不会重复投递。
+   *    （takePendingNotices；正文来自 readIncremental，即"一次自动化的 job_read"）；
+   * ② 回合正常收尾时 JobNotifier 批量投出（takePendingNotices）。
    * 回合以 user_cancel / error 收尾不投递：挂起通知保留，下一次边界/收尾机会送达
    * （不在回合开始时作废——通知不能丢；记录随 TTL 清理）。
+   *
+   * 注意：`reported` 只在消息落库/入队**成功之后**才置位，因此这里的守卫
+   * `if (record.reported) return` 不会把"读到了但没送达"的通知挡在门外。
    */
   markNoticePending(id: JobId): void {
     const record = this.jobs.get(id);
     if (!record || record.reported || !record.settled) return;
     record.noticePending = true;
+  }
+
+  /**
+   * 快照当前增量游标（字节 offset + 消息 cursor）。
+   *
+   * 通知构建会"先读正文、后落库"，读的时候游标已经推进；如果落库失败要挂回重投，
+   * 必须把游标恢复原样，否则重投只会读到空内容——通知就永久丢了内容。
+   */
+  snapshotReadCursor(id: JobId): { offset?: number; cursor?: string } {
+    const record = this.jobs.get(id);
+    return {
+      ...(record?.modelReadOffset !== undefined ? { offset: record.modelReadOffset } : {}),
+      ...(record?.modelReadCursor !== undefined ? { cursor: record.modelReadCursor } : {}),
+    };
+  }
+
+  /** 回滚到快照状态（配合 snapshotReadCursor，用于通知落库失败）。 */
+  restoreReadCursor(id: JobId, snapshot: { offset?: number; cursor?: string }): void {
+    const record = this.jobs.get(id);
+    if (!record) return;
+    record.modelReadOffset = snapshot.offset;
+    record.modelReadCursor = snapshot.cursor;
+  }
+
+  /**
+   * 把游标推进到"当前最新"（内容已通过别的途径交付给模型时用）。
+   *
+   * 目前只有 job_send 的空闲回执用它：那一次的回复已经写在回执正文里，
+   * 若不同步游标，下一次 job_read 会把同一段再给一遍。
+   * 读一次拿到的 `nextCursor` 就是最新——读失败则静默保持原游标（宁可重复，不可漏）。
+   */
+  advanceReadCursorToLatest(id: JobId, sessionId: string): Promise<void> {
+    // 无状态恢复路径（job 记录已被 TTL 清掉）没有 record 可推进游标：
+    // 那条路径每次读都返回"最新一条"，不存在重复消费问题，直接跳过。
+    const record = this.jobs.get(id);
+    if (!record) return Promise.resolve();
+    if (record.spec.sessionId !== sessionId) return Promise.resolve();
+    if (isByteLogJobKind(record.spec.kind)) {
+      // 字节日志类走 offset 游标，由读取本身推进，这里无需干预
+      return Promise.resolve();
+    }
+    return record.spec
+      .read({
+        maxBytes: JOB_NOTICE_MAX_BYTES,
+        ...(record.modelReadCursor ? { cursor: record.modelReadCursor } : {}),
+      })
+      .then((output) => {
+        if (output.nextCursor !== undefined) record.modelReadCursor = output.nextCursor;
+      })
+      .catch(() => {
+        /* 读失败保持原游标：下次 job_read 顶多重复一次，不会漏 */
+      });
   }
 
   /**
@@ -851,7 +933,12 @@ export class JobRegistryService
   }
 }
 
-/** 夹取 offset/maxBytes，避免模型传入 0、负数或超大值。 */
+/**
+ * 夹取 offset/maxBytes，避免模型传入 0、负数或超大值。
+ *
+ * 注意必须透传 `cursor` 与 `observe`：它们不是数值，无需夹取，但一旦被丢弃，
+ * 增量游标就传不到执行器（每次读都会变成"从头全量"），通知也会误认领终态。
+ */
 function normalizeReadOptions(options: JobReadOptions): JobReadOptions {
   const normalized: JobReadOptions = {};
   if (options.offset !== undefined) {
@@ -871,5 +958,8 @@ function normalizeReadOptions(options: JobReadOptions): JobReadOptions {
   } else {
     normalized.maxBytes = JOB_READ_DEFAULT_MAX_BYTES;
   }
+  if (options.cursor !== undefined) normalized.cursor = options.cursor;
+  if (options.observe !== undefined) normalized.observe = options.observe;
+  if (options.incremental !== undefined) normalized.incremental = options.incremental;
   return normalized;
 }

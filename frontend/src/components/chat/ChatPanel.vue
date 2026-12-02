@@ -215,6 +215,7 @@ import { useRouter } from "vue-router";
 const { t } = useI18n()
 import { apiService } from "../../services/ApiService";
 import { usePopup } from "@/composables/usePopup";
+import { releaseSessionImageUrls } from '@/utils/markdownImageLoader';
 import { toast, notify } from '@/components/ui/toastService';
 import { useSessionStore } from "../../stores/session";
 import { useSessionGroupStore } from "../../stores/sessionGroup";
@@ -260,6 +261,7 @@ import {
   resolvePlaceholderHeight,
   type MountedTurnGeometry,
 } from '@/utils/turnWindow'
+import { appendMountQueue, takeMountChunk } from '@/utils/mountChunk'
 import { perfStart, perfCount, traceSessionOpen, endSessionOpenTrace } from '@/utils/perf'
 import { themeOwnsBackground } from '@/services/theme-runtime'
 import { isResizeActivityActive } from '@/composables/useResizeActivity'
@@ -420,6 +422,17 @@ const { tokenStats: sharedTokenStats } = useSessionTokenStats(currentSessionIdRe
  */
 const effectiveSessionId = computed(() => {
   return props.sessionId || props.session?.id || '';
+});
+
+/**
+ * 会话切换时释放上一个会话的图片 blob 缓存。
+ *
+ * 图片生命周期绑会话：
+ * 会话内的卡片挂载/卸载都不释放，只有离开这个会话才整批回收。
+ * 这样打开大图查看器时，即使卡片被 diff 移除，blob 也不会失效。
+ */
+watch(effectiveSessionId, (next, prev) => {
+  if (prev && prev !== next) releaseSessionImageUrls(prev);
 });
 
 /**
@@ -961,6 +974,23 @@ const TURN_WINDOW_MAX_MOUNTED = (() => {
 /** 滚动停止后延迟规划一次卸载，避免滚动中反复量布局 */
 const TURN_WINDOW_IDLE_MS = 300
 
+// ── 分批挂载（加载更多的峰值治理）──
+// 一次 IO/几何扫描可能同时命中多个占位；整批提交会在一个 patch 里同步挂完
+// （实测 2 个回合 = 52ms 长任务，到顶兜底 8 个更差）。改为每轮最多 2 个、
+// 用 setTimeout(0) 立即让出，下一轮继续；锚点补偿仍走现有 nextTick 恢复。
+// 关闭：localStorage['gd:mount-batch']='0' 后刷新（退化为整批提交）。
+const MOUNT_BATCH_KEY = 'gd:mount-batch'
+const MOUNT_BATCH_MAX = 2
+/** 会话恢复未落定时最多延后多少轮，避免异常卡死的 applyingScrollRestore 造成死循环 */
+const MOUNT_DEFER_MAX = 30
+const mountBatchEnabled = (() => {
+  try {
+    return localStorage.getItem(MOUNT_BATCH_KEY) !== '0'
+  } catch {
+    return true
+  }
+})()
+
 const lazyTurnsEnabled = (() => {
   try {
     return localStorage.getItem(LAZY_TURNS_KEY) !== '0'
@@ -1007,6 +1037,8 @@ const hasUnmountedTurnsAbove = computed(() => {
 function resetLazyMountForOpen() {
   const list = visibleTurns.value
   prevVisibleTurnIds = list.map((t) => t.id)
+  // 丢弃上一会话残留的分批队列，避免把旧 id 挂进新会话
+  clearMountQueue()
   // 高度缓存按回合 id 命中，跨会话无意义；同时避免长会话切换后无限增长
   turnHeightCache.clear()
   if (!lazyTurnsEnabled) {
@@ -1074,7 +1106,8 @@ async function mountTurnsAround(turnId: string) {
   if (mountedTurnIds.value.has(turnId)) return
   const start = Math.max(0, index - LAZY_TURNS_INITIAL)
   const end = Math.min(list.length, index + LAZY_TURNS_INITIAL + 1)
-  mountPlaceholders(list.slice(start, end).map((t) => t.id))
+  // 跳转是用户主动导航：必须同步挂到目标，不能排进分批队列（否则落点会先看到占位）。
+  commitMount(list.slice(start, end).map((t) => t.id))
   await nextTick()
 }
 
@@ -1097,28 +1130,39 @@ function mountNextUnmountedBatch(count = 8) {
 }
 
 // 新回合（流式追加）自动挂载；删除的回合清理；同一会话内不重置已挂载集合。
+// 尾部回合（流式输出所在处）仍同步挂载；load-more 前插的历史整页走分批队列，
+// 避免「一次 patch 挂完一整页」。
 watch(() => visibleTurns.value.map((t) => t.id), (ids) => {
   if (!lazyTurnsEnabled) {
     prevVisibleTurnIds = ids
     return
   }
   const prev = new Set(prevVisibleTurnIds)
-  const next = new Set(mountedTurnIds.value)
-  let changed = false
+  const current = new Set(mountedTurnIds.value)
+  const visible = new Set(ids)
+  const added: string[] = []
   for (const id of ids) {
-    if (!prev.has(id) && !next.has(id)) {
-      next.add(id)
-      changed = true
-    }
+    if (!prev.has(id) && !current.has(id)) added.push(id)
   }
+  const tail = new Set(ids.slice(Math.max(0, ids.length - LAZY_TURNS_INITIAL)))
+  const immediate = added.filter((id) => tail.has(id))
+  const queued = added.filter((id) => !tail.has(id))
+
+  prevVisibleTurnIds = ids
+  const next = new Set(current)
+  let changed = false
   for (const id of next) {
-    if (!ids.includes(id)) {
+    if (!visible.has(id)) {
       next.delete(id)
       changed = true
     }
   }
-  prevVisibleTurnIds = ids
+  for (const id of immediate) {
+    next.add(id)
+    changed = true
+  }
   if (changed) mountedTurnIds.value = next
+  if (queued.length) enqueueMounts(queued)
 })
 
 // 占位观察：进入视口上下各 800px 即挂载。卸载由 reclaimTurnWindow 统一规划
@@ -1308,11 +1352,91 @@ function restoreContentAnchor() {
   }
 }
 
+// ── 分批挂载队列 ──
+// 提交一轮：把本批 id 写进 mountedTurnIds（一次 patch），并在挂载前记锚点、
+// 挂载后按 nextTick 恢复。队列只决定「这一轮挂哪些」，见 drainMountQueue。
+let mountQueue: string[] = []
+let mountDrainTimer: ReturnType<typeof setTimeout> | null = null
+let mountDrainToken = 0
+let mountDeferCount = 0
+
+/** 会话切换 / 组件卸载时丢弃未提交的批次（递增 token 让在途回调失效）。 */
+function clearMountQueue() {
+  mountQueue = []
+  mountDeferCount = 0
+  if (mountDrainTimer !== null) {
+    clearTimeout(mountDrainTimer)
+    mountDrainTimer = null
+  }
+  mountDrainToken += 1
+}
+
+/**
+ * 排下一轮（宏任务让出）：期间浏览器可以绘制/处理输入，滚动不会被连续挂载堵住。
+ * token 保证 clearMountQueue 之后在途的回调失效。
+ */
+function scheduleMountDrain() {
+  if (mountDrainTimer !== null) return
+  const token = mountDrainToken
+  mountDrainTimer = setTimeout(() => {
+    mountDrainTimer = null
+    if (token !== mountDrainToken) return
+    drainMountQueue()
+  }, 0)
+}
+
+function drainMountQueue() {
+  if (mountQueue.length === 0) return
+  // 骨架屏期间列表未渲染：丢弃队列；骨架隐去后的 resetLazyMountForOpen 会重新扫描。
+  if (showSkeleton.value) {
+    mountQueue = []
+    mountDeferCount = 0
+    return
+  }
+  // 会话恢复未落定：让恢复先完成，避免挂载批次改变可滚动范围。
+  if (pendingScrollRestore || applyingScrollRestore) {
+    if (mountDeferCount >= MOUNT_DEFER_MAX) {
+      mountQueue = []
+      mountDeferCount = 0
+      return
+    }
+    mountDeferCount += 1
+    scheduleMountDrain()
+    return
+  }
+  mountDeferCount = 0
+  const { chunk, rest } = takeMountChunk(mountQueue, mountedTurnIds.value, MOUNT_BATCH_MAX)
+  mountQueue = rest
+  if (chunk.length) commitMount(chunk)
+  if (mountQueue.length) scheduleMountDrain()
+}
+
+/** 入队（保序去重、跳过已挂载）；关闭分批时退化为整批同步提交。 */
+function enqueueMounts(ids: string[]) {
+  if (!ids.length) return
+  if (!lazyTurnsEnabled || !mountBatchEnabled) {
+    commitMount(ids)
+    return
+  }
+  const next = appendMountQueue(mountQueue, ids, mountedTurnIds.value)
+  if (next.length === mountQueue.length) return
+  mountQueue = next
+  scheduleMountDrain()
+}
+
 /**
  * 统一挂载入口：Observer 与滚动几何兜底共用。
- * 挂载前记录视口锚点，挂载后由内容锚点保持器把同一锚点钉回原位。
+ * 分批开启时先入队，每轮最多 MOUNT_BATCH_MAX 个（见 drainMountQueue）；
+ * 关闭时等价于原来的整批提交。
  */
 function mountPlaceholders(ids: string[]) {
+  enqueueMounts(ids)
+}
+
+/**
+ * 提交一批挂载：挂载前记录视口锚点，挂载后由内容锚点保持器把同一锚点钉回原位。
+ */
+function commitMount(ids: string[]) {
   const next = new Set(mountedTurnIds.value)
   let changed = false
   for (const id of ids) {
@@ -1359,25 +1483,6 @@ function mountVisiblePlaceholders() {
 }
 
 // ── 有界窗口：卸载视口外的已挂载回合 ──────────────────────────────
-/**
- * 实测已挂载回合的内容高度并写入缓存。
- *
- * 只取内容高度（getBoundingClientRect().height，不含外边距）：占位在 CSS 里采用与
- * `.turn-wrapper` 相同的外边距，相邻元素之间的外边距折叠行为与真实回合一致，
- * 因此不需要把外边距折算进高度。若把外边距算进高度，占位与下一个真实回合相接处
- * 会重复计入一次间距。
- */
-function measureMountedTurnHeights(entries: HTMLElement[]): void {
-  for (const el of entries) {
-    const id = el.dataset.turnId
-    if (!id) continue
-    const height = el.getBoundingClientRect().height
-    if (Number.isFinite(height) && height > 0) {
-      turnHeightCache.set(id, Math.round(height))
-    }
-  }
-}
-
 /** 规划并执行一次卸载；返回是否真的卸载了内容。 */
 function reclaimTurnWindow(): boolean {
   if (!lazyTurnsEnabled) return false
@@ -1387,6 +1492,8 @@ function reclaimTurnWindow(): boolean {
   // 滚动恢复未落定前不卸载：目标位置还没到，卸载会改变可滚动范围。
   if (pendingScrollRestore || applyingScrollRestore) return false
   if (showSkeleton.value) return false
+  // 分批挂载未排空时不卸载：避免「刚挂上又立刻退回占位」的双向抖动。
+  if (mountQueue.length > 0) return false
 
   const root = scrollContainerRef.value?.getScrollElement?.()
   if (!root) return false
@@ -1395,13 +1502,19 @@ function reclaimTurnWindow(): boolean {
   )
   if (elements.length <= TURN_WINDOW_MAX_MOUNTED) return false
 
-  measureMountedTurnHeights(elements)
-
   const rootRect = root.getBoundingClientRect()
+  // 一次 rect 读取同时服务两件事：刷新卸载后的占位高度缓存、构造规划几何。
+  // 只取内容高度（不含外边距）：占位在 CSS 里采用与 `.turn-wrapper` 相同的外边距，
+  // 相邻元素之间的外边距折叠行为与真实回合一致，因此不需要把外边距折算进高度；
+  // 若折算进去，占位与下一个真实回合相接处会重复计入一次间距。
   const entries: MountedTurnGeometry[] = elements.map((el) => {
     const rect = el.getBoundingClientRect()
+    const id = el.dataset.turnId ?? ''
+    if (id && Number.isFinite(rect.height) && rect.height > 0) {
+      turnHeightCache.set(id, Math.round(rect.height))
+    }
     return {
-      id: el.dataset.turnId ?? '',
+      id,
       top: rect.top - rootRect.top,
       bottom: rect.bottom - rootRect.top,
       height: rect.height,
@@ -1688,6 +1801,7 @@ onUnmounted(() => {
   ariaHiddenTurnIds.value.clear();
   turnObserver?.disconnect();
   turnObserver = null;
+  clearMountQueue();
   if (visibleCheckTimer !== null) {
     clearTimeout(visibleCheckTimer);
     visibleCheckTimer = null;

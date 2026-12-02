@@ -13,14 +13,10 @@
       @keydown.enter.prevent="toggle"
       @keydown.space.prevent="toggle"
     >
-      <!-- 与分组标题同一套「图标 ↔ 箭头」hover 互换：图标常显，hover 淡出，
-           箭头只在 hover/展开时出现（两者 absolute inset-0，避免重叠） -->
+      <!-- 图标常驻，不参与 hover 互换：展开/收起的指示统一交给右端箭头，
+           左侧不再出现「图标变箭头」的位移与重影 -->
       <span class="relative w-4 h-4 shrink-0 flex items-center justify-center">
-        <ToolTodoIcon v-if="!expanded" class="absolute inset-0 w-4 h-4 transition-opacity duration-200"
-          :class="[iconClass, hasItems ? 'group-hover:opacity-0' : '']" />
-        <ChevronDown12Regular v-if="hasItems" class="absolute inset-0 w-4 h-4 transition-all duration-200"
-          :class="expanded ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'"
-          :style="expanded ? {} : { transform: 'rotate(-90deg)' }" />
+        <ToolTodoIcon class="absolute inset-0 w-4 h-4" :class="iconClass" />
       </span>
       <span class="ml-2 shrink-0">{{ t('chat.todo.label') }}</span>
       <span class="todo-summary ml-2 min-w-0 truncate text-sm text-(--gd-color-text-subtle)">
@@ -29,6 +25,10 @@
       <span v-if="hasItems" class="todo-count ml-2 shrink-0 font-mono text-sm text-(--gd-color-text-subtlest)">
         {{ doneCount }}/{{ items.length }}
       </span>
+      <!-- 展开箭头：右端对齐、默认隐藏、hover 显示；闭合朝右（-90°），展开朝下 -->
+      <ChevronDown12Regular v-if="hasItems"
+        class="w-4 h-4 shrink-0 ml-auto text-(--gd-color-text-subtlest) transition-all duration-200"
+        :class="expanded ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 -rotate-90'" />
     </div>
 
     <!-- 展开态：只有列表卡片带背景 -->

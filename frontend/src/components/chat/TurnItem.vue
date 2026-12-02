@@ -77,28 +77,25 @@
                单组渲染与展开状态由 ProcessGroupView 承担（同一份结构也要在工作段折叠区内复用）。 -->
           <!-- 工作段折叠区：锚点（最终正文 / 计划卡）之前的所有工作整体收起 -->
           <div v-if="fold.enabled" class="work-history">
-            <!-- 入口行：与分组标题同一套图标/箭头互换与文本规格 -->
+            <!-- 入口行：纯文案 + 右端箭头。
+                 箭头常显（与分组标题不同，它是这一行的唯一指示），收起朝右（-90°）、展开朝下；
+                 左侧不放任何图标或空槽，否则文字会凭空缩进。 -->
             <div class="process-group__header text-sm group" role="button" tabindex="0"
               :aria-expanded="historyOpen" :aria-label="workedLabel"
               data-gd-work-history-trigger="true"
               @click="toggleHistory"
               @keydown.enter.prevent="toggleHistory" @keydown.space.prevent="toggleHistory">
-              <span class="relative w-4 h-4 shrink-0 flex items-center justify-center">
-                <!-- 图标槽与分组标题同一套规则：图标只在收起态渲染，展开态只剩箭头。
-                     不能只靠 hover 淡出——展开后两者会同时可见，叠成「时钟 + 箭头」的重影。 -->
-                <Clock12Regular v-if="!historyOpen"
-                  class="group-header-icon absolute inset-0 w-4 h-4 transition-opacity duration-200 group-hover:opacity-0 text-(--gd-color-text-subtle)" />
-                <ChevronDown12Regular
-                  class="absolute inset-0 w-4 h-4 transition-all duration-200"
-                  :class="historyOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'"
-                  :style="historyOpen ? {} : { transform: 'rotate(-90deg)' }" />
-              </span>
-              <span class="shrink-0 ml-2 text-(--gd-color-text-subtle)">{{ workedLabel }}</span>
+              <span class="shrink-0 text-(--gd-color-text-subtle)">{{ workedLabel }}</span>
+              <!-- 箭头紧跟文案（不右对齐）：这一行是「一句话 + 展开指示」，不是列表行。
+                   ml-2 保持与文字贴身，避免视线横跨整行才找到箭头。 -->
+              <ChevronDown12Regular
+                class="w-4 h-4 shrink-0 ml-2 text-(--gd-color-text-subtlest) transition-all duration-200"
+                :class="historyOpen ? '' : '-rotate-90'" />
             </div>
             <div class="work-history__collapsible"
-              :class="{ 'is-expanded': historyOpen, 'no-transition': historyInstant }">
+              :class="{ 'is-expanded': historyOpen }">
               <div class="work-history__body">
-                <div v-if="historyMounted" class="space-y-2 py-2">
+                <div v-if="historyMounted" class="work-history__inner">
                   <ProcessGroupView v-for="group in historyGroups" :key="group.id"
                     :group="group" :is-active="false" :is-streaming="streamingState.isStreaming"
                     :turn-id="props.turn.id" :session-id="sessionId"
@@ -187,7 +184,7 @@
 <script setup lang="ts">
 import { computed, ref, nextTick, onBeforeUnmount } from "vue";
 import { useI18n } from "vue-i18n";
-import { Alert16Regular, BookOpen16Regular, Clock12Regular, ChevronDown12Regular } from "@vicons/fluent";
+import { Alert16Regular, BookOpen16Regular, ChevronDown12Regular } from "@vicons/fluent";
 import { FileItem, Avatar } from "../ui";
 import { formatTime } from '../../utils';
 import { toResourceUrl } from '../../utils/url';
@@ -210,7 +207,7 @@ import { previewFile } from '@/utils/workspacePreview';
 import { planWorkFold } from '@/utils/workFold';
 import { formatTurnDuration } from '@/utils/turnDuration';
 import { disclosureKey, getDisclosure, setDisclosure } from '@/utils/disclosureState';
-import { estimateGroupLines, resolveActiveGroupIndex, shouldMountGroupBody } from './groupExpansion';
+import { resolveActiveGroupIndex, shouldMountGroupBody } from './groupExpansion';
 import { perfCount } from '@/utils/perf';
 
 const { t } = useI18n();
@@ -312,12 +309,10 @@ const lazyGroupsEnabled = (() => {
   }
 })();
 
-/** 过渡时长（与 CSS 的 grid-template-rows 保持一致） */
-const WORK_HISTORY_ANIMATION_MS = 150;
+/** 过渡时长（与 CSS 的 grid-template-rows / opacity 保持一致） */
+const WORK_HISTORY_ANIMATION_MS = 200;
 /** 动画期额外余量：后台标签页的 transitionend/合成器提交可能晚于过渡时长 */
 const ANIMATION_SETTLE_MS = 60;
-/** 估算行数超过该值就瞬时展开/收起：大分组正是动画收益最低、单帧最贵的那类 */
-const INSTANT_EXPAND_ESTIMATE_LINES = 60;
 
 /**
  * 正在播放展开/收起动画：这段时间内内容必须保持挂载，
@@ -457,13 +452,14 @@ const historyOverride = computed(() => getDisclosure(historyKey.value));
  */
 const historyOpen = computed(() => historyOverride.value ?? false);
 
-/** 折叠区行数估算：超大时跳过高度动画（与分组同一口径，避免逐帧重排大子树） */
-const historyInstant = computed(() => {
-  let lines = 0;
-  for (const group of historyGroups.value) lines += estimateGroupLines(group.items);
-  return lines > INSTANT_EXPAND_ESTIMATE_LINES;
-});
-
+/**
+ * 折叠区不跳过高度动画。
+ *
+ * 分组层有「估算行数超阈值就瞬时展开」的优化（避免逐帧重排大子树），这里刻意不照搬：
+ * 折叠区里的分组默认是**收起**的，它们的工具行/思考内容根本不挂载，真实 DOM 很浅；
+ * 用 estimateGroupLines 去估会把"没渲染的行"也数进去，得出一个虚高的阈值判断，
+ * 结果长回合几乎永远命中 → 展开没有任何过渡，点一下内容瞬间蹦出来。
+ */
 /** 收起且不在动画中 → 不挂载子树（与分组共用同一条判定） */
 const historyMounted = computed(() => {
   if (!lazyGroupsEnabled) return true;
@@ -487,7 +483,7 @@ const toggleHistory = (): void => {
   const next = !historyOpen.value;
   setDisclosure(historyKey.value, next);
   // 收起时必须让内容多留一会儿：动画结束前摘掉子树，0fr 会当场塌掉。
-  if (!next && !historyInstant.value) markHistoryAnimating();
+  if (!next) markHistoryAnimating();
   perfCount('turn.expand');
 };
 
@@ -743,8 +739,10 @@ const handleImageClick = (file: FileAttachment) => {
 };
 
 /**
- * 正文 Markdown 图片的预览：地址已在渲染阶段解析成工作区取图 URL，
- * 这里只负责把同组图片交给查看器（同组左右切换，独立图片只预览自身）。
+ * 正文 Markdown 图片的预览。
+ *
+ * 图片地址是 blob（正文 img.src），生命周期绑会话，查看器直接复用即可——
+ * 卡片被 diff 移除也不会 revoke，所以不需要额外的 pin 机制。
  */
 const handleMarkdownImagePreview = (urls: string[], index: number) => {
   if (!urls.length) return;
@@ -976,23 +974,58 @@ html.gd-resizing-moved .turn-wrapper:not(.turn-wrapper--no-cv) {
 }
 
 /* 与 .process-group__collapsible 同一套高度动画（150ms，超出阈值瞬时） */
+/* 展开/收起动画：高度用 grid-template-rows 0fr→1fr 插值，内容同时淡入，
+   让"点一下内容就蹦出来"变成明显的展开过程。
+   200ms + ease-out：比线性更快进入可见区域，收尾柔和；与 JS 的
+   WORK_HISTORY_ANIMATION_MS（控制卸载时机）必须保持一致。 */
 .work-history__collapsible {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: grid-template-rows 0.2s cubic-bezier(0.25, 0.8, 0.35, 1);
 }
 
 .work-history__collapsible.is-expanded {
   grid-template-rows: 1fr;
 }
 
-.work-history__collapsible.no-transition {
-  transition: none;
-}
-
 .work-history__body {
   min-height: 0;
   overflow: hidden;
+  /* 高度插值之外再叠一层淡入：纯高度动画在内容稀疏时看着仍像"瞬间出现"，
+     透明度让眼睛先看到"有东西在展开"。收起时反向淡出，与 0fr 同步归零。 */
+  opacity: 0;
+  transition: opacity 0.16s ease-out;
+}
+
+.work-history__collapsible.is-expanded .work-history__body {
+  opacity: 1;
+}
+
+/* 折叠区内部的垂直节奏统一在这里决定。
+   组的 .process-group 自带 margin: 16px 0；如果照搬进折叠区，会与外层内边距
+   叠加成一大块空洞（实测「已思考 / 待办」两行之间凭空多出 24px）。
+   这里用 flex + gap 接管间距，并把组 margin 归零，保证折叠区内的行距与
+   折叠区外（正文之间的 8px）观感一致。 */
+.work-history__inner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* 与入口行之间留一口气；放在 inner 而不是 body 上，收起时 inner 不挂载，
+     不会给 0fr 的容器撑出高度。底部不再加内边距——与后文的分隔由
+     .work-history 的 margin-bottom 统一提供，避免又叠出一块 24px 空洞。 */
+  padding-top: 8px;
+}
+
+.work-history__inner :deep(.process-group) {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+/* 折叠区内的组内容不套遮罩：折叠区本身就是「被收起来的历史」，
+   再叠一层上下 16px 的渐变会让组内最后一行文字看起来被切掉半截。 */
+.work-history__inner :deep(.process-group__body-scroll) {
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 
 /* A/B 开关（gd:lazy-groups=0）关闭延迟挂载时，收起态让子树退出布局与绘制 */

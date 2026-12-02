@@ -9,8 +9,9 @@ import { ChatRunnerService } from "../chat/chat-runner.service";
 import type { QueueSource } from "../chat/chat-runner.service";
 import { HOOKS, type StepHandoffPayload } from "../chat/types/hooks.contract";
 import { JobRegistryService } from "./job-registry.service";
-import { isByteLogJobKind, JOB_NOTICE_MAX_BYTES } from "./job.types";
+import { JOB_NOTICE_MAX_BYTES } from "./job.types";
 import type { JobId, JobSettledEvent, JobSnapshot } from "./job.types";
+import { mergeJobSources, orderJobsForNotice, type MergedJobSource } from "./job-notice-batch";
 import type { RolePluginConfig } from "../plugins/types/plugin.types";
 
 /** 回合收尾事件（ChatRunner finally 发出；normalFinish 与 processQueue 同一道门） */
@@ -33,10 +34,14 @@ interface TurnFinishedEvent {
  * - user_cancel / error 收尾 → 不在该收尾投递；挂起通知留给下一次边界/收尾机会
  *   （不再在回合开始时作废——通知不能丢，只会在下一机会送达）。
  *
- * 通知正文：内存文本类 kind（subagent 等）直接带最终输出（尾部切片，上限
- * JOB_NOTICE_MAX_BYTES），模型无需二次 job_read；shell / remote-shell / pty 的输出有
- * 专用的进程层收割通道（turn.stopping / poll），正文保持状态 + 读取入口，
- * 避免与收割路径重复投递同一份输出。
+ * 通知正文：**一次自动化的 job_read**。所有 kind 统一走 registry.readIncremental——
+ * 有 modelReadOffset（运行期读过）时只给未读增量，无游标则从头读并在超限时丢最早、
+ * 保留最新（上限 JOB_NOTICE_MAX_BYTES）。读取推进 modelReadOffset（通知即已读），
+ * 但刻意不置 reported：正文要先落库成功，notifier 才在 appendMessages 之后统一标记，
+ * 中途失败才能挂回 pending 重投。
+ *
+ * 合并：同一次边界/收尾的多个作业合成**一条消息、多个 text block**，避免模型在一条
+ * 消息里逐个处理 N 个独立请求（见 job-notice-batch.ts）。
  *
  * 去重：投递成功（落库 / enqueueMessage 返回）那一刻才 markReported，且用 inFlight
  * 防并发双投。失败时保持 reported=false 并挂回待投递队列，下一次边界或回合收尾重试。
@@ -85,12 +90,12 @@ export class JobNotifierService {
     if (!event.notify) return;
     if (event.job.reported) return;
 
-    // 会话在跑：本轮自己会 drain/read，通知先挂起
-    if (this.chatRunner.hasActiveStream(event.job.sessionId)) {
-      this.registry.markNoticePending(event.job.id);
-      return;
-    }
-    await this.deliver(event.job);
+    // 会话在跑：本轮自己会 drain/read，通知先挂起。
+    // 空闲时也不能只投这一条——同批次里的其他作业要一起合并，因此先挂起再统一取批。
+    this.registry.markNoticePending(event.job.id);
+    if (this.chatRunner.hasActiveStream(event.job.sessionId)) return;
+
+    await this.deliverBatch(this.registry.takePendingNotices(event.job.sessionId));
   }
 
   /**
@@ -101,10 +106,16 @@ export class JobNotifierService {
    * 不返回 handoff 决策：注入不打断当前回合；若同一边界恰好有队列 inject 交接，
    * 已落库的通知会在新回合首个请求送达，不丢。
    *
+   * 所有 kind 一视同仁走同一条路径（含 shell / remote-shell）：它们过去由进程层
+   * turn.stopping 收割，那条通道已取消。保留跳过会让它们在"回合异常收尾"时
+   * 永远等不到投递机会，直到 TTL 清掉记录——即「job 退出但 AI 不知道」。
+   *
+   * **同批次合并成一条消息**：逐条注入会让模型在一条消息里处理 N 个独立请求，
+   * 拖慢回合。合并后每段仍是独立的 text block，模型一次看到全部。
+   *
    * 逐条构建（单条失败挂回、不影响其他）→ 一次性 appendMessages → 成功后统一
    * markReported（落库失败则全部挂回，reported 未置位，回合收尾重试）→
-   * 逐条发 user_message 实时事件（projector 按 messageId 幂等；失败不影响投递，
-   * 刷新/重放可见）。
+   * 发一条 user_message 实时事件（projector 按 messageId 幂等）。
    */
   @OnEvent(HOOKS.STEP_HANDOFF)
   async handleStepHandoffBoundary(payload: StepHandoffPayload): Promise<void> {
@@ -114,33 +125,19 @@ export class JobNotifierService {
     const pending = this.registry.takePendingNotices(sessionId);
     if (pending.length === 0) return;
 
-    const built: Array<{ job: JobSnapshot; message: Message }> = [];
+    const built: Array<{ job: JobSnapshot; notice: string; cursor: { offset?: number; cursor?: string } }> = [];
     for (const job of pending) {
-      // shell / remote-shell / pty 的输出由进程层收割通道（turn.stopping）交付，
-      // 边界不代投：挂回 pending，保持既有收尾兜底语义。
-      if (isByteLogJobKind(job.kind)) {
-        this.registry.markNoticePending(job.id);
-        continue;
-      }
       if (job.reported || this.inFlight.has(job.id)) continue;
       this.inFlight.add(job.id);
+      // 读之前快照：正文读出来后游标已推进，落库失败必须退回才能重投。
+      const cursor = this.registry.snapshotReadCursor(job.id);
       try {
-        const notice = await this.buildNotice(job);
-        built.push({
-          job,
-          message: {
-            id: payload.sessionContext.generateMessageId(),
-            role: "user",
-            kind: "user",
-            source: this.buildMessageSource(job),
-            metadata: {},
-            content: [{ type: "text", text: wrapSystemReminder(notice) }],
-          },
-        });
+        built.push({ job, notice: await this.buildNotice(job), cursor });
       } catch (error: any) {
         this.logger.error(
           `边界注入构建作业完成通知失败 (${job.id}): ${error?.message ?? error}`,
         );
+        this.registry.restoreReadCursor(job.id, cursor);
         this.registry.markNoticePending(job.id);
       } finally {
         this.inFlight.delete(job.id);
@@ -148,34 +145,65 @@ export class JobNotifierService {
     }
     if (built.length === 0) return;
 
+    const message = this.composeBatchMessage(
+      payload.sessionContext.generateMessageId(),
+      built,
+    );
     try {
-      await payload.sessionContext.appendMessages(built.map((b) => b.message));
+      await payload.sessionContext.appendMessages([message]);
     } catch (error: any) {
       // 落库失败：reported 未置位，全部挂回待投递队列，回合收尾重试。
+      // 同时把游标退回读取前——否则重投拿到的是空内容（正文已被这次失败的读"消费"了）。
       this.logger.error(
         `边界注入落库失败 (session=${sessionId}): ${error?.message ?? error}`,
       );
-      for (const { job } of built) this.registry.markNoticePending(job.id);
+      for (const { job, cursor } of built) {
+        this.registry.restoreReadCursor(job.id, cursor);
+        this.registry.markNoticePending(job.id);
+      }
       return;
     }
     for (const { job } of built) this.registry.markReported(job.id);
 
     // 实时广播：turnId 归属当前回合（与落库的回合括号一致，刷新重放同位）。
     // 广播失败只影响本窗口的实时展示，不影响模型可见性与重放。
-    for (const { message } of built) {
-      try {
-        await payload.sessionContext.publishStream({
-          type: "user_message",
-          messageId: message.id,
-          turnId: payload.turnId ?? message.id,
-          userMessage: message,
-        });
-      } catch (error: any) {
-        this.logger.warn(
-          `边界注入实时广播失败 (${message.id}): ${error?.message ?? error}`,
-        );
-      }
+    try {
+      await payload.sessionContext.publishStream({
+        type: "user_message",
+        messageId: message.id,
+        turnId: payload.turnId ?? message.id,
+        userMessage: message,
+      });
+    } catch (error: any) {
+      this.logger.warn(
+        `边界注入实时广播失败 (${message.id}): ${error?.message ?? error}`,
+      );
     }
+  }
+
+  /**
+   * 多条通知 → 一条消息（每段一个 text block）。
+   *
+   * 前端 `EventCard.noticeText` 会把 blocks 逐段取出、stripSystemReminder 再拼接，
+   * 因此合并后仍能完整展开阅读；source 走 mergeJobSources 决定卡片形态。
+   */
+  private composeBatchMessage(
+    messageId: string,
+    built: ReadonlyArray<{ job: JobSnapshot; notice: string }>,
+  ): Message {    const jobs = orderJobsForNotice(built.map((b) => b.job));
+    const noticeByJobId = new Map(built.map((b) => [b.job.id, b.notice]));
+    const merged = mergeJobSources(jobs);
+    return {
+      id: messageId,
+      role: "user",
+      kind: "user",
+      source: this.buildMessageSource(jobs[0]!, merged),
+      metadata: {},
+      content: jobs.map((job) => ({
+        type: "text",
+        text: wrapSystemReminder(noticeByJobId.get(job.id) ?? ""),
+      })),
+    };
   }
 
   /** 回合正常收尾：投出本轮挂起的通知（含 drain 未消费的）。 */
@@ -185,13 +213,13 @@ export class JobNotifierService {
     if (this.registry.isShuttingDown()) return;
 
     const pending = this.registry.takePendingNotices(event.sessionId);
-    for (const job of pending) {
-      await this.deliver(job);
-    }
+    if (pending.length === 0) return;
+    // 同一批合并成一条消息入队（与边界注入同语义），避免一次收尾刷出 N 条通知。
+    await this.deliverBatch(pending);
   }
 
   /**
-   * 投递一条完成通知。
+   * 投递一批完成通知（合并成一条消息）。
    *
    * 顺序：判重（reported / inFlight）→ 构建正文 → enqueueMessage **成功后**才 markReported。
    * 旧实现是"先 markReported 再入队"，入队抛错就永久丢失通知（reported 已置位，
@@ -199,31 +227,50 @@ export class JobNotifierService {
    * 下一次回合正常收尾（handleTurnFinished）会重试。
    * markReported 仍是"结果已通告"的唯一真相：子 Agent 的 onReported 据此清 completed/补记运行结束。
    */
-  private async deliver(job: JobSnapshot): Promise<void> {
-    if (job.reported || this.inFlight.has(job.id)) return;
-    this.inFlight.add(job.id);
+  private async deliverBatch(jobs: readonly JobSnapshot[]): Promise<void> {
+    const built: Array<{ job: JobSnapshot; notice: string; cursor: { offset?: number; cursor?: string } }> = [];
+    for (const job of jobs) {
+      if (job.reported || this.inFlight.has(job.id)) continue;
+      this.inFlight.add(job.id);
+      const cursor = this.registry.snapshotReadCursor(job.id);
+      try {
+        // 先构建正文（内部要 await 判定 job 工具族可见性），避免拿着半成品入队
+        built.push({ job, notice: await this.buildNotice(job), cursor });
+      } catch (error: any) {
+        // 通知失败不能让执行器结算流程抛错；挂回待投递队列，正常收尾时重试。
+        this.logger.error(
+          `投递作业完成通知失败 (${job.id}): ${error?.message ?? error}`,
+        );
+        this.registry.restoreReadCursor(job.id, cursor);
+        this.registry.markNoticePending(job.id);
+        this.inFlight.delete(job.id);
+      }
+    }
+    if (built.length === 0) return;
+
+    const jobsInOrder = orderJobsForNotice(built.map((b) => b.job));
+    const noticeByJobId = new Map(built.map((b) => [b.job.id, b.notice]));
     try {
-      // 先构建正文（内部要 await 判定 job 工具族可见性），避免拿着半成品入队
-      const notice = await this.buildNotice(job);
       await this.chatRunner.enqueueMessage({
-        sessionId: job.sessionId,
-        blocks: [
-          {
-            type: "text",
-            text: wrapSystemReminder(notice),
-          },
-        ],
-        source: this.buildSource(job),
+        sessionId: jobsInOrder[0]!.sessionId,
+        blocks: jobsInOrder.map((job) => ({
+          type: "text",
+          text: wrapSystemReminder(noticeByJobId.get(job.id) ?? ""),
+        })),
+        source: this.buildSource(jobsInOrder[0]!, mergeJobSources(jobsInOrder)),
       });
-      this.registry.markReported(job.id);
+      for (const { job } of built) this.registry.markReported(job.id);
     } catch (error: any) {
-      // 通知失败不能让执行器结算流程抛错；挂回待投递队列，正常收尾时重试。
       this.logger.error(
-        `投递作业完成通知失败 (${job.id}): ${error?.message ?? error}`,
+        `批量投递作业完成通知失败 (${built.map((b) => b.job.id).join(",")}): ${error?.message ?? error}`,
       );
-      this.registry.markNoticePending(job.id);
+      // 入队失败同样要退游标，否则重投读到空内容
+      for (const { job, cursor } of built) {
+        this.registry.restoreReadCursor(job.id, cursor);
+        this.registry.markNoticePending(job.id);
+      }
     } finally {
-      this.inFlight.delete(job.id);
+      for (const { job } of built) this.inFlight.delete(job.id);
     }
   }
 
@@ -270,33 +317,30 @@ export class JobNotifierService {
     const log = job.logFilePath ? `\nLog file: ${job.logFilePath}` : "";
     const head = `Background job ${job.id} (${job.kind}: ${job.label}${handle}) finished [status: ${job.status}${exit}]${detail}.`;
 
-    if (isByteLogJobKind(job.kind)) {
-      // shell / remote-shell / pty 的输出走进程层收割通道（turn.stopping / poll），
-      // 正文带全文会在下一回合收尾重复投递同一份输出——保持状态 + 读取入口。
-      const readHint = (await this.isJobsToolkitVisible(job.sessionId))
-        ? `\nUse job_read ${job.id} to read the output.`
-        : "";
-      return `${head}${readHint}${log}`;
-    }
-
-    // 内存文本类（subagent 等）：最终输出随通知直达模型（尾部切片），
-    // 免去二次 job_read。读取失败降级为纯状态通知——读失败绝不能变成通知丢失。
+    // 通知正文 = 一次自动化的 job_read：对所有 kind 统一走 readIncremental。
+    // - 有 modelReadOffset（运行期读过）→ 只给未读增量，不重复投喂；
+    // - 无游标 → 从头读，超上限时丢最早、保留最新（readIncremental 内已有该算法）；
+    // - 读取本身推进 modelReadOffset（通知即已读），但 markReported 传 false：
+    //   正文要先落库成功，notifier 才在 appendMessages 之后统一标记；
+    //   observe:false 同理透传到执行器，避免 readProcessLog 提前置 reported 让重投被拒。
     let outputSection = "";
     let outputTruncated = false;
     let readFailureHint = "";
+    // 读取前快照游标：落库失败要把游标退回去，否则重投只会读到空内容。
+    const cursorSnapshot = this.registry.snapshotReadCursor(job.id);
     try {
-      const { output } = await this.registry.read(
-        job.id,
-        job.sessionId,
-        { maxBytes: JOB_NOTICE_MAX_BYTES },
-        { markReported: false },
-      );
+      const { output } = await this.registry.readIncremental(job.id, job.sessionId, {
+        markReported: false,
+        observe: false,
+      });
       const text = (output.text ?? "").trim();
       if (text) {
         outputTruncated = output.truncated === true;
         outputSection = `\n--- output ---\n${text}\n--- end of output ---`;
       }
     } catch (error: any) {
+      // 读失败也要把游标退回去（可能已部分推进）
+      this.registry.restoreReadCursor(job.id, cursorSnapshot);
       this.logger.warn(
         `通知读取作业输出失败，降级为纯状态 (${job.id}): ${error?.message ?? error}`,
       );
@@ -323,7 +367,30 @@ export class JobNotifierService {
     return `${head}${outputSection}${readHint}${log}`;
   }
 
-  private buildSource(job: JobSnapshot): QueueSource {
+  /**
+   * 队列来源。`merged` 由 mergeJobSources 给出（合并通知时它是整批的代表），
+   * 缺省则按单条 job 推导——保持既有单条投递行为不变。
+   */
+  private buildSource(
+    job: JobSnapshot,
+    merged?: MergedJobSource,
+  ): QueueSource {
+    if (merged) {
+      return merged.kind === "sub_agent"
+        ? {
+            kind: "sub_agent",
+            subSessionId: merged.subSessionId ?? job.handle ?? job.id,
+            agentName: merged.agentName ?? job.label,
+            jobId: merged.jobId,
+          }
+        : {
+            kind: "process_monitor",
+            processId: merged.processId ?? job.handle,
+            jobId: merged.jobId,
+            event: job.status,
+            exitCode: job.exitCode,
+          };
+    }
     if (job.kind === "subagent") {
       return {
         kind: "sub_agent",
@@ -345,8 +412,30 @@ export class JobNotifierService {
   /**
    * 边界注入落库用的严格 MessageSource（与 buildSource 的 QueueSource 分开：
    * MessageSource 的 subSessionId / processId 必填，落库形状必须满足 replayer 契约）。
+   *
+   * 合并通知传 `merged`（整批代表），单条传 `job`——两者都给出时 merged 优先。
    */
-  private buildMessageSource(job: JobSnapshot): MessageSource {
+  private buildMessageSource(
+    job: JobSnapshot,
+    merged?: MergedJobSource,
+  ): MessageSource {
+    if (merged) {
+      // MessageSource 是闭集（多作业不能带 count/逗号 id）：合并时取代表作业的身份，
+      // 具体是哪几条由正文逐段写明。
+      const representativeId = merged.count && merged.count > 1 ? job.id : merged.jobId;
+      return merged.kind === "sub_agent"
+        ? {
+            kind: "sub_agent",
+            subSessionId: merged.subSessionId ?? job.handle ?? representativeId,
+            agentName: merged.agentName ?? job.label,
+            jobId: representativeId,
+          }
+        : {
+            kind: "process_monitor",
+            processId: merged.processId ?? job.handle ?? representativeId,
+            jobId: representativeId,
+          };
+    }
     if (job.kind === "subagent") {
       return {
         kind: "sub_agent",

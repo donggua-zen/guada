@@ -60,6 +60,30 @@ interface ExternalManifest {
 /** 插件目录来源：builtin=随包分发（resources/plugins），dev=开发仓库目录，user=用户安装目录 */
 type PluginSource = "builtin" | "dev" | "user";
 
+/**
+ * 判断 readdir 的一项是否是「应该是插件的目录」。
+ *
+ * **不能只用 `entry.isDirectory()`**：Windows 上 `readdir(withFileTypes)` 把
+ * junction / 符号链接报成 `isSymbolicLink() === true`、`isDirectory() === false`
+ * （实测：`mklink /J clay-skin <target>` 之后 `entry.isDirectory()` 为 false）。
+ * 开发模式的插件目录（`ai_chat/plugins/`）恰恰是用 junction 把
+ * `../guada_plugins/<repo>` 挂进来的（见 .gitignore 里 qi-dusk-skin / clay-skin 的注释），
+ * 于是这些插件会被静默跳过、列表里根本看不到。
+ *
+ * 语义：点开头的目录仍然跳过；其余项统一 `statSync`（会跟随链接）确认真是目录。
+ * 目标不存在时 statSync 抛错 → 视为不是目录，不中断整轮扫描。
+ */
+function isPluginDirEntry(entry: fs.Dirent, parentDir: string): boolean {
+  if (entry.name.startsWith(".")) return false;
+  if (entry.isDirectory()) return true;
+  if (!entry.isSymbolicLink()) return false;
+  try {
+    return fs.statSync(path.join(parentDir, entry.name)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /** 目录重扫结果：每个插件落到哪一个分组，前端据此提示 */
 export interface PluginRescanResult {
   added: string[];
@@ -138,7 +162,7 @@ export class ExternalPluginLoader implements OnModuleInit {
       }
 
       for (const entry of entries) {
-        if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+        if (!isPluginDirEntry(entry, dir)) continue;
         const pluginDir = path.join(dir, entry.name);
         try {
           await this.loadExternalPlugin(pluginDir, source);
@@ -199,7 +223,7 @@ export class ExternalPluginLoader implements OnModuleInit {
       }
 
       for (const entry of entries) {
-        if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+        if (!isPluginDirEntry(entry, dir)) continue;
         const pluginDir = path.join(dir, entry.name);
 
         // 读 manifest 只为判断"这一目录是否已加载过"；真正的校验在 loadExternalPlugin
@@ -888,7 +912,7 @@ export class ExternalPluginLoader implements OnModuleInit {
       return null;
     }
     for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      if (!isPluginDirEntry(entry, userDir)) continue;
       const dir = path.join(userDir, entry.name);
       const manifest = this.readManifest(dir);
       if (manifest && String(manifest.id || "").trim() === pluginId) return dir;

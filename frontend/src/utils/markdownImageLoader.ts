@@ -7,13 +7,24 @@
  *
  * 改为「运行时取字节 → blob URL」后：
  * - JWT 只走 Authorization 头，永不进 URL
- * - 刷新页面会重新取一次字节（blob 随组件生命周期），不会失效
+ * - 刷新页面会重新取一次字节（blob 随生命周期），不会失效
  * - 代价：blob URL 只在本进程有效，不能复制地址分享（已与产品确认接受）
  *
- * 缓存设计：
- * - `pending` Map 做 in-flight 去重（同一张图并发只发一次请求）
- * - `refs` 引用计数（多卡片/查看器共享同一 URL，归零才 revoke）
- * - 作用域释放时统一回收，避免泄漏
+ * ## 生命周期：绑会话，不绑组件
+ *
+ * 缓存的存活范围是**会话**，
+ * 不是某个组件或某张卡片。
+ *
+ * 曾经的做法是 per-card 引用计数（卡片挂载 +1 / 卸载 -1，归零 revoke），
+ * 它有个致命问题：卡片被 diff 移除时引用归零，blob 立即失效，而大图查看器
+ * 还拿着同一个 URL —— 表现为「点开预览就报图片加载失败」。
+ *
+ * 现在的约定：
+ * - 加载：同会话同路径只取一次字节，之后命中缓存
+ * - 释放：**只在切换会话时**整会话回收（见 releaseSessionImageUrls）
+ * - 卡片/查看器卸载：什么都不做
+ *
+ * 内存上限 = 当前会话出现过的图片总量（几十张 × 几百 KB，可接受）。
  */
 
 import { apiService } from '@/services/ApiService'
@@ -21,7 +32,7 @@ import { apiService } from '@/services/ApiService'
 /** 单张图片字节上限（与后端 attachments/raw-file 的 10MB 对齐，留一点余量） */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
-/** 一次下载的目标：由 markdownImages.resolveMarkdownImage 产出 */
+/** 一次下载的目标：由 markdownImages.resolveMarkdownImageTarget 产出 */
 export interface ImageFetchTarget {
   /** 取字节的接口地址（不含 token，鉴权走请求头） */
   url: string
@@ -36,8 +47,6 @@ interface CacheEntry {
   url?: string
   /** 进行中的请求（去重） */
   pending?: Promise<string>
-  /** 引用计数：每张卡片 +1，卸载 -1，归零后 revoke */
-  refs: number
 }
 
 const entries = new Map<string, CacheEntry>()
@@ -47,13 +56,10 @@ function keyOf(target: ImageFetchTarget, retry = 0): string {
   return `${target.sessionId}|${target.fileKey}${suffix}`
 }
 
-/** 会话级作用域键：切换会话/卸载时批量释放 */
-function scopeOf(target: ImageFetchTarget): string {
-  return target.sessionId
-}
-
 /**
  * 取一张图片的 blob URL（带 in-flight 去重与缓存）。
+ *
+ * 不返回引用计数：释放粒度是会话，调用方无需配对 release。
  *
  * @throws 请求失败、返回非图片、或超过体积上限时抛出（调用方负责展示失败态）
  */
@@ -64,22 +70,16 @@ export async function loadImageObjectUrl(
   const key = keyOf(target, options.retry ?? 0)
   const existing = entries.get(key)
 
-  // 命中缓存/在途请求也要计入引用：约定「每次 load 都必须配对一次 release」，
-  // 否则多张卡片共享同一 URL 时，先卸载的那张会把计数减到 0 而提前 revoke。
-  if (existing) {
-    existing.refs += 1
-    if (existing.url) return existing.url
-    if (existing.pending) return existing.pending
-  }
+  if (existing?.url) return existing.url
+  if (existing?.pending) return existing.pending
 
-  const entry: CacheEntry = existing ?? { refs: 1 }
+  const entry: CacheEntry = existing ?? {}
   if (!existing) entries.set(key, entry)
 
   const pending = fetchAsObjectUrl(target, options.signal)
     .then((url) => {
-      // 请求期间被释放/重置：直接回收，不写入缓存
-      const current = entries.get(key)
-      if (current !== entry) {
+      // 请求期间被释放（会话已切走）：直接回收，不写入缓存
+      if (entries.get(key) !== entry) {
         revokeQuietly(url)
         throw new Error('image load superseded')
       }
@@ -88,11 +88,8 @@ export async function loadImageObjectUrl(
       return url
     })
     .catch((error) => {
-      const current = entries.get(key)
-      if (current === entry) {
-        // 失败不缓存，允许下次重试
-        entries.delete(key)
-      }
+      // 失败不缓存，允许下次重试
+      if (entries.get(key) === entry) entries.delete(key)
       throw error
     })
 
@@ -100,30 +97,18 @@ export async function loadImageObjectUrl(
   return pending
 }
 
-/** 同步取已缓存的 URL（用于 diff 后重新水合，避免闪烁） */
+/** 同步取已缓存的 URL（diff 后重新水合时避免闪烁） */
 export function peekImageObjectUrl(target: ImageFetchTarget, retry = 0): string | undefined {
   return entries.get(keyOf(target, retry))?.url
 }
 
 /**
- * 释放一次引用。归零时 revoke blob URL。
+ * 释放整个会话的图片缓存。
  *
- * 注意：查看器打开期间会额外持有引用（见 GdImageViewer 调用方），
- * 所以卡片卸载不一定意味着 URL 立刻失效。
+ * **调用时机：切换到别的会话时**（旧的会话图片缓存随之整体退役）。
+ * 不要在组件卸载时调用——同一会话可能有多个 MarkdownContent 实例，
+ * 整会话清空会把其它实例正在显示的图（含打开中的大图查看器）一起 revoke。
  */
-export function releaseImageObjectUrl(target: ImageFetchTarget, retry = 0): void {
-  const key = keyOf(target, retry)
-  const entry = entries.get(key)
-  if (!entry) return
-
-  entry.refs -= 1
-  if (entry.refs > 0) return
-
-  entries.delete(key)
-  if (entry.url) revokeQuietly(entry.url)
-}
-
-/** 释放整个会话的图片缓存（切换会话 / 组件卸载时调用） */
 export function releaseSessionImageUrls(sessionId: string): void {
   const prefix = `${sessionId}|`
   for (const [key, entry] of [...entries]) {
@@ -133,7 +118,7 @@ export function releaseSessionImageUrls(sessionId: string): void {
   }
 }
 
-/** 清掉某个目标的缓存并重新取（重试用） */
+/** 清掉某个目标的缓存并重新取（单张图重试用） */
 export function invalidateImageObjectUrl(target: ImageFetchTarget): void {
   const prefix = `${target.sessionId}|${target.fileKey}`
   for (const [key, entry] of [...entries]) {
@@ -204,5 +189,3 @@ function revokeQuietly(url: string): void {
     /* 环境不支持或已释放：忽略 */
   }
 }
-
-export { scopeOf as __scopeOfForTest }

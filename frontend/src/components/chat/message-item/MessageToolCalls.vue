@@ -50,9 +50,9 @@
         <span v-if="canOpenSubAgentPanel && subAgentLinks[toolIndex]" v-tooltip="t('chat.toolCalls.openSubAgentPanel')" class="open-subagent-btn shrink-0 opacity-0 group-hover:opacity-100 transition-opacity duration-200" @click.stop="openSubAgentPanel(toolIndex)">
             <PanelRightExpand20Filled class="w-3.5 h-3.5" />
           </span>
-        <!-- 展开箭头：闭合朝右、展开朝下；hover 时显示，展开后持续显示。
+        <!-- 展开箭头：右端对齐（ml-auto），闭合朝右、展开朝下；hover 时显示，展开后持续显示。
              已跳过的工具没有可展开内容（参数原文不渲染），不显示箭头。 -->
-        <ChevronDown12Regular v-if="tool.outcome !== 'skipped'" class="w-4 h-4 shrink-0 ml-2 text-(--gd-color-text-subtlest) transition-all duration-200"
+        <ChevronDown12Regular v-if="tool.outcome !== 'skipped'" class="w-4 h-4 shrink-0 ml-auto text-(--gd-color-text-subtlest) transition-all duration-200"
           :class="isExpanded(toolIndex) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 -rotate-90'" />
       </div>
 

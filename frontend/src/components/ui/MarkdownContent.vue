@@ -18,7 +18,6 @@ import {
     loadImageObjectUrl,
     peekImageObjectUrl,
     invalidateImageObjectUrl,
-    releaseSessionImageUrls,
 } from "../../utils/markdownImageLoader";
 import { DiffDOM } from 'diff-dom';
 import { perfStart } from '../../utils/perf';
@@ -163,16 +162,20 @@ function handleImageEvent(event: Event) {
     syncImageCard(event.target, event);
 }
 
-/** 每张卡片在 loader 里的引用状态，卸载/重渲染时按此减引用 */
+/** 每张卡片在 loader 里的目标（仅用于发起加载，不做引用计数） */
 interface BlobCardRef {
     target: { url: string; sessionId: string; fileKey: string }
     retry: number
 }
 
-/** img 元素 → 它持有的 loader 引用（同一 img 只会有一个） */
-const blobCardRefs = new WeakMap<HTMLImageElement, BlobCardRef>();
-/** 正在取字节的 img，避免 diff 后重复下发 */
-const blobCardInflight = new WeakSet<HTMLImageElement>();
+/**
+ * 正在取字节的 img，避免 diff 后重复下发。
+ *
+ * 不维护「卡片 → 引用」的持有表：图片生命周期绑**会话**，
+ * 卡片卸载/被 diff 替换时不释放任何东西。此前用 per-card 引用计数，卡片一消失就
+ * revoke，导致打开中的大图查看器跟着变「图片加载失败」。
+ */
+const blobCardInflight = new WeakSet<HTMLImageElement>()
 /** 等待进入视口后再取字节的卡片（替代 loading="lazy"） */
 const pendingBlobCards = new Set<HTMLImageElement>();
 
@@ -188,18 +191,10 @@ function readBlobTarget(image: HTMLImageElement): BlobCardRef | null {
 }
 
 /** 把 blob URL 写进 img（若已被 diff 替换成别的节点则放弃） */
-function applyBlobToImage(image: HTMLImageElement, ref: BlobCardRef, url: string) {
+function applyBlobToImage(image: HTMLImageElement, url: string) {
     if (!image.isConnected) return;
     image.src = url;
     image.dataset.mdImageBlob = 'ready';
-    const card = image.closest<HTMLElement>('.markdown-image-card');
-    if (card && card.dataset.mdImageState === 'loading') {
-        // load 事件会补 ready 与尺寸；这里只兜底清掉 pending 标记
-        void card;
-    }
-    // 记录引用，卸载时按此减
-    const existing = blobCardRefs.get(image);
-    if (!existing) blobCardRefs.set(image, ref);
 }
 
 /** 单张卡片取字节（失败落 error 态，可点重试） */
@@ -208,17 +203,17 @@ async function hydrateOneCard(image: HTMLImageElement) {
     const ref = readBlobTarget(image);
     if (!ref) return;
 
-    // 命中缓存：同步写入，避免 Any 闪烁
+    // 命中缓存：同步写入，避免闪烁
     const cached = peekImageObjectUrl(ref.target, ref.retry);
     if (cached) {
-        applyBlobToImage(image, ref, cached);
+        applyBlobToImage(image, cached);
         return;
     }
 
     blobCardInflight.add(image);
     try {
         const url = await loadImageObjectUrl(ref.target, { retry: ref.retry });
-        applyBlobToImage(image, ref, url);
+        applyBlobToImage(image, url);
     } catch (error) {
         const card = image.closest<HTMLElement>('.markdown-image-card');
         if (card) card.dataset.mdImageState = 'error';
@@ -253,7 +248,7 @@ function hydrateImageCards() {
         if (!ref) return;
         const cached = peekImageObjectUrl(ref.target, ref.retry);
         if (cached) {
-            applyBlobToImage(image, ref, cached);
+            applyBlobToImage(image, cached);
             return;
         }
         if (observer) {
@@ -531,9 +526,11 @@ onBeforeUnmount(() => {
     blobCardObserver?.disconnect();
     blobCardObserver = null;
     pendingBlobCards.clear();
-    // 释放本会话的 blob URL：组件销毁后不再有消费者（查看器另有自己的引用）
-    const sid = props.sessionId;
-    if (sid) releaseSessionImageUrls(sid);
+    // 注意：这里**不释放** blob URL。
+    // 生命周期绑会话：同一会话可能有多个 MarkdownContent
+    // 实例（每个回合一个），卸载清空会把其它实例正在显示的图——包括打开中的大图
+    // 查看器——一起 revoke，表现为「点开预览就报图片加载失败」。
+    // 真正的释放发生在切换会话时（见会话容器的 sessionId watch → releaseSessionImageUrls）。
 });
 </script>
 

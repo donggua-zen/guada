@@ -283,6 +283,9 @@ export class JobsPlugin extends PluginBase {
             const reply = receipt.output?.trim();
             let replySection = "";
             if (reply) {
+              // 回复已直接交付给模型 → 推进消息级游标，避免下一次 job_read 重复给同一段。
+              // （只对支持游标的 kind 生效；shell 等字节日志类不认这个游标。）
+              await this.registry.advanceReadCursorToLatest(job.id, job.sessionId);
               const slice = sliceJobText(reply, {
                 maxBytes: JOB_NOTICE_MAX_BYTES,
               });

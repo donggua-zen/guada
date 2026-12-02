@@ -1800,11 +1800,15 @@ export class ProcessManagerService
    * - 不推进 entry.readOffset，不删除 entry；
    * - 可重复调用；entry 已清理时回退磁盘日志；
    * - 读到终态时设置 reported，抑制重复完成通知；读 running 不设置。
+   *
+   * `observe`（缺省 true）控制"这次读取是否代表观察者已经看到终态"。通知构建必须传
+   * false：它在 appendMessages 之前读正文，此时把 reported 置位会让落库失败后的
+   * markNoticePending 被 `if (record.reported) return` 拒绝，完成通知永久丢失。
    */
   async readProcessLog(
     processId: string,
     sessionId: string,
-    options: { maxBytes?: number; offset?: number } = {},
+    options: { maxBytes?: number; offset?: number; observe?: boolean } = {},
   ): Promise<ProcessLogRead | null> {
     const rawMaxBytes = options.maxBytes;
     const maxBytes = Number.isFinite(rawMaxBytes)
@@ -1828,7 +1832,9 @@ export class ProcessManagerService
       };
       const stat = await fs.stat(entry.logFilePath).catch(() => null);
       // 即使日志文件已被删除，读到终态也视为已观察，避免重复通知。
-      if (entry.status !== "running") {
+      // observe === false 是"只读不认领"：调用方（通知构建）稍后会在消息落库成功后
+      // 才标记 reported，中途失败仍能挂回 pending 重投。
+      if (entry.status !== "running" && options.observe !== false) {
         this.markJobReported(entry);
         this.settleJob(entry, entry.status);
       }
@@ -2520,6 +2526,8 @@ export class ProcessManagerService
         const result = await this.readProcessLog(entry.id, entry.sessionId, {
           maxBytes: opts.maxBytes,
           offset: opts.offset,
+          // 通知构建传 observe:false：正文落库成功后才由 notifier 标记 reported
+          ...(opts.observe === false ? { observe: false } : {}),
         });
         if (!result) {
           throw new Error(

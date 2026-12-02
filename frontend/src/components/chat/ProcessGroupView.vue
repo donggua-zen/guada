@@ -27,14 +27,15 @@
       role="button" tabindex="0" :aria-expanded="expanded"
       @click="toggle" @keydown.enter.prevent="toggle" @keydown.space.prevent="toggle">
       <template v-for="(parts, _) in [titleParts]" :key="_">
-        <!-- 图标盒 16px（偶数）：20px 行盒内居中余量 2px 整数；奇数盒会得到 X.5px 余量 -->
+        <!-- 图标盒 16px（偶数）：20px 行盒内居中余量 2px 整数；奇数盒会得到 X.5px 余量。
+             图标常驻、不参与 hover 互换——展开/收起的指示统一交给右端箭头，
+             左侧不再出现「图标变箭头」的位移与重影。 -->
         <span class="relative w-4 h-4 shrink-0 flex items-center justify-center">
-          <component :is="parts.icon" v-if="!expanded"
-            v-bind="parts.icon === ThinkingIcon ? { active: busy } : {}"
-            class="group-header-icon absolute inset-0 w-4 h-4 transition-opacity duration-200 group-hover:opacity-0 text-(--gd-color-text-subtle)" />
-          <ChevronDown12Regular class="absolute inset-0 w-4 h-4 transition-all duration-200"
-            :class="expanded ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'"
-            :style="expanded ? {} : { transform: 'rotate(-90deg)' }" />
+          <!-- 展开态固定用通用工具图标：展开后组内明细已可见，标题图标再随当前步骤
+               （思考/不同工具）切换只会造成跳变；收起态才按当前步骤显示差异化图标。 -->
+          <component :is="expanded ? ToolGenericIcon : parts.icon"
+            v-bind="!expanded && parts.icon === ThinkingIcon ? { active: busy } : {}"
+            class="group-header-icon absolute inset-0 w-4 h-4 text-(--gd-color-text-subtle)" />
         </span>
         <!-- 文字起点对齐内部行：图标 16px + ml-2（工具行/思考行同为 ml-2，标题不能短一档） -->
         <span class="shrink-0 ml-2">{{ parts.action }}</span>
@@ -52,6 +53,10 @@
         <!-- 其余工具：单行参数摘要 -->
         <span v-else-if="parts.args" class="text-sm truncate ml-2"
           :class="{ 'text-(--gd-color-text-subtle)': !busy }">{{ parts.args }}</span>
+        <!-- 展开箭头：与工具行/思考行同一套规则——收在右端、默认隐藏、hover 显示；
+             闭合朝右（-90°），展开朝下。ml-auto 贴行尾，与「已工作」入口的箭头同一条竖线。 -->
+        <ChevronDown12Regular class="w-4 h-4 shrink-0 ml-auto text-(--gd-color-text-subtlest) transition-all duration-200"
+          :class="expanded ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 -rotate-90'" />
       </template>
     </div>
     <!-- 分组内容 -->
@@ -341,17 +346,19 @@ const getGroupTitleParts = (group: DisplayGroup, isBusy: boolean, isExpanded: bo
     const refTool = executing[executing.length - 1] as ToolCall;
     const allExecutingSameType = executing.every(tc => _resolveToolName(tc as ToolCall) === _resolveToolName(refTool));
 
-    // 同类型多调用 → 聚合文案（n=全部调用数，沿用既有收起态口径）；单工具 → 动作 + 参数摘要
-    if (allExecutingSameType && allToolCalls.length > 1) {
+    // 聚合只统计**执行中**的调用（不含同组已完成的）：10 条已完成 + 1 条执行中
+    // 必须显示「正在执行1条命令」，不能把已完成数也算进去。
+    // 同类型多调用 → 聚合文案；单工具 → 动作 + 参数摘要。
+    if (allExecutingSameType && executing.length > 1) {
       const config = getToolConfig(refTool);
       return {
         icon: getToolIcon(refTool),
-        action: formatAggregateText(config.aggregate?.executing, allToolCalls.length)
-          ?? t('chat.turn.executingSteps', { n: allToolCalls.length }),
+        action: formatAggregateText(config.aggregate?.executing, executing.length)
+          ?? t('chat.turn.executingSteps', { n: executing.length }),
         args: '',
       };
     }
-    if (allExecutingSameType && allToolCalls.length === 1) {
+    if (allExecutingSameType && executing.length === 1) {
       const config = getToolConfig(refTool);
       return {
         icon: getToolIcon(refTool),

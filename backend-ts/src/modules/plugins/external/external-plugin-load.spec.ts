@@ -204,3 +204,101 @@ describe("ExternalPluginLoader (install dir naming)", () => {
     expect(fs.readdirSync(userDir)).toEqual([]);
   });
 });
+
+/**
+ * 开发目录里的插件常常是「junction / 符号链接」：
+ *   主仓 plugins/clay-skin → ../../../guada_plugins/guada-plugin-clay-skin
+ * 而 Windows 上 readdir(withFileTypes) 对 junction 报 isSymbolicLink()=true、
+ * isDirectory()=false。若扫描只认 isDirectory()，这些插件会被静默跳过，
+ * 客户端「插件」页里根本看不到（2026-11-30 实测就是这个问题）。
+ */
+describe("ExternalPluginLoader (linked plugin dirs)", () => {
+  let pluginsDir: string;
+  let repoDir: string;
+
+  beforeEach(() => {
+    pluginsDir = fs.mkdtempSync(path.join(os.tmpdir(), "guada-plugins-"));
+    repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "guada-plugin-repo-"));
+  });
+
+  afterEach(() => {
+    fs.rmSync(pluginsDir, { recursive: true, force: true });
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  });
+
+  /** 在 repoDir 里落一个可直接加载的最小插件 */
+  function writePluginAt(dir: string, id: string) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "manifest.json"),
+      JSON.stringify({ id, name: id, version: "1.0.0", description: "d", main: "index.js" }),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(dir, "index.js"), "module.exports = class {};", "utf8");
+    return dir;
+  }
+
+  function buildLoader() {
+    const registered: any[] = [];
+    const manager = {
+      getPlugin: () => undefined,
+      registerPlugin: async (inst: any) => {
+        registered.push(inst);
+      },
+    };
+    const loader = new ExternalPluginLoader(
+      manager as any,
+      { get: (k: string) => (k === "PLUGINS_DEV_DIR" ? pluginsDir : undefined) } as any,
+      { registerBundle: () => undefined, resolveString: (_i: string, s: string) => s } as any,
+      { emit: () => undefined } as any,
+    );
+    return { loader, registered };
+  }
+
+  it("发现并加载以符号链接挂进来的插件目录", async () => {
+    // 目标仓目录（真实插件本体）
+    const target = writePluginAt(path.join(repoDir, "guada-plugin-linked"), "linked-skin");
+    // 插件目录里只放一个链接
+    const linkPath = path.join(pluginsDir, "linked-skin");
+    let linked = true;
+    try {
+      fs.symlinkSync(target, linkPath, "junction");
+    } catch {
+      try {
+        fs.symlinkSync(target, linkPath, "dir");
+      } catch {
+        linked = false;
+      }
+    }
+    if (!linked) {
+      // 无权限建链接（Windows 非管理员/开发者模式关闭）时跳过，不误报失败
+      expect(true).toBe(true);
+      return;
+    }
+
+    // 前提校验：链接在 readdir 里确实不是 isDirectory()
+    const entry = fs
+      .readdirSync(pluginsDir, { withFileTypes: true })
+      .find((e) => e.name === "linked-skin")!;
+    expect(entry.isDirectory()).toBe(false);
+
+    const { loader, registered } = buildLoader();
+    await loader.loadAllExternalPlugins();
+
+    expect(registered.map((p) => p.manifest.id)).toContain("linked-skin");
+  });
+
+  it("链接目标不存在时不影响同目录其它插件", async () => {
+    writePluginAt(path.join(pluginsDir, "normal-plugin"), "normal-plugin");
+    try {
+      fs.symlinkSync(path.join(repoDir, "not-there"), path.join(pluginsDir, "broken"), "junction");
+    } catch {
+      /* 无权限建链接：本用例退化为只验正常目录 */
+    }
+
+    const { loader, registered } = buildLoader();
+    await loader.loadAllExternalPlugins();
+
+    expect(registered.map((p) => p.manifest.id)).toContain("normal-plugin");
+  });
+});

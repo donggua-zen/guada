@@ -65,8 +65,8 @@
                 
             </div>
 
-            <!-- 图片预览 -->
-            <img v-else-if="previewType === 'image' && assetPreviewUrl && !previewError" :src="assetPreviewUrl" @error="onImageError"
+            <!-- 图片预览（blob：token 走请求头，不进 URL） -->
+            <img v-else-if="previewType === 'image' && currentAssetUrl && !previewError" :src="currentAssetUrl" @error="onImageError"
                 class="image-preview w-full h-full object-contain p-2" :alt="t('chat.workspace.imageAlt')" />
 
             <!-- 视频预览（raw-file 走 Range/206，可拖进度条） -->
@@ -143,8 +143,8 @@
                 <template v-else-if="previewType === 'text'">
                     <!-- SVG 渲染模式：<img> 加载（SVG 作为图片不执行脚本），切换按钮与 md/html 同一套。
                          必须带 assetPreviewUrl 守卫：否则会先以 src="" 挂载，空 src 会触发一次 error 事件把预览打回错误态 -->
-                    <img v-if="isSvgFile && renderMode === 'rendered' && assetPreviewUrl && !previewError"
-                        :src="assetPreviewUrl" @error="onImageError"
+                    <img v-if="isSvgFile && renderMode === 'rendered' && currentAssetUrl && !previewError"
+                        :src="currentAssetUrl" @error="onImageError"
                         class="image-preview w-full h-full object-contain p-2" :alt="t('chat.workspace.imageAlt')" />
 
                     <!-- HTML 预览模式（通过 src 直接加载，后端 Set-Cookie 鉴权） -->
@@ -200,6 +200,8 @@ import { useStorage } from '@vueuse/core'
 import { Finder, WindowsExplorer } from '@/components/icons'
 import { writeTextToClipboard } from '@/utils/clipboard'
 import { toResourceUrl } from '@/utils/url'
+import { resolveMarkdownImageTarget } from '@/utils/markdownImages'
+import { loadImageObjectUrl } from '@/utils/markdownImageLoader'
 import { isAbsoluteLocalPath, toSessionAttachmentStoragePath, toWorkspaceRelative } from '@/utils/localPath'
 import { usePreviewMarkdown, buildMarkdownSrcDoc } from '@/composables/useMarkdown'
 import { useTheme } from '@/composables/useTheme'
@@ -275,6 +277,17 @@ const previewType = ref<FilePreviewKind | null>(null)
 const binaryNotPreviewable = ref(false)
 /** 图片/音视频/pdf/svg 渲染态共用的直出 URL（raw-file 或 Electron 本地 file://） */
 const assetPreviewUrl = ref('')
+/**
+ * 图片专用的 blob URL。
+ *
+ * 图片不走 `assetPreviewUrl` 的原因：那条链路把 `?token=<JWT>` 拼进了 URL
+ * （见 resolveAssetUrl → getWorkspaceRawFileUrl / toResourceUrl），等于把登录凭证
+ * 暴露在地址里。图片体积可控，改为「取字节 → blob」后 token 只走请求头。
+ *
+ * 音视频/PDF 保持原样：它们依赖 raw-file 的 Range/206 边下边播，
+ * blob 必须把整个文件读进内存，大文件会直接卡死页面。
+ */
+const imageBlobUrl = ref('')
 const htmlPreviewUrl = ref('')
 const htmlPreviewVersion = ref(0)
 const fileContentHash = ref('')
@@ -435,6 +448,91 @@ function withVersion(url: string): string {
     return `${url}${separator}_v=${props.contentVersion}.${localRefreshCount.value}`
 }
 
+/**
+ * 图片预览：取字节 → blob URL。
+ *
+ * 与 resolveAssetUrl 的差别只在于「不把 token 拼进 URL」。路径判定复用同一套规则
+ * （绝对路径→工作区相对 / 会话附件；相对路径→工作区），只是产出换成 loader target。
+ *
+ * Electron 生产态（file: 协议）直接给本地路径：同源读取无需鉴权，也省一次字节往返。
+ */
+async function resolveImageBlobUrl(filePath: string): Promise<string | null> {
+    if (isElectron && window.location.protocol === 'file:') {
+        return resolveAssetUrl(filePath)
+    }
+
+    const plan = resolveMarkdownImageTarget(
+        await toImageTargetPath(filePath),
+        props.sessionId,
+    )
+    if (plan.target.kind !== 'blob') return null
+
+    // 生命周期绑会话（与正文图片一致）：这里只取 URL，不持有/释放引用。
+    // 切到别的会话时由 ChatPanel 统一回收。
+    try {
+        return await loadImageObjectUrl(plan.target)
+    } catch (error) {
+        console.warn('[FilePreviewPanel] 图片取字节失败', {
+            path: filePath,
+            error: error instanceof Error ? error.message : String(error),
+        })
+        return null
+    }
+}
+
+/**
+ * 把预览入参还原成 resolveMarkdownImageTarget 能识别的形态。
+ *
+ * 绝对路径优先还原成「会话附件引用」或「工作区相对路径」——直接喂绝对路径会让
+ * 解析器走 workspace/raw-file 分支并在后端被路径牢笼拒绝。
+ */
+async function toImageTargetPath(filePath: string): Promise<string> {
+    if (!isAbsoluteLocalPath(filePath)) return filePath
+
+    // 会话数据目录下的图片：sessions/<id>/images|previews/...
+    const storagePath = toSessionAttachmentStoragePath(filePath, props.sessionId)
+    if (storagePath) return storagePath
+
+    // 工作区内：还原成相对工作区的路径
+    const wsPath = await ensureWorkspacePath()
+    const relative = wsPath ? toWorkspaceRelative(filePath, wsPath) : null
+    return relative ?? filePath
+}
+
+/** 清掉当前展示的图片地址（blob 由会话级缓存回收，这里只解绑元素） */
+function releaseHeldImage() {
+    imageBlobUrl.value = ''
+}
+
+/**
+ * 当前应渲染的资源地址：图片取 blob，其余取直出 URL。
+ * 模板统一用它，避免「图片忘了走 blob」这类分叉。
+ */
+const currentAssetUrl = computed(() => imageBlobUrl.value || assetPreviewUrl.value)
+
+/**
+ * 按类型取地址并落位。
+ * - image → resolveImageBlobUrl（token 走请求头）
+ * - 其它  → resolveAssetUrl（保留 Range/206 边下边播）
+ */
+async function applyAssetUrl(filePath: string, kind: FilePreviewKind | null): Promise<void> {
+    releaseHeldImage()
+    assetPreviewUrl.value = ''
+    if (!kind) return
+
+    if (kind === 'image') {
+        imageBlobUrl.value = (await resolveImageBlobUrl(filePath)) ?? ''
+        return
+    }
+    assetPreviewUrl.value = (await resolveAssetUrl(filePath)) ?? ''
+}
+
+/**
+ * 直出资源 URL（音视频 / PDF / SVG 使用）。
+ *
+ * 注意：这条链路会把 `?token=<JWT>` 拼进 URL。图片已改走 {@link resolveImageBlobUrl}
+ * 不再经过这里；音视频/PDF 保留是因为它们依赖 raw-file 的 Range/206 边下边播。
+ */
 async function resolveAssetUrl(filePath: string): Promise<string | null> {
     if (isAbsoluteLocalPath(filePath)) {
         // 绝对路径的前提是「已经拼好的本机路径」，再交给工作区接口只会拼出
@@ -511,9 +609,9 @@ async function loadFilePreview(): Promise<void> {
             ? kind
             : null
         previewType.value = assetKind
-        assetPreviewUrl.value = assetKind ? (await resolveAssetUrl(props.tab.path!)) ?? '' : ''
+        await applyAssetUrl(props.tab.path!, assetKind)
         // 拿不到可访问 URL：保持 previewType 为空，模板落到「无法预览」提示
-        if (!assetPreviewUrl.value) previewType.value = null
+        if (!currentAssetUrl.value) previewType.value = null
         return
     }
 
@@ -544,9 +642,9 @@ async function loadFilePreview(): Promise<void> {
         return
     }
 
-    // 图片 / 音视频 / pdf：raw-file 直出，加载或解码失败由元素的 error 事件兜底
+    // 图片 → blob（token 走请求头）；音视频 / pdf → raw-file 直出（保留 Range/206）
     if (kind !== 'text') {
-        assetPreviewUrl.value = (await resolveAssetUrl(tab.path!)) ?? ''
+        await applyAssetUrl(tab.path!, kind)
         return
     }
 
@@ -566,7 +664,8 @@ async function prepareTextExtras(filePath: string): Promise<void> {
             htmlPreviewUrl.value = apiService.getWorkspaceHtmlPreviewUrl(props.sessionId!, filePath)
         }
     } else if (isSvgFile.value) {
-        assetPreviewUrl.value = (await resolveAssetUrl(filePath)) ?? ''
+        // SVG 按图片处理（同样不把 token 拼进 URL）
+        await applyAssetUrl(filePath, 'image')
     } else if (isMarkdownFile.value && isElectron && window.location.protocol === 'file:') {
         await ensureWorkspacePath()
     }
@@ -611,7 +710,7 @@ async function probeUnknownFile(filePath: string): Promise<void> {
             : 'unsupported'
         if (detectedKind === 'image' || detectedKind === 'audio' || detectedKind === 'video' || detectedKind === 'pdf') {
             previewType.value = detectedKind
-            assetPreviewUrl.value = (await resolveAssetUrl(filePath)) ?? ''
+            await applyAssetUrl(filePath, detectedKind)
             return
         }
 
@@ -644,11 +743,11 @@ function applyTextContent(content: string, mimeType: string): void {
     fileContent.value = content
 }
 
-/** 只重建直出 URL（不发内容请求）：外部文件变更、手动刷新时用 */
+/** 只重建资源 URL（不发内容请求）：外部文件变更、手动刷新时用 */
 async function refreshAssetUrl(): Promise<void> {
     if (!props.tab.path) return
-    const url = await resolveAssetUrl(props.tab.path)
-    if (url) assetPreviewUrl.value = url
+    // 图片走 blob：改动后需重新取字节，不能靠换查询参数击穿缓存
+    await applyAssetUrl(props.tab.path, previewType.value === 'text' ? null : previewType.value)
 }
 
 async function loadFileContent(filePath: string, force = false, skipLoading = false): Promise<void> {
@@ -761,10 +860,11 @@ async function handleConflictSave(): Promise<void> {
     await handleSaveFile(editContent.value)
 }
 
-function onImageError(event: Event | string): void {
-    const src = (typeof event === 'object' && (event as Event).target instanceof HTMLImageElement)
-        ? (event.target as HTMLImageElement).getAttribute('src')
-        : assetPreviewUrl.value
+function onImageError(): void {
+    // blob: 地址没有诊断价值（不指示是哪个文件），回落到当前预览路径
+    const src = currentAssetUrl.value.startsWith('blob:')
+        ? `${props.tab.path} (blob)`
+        : currentAssetUrl.value
     console.error('[FilePreviewPanel] Image load failed, URL:', src)
     // 失败原因无法从 error 事件读出（解码不了 / 后端拒绝 / 文件已删），统一按"加载失败"提示；
     // 旧实现在 Web 下把任何失败都错报成"文件过大"
@@ -1001,6 +1101,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
     window.removeEventListener('message', onMarkdownMessage)
+    // 释放图片 blob 引用：面板关闭后不再有消费者
+    releaseHeldImage()
 })
 
 // ── Watch：懒加载 + 文件变更 ──

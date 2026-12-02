@@ -51,6 +51,7 @@
           <!-- 分组标题栏 -->
           <div
             class="group-header flex items-center justify-between pl-1.5 pr-1 py-1 ml-0 mr-0.5 rounded-md cursor-pointer transition-colors duration-200 select-none group"
+            :class="{ 'is-dragging': dragSourceGroupId === group.id, 'is-drop-target': dragOverGroupId === group.id && dragSourceGroupId !== group.id }"
             :draggable="isGroupDraggable(group)"
             @dragstart="onGroupDragStart($event, group)" @dragover.prevent="onGroupDragOver($event, group)"
             @drop.prevent="onGroupDrop($event, group)" @dragend="onGroupDragEnd"
@@ -594,8 +595,9 @@ const handleGroupingModeChange = async (value: string | number | boolean) => {
   await loadSessions({ mode: 'initial', reason: 'grouping-mode' })
 }
 
-/** 目录模式拖拽状态（原生 HTML5 DnD，与工作区 tab 一致） */
-let dragSourceGroupId: string | null = null
+/** 分组拖拽状态（原生 HTML5 DnD，与工作区 tab 一致） */
+const dragSourceGroupId = ref<string | null>(null)
+const dragOverGroupId = ref<string | null>(null)
 
 const themeOptions = computed(() => [
   { label: t('ui.sidebar.themeLight'), value: 'light' as ThemeMode, icon: markRaw(WeatherSunny20Regular) },
@@ -969,13 +971,19 @@ const collapseGroupPagination = (groupId: string): void => {
   )
 }
 
-// ===== 目录分组拖拽排序（原生 HTML5 DnD；只有真实目录分组可拖） =====
-const isGroupDraggable = (group: SidebarGroupItem): boolean =>
-  sessionGroupStore.groupingMode === 'workspace' && group.kind === 'workspace'
+// ===== 分组拖拽排序（原生 HTML5 DnD）=====
+// 目录模式：只有真实目录分组可拖（虚拟「通用」桶固定末尾）；
+// 手工分组模式：真实分组可拖，「已置顶」「任务列表」是虚拟分区。
+const isGroupDraggable = (group: SidebarGroupItem): boolean => {
+  if (sessionGroupStore.groupingMode === 'workspace') {
+    return group.kind === 'workspace'
+  }
+  return group.id !== PINNED_GROUP_ID && group.id !== UNGROUPED_ID
+}
 
 const onGroupDragStart = (event: DragEvent, group: SidebarGroupItem): void => {
   if (!isGroupDraggable(group)) return
-  dragSourceGroupId = group.id
+  dragSourceGroupId.value = group.id
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('text/plain', group.id)
@@ -983,28 +991,38 @@ const onGroupDragStart = (event: DragEvent, group: SidebarGroupItem): void => {
 }
 
 const onGroupDragOver = (event: DragEvent, group: SidebarGroupItem): void => {
-  if (!dragSourceGroupId || !isGroupDraggable(group) || group.id === dragSourceGroupId) return
+  if (!dragSourceGroupId.value || !isGroupDraggable(group) || group.id === dragSourceGroupId.value) return
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dragOverGroupId.value = group.id
 }
 
 const onGroupDrop = async (event: DragEvent, target: SidebarGroupItem): Promise<void> => {
-  const sourceId = dragSourceGroupId
-  dragSourceGroupId = null
+  const sourceId = dragSourceGroupId.value
+  dragSourceGroupId.value = null
+  dragOverGroupId.value = null
   if (!sourceId || !isGroupDraggable(target) || sourceId === target.id) return
   event.preventDefault()
 
-  const orderedIds = sessionGroupStore.sortedProjectGroups
-    .filter((g) => g.kind === 'workspace')
-    .map((g) => g.id)
+  const workspaceMode = sessionGroupStore.groupingMode === 'workspace'
+  const orderedIds = workspaceMode
+    ? sessionGroupStore.sortedProjectGroups
+        .filter((g) => g.kind === 'workspace')
+        .map((g) => g.id)
+    : sessionGroupStore.sortedGroups.map((g) => g.id)
   const from = orderedIds.indexOf(sourceId)
   const to = orderedIds.indexOf(target.id)
   if (from === -1 || to === -1) return
   orderedIds.splice(to, 0, orderedIds.splice(from, 1)[0])
-  await sessionGroupStore.reorderProjectGroups(orderedIds)
+
+  const success = workspaceMode
+    ? await sessionGroupStore.reorderProjectGroups(orderedIds)
+    : await sessionGroupStore.reorderGroups(orderedIds)
+  if (!success) toast.error(t('session.group.reorderFailed'))
 }
 
 const onGroupDragEnd = (): void => {
-  dragSourceGroupId = null
+  dragSourceGroupId.value = null
+  dragOverGroupId.value = null
 }
 
 // 分组是否展开（置顶分区用独立本地折叠态，不落分组 store）
@@ -1896,6 +1914,16 @@ watch(() => authStore.isAuthenticated, (isAuth) => {
 .group-header:hover {
   background-color: var(--gd-color-sidebar-bg-hover);
   color: var(--gd-color-sidebar-text-hover);
+}
+
+/* 拖拽排序：源分组半透明，落点高亮（与机器人侧栏一致） */
+.group-header.is-dragging {
+  opacity: 0.55;
+}
+
+.group-header.is-drop-target {
+  background-color: var(--gd-color-sidebar-bg-active);
+  color: var(--gd-color-sidebar-text-active);
 }
 
 /* 会话项样式 */

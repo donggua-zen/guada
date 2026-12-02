@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { apiService } from '@/services/ApiService'
+import { mergeProjectGroupOrder } from '@/utils/projectGroupOrder'
 import type { ProjectGroup, SessionGroup } from '@/types/session'
 
 /**
@@ -446,19 +447,39 @@ export const useSessionGroupStore = defineStore('sessionGroup', () => {
     }
   }
 
-  /** 调整目录分组顺序（「通用」桶固定末尾，不参与排序） */
+  /**
+   * 调整目录分组顺序（「通用」桶固定末尾，不参与排序）。
+   *
+   * 侧栏只渲染有可见会话的目录分组（空项目 / 会话全归档 / 全置顶的分组会被
+   * 后端快照过滤，但 DB 行保留），而排序接口要求**完整 id 集合**。因此先拉全量
+   * 列表，把可见分组的新顺序合并回完整排列（隐藏分组保留原槽位），再提交。
+   */
   const reorderProjectGroups = async (orderedIds: string[]): Promise<boolean> => {
     try {
-      await apiService.reorderProjectGroups(orderedIds)
+      const all = await apiService.fetchProjectGroups()
+      const mergedIds = mergeProjectGroupOrder(
+        all.map((g) => g.id),
+        orderedIds,
+      )
+      if (!mergedIds) {
+        // 本地投影里有后端已不存在的分组：以服务端为准，放弃本次排序
+        console.error('调整目录分组顺序失败: 本地分组与后端不一致')
+        return false
+      }
+
+      await apiService.reorderProjectGroups(mergedIds)
       bumpMutation()
+
+      // 本地只重排可见分组；sortOrder 用合并后的位置，与后端 position 对齐，
+      // 避免下次对账因排序号不一致而整段替换。
+      const positionOf = new Map(mergedIds.map((id, index) => [id, index]))
       const general = projectGroups.value.find((g) => g.kind === 'general')
-      const reordered: ProjectGroup[] = []
-      orderedIds.forEach((id, index) => {
-        const group = projectGroups.value.find((g) => g.id === id)
-        if (group) reordered.push({ ...group, sortOrder: index })
-      })
+      const reordered: ProjectGroup[] = projectGroups.value
+        .filter((g) => g.kind === 'workspace' && positionOf.has(g.id))
+        .sort((a, b) => (positionOf.get(a.id) ?? 0) - (positionOf.get(b.id) ?? 0))
+        .map((g) => ({ ...g, sortOrder: positionOf.get(g.id) ?? 0 }))
       if (general) {
-        reordered.push({ ...general, sortOrder: reordered.length })
+        reordered.push({ ...general, sortOrder: Number.MAX_SAFE_INTEGER })
       }
       projectGroups.value = reordered
       return true

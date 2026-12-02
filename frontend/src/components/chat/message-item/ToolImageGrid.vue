@@ -9,14 +9,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onBeforeUnmount } from 'vue';
+import { ref, watch } from 'vue';
 import GdImageViewer from '@/components/ui/GdImageViewer.vue';
 import type { FileRef } from '@/types/stream/content-block.types';
 import { resolveMarkdownImageTarget } from '@/utils/markdownImages';
 import {
   loadImageObjectUrl,
   peekImageObjectUrl,
-  releaseImageObjectUrl,
   type ImageFetchTarget,
 } from '@/utils/markdownImageLoader';
 
@@ -27,6 +26,9 @@ import {
  *
  * 取图改为 blob：此前 `toResourceUrl` 会把 `?token=<JWT>` 拼进 URL，
  * 工具产图与正文图片同样存在凭证泄漏问题，这里一并收敛。
+ *
+ * 生命周期绑会话（见 markdownImageLoader 说明）：卡片卸载不释放 blob，
+ * 只有离开会话时才整批回收，所以这里不需要引用计数。
  */
 const props = defineProps<{
   images: FileRef[];
@@ -40,8 +42,6 @@ const viewerIndex = ref(0);
 
 /** 每张图的 blob URL（与 images 下标对齐） */
 const thumbSrc = ref<string[]>([]);
-/** 已持有的 loader 引用，卸载时逐个释放 */
-const heldTargets: ImageFetchTarget[] = [];
 
 function targetOf(image: FileRef, fallbackSession = ''): ImageFetchTarget | null {
   const raw = image.url || image.previewUrl;
@@ -60,39 +60,20 @@ async function hydrate() {
       next[i] = image.previewUrl || image.url || '';
       continue;
     }
-    const cached = peekImageObjectUrl(target);
-    if (cached) {
-      next[i] = cached;
-      continue;
-    }
-    heldTargets.push(target);
-    try {
-      next[i] = await loadImageObjectUrl(target);
-    } catch {
-      next[i] = '';
-    }
+    // 命中缓存同步返回；未命中则取字节（同会话同路径只请求一次）
+    next[i] = peekImageObjectUrl(target) ?? (await loadImageObjectUrl(target).catch(() => ''));
   }
   thumbSrc.value = next;
-}
-
-function releaseAll() {
-  while (heldTargets.length) {
-    const target = heldTargets.pop();
-    if (target) releaseImageObjectUrl(target);
-  }
 }
 
 watch(
   () => props.images,
   () => {
-    releaseAll();
     thumbSrc.value = [];
     void hydrate();
   },
   { immediate: true, deep: false },
 );
-
-onBeforeUnmount(releaseAll);
 
 const open = (index: number): void => {
   viewerList.value = thumbSrc.value.filter((url) => !!url);

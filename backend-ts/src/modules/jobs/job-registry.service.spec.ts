@@ -420,24 +420,52 @@ describe("JobRegistryService", () => {
     expect(first.output.truncated).toBe(true);
   });
 
-  it("readIncremental 内存文本类（subagent）：按最大上限一次给全", async () => {
-    const read = jest.fn(async () => ({
-      text: "final answer",
+  it("readIncremental 内存文本类（subagent）：单次上限 64KB，且按消息游标增量", async () => {
+    // 执行器按 cursor 返回"游标之后"的内容，并回填 nextCursor
+    const read = jest.fn(async (opts: any) => ({
+      text: opts?.cursor === "a1" ? "second answer" : "first answer",
       offset: 0,
       nextOffset: 12,
       size: 12,
+      truncated: false,
+      nextCursor: opts?.cursor === "a1" ? "a2" : "a1",
+    }));
+    const { spec } = makeSpec({ kind: "subagent", read });
+    const id = registry.start(spec);
+
+    // 首次：无游标，上限是通知预算 64KB（不是 job_read 的 512KB 上限——
+    // 通知会把正文塞进上下文，必须受同一道预算约束）；incremental 明确告知执行器
+    // "这是增量读，给全部未读而不是最后一条"。
+    const first = await registry.readIncremental(id, "s1");
+    expect(read).toHaveBeenCalledWith({ maxBytes: 64 * 1024, incremental: true });
+    expect(first.output.text).toBe("first answer");
+    expect(first.incremental).toBe(true);
+
+    // 第二次：带上上次的游标，只取新增内容
+    const second = await registry.readIncremental(id, "s1");
+    expect(read).toHaveBeenNthCalledWith(2, {
+      maxBytes: 64 * 1024,
+      incremental: true,
+      cursor: "a1",
+    });
+    expect(second.output.text).toBe("second answer");
+  });
+
+  it("readIncremental 内存文本类：执行器没给 nextCursor 时不推进游标", async () => {
+    const read = jest.fn(async () => ({
+      text: "",
+      offset: 0,
+      nextOffset: 0,
+      size: 0,
       truncated: false,
     }));
     const { spec } = makeSpec({ kind: "subagent", read });
     const id = registry.start(spec);
 
-    const first = await registry.readIncremental(id, "s1");
-    expect(read).toHaveBeenCalledWith({ maxBytes: 512 * 1024 });
-    expect(first.output.text).toBe("final answer");
-
-    // 第二次仍全量（无游标语义）
     await registry.readIncremental(id, "s1");
-    expect(read).toHaveBeenNthCalledWith(2, { maxBytes: 512 * 1024 });
+    // 空读不产生游标 → 下次仍按"无游标"全量读，不会漏内容
+    await registry.readIncremental(id, "s1");
+    expect(read).toHaveBeenNthCalledWith(2, { maxBytes: 64 * 1024, incremental: true });
   });
 
   it("挂起通知：只在已结算且未读时生效，take 语义正确", async () => {

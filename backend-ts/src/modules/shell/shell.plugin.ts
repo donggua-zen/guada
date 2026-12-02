@@ -9,11 +9,9 @@ import {
 } from "./process-manager.service";
 import { StreamingSanitizer } from "./stream-sanitizer";
 import { PluginContext } from "../plugins/types/plugin.types";
-import {
-  HOOKS,
-  type TurnStoppingDecision,
-  type TurnStoppingPayload,
-} from "../chat/types/hooks.contract";
+// HOOKS / TurnStopping* 类型不在此引用：内置的 turn.stopping 订阅者（回合续跑）
+// 已移除，job 完成改由 JobNotifier 的边界注入 + 新回合兜底统一交付。
+// 钩子本身仍对第三方插件开放（见 chat/types/hooks.contract.ts）。
 import { StreamStatusChangedEvent } from "../../common/events/stream.events";
 import {
   isCommandPolicyEnforced,
@@ -36,7 +34,6 @@ import {
   type RemoteToolTarget,
 } from "../remote-workspace/workspace-router";
 import {
-  buildRemoteProcessId,
   parseRemoteProcessId,
 } from "../remote-workspace/agent-workspace-provider";
 import { isTransportError } from "../remote-workspace/rpc";
@@ -664,151 +661,6 @@ export class ShellPlugin extends PluginBase {
     if (jobId) meta.jobId = jobId;
     meta.uptimeMs = execResult.uptimeMs;
     return { content, meta };
-  }
-
-  /**
-   * 回合关闭前续跑钩子（turn.stopping）：收集未接收的 shell 进程输出，子 Agent 额外检查运行状态。
-   * 返回 { kind: 'continue', messages } 时 agent-engine 注入 hidden user 消息并触发新一轮 LLM 调用。
-   */
-  @OnEvent(HOOKS.TURN_STOPPING)
-  async handleTurnStopping(
-    payload: TurnStoppingPayload,
-  ): Promise<TurnStoppingDecision> {
-    if (!this._enabled) return undefined;
-    const session = payload.sessionContext;
-    const isSubAgent = session.sessionType === "sub_agent";
-
-    // 1. 收割已完成进程的输出（不碰运行中进程的 offset）
-    const completed = await this.processManager.drainCompleted(
-      session.sessionId,
-    );
-
-    // 1.5 远程后台进程：收割该会话所有附加（远程）连接上已完成的进程输出
-    let remoteCompleted: {
-      connectionName: string;
-      processId: string;
-      status: string;
-      exitCode: number | null;
-      output: string;
-      truncated: boolean;
-      logFilePath: string;
-    }[] = [];
-    try {
-      remoteCompleted = await this.workspaceRouter.drainRemoteProcesses(
-        session.sessionId,
-      );
-    } catch (err: any) {
-      this.logger.warn(
-        `Remote drainCompleted failed (session ${session.sessionId}): ${err?.message || err}`,
-      );
-    }
-
-    // 2. 子 Agent 检查是否有运行中的进程（本地 + 远程登记）
-    const stillRunning = isSubAgent
-      ? this.processManager
-          .listBySession(session.sessionId)
-          .filter((p) => p.status === "running")
-      : [];
-    const remoteRunningIds = isSubAgent
-      ? await this.checkRemoteRunningProcesses(session.sessionId)
-      : [];
-
-    // 3. 无已完成进程且无运行中进程 → 不续跑。
-    // 本地已完成进程本身就要告知（含无输出：drain 已消费该完成事件并清理 entry，
-    // 队列里的 process_monitor 通知随之失效，若不在此续跑，静默完成的信息也会丢失）；
-    // 远程保持"有输出才续跑"的既有语义。
-    const hasLocalCompleted = completed.length > 0;
-    const hasRemoteOutput = remoteCompleted.some((r) => r.output);
-    if (
-      !hasLocalCompleted &&
-      !hasRemoteOutput &&
-      stillRunning.length === 0 &&
-      remoteRunningIds.length === 0
-    ) {
-      return undefined;
-    }
-
-    // 4. 组装消息
-    const parts: string[] = [];
-
-    for (const result of completed) {
-      const exitInfo =
-        result.status === "completed"
-          ? ` exitcode:${result.exitCode}`
-          : "";
-      const truncNote =
-        result.truncated && result.logFilePath
-          ? `\n[Note: Output was truncated. The complete log is saved at: ${result.logFilePath}. You can read it using the run_command tool if needed.]`
-          : "";
-      parts.push(
-        `[Process ${result.processId},status:${result.status}${exitInfo}]:\nnew Output:\n${result.output || "(no output)"}${truncNote}`,
-      );
-    }
-
-    for (const r of remoteCompleted) {
-      if (!r.output) continue;
-      const exitInfo = r.status === "completed" ? ` exitcode:${r.exitCode}` : "";
-const truncNote = r.truncated && r.logFilePath
-        ? `\n[Note: Output was truncated. The complete log is saved on the remote server at: ${r.logFilePath}. Read it with the read tool (workspace="${r.connectionName}").]`
-        : "";
-      parts.push(
-        `[Remote process ${r.processId} (workspace: ${r.connectionName}),status:${r.status}${exitInfo}]:\nnew Output:\n${r.output}${truncNote}`,
-      );
-    }
-
-    if (stillRunning.length > 0) {
-      const list = stillRunning
-        .map((p) => `- \`${p.jobId ?? p.id}\` (${p.command})`)
-        .join("\n");
-      parts.push(
-        `You have ${stillRunning.length} unfinished background jobs:\n${list}\n\nYou must use job_read to check their output (pass wait_ms to block until finished) or job_stop to terminate them before ending the current task.`,
-      );
-    }
-
-    if (remoteRunningIds.length > 0) {
-      const list = remoteRunningIds
-        .map((id) => `- \`${id}\``)
-        .join("\n");
-      parts.push(
-        `You have ${remoteRunningIds.length} unfinished background jobs on remote workspaces:\n${list}\n\nYou must use job_read to check their status or job_stop to terminate them before ending the current task.`,
-      );
-    }
-
-    if (parts.length === 0) return undefined;
-
-    return {
-      kind: "continue",
-      messages: [`<system_reminder>\n${parts.join("\n\n")}\n</system_reminder>`],
-    };
-  }
-
-  /**
-   * 子 Agent 收尾检查：快速轮询登记的远程后台进程（每进程 ≤1s 等待），
-   * 返回仍在运行的完整进程 ID（"r:<连接名>:<pid>"）。
-   */
-  private async checkRemoteRunningProcesses(
-    sessionId: string,
-  ): Promise<string[]> {
-    const tracked = this.workspaceRouter.getTrackedRemoteProcesses(sessionId);
-    if (tracked.length === 0) return [];
-    const attachments = undefined; // resolveTarget 校验以登记信息为准，无需附件
-    const running: string[] = [];
-    for (const t of tracked) {
-      try {
-        const target = await this.workspaceRouter.resolveRemoteTarget(
-          t.connectionName,
-          sessionId,
-          attachments,
-        );
-        if (!target) continue;
-        const fullId = buildRemoteProcessId(t.connectionName, t.pid);
-        const r = await target.provider.poll(fullId, 1000, undefined, t.encoding);
-        if (r && r.status === "running") running.push(fullId);
-      } catch {
-        // 连接失效/未绑定：进程随连接消亡，不计入运行中
-      }
-    }
-    return running;
   }
 
   /**

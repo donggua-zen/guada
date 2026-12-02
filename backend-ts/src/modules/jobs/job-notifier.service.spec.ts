@@ -86,9 +86,10 @@ describe("JobNotifierService", () => {
       }),
     );
     expect(params.blocks[0].text).toContain(id);
-    expect(params.blocks[0].text).toContain("job_read");
+    // 通知正文 = 一次自动化的 job_read：shell 类的输出现在也随通知内联，
+    // 不再只给 "Use job_read" 指引（模型无需二次往返）。
+    expect(params.blocks[0].text).toContain("hello");
     expect(params.blocks[0].text).toContain("/tmp/guada.log");
-    expect(params.blocks[0].text).not.toContain("hello");
 
     // 不再有 isValid/onConsumed 闭包；投递那一刻即视为已通告
     expect(params.isValid).toBeUndefined();
@@ -469,7 +470,7 @@ describe("JobNotifierService", () => {
       expect(sessionContext.publishStream).not.toHaveBeenCalled();
     });
 
-    it("shell 类作业边界不代投：挂回 pending，由收尾兜底", async () => {
+    it("shell 类作业同样在边界注入（turn.stopping 取消后不再有专属收割通道）", async () => {
       chatRunner.hasActiveStream.mockReturnValue(true);
       const { spec, done } = makeSpec();
       const id = registry.start(spec);
@@ -488,11 +489,18 @@ describe("JobNotifierService", () => {
         completedToolBatch: true,
       } as any);
 
-      expect(sessionContext.appendMessages).not.toHaveBeenCalled();
-      // 挂回 pending：回合收尾仍能投出（进程层收割未命中的兜底）
-      chatRunner.hasActiveStream.mockReturnValue(false);
+      // 过去这里挂回 pending 等进程层收割；那条通道已删除，留在 pending 会让
+      // "回合异常收尾"时通知永远投不出去（job 退出但 AI 不知道）。
+      expect(sessionContext.appendMessages).toHaveBeenCalledTimes(1);
+      const message = sessionContext.appendMessages.mock.calls[0][0][0];
+      expect(message.source).toEqual(
+        expect.objectContaining({ kind: "process_monitor", jobId: id }),
+      );
+      expect(message.content[0].text).toContain("hello");
+      // 落库成功后已认领，收尾不再重复投递
+      expect(registry.get(id, "s1")?.reported).toBe(true);
       await notifier.handleTurnFinished({ sessionId: "s1", normalFinish: true });
-      expect(chatRunner.enqueueMessage).toHaveBeenCalledTimes(1);
+      expect(chatRunner.enqueueMessage).not.toHaveBeenCalled();
     });
 
     it("落库失败 → 全部挂回（reported 保持 false），收尾重试", async () => {
@@ -571,6 +579,155 @@ describe("JobNotifierService", () => {
       // 记录过期时不再给“必死的 job_read 指引”：subagent 的确定性 id 仍可恢复
       expect(text).toContain("still resolves the sub-agent's latest output");
       expect(text).not.toContain("--- output ---");
+    });
+  });
+
+  /**
+   * 核心规则：**job 退出必须被 AI 知道，且恰好一次**。
+   *
+   * - 运行期读取只推进游标，不认领终态（否则完成通知被吞）；
+   * - 终态被读取（或通知已落库）即视为已告知，不再重复投递；
+   * - 交付失败必须能挂回重投，否则就是永久丢失。
+   */
+  describe("完成通知的恰好一次语义", () => {
+    function makeSessionContext(overrides: Record<string, any> = {}) {
+      let seq = 0;
+      return {
+        sessionId: "s1",
+        generateMessageId: jest.fn(() => `msg-${++seq}`),
+        appendMessages: jest.fn().mockResolvedValue(undefined),
+        publishStream: jest.fn().mockResolvedValue(undefined),
+        ...overrides,
+      } as any;
+    }
+
+    it("运行期 job_read 不抑制完成通知（只推进已读增量）", async () => {
+      const { spec, done } = makeSpec({
+        read: jest.fn(async (opts: any) => {
+          // 模拟字节日志：按 offset 返回增量
+          const full = "line-1\nline-2\n";
+          const from = opts?.offset ?? 0;
+          return {
+            text: full.slice(from),
+            offset: from,
+            nextOffset: full.length,
+            size: full.length,
+            truncated: false,
+          };
+        }),
+      });
+      const id = registry.start(spec);
+
+      // 运行中读两次：只推进 modelReadOffset，不置 reported
+      await registry.readIncremental(id, "s1");
+      await registry.readIncremental(id, "s1");
+      expect(registry.get(id, "s1")?.reported).toBe(false);
+
+      done.resolve({ status: "completed" });
+      await flushAsync();
+
+      // registry 的 eventBus 在本测试里是替身，需要手动喂事件（真实链路由 emit 驱动）
+      await notifier.handleJobSettled({
+        sessionId: "s1",
+        job: registry.get(id, "s1")!,
+        notify: true,
+      });
+
+      // 完成后仍必须收到通知（会话空闲 → 立即投递）
+      expect(chatRunner.enqueueMessage).toHaveBeenCalledTimes(1);
+      const text = chatRunner.enqueueMessage.mock.calls[0][0].blocks[0].text;
+      expect(text).toContain(`Background job ${id}`);
+    });
+
+    it("完成后 job_read 视为已告知：不再额外通知", async () => {
+      const { spec, done } = makeSpec();
+      const id = registry.start(spec);
+      done.resolve({ status: "completed" });
+      await flushAsync();
+      // 先让 settled 生效（settleRecord 走异步 done 通道）：终态快照的 status 已非 running
+      expect(registry.get(id, "s1")?.status).toBe("completed");
+
+      // 模拟模型主动 job_read 读到终态
+      await registry.readIncremental(id, "s1");
+      expect(registry.get(id, "s1")?.reported).toBe(true);
+
+      chatRunner.hasActiveStream.mockReturnValue(false);
+      await notifier.handleTurnFinished({ sessionId: "s1", normalFinish: true });
+      expect(chatRunner.enqueueMessage).not.toHaveBeenCalled();
+    });
+
+    it("通知构建读取不认领终态：落库失败后仍能挂回重投", async () => {
+      chatRunner.hasActiveStream.mockReturnValue(true);
+      const { spec, done } = makeSpec();
+      const id = registry.start(spec);
+      done.resolve({ status: "completed" });
+      await flushAsync();
+      await notifier.handleJobSettled({
+        sessionId: "s1",
+        job: registry.get(id, "s1")!,
+        notify: true,
+      });
+
+      const failing = makeSessionContext({
+        appendMessages: jest.fn().mockRejectedValue(new Error("disk full")),
+      });
+      await notifier.handleStepHandoffBoundary({
+        sessionContext: failing,
+        iterationCount: 1,
+        completedToolBatch: true,
+      } as any);
+
+      // 关键：构建正文读过输出，但 reported 必须仍为 false
+      expect(registry.get(id, "s1")?.reported).toBe(false);
+
+      // 下一次边界能重投成功
+      const ok = makeSessionContext();
+      await notifier.handleStepHandoffBoundary({
+        sessionContext: ok,
+        iterationCount: 2,
+        completedToolBatch: true,
+      } as any);
+      expect(ok.appendMessages).toHaveBeenCalledTimes(1);
+      expect(registry.get(id, "s1")?.reported).toBe(true);
+    });
+
+    it("同一边界多个作业合并成一条消息、多个 text block，保持到达顺序", async () => {
+      chatRunner.hasActiveStream.mockReturnValue(true);
+      const ids: string[] = [];
+      for (const label of ["first", "second", "third"]) {
+        const { spec, done } = makeSpec({ label });
+        const id = registry.start(spec);
+        ids.push(id);
+        done.resolve({ status: "completed" });
+        await flushAsync();
+        await notifier.handleJobSettled({
+          sessionId: "s1",
+          job: registry.get(id, "s1")!,
+          notify: true,
+        });
+      }
+
+      const sessionContext = makeSessionContext();
+      await notifier.handleStepHandoffBoundary({
+        sessionContext,
+        iterationCount: 1,
+        completedToolBatch: true,
+      } as any);
+
+      // 一条消息
+      expect(sessionContext.appendMessages).toHaveBeenCalledTimes(1);
+      const messages = sessionContext.appendMessages.mock.calls[0][0];
+      expect(messages).toHaveLength(1);
+      // 三个 block，顺序 = 到达顺序
+      const blocks = messages[0].content;
+      expect(blocks).toHaveLength(3);
+      expect(blocks[0].text).toContain(ids[0]!);
+      expect(blocks[1].text).toContain(ids[1]!);
+      expect(blocks[2].text).toContain(ids[2]!);
+      // MessageSource 是闭集：多作业时取代表 id，条数由正文逐段表达
+      expect(messages[0].source).toEqual(
+        expect.objectContaining({ kind: "process_monitor" }),
+      );
     });
   });
 });

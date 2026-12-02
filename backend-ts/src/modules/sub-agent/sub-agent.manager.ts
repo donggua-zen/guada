@@ -16,6 +16,7 @@ import { JobRegistryService } from "../jobs/job-registry.service";
 import { JobRecoveryService } from "../jobs/job-recovery.service";
 import type { JobRecoveryHandler } from "../jobs/job-recovery.service";
 import { sliceJobText } from "../jobs/job-output.util";
+import { JOB_NOTICE_MAX_BYTES } from "../jobs/job.types";
 import type {
   JobId,
   JobOutcome,
@@ -30,6 +31,7 @@ import {
   IMessageStore,
 } from "../../common/persistence/message-store.interface";
 import type {
+  Message,
   TextBlock,
   ReasoningBlock,
 } from "../../common/types/conversation.types";
@@ -1556,13 +1558,44 @@ export class SubAgentManager implements OnModuleInit {
     return jobId;
   }
 
-  /** 子 Agent 的 job_read 读取的是最终 assistant 文本，不是完整对话流水。 */
+  /**
+   * job 读取入口（`registry.read` / `registry.readIncremental` 共用）。
+   *
+   * 两种语义按 opts.cursor 区分：
+   * - **无 cursor**（`read`，settle 校验/REST 读取）：给"当前全部正文"——
+   *   即最后一条非空 assistant 消息，与历史行为逐字节一致；
+   * - **有 cursor**（`readIncremental`，模型增量读取）：给游标之后的新增。
+   *
+   * 为什么无 cursor 时不返回全部历史：`read` 被 settle 断言与前端读取使用，
+   * 语义是"这个 job 的结果是什么"，不是"自上次以来的增量"。
+   */
   private async readSubAgentJobOutput(
     subSessionId: string,
     opts: JobReadOptions,
   ): Promise<JobOutputRead> {
-    const derived = await this.readSubAgentResult(subSessionId);
-    return sliceJobText(derived.content ?? "", opts);
+    const maxBytes = opts.maxBytes ?? JOB_NOTICE_MAX_BYTES;
+
+    if (opts.incremental !== true) {
+      // 非增量：沿用"最后一条"语义（settle 校验、外部读取）
+      const derived = await this.readSubAgentResult(subSessionId);
+      return sliceJobText(derived.content ?? "", { ...opts, maxBytes });
+    }
+
+    // 增量：只给游标之后的正文（见 readSubAgentUnreadContent 注释）
+    const unread = await this.readSubAgentUnreadContent(
+      subSessionId,
+      opts.cursor,
+      maxBytes,
+    );
+    const size = Buffer.byteLength(unread.text, "utf8");
+    return {
+      text: unread.text,
+      offset: 0,
+      nextOffset: size,
+      size,
+      truncated: unread.truncated,
+      ...(unread.nextCursor !== undefined ? { nextCursor: unread.nextCursor } : {}),
+    };
   }
 
   // ─── 无状态作业恢复（job 记录已被 TTL/重启清掉） ───
@@ -1936,6 +1969,91 @@ export class SubAgentManager implements OnModuleInit {
       .catch((error) => {
         this.logger.error(`投递子Agent结果失败: ${subSessionId}`, error);
       });
+  }
+
+  /**
+   * 按**消息级游标**切出未读的 assistant 正文（job_read / job_send 回执专用）。
+   *
+   * 与 readSubAgentResult 的分工（务必区分，语义不同）：
+   * - `readSubAgentResult`：取**最后一条**非空 assistant 消息 —— settle 的"最终答案"语义；
+   * - 本函数：取**游标之后的全部** —— job_read 的"增量"语义。
+   *
+   * 为什么需要它：主代理发补充指令后，子代理往往只回一句「收到」。若读取语义是
+   * "当前最后一条"，上一次的完整回答会被这句「收到」从读取视角冲掉，等于白读。
+   * 按消息游标推进后，两次读取分别拿到「A+B」和「收到」。
+   *
+   * 只取正文，不返回 reasoning：思考留在子会话日志里（job_read 不承载 thinking）。
+   * 纯 reasoning 消息不产出文本，因此不推进游标——它没有可交付内容，推进只会白扫。
+   */
+  private async readSubAgentUnreadContent(
+    subSessionId: string,
+    cursor: string | undefined,
+    maxBytes: number,
+  ): Promise<{ text: string; nextCursor?: string; truncated: boolean }> {
+    let messages: Message[];
+    try {
+      messages = await this.messageStore.loadContext({
+        sessionId: subSessionId,
+        keepReasoningContent: false,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `子 Agent 增量读取失败: ${subSessionId}`,
+        err instanceof Error ? err.message : err,
+      );
+      return { text: "", truncated: false };
+    }
+
+    // 游标定位：找不到该 id（历史被压缩/裁剪）时降级为"全量未读"，
+    // 宁可重复一次，也不能漏内容。
+    let startIndex = 0;
+    if (cursor) {
+      const found = messages.findIndex((m) => m.id === cursor);
+      startIndex = found >= 0 ? found + 1 : 0;
+    }
+
+    const segments: Array<{ id: string; text: string }> = [];
+    for (let i = startIndex; i < messages.length; i++) {
+      const m = messages[i]!;
+      if (m.role !== "assistant") continue;
+      const text = m.content
+        .filter((b): b is TextBlock => b.type === "text")
+        .map((b) => b.text)
+        .join("");
+      if (!text.trim()) continue;
+      segments.push({ id: m.id, text });
+    }
+
+    if (segments.length === 0) return { text: "", truncated: false };
+
+    // 预算：超出单次上限时**从最早的段开始丢弃**，保留最新（与字节日志类同一取舍：
+    // 关键信息在最新一段）。丢弃段数写进正文，模型知道还有更早的内容。
+    const SEPARATOR = "\n\n---\n\n";
+    let kept = segments;
+    let omitted = 0;
+    const joinLength = (list: typeof segments): number =>
+      Buffer.byteLength(list.map((s) => s.text).join(SEPARATOR), "utf8");
+
+    while (kept.length > 1 && joinLength(kept) > maxBytes) {
+      kept = kept.slice(1);
+      omitted += 1;
+    }
+
+    let text = kept.map((s) => s.text).join(SEPARATOR);
+    let truncated = false;
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      // 只剩一段仍超限：尾部切片（最新内容优先）
+      text = sliceJobText(text, { maxBytes }).text;
+      truncated = true;
+    }
+    if (omitted > 0) {
+      text =
+        `[${omitted} earlier segment${omitted > 1 ? "s" : ""} omitted: exceeds the single-read limit]\n\n` +
+        text;
+      truncated = true;
+    }
+
+    return { text, nextCursor: kept[kept.length - 1]!.id, truncated };
   }
 
   /**
