@@ -568,18 +568,20 @@ function handleActivateBrowser(windowId: string): void {
   padding: 0 10px;
   height: 100%;
 }
-.csb-seg:first-child:not(.csb-seg--bg) {
+/* 段间细竖线分隔；胶囊两端统一留 12px，避免末段是计数时数字贴住圆角
+   （后台任务段也走这两条规则；8px 是给 16px 图标算的，但末段实际以计数收尾） */
+.csb-seg:first-child {
   padding-left: 12px;
 }
-.csb-seg:last-child:not(.csb-seg--bg) {
+.csb-seg:last-child {
   padding-right: 12px;
 }
 .csb-seg + .csb-seg {
   border-left: 1px solid var(--gd-color-surface-border);
 }
 /* 后台任务的两个分类段（进程 / 子代理）内容只有「图标 + 数字」，比文本段短得多：
-   收紧段内间距，避免拆成两段后把胶囊撑长。首末段也统一 8px——药丸两端的圆角留白
-   按 16px 图标算 8px 已足够，不必跟文本段一样留 12px。 */
+   收紧段内间距，避免拆成两段后把胶囊撑长。段内 8px 只作用于非首末位置——
+   首末段由上面的 :first-child/:last-child 统一抬到 12px（末段以计数收尾，8px 会贴圆角）。 */
 .csb-seg--bg {
   gap: 4px;
   padding: 0 8px;
