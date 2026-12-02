@@ -97,37 +97,37 @@
 .l-viewer-fade-enter-from, .l-viewer-fade-leave-to { opacity: 0; }
 @media (max-width: 1000px) { .l-viewer__toolbar-row { transform: translateX(-45px); } }
 /* Device mode follows useDevice; desktop Electron small windows remain desktop. */
-:global(html.mobile) .l-viewer__bar { height: 82px; padding: max(14px, env(safe-area-inset-top)) 14px 12px; gap: 8px; }
-:global(html.mobile) .l-viewer__file-icon { display: none; }
-:global(html.mobile) .l-viewer__name { max-width: calc(100vw - 150px); font-size: 11px; }
-:global(html.mobile) .l-viewer__meta { font-size: 9px; gap: 7px; }
-:global(html.mobile) .l-viewer__header-actions { gap: 0; }
-:global(html.mobile) .l-viewer__header-actions .l-viewer__btn { width: 44px; height: 44px; }
-:global(html.mobile) .l-viewer__stage { inset: 82px 14px 175px; }
-:global(html.mobile) .l-viewer--thumbs .l-viewer__stage { bottom: 250px; }
-:global(html.mobile) .l-viewer__nav { width: 44px; height: 48px; top: calc(50% - 47px); border-radius: 8px; }
-:global(html.mobile) .l-viewer__nav--prev { left: 7px; }
-:global(html.mobile) .l-viewer__nav--next { right: 7px; }
-:global(html.mobile) .l-viewer__bottom { bottom: max(14px, env(safe-area-inset-bottom)); gap: 12px; width: 100%; padding: 0 10px; }
-:global(html.mobile) .l-viewer__hint { font-size: 9px; gap: 7px; letter-spacing: 0; }
-:global(html.mobile) .l-viewer__toolbar-row { transform: none; flex-wrap: wrap; gap: 8px; width: 100%; }
-:global(html.mobile) .l-viewer__toolbar { gap: 0; padding: 3px 5px; border-radius: 11px; }
-:global(html.mobile) .l-viewer__toolbar .l-viewer__btn { width: 44px; height: 44px; }
-:global(html.mobile) .l-viewer__zoom { width: 51px; height: 44px; }
-:global(html.mobile) .l-viewer__tool { min-width: 44px; height: 44px; padding: 0 8px; }
-:global(html.mobile) .l-viewer__tool > span:not(.l-viewer__one-to-one) { display: none; }
-:global(html.mobile) .l-viewer__divider { margin: 0 4px; height: 16px; }
-:global(html.mobile) .l-viewer__secondary-tools { position: static; height: 46px; padding: 0; background: transparent; border: 0; gap: 2px; }
-:global(html.mobile) .l-viewer__secondary-tools .l-viewer__btn { width: 44px; height: 44px; }
-:global(html.mobile) .l-viewer__help { right: 12px; bottom: 140px; }
-:global(html.mobile) .l-viewer--thumbs .l-viewer__help { bottom: 215px; }
-:global(html.mobile) .l-viewer__thumbnail { height: 50px; width: 62px; }
+:global(html.mobile .l-viewer__bar) { height: 82px; padding: max(14px, env(safe-area-inset-top)) 14px 12px; gap: 8px; }
+:global(html.mobile .l-viewer__file-icon) { display: none; }
+:global(html.mobile .l-viewer__name) { max-width: calc(100vw - 150px); font-size: 11px; }
+:global(html.mobile .l-viewer__meta) { font-size: 9px; gap: 7px; }
+:global(html.mobile .l-viewer__header-actions) { gap: 0; }
+:global(html.mobile .l-viewer__header-actions .l-viewer__btn) { width: 44px; height: 44px; }
+:global(html.mobile .l-viewer__stage) { inset: 82px 14px 175px; }
+:global(html.mobile .l-viewer--thumbs .l-viewer__stage) { bottom: 250px; }
+:global(html.mobile .l-viewer__nav) { width: 44px; height: 48px; top: calc(50% - 47px); border-radius: 8px; }
+:global(html.mobile .l-viewer__nav--prev) { left: 7px; }
+:global(html.mobile .l-viewer__nav--next) { right: 7px; }
+:global(html.mobile .l-viewer__bottom) { bottom: max(14px, env(safe-area-inset-bottom)); gap: 12px; width: 100%; padding: 0 10px; }
+:global(html.mobile .l-viewer__hint) { font-size: 9px; gap: 7px; letter-spacing: 0; }
+:global(html.mobile .l-viewer__toolbar-row) { transform: none; flex-wrap: wrap; gap: 8px; width: 100%; }
+:global(html.mobile .l-viewer__toolbar) { gap: 0; padding: 3px 5px; border-radius: 11px; }
+:global(html.mobile .l-viewer__toolbar .l-viewer__btn) { width: 44px; height: 44px; }
+:global(html.mobile .l-viewer__zoom) { width: 51px; height: 44px; }
+:global(html.mobile .l-viewer__tool) { min-width: 44px; height: 44px; padding: 0 8px; }
+:global(html.mobile .l-viewer__tool > span:not(.l-viewer__one-to-one)) { display: none; }
+:global(html.mobile .l-viewer__divider) { margin: 0 4px; height: 16px; }
+:global(html.mobile .l-viewer__secondary-tools) { position: static; height: 46px; padding: 0; background: transparent; border: 0; gap: 2px; }
+:global(html.mobile .l-viewer__secondary-tools .l-viewer__btn) { width: 44px; height: 44px; }
+:global(html.mobile .l-viewer__help) { right: 12px; bottom: 140px; }
+:global(html.mobile .l-viewer--thumbs .l-viewer__help) { bottom: 215px; }
+:global(html.mobile .l-viewer__thumbnail) { height: 50px; width: 62px; }
 @media (max-width: 440px) {
-  :global(html.mobile) .l-viewer__secondary-tools { width: 100%; justify-content: center; }
-  :global(html.mobile) .l-viewer__stage { bottom: 210px; }
-  :global(html.mobile) .l-viewer--thumbs .l-viewer__stage { bottom: 280px; }
-  :global(html.mobile) .l-viewer__help { bottom: 170px; }
-  :global(html.mobile) .l-viewer--thumbs .l-viewer__help { bottom: 240px; }
+  :global(html.mobile .l-viewer__secondary-tools) { width: 100%; justify-content: center; }
+  :global(html.mobile .l-viewer__stage) { bottom: 210px; }
+  :global(html.mobile .l-viewer--thumbs .l-viewer__stage) { bottom: 280px; }
+  :global(html.mobile .l-viewer__help) { bottom: 170px; }
+  :global(html.mobile .l-viewer--thumbs .l-viewer__help) { bottom: 240px; }
 }
 @media (max-height: 500px) {
   .l-viewer__hint { display: none; }

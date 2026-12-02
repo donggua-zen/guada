@@ -352,7 +352,7 @@ const snippet = computed(() => {
   color: inherit;
 }
 
-:global(html.dark) .adopted {
+:global(html.dark .adopted) {
   border-color: #2f5c43;
   background: #16281d;
   color: #86d6a6;

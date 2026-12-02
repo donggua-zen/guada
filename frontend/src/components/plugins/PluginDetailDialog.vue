@@ -609,7 +609,7 @@ watch(
   background: rgba(0, 0, 0, 0.03);
 }
 
-:global(.dark) .pd-row {
+:global(.dark .pd-row) {
   background: #2a2a2e;
 }
 
@@ -702,7 +702,7 @@ watch(
   gap: 0.125rem;
 }
 
-:global(.dark) .pd-kit-tools {
+:global(.dark .pd-kit-tools) {
   border-left-color: rgba(255, 255, 255, 0.12);
 }
 
