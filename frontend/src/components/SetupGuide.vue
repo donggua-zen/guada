@@ -61,8 +61,8 @@
     </div>
   </div>
 
-  <!-- 全局悬浮引导入口（X 关闭或完成后消失） -->
-  <div v-if="!visible && !hasCompleted" class="guide-fab" @click="openGuide" v-tooltip="t('ui.setupGuide.viewGuide')">
+  <!-- 全局悬浮引导入口（X 关闭或完成后消失；移动端不显示，避免遮挡输入区） -->
+  <div v-if="!isMobileDevice && !visible && !hasCompleted" class="guide-fab" @click="openGuide" v-tooltip="t('ui.setupGuide.viewGuide')">
     <QuestionCircle16Filled class="size-4"  />
   </div>
 </template>
@@ -79,7 +79,7 @@ import { toast } from '@/components/ui/toastService';
 import { useI18n } from 'vue-i18n'
 import { Dismiss16Regular, QuestionCircle16Filled, Checkmark12Regular } from '@vicons/fluent'
 import { useAuthStore } from '@/stores/auth'
-import { isElectron } from '@/composables/useDevice'
+import { isElectron, isMobileDevice } from '@/composables/useDevice'
 import { apiService } from '@/services/ApiService'
 
 const TOTAL_STEPS = 3
