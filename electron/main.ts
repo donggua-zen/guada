@@ -769,42 +769,10 @@ if (GUADA_DEV_DATA) {
 }
 // 锁键基于 userData —— 上述 setPath 必须在 requestSingleInstanceLock() 之前
 
-/**
- * Linux：确保 Chromium 沙箱可用，否则回退 --no-sandbox。
- *
- * Ubuntu 23.10+ 默认 `kernel.apparmor_restrict_unprivileged_userns=1`，Chromium 的
- * 用户命名空间沙箱被内核策略挡住，只能走 setuid 的 `chrome-sandbox`（必须 root:root + 4755）。
- * - deb 包由 electron-builder 负责设置 4755，正常；
- * - AppImage（squashfs 内无法保留 setuid 位）与源码运行（node_modules/electron/dist）
- *   都拿不到，直接启动会报 "The SUID sandbox helper binary was found, but is not
- *   configured correctly"，表现为装完打不开；
- * 这里检测不到合法 setuid 就显式回退 --no-sandbox（应用到 chromium 命令行，须在 ready 前）。
- * 设 GUADA_LINUX_KEEP_SANDBOX=1 可强制保留沙箱（自行修好权限后做安全验证用）。
- */
-function ensureLinuxSandbox(): void {
-  if (process.platform !== "linux") return;
-  if (process.env.GUADA_LINUX_KEEP_SANDBOX === "1") return;
-  const candidates = [
-    path.join(path.dirname(process.execPath), "chrome-sandbox"),
-    process.resourcesPath ? path.join(process.resourcesPath, "chrome-sandbox") : "",
-  ].filter(Boolean);
-  const setuidOk = candidates.some((p) => {
-    try {
-      const st = fs.statSync(p);
-      return st.uid === 0 && (st.mode & 0o4000) !== 0;
-    } catch {
-      return false;
-    }
-  });
-  if (setuidOk) return;
-  app.commandLine.appendSwitch("no-sandbox");
-  console.warn(
-    "[Security] Linux: 未找到 root:root + 4755 的 chrome-sandbox，已回退 --no-sandbox。" +
-      "生产分发请用 deb 包，或手动执行：sudo chown root:root <app>/chrome-sandbox && sudo chmod 4755 <app>/chrome-sandbox",
-  );
-}
-
-ensureLinuxSandbox();
+// ── Linux 沙箱 ──
+// 不做运行时处理：Ubuntu 23.10+ 限制非特权 userns 时，缺 setuid 的 chrome-sandbox
+// 会让进程在**加载应用脚本之前**就 abort，此时 appendSwitch('no-sandbox') 已经太晚
+// （实测仍 abort）。沙箱回退统一放在启动器 scripts/launch-electron.js（命令行传参）。
 
 function sendUpdateEvent(event: UpdateEvent): void {
   if (mainWindow && !mainWindow.isDestroyed()) {

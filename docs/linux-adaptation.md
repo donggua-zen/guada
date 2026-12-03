@@ -24,13 +24,14 @@
 | `cpu-features: Unable to detect compiler type` | 同上，需要 gcc | 同上 |
 | Electron postinstall **2 分钟 0 字节** | 从 GitHub Releases 拉二进制，国内不可达 | `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`（已在 `.npmrc` 默认打开）→ 10 秒完成 |
 | 启动即退出 / 白屏 | 缺 `libxss1 libatk-bridge2.0-0 libcups2 libatspi2.0-0 libnss3 libgbm1` | `setup-linux.sh` 统一安装 |
-| 启动报 `SUID sandbox helper ... not configured correctly` | Ubuntu 23.10+ `kernel.apparmor_restrict_unprivileged_userns=1` | `main.ts` 的 `ensureLinuxSandbox()` 检测 setuid，缺失则回退 `--no-sandbox`；deb 由 electron-builder 设 4755 |
+| 启动报 `SUID sandbox helper ... not configured correctly` | Ubuntu 23.10+ `kernel.apparmor_restrict_unprivileged_userns=1`，且源码/AppImage 的 `chrome-sandbox` 没有 root:root + 4755 | `scripts/launch-electron.js` 启动前检测，缺失就补 `--no-sandbox`。**注意：`main.ts` 里 `app.commandLine.appendSwitch('no-sandbox')` 来不及**（Electron 在加载应用脚本前就判定沙箱，实测仍 abort），必须命令行传参 |
 
 ## 三、待办
 
 ### P1
 
-1. **窗口外观（双标题栏）**：`createWindow()` 用 `titleBarStyle: "hidden"`，Linux 不支持该值 → 出现原生标题栏；而 `MainLayout.vue` 的 `CustomTitlebar` 在 Linux 也渲染（`v-if="!isMac"`）。目前已在 `autoHideMenuBar` 上缓解菜单栏，标题栏仍需二选一：
+1. **AppImage 的沙箱参数**：`AppRun` 直接 exec 二进制，绕过了 `launch-electron.js`，仍会命中 SUID 沙箱问题。需要给 AppImage 的 desktop entry `Exec=` 加 `--no-sandbox`（或 patch AppRun）；deb 由 electron-builder 设 4755，不受影响。
+2. **窗口外观（双标题栏）**：`createWindow()` 用 `titleBarStyle: "hidden"`，Linux 不支持该值 → 出现原生标题栏；而 `MainLayout.vue` 的 `CustomTitlebar` 在 Linux 也渲染（`v-if="!isMac"`）。目前已在 `autoHideMenuBar` 上缓解菜单栏，标题栏仍需二选一：
    - A. Linux 走 `frame: false` + 在自绘标题栏补窗口按钮（现在按钮由 Windows 的原生 `titleBarOverlay` 绘制，Linux 没有）；
    - B. Linux 隐藏自绘标题栏，把其中的搜索/主题/GitHub 放进应用菜单或侧栏。
    需要一台带窗口管理器的桌面做视觉验收（Xvfb 无 WM，看不出装饰差异）。
