@@ -51,7 +51,13 @@
 3. **kill 脚本**：`kill:web|kill:backend|kill:ports|kill:dev` 调 `kill-port.bat`，Linux 不可用 → 换成 Node 实现的跨平台脚本（Windows 用 `netstat`/`taskkill`，Linux 用 `ss`/`kill`）。
 4. **dev 端口占用清理**：`findPortOwner()` 已补 Linux 分支（`ss -lptnH` + `/proc/<pid>/cmdline`，commit `5040f451`），实测可回收孤儿后端；macOS 仍未覆盖。
 5. **Computer Use sidecar**：`sidecar.lock.json` 只有 `win32-x64` / `darwin-arm64`；需从 `guada-computer` 仓库构建 `guada-computer-linux-x64`（`scripts/build-sidecar.js` 已跨平台，需 Rust 工具链）并登记校验和，否则该功能在 Linux 不可用。
-6. **自动更新**：`build.publish` 仍是占位 `your-username/guada`；Linux 只能走 AppImage 通道，需真实发布源。
+6. **自动更新（deb）**：客户端已按 deb 补齐——`updater.pickAsset()` 认 `downloads.linux`，
+   安装走新增的 `installDeb()`（`pkexec apt-get install -y <deb>`，弹一次 polkit 授权，
+   失败时错误信息带 `sudo apt install <path>` 供手动兜底），`stores/update.ts` 的
+   `canInPlaceUpdate` 也认 `downloads.linux`。**仍缺服务端字段**：`/api/check_update`
+   的 `downloads` 目前只有 `win`/`mac`，需要补 `linux: { url, fileName, sha512, size }`；
+   CI 也需要加 `build-linux`（在 ubuntu:20.04 容器内构建）产出 deb。
+   AppImage 暂不做（不发、不自更新）。
 
 ### P2
 
