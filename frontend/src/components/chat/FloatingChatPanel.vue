@@ -536,7 +536,7 @@ function startResize(edge: FloatingResizeEdge, e: MouseEvent): void {
   display: none;
 }
 
-/* 末尾对话的呼吸位（last:min-h-[60vh]）是为整屏高度准备的，浮窗里只会白占空间 */
+/* 末尾对话的呼吸位（last:min-h-[40vh]）是为整屏高度准备的，浮窗里只会白占空间 */
 .fcp-compact :deep(.turn-wrapper--last) {
   min-height: 0 !important;
 }

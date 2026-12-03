@@ -58,7 +58,7 @@
                   <!-- 事件类消息外壳（turn.kind='event'，compaction/command 等）：渲染专门事件卡片。
                        尾部外边距与普通回合同款（25px）——状态胶囊是不占布局高度的浮层，末尾事件卡
                        没有这层留白会被它盖住（实测重叠 14px；补 25px 后实测净空 11px）。
-                       刻意不加 last:min-h-[60vh]：那是整段对话末尾的呼吸位，短小的事件卡套上会
+                       刻意不加 last:min-h-[40vh]：那是整段对话末尾的呼吸位，短小的事件卡套上会
                        留一大片空白（用户反馈）。 -->
                   <div v-else-if="turn.kind === 'event'" class="event-turn" :data-turn-id="turn.id"
                     :aria-hidden="isTurnAriaHidden(turn.id)">
@@ -3371,7 +3371,7 @@ html.mobile .composer-status-row:not(:has(.composer-status-bar)) .scroll-btn-slo
 
 /* 事件回合外壳（compaction/command 等事件卡）：
    尾部外边距对齐 .turn-wrapper 的 margin-bottom——浮层状态胶囊（absolute，不占布局高度）
-   会盖住末尾没有留白的事件卡（实测重叠 14px）；补 25px 后实测净空 11px，不加 60vh 预留
+   会盖住末尾没有留白的事件卡（实测重叠 14px）；补 25px 后实测净空 11px，不加 40vh 预留
    （那是整段对话末尾的呼吸位，事件卡套上会留大片空白）。 */
 .event-turn {
   width: 100%;

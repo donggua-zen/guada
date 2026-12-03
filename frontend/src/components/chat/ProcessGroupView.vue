@@ -37,11 +37,11 @@
             v-bind="!expanded && parts.icon === ThinkingIcon ? { active: busy } : {}"
             class="group-header-icon absolute inset-0 w-4 h-4 text-(--gd-color-text-subtle)" />
         </span>
-        <!-- 文字起点对齐内部行：图标 16px + ml-2（工具行/思考行同为 ml-2，标题不能短一档） -->
-        <span class="shrink-0 ml-2">{{ parts.action }}</span>
+        <!-- 文字起点对齐内部行：图标 16px + ml-1.5（工具行/思考行同为 6px，标题不能短一档） -->
+        <span class="shrink-0 ml-1.5">{{ parts.action }}</span>
         <!-- 文件类工具：文件名 chip（扩展名图标 + basename，hover 全路径）+ 目录串（次要色，优先截断） -->
         <template v-if="parts.file">
-          <span class="group-file-chip inline-flex min-w-0 max-w-full items-center gap-1 ml-2"
+          <span class="group-file-chip inline-flex min-w-0 max-w-full items-center gap-1 ml-1.5"
             :class="{ 'is-openable': canOpenFile(parts) }"
             v-tooltip="parts.file.fullPath" @click="onFileClick(parts, $event)">
             <img :src="getFileIcon(parts.file.fileName)" class="w-4 h-4 shrink-0" alt="" />
@@ -51,7 +51,7 @@
             v-tooltip="parts.file.fullPath">{{ parts.file.dirPath }}</span>
         </template>
         <!-- 其余工具：单行参数摘要 -->
-        <span v-else-if="parts.args" class="text-sm truncate ml-2"
+        <span v-else-if="parts.args" class="text-sm truncate ml-1.5"
           :class="{ 'text-(--gd-color-text-subtle)': !busy }">{{ parts.args }}</span>
         <!-- 展开箭头：与工具行/思考行同一套规则——收在右端、默认隐藏、hover 显示；
              闭合朝右（-90°），展开朝下。ml-auto 贴行尾，与「已工作」入口的箭头同一条竖线。 -->

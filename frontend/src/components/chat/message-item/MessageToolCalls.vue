@@ -13,15 +13,15 @@
         <component v-else-if="tool.outcome === 'aborted' || tool.outcome === 'skipped'" :is="getToolIcon(tool)"
           class="tool-call-icon w-3.5 h-3.5 shrink-0" style="color: var(--gd-color-text-subtlest);" />
         <component v-else :is="getToolIcon(tool)" class="tool-call-icon w-3.5 h-3.5 shrink-0 text-(--gd-color-text-subtle)" />
-        <div class="ml-2 min-w-0 flex-1 flex items-center overflow-hidden">
+        <div class="ml-1.5 min-w-0 flex-1 flex items-center overflow-hidden">
           <span class="shrink-0"
             :class="tool.outcome === 'aborted' ? 'text-(--gd-color-text-subtlest)' : ''">{{
               getActionText(tool, toolIndex) }}</span>
           <!-- 文件类工具：三段式行头——文件名 chip（扩展名图标 + basename，
                优先显示、hover 看全路径）+ 目录串（带尾斜杠，次要色，优先被截断） -->
           <template v-if="rowDisplays[toolIndex].file">
-            <span v-if="rowDisplays[toolIndex].remoteName" class="shrink-0 ml-2 text-sm">{{ t('chat.toolCalls.remote') }}·</span>
-            <span class="tool-file-chip inline-flex min-w-0 max-w-full items-center gap-1 ml-2"
+            <span v-if="rowDisplays[toolIndex].remoteName" class="shrink-0 ml-1.5 text-sm">{{ t('chat.toolCalls.remote') }}·</span>
+            <span class="tool-file-chip inline-flex min-w-0 max-w-full items-center gap-1 ml-1.5"
               :class="{ 'is-openable': canOpenToolFile(toolIndex) }"
               v-tooltip="rowDisplays[toolIndex].file!.fullPath"
               @click="openToolFile(toolIndex, $event)">
@@ -32,7 +32,7 @@
               v-tooltip="rowDisplays[toolIndex].file!.fullPath">{{ rowDisplays[toolIndex].file!.dirPath }}</span>
           </template>
           <!-- 其余工具：单行参数摘要（原样/计数，可截断） -->
-          <span v-else-if="rowDisplays[toolIndex].argsText" class="text-sm ml-2 truncate">{{ rowDisplays[toolIndex].argsText }}</span>
+          <span v-else-if="rowDisplays[toolIndex].argsText" class="text-sm ml-1.5 truncate">{{ rowDisplays[toolIndex].argsText }}</span>
           <!-- 工具产出图片数量徽标（缩略图在展开区；此处让闭合状态也能看出有图） -->
           <span v-if="toolImages[toolIndex].length" class="tool-image-count shrink-0"
             v-tooltip="t('chat.toolCalls.imageCount', { count: toolImages[toolIndex].length })">
@@ -40,7 +40,7 @@
             {{ toolImages[toolIndex].length }}
           </span>
           <!-- diff 类工具的增删行数徽章 -->
-          <span v-if="rendererStat(toolIndex)" class="ml-2 shrink-0 font-mono text-xs flex items-center gap-1.5">
+          <span v-if="rendererStat(toolIndex)" class="ml-1.5 shrink-0 font-mono text-xs flex items-center gap-1.5">
             <span v-if="rendererStat(toolIndex)!.added" class="keep-color" style="color: var(--gd-color-diff-added)">+{{ rendererStat(toolIndex)!.added }}</span>
             <span v-if="rendererStat(toolIndex)!.removed" class="keep-color" style="color: var(--gd-color-diff-removed)">−{{ rendererStat(toolIndex)!.removed }}</span>
           </span>
@@ -524,13 +524,13 @@ const formatToolResponse = (response?: ToolCallResponseEntry): string => {
 }
 
 /* 内联结果区：统一卡片容器（边框 + 圆角 + 微透明表面底色）区分展开内容与正文；
-   margin-left 22px = 工具图标 16px + 标题间距 6px，让详情块缩进与标题文字对齐、错开图标。
+   margin-left 20px = 工具图标 14px + 标题间距 6px，让详情块缩进与标题文字对齐、错开图标。
    横向内边距抽成 --tool-card-pad-x：内部各视图的滚动区用等量负边距抵消，
    让滚动条贴住卡片右边框，而不是被内边距顶开、悬空在中间。 */
 .tool-result-inline {
   --tool-card-pad-x: 12px;
   margin-top: 4px;
-  margin-left: 22px;
+  margin-left: 20px;
   padding: 4px var(--tool-card-pad-x);
   border: 1px solid var(--gd-color-border);
   border-radius: 4px;
@@ -540,7 +540,7 @@ const formatToolResponse = (response?: ToolCallResponseEntry): string => {
 
 /* 独立渲染工具行（计划卡等）：不套第二层外框与底色——卡片自带边框（"不再套一层通用工具卡"）。--tool-card-pad-x 归零，避免内部视图的负边距把内容
    顶出卡片（该变量本是用来抵消本层横向内边距的）。
-   margin 也归零：没有工具头部后，22px 左缩进（= 图标 16px + 间距 6px）失去对齐对象，
+   margin 也归零：没有工具头部后，20px 左缩进（= 图标 14px + 间距 6px）失去对齐对象，
    卡片左缘与助手正文左缘对齐；4px 顶距同理（它本是头部与结果之间的间隔）。 */
 .tool-result-inline.is-plain {
   --tool-card-pad-x: 0px;
@@ -631,7 +631,7 @@ const formatToolResponse = (response?: ToolCallResponseEntry): string => {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  margin-left: 8px;
+  margin-left: 6px;
   font-size: 12px;
   color: var(--gd-color-text-gray);
 }

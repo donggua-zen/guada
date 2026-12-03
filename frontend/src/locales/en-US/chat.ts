@@ -326,7 +326,7 @@
     branchFromHere: 'Branch From Here',
     branching: 'Branching…',
     // Meta info sharing the action row (MessageActions.vue)
-    tokenUsage: 'Usage {count} tok',
+    tokenUsage: '{count} tok',
     tokenUsageDetail: 'Prompt {prompt} · Completion {completion} · Total {total}',
     durationSeconds: '{seconds}s',
     durationMinutes: '{minutes}m {seconds}s',

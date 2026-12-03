@@ -6,11 +6,11 @@
       :class="{ 'gd-run-shimmer': isThinking }"
       @click.stop="handleToggle">
       <ThinkingIcon :active="isThinking" class="thinking-icon w-3.5 h-3.5 shrink-0" />
-      <div class="ml-2 min-w-0 flex-1 flex items-center overflow-hidden">
+      <div class="ml-1.5 min-w-0 flex-1 flex items-center overflow-hidden">
         <span class="shrink-0">{{ isThinking ? t('chat.turn.thinkingActive') : t('chat.turn.thinkingDone') }}</span>
         <!-- 摘要：思考内容最后一行，仅思考中实时跟随；结束后只剩「已思考 + 时长」 -->
-        <span v-if="isThinking && previewText" class="text-sm ml-2 truncate">{{ previewText }}</span>
-        <span v-if="thinkingDuration" class="shrink-0 text-xs text-(--gd-color-text-subtlest) ml-2">
+        <span v-if="isThinking && previewText" class="text-sm ml-1.5 truncate">{{ previewText }}</span>
+        <span v-if="thinkingDuration" class="shrink-0 text-xs text-(--gd-color-text-subtlest) ml-1.5">
           {{ formattedDuration }}
         </span>
       </div>
@@ -122,10 +122,10 @@ const formattedDuration = computed(() => {
 }
 
 /* 与工具展开卡片（tool-result-inline）完全一致的容器样式（微透明表面底色）；
-   margin-left 22px = 图标 16px + 标题间距 6px，让详情块缩进与标题文字对齐、错开图标 */
+   margin-left 20px = 图标 14px + 标题间距 6px，让详情块缩进与标题文字对齐、错开图标 */
 .thinking-section__content-wrapper {
   margin-top: 4px;
-  margin-left: 22px;
+  margin-left: 20px;
   padding: 8px 12px;
   border: 1px solid var(--gd-color-border);
   border-radius: 4px;

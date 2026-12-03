@@ -1,5 +1,5 @@
 <template>
-  <div data-gd-slot="message" class="turn-wrapper last:min-h-[60vh]"
+  <div data-gd-slot="message" class="turn-wrapper last:min-h-[40vh]"
     :class="{ 'turn-wrapper--last': isLast, 'animate-in': animateIn, 'turn-wrapper--no-cv': !contentVisibilityEnabled, 'turn-wrapper--eager-groups': !lazyGroupsEnabled }"
     :data-message-id="user?.messageId">
     <!-- ============================================ -->

@@ -18,11 +18,11 @@
       <span class="relative w-4 h-4 shrink-0 flex items-center justify-center">
         <ToolTodoIcon class="absolute inset-0 w-4 h-4" :class="iconClass" />
       </span>
-      <span class="ml-2 shrink-0">{{ t('chat.todo.label') }}</span>
-      <span class="todo-summary ml-2 min-w-0 truncate text-sm text-(--gd-color-text-subtle)">
+      <span class="ml-1.5 shrink-0">{{ t('chat.todo.label') }}</span>
+      <span class="todo-summary ml-1.5 min-w-0 truncate text-sm text-(--gd-color-text-subtle)">
         {{ summaryText }}
       </span>
-      <span v-if="hasItems" class="todo-count ml-2 shrink-0 font-mono text-sm text-(--gd-color-text-subtlest)">
+      <span v-if="hasItems" class="todo-count ml-1.5 shrink-0 font-mono text-sm text-(--gd-color-text-subtlest)">
         {{ doneCount }}/{{ items.length }}
       </span>
       <!-- 展开箭头：右端对齐、默认隐藏、hover 显示；闭合朝右（-90°），展开朝下 -->
