@@ -58,7 +58,10 @@ function titlebarIsLight(): boolean {
 }
 
 function syncOverlayColors() {
-  if (window.electronAPI?.platform !== 'win32') return
+  // Windows 与 Linux 都由原生 titleBarOverlay 绘制窗口按钮（Linux 的 titleBarStyle:
+  // "hidden" 同样生效），符号色必须跟着主题走，否则浅色下白按钮几乎看不见。
+  const platform = window.electronAPI?.platform
+  if (platform !== 'win32' && platform !== 'linux') return
   window.electronAPI?.setWindowControlsColor?.({
     symbolColor: titlebarIsLight() ? '#000000' : '#ffffff',
   })

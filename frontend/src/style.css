@@ -788,6 +788,15 @@ html.platform-mac .content-card.sidebar-collapsed::after {
   z-index: 1;
 }
 
+/* ============================================================
+ * Linux 平台标记（html.platform-linux）
+ *
+ * 目前只作标记用，不做几何改造——原因：Linux 的窗口是无边框的
+ * （titleBarStyle: "hidden" 生效），要画圆角/阴影必须让窗口透明，而实测
+ * X11（Ubuntu 24.04 + GNOME）下 Electron 透明窗口会整页空白。
+ * 圆角/阴影若要做，只能改回原生窗口装饰（系统负责圆角/阴影/按钮配色）。
+ * ============================================================ */
+
 /* 确保 App.vue 内的 flex 容器在毛玻璃层之上 */
 .flex.flex-col.h-full {
   position: relative;

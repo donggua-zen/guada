@@ -37,20 +37,28 @@ export const useUpdateStore = defineStore('update', () => {
   const platform = typeof window !== 'undefined' ? window.electronAPI?.platform : undefined
   const isWindows = computed(() => platform === 'win32')
   const isMac = computed(() => platform === 'darwin')
+  const isLinux = computed(() => platform === 'linux')
 
   /**
-   * 可应用内下载的条件：官方下发了对应平台的直链。
-   * macOS 兼容 downloads.mac / downloads.darwin 两种字段名；两者都缺失时
-   * （旧部署只发布 win）回退到浏览器下载。
+   * 当前平台的更新包（后端下发）。
+   * macOS 兼容 downloads.mac / downloads.darwin 两种字段名；
+   * Linux 只认 downloads.linux（分发格式为 deb）。缺字段时退化为浏览器下载。
    */
-  const canInPlaceUpdate = computed(() => {
+  const currentAsset = computed(() => {
     const downloads = info.value?.downloads
-    if (!downloads) return false
-    const asset = isWindows.value
+    if (!downloads) return undefined
+    return isWindows.value
       ? downloads.win
       : isMac.value
         ? (downloads.mac ?? downloads.darwin)
-        : undefined
+        : isLinux.value
+          ? downloads.linux
+          : undefined
+  })
+
+  /** 可应用内下载的条件：官方下发了对应平台的直链。 */
+  const canInPlaceUpdate = computed(() => {
+    const asset = currentAsset.value
     return typeof asset?.url === 'string' && !!asset.url
   })
 
@@ -158,7 +166,7 @@ export const useUpdateStore = defineStore('update', () => {
     progress.value = {
       percent: 0,
       transferred: 0,
-      total: Number(info.value?.downloads?.win?.size || 0),
+      total: Number(currentAsset.value?.size || 0),
       bytesPerSecond: 0,
     }
     status.value = 'downloading'

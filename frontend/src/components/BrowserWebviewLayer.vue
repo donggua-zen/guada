@@ -552,7 +552,8 @@ onUnmounted(() => {
   background: rgba(17, 24, 39, 0.78);
   color: #fff;
   font-size: 12px;
-  line-height: 1.4;
+  /* 12 × 1.4 = 16.8 → 取整 */
+  line-height: 17px;
   white-space: nowrap;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
   backdrop-filter: blur(4px);

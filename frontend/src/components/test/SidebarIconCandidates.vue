@@ -318,7 +318,8 @@ const snippet = computed(() => {
   background: var(--gd-color-bg, #fdfdfd);
   color: var(--gd-color-text, #171717);
   font-size: 13px;
-  line-height: 1.6;
+  /* 13 × 1.6 = 20.8 → 取整 */
+  line-height: 21px;
 }
 
 .pick-page > * {
@@ -666,7 +667,8 @@ code {
   background: var(--gd-color-sidebar-bg, #f6f6f6);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
-  line-height: 1.7;
+  /* 12 × 1.7 = 20.4 → 取整 */
+  line-height: 20px;
   overflow-x: auto;
 }
 

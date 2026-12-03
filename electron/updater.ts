@@ -31,6 +31,8 @@ export interface UpdateInfo {
     win?: UpdateAsset;
     mac?: UpdateAsset;
     darwin?: UpdateAsset;
+    /** Linux（deb）：服务端下发 linux 字段后应用内更新才可用 */
+    linux?: UpdateAsset;
   };
   [key: string]: unknown;
 }
@@ -271,9 +273,66 @@ export async function installMacDmg(dmgPath: string): Promise<void> {
   }
 }
 
+/**
+ * Linux：用 pkexec 调 apt 安装本地 deb（弹一次 polkit 授权）。
+ *
+ * 为什么不是“解包覆盖文件”：deb 的 postinst 负责桌面项、图标、依赖与
+ * chrome-sandbox 的 4755 权限，绕过 apt 会留下不一致的包状态，下次 apt 升级还会冲突。
+ *
+ * 失败语义：用户取消授权 / 无 polkit 时 reject，错误信息里带上可直接执行的
+ * `sudo apt install <path>`，前端据此提示手动安装，而不是让应用卡在“正在安装”。
+ */
+export async function installDeb(debPath: string): Promise<void> {
+  if (process.platform !== "linux") {
+    throw new Error("installDeb is Linux only");
+  }
+  const absPath = path.resolve(debPath);
+  try {
+    await fs.promises.access(absPath, fs.constants.R_OK);
+  } catch {
+    throw new Error(`安装包不存在或不可读：${absPath}`);
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    let stdout = "";
+    let stderr = "";
+    // DEBIAN_FRONTEND=noninteractive：避免 postinst 里的交互提示把安装挂住。
+    const child = spawn(
+      "pkexec",
+      ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", absPath],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    child.stdout?.on("data", (chunk) => (stdout += chunk.toString()));
+    child.stderr?.on("data", (chunk) => (stderr += chunk.toString()));
+    child.once("error", (error: any) => {
+      if (error?.code === "ENOENT") {
+        reject(
+          new Error(
+            `未找到 pkexec（缺少 polkit），无法弹授权窗口。请手动安装：sudo apt install ${absPath}`,
+          ),
+        );
+        return;
+      }
+      reject(new Error(`无法启动 pkexec：${error?.message || error}`));
+    });
+    child.once("close", (code) => {
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      const detail = (stderr || stdout).trim().split("\n").slice(-3).join(" ");
+      reject(
+        new Error(
+          `apt 安装失败（退出码 ${code}）：${detail || "用户取消授权或安装被拒绝"}。` +
+            `可手动执行：sudo apt install ${absPath}`,
+        ),
+      );
+    });
+  });
+}
+
 export class UpdateManager {
   private readonly send: UpdateEventSender;
-
   private availableInfo: UpdateInfo | null = null;
   private downloadAsset: UpdateAsset | null = null;
 
@@ -651,12 +710,17 @@ export class UpdateManager {
     // the backend version; tolerate both. When neither is present (older
     // deployments only publish downloads.win) the caller falls back to
     // opening the browser download page.
+    //
+    // Linux 只走 deb（不发 AppImage）：服务端需要在 downloads 里下发
+    // `linux` 字段，否则这里返回 null → 前端退化为“打开下载页”。
     const candidates =
       process.platform === "win32"
         ? [info.downloads?.win]
         : process.platform === "darwin"
           ? [info.downloads?.mac, info.downloads?.darwin]
-          : [];
+          : process.platform === "linux"
+            ? [info.downloads?.linux]
+            : [];
     for (const asset of candidates) {
       if (asset && typeof asset.url === "string" && asset.url) return asset;
     }

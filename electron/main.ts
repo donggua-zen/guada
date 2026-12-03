@@ -31,6 +31,7 @@ import { BrowserAutomationService } from "./browser-automation-service";
 import { ComputerSidecarClient } from "./computer-sidecar-client";
 import {
   UpdateManager,
+  installDeb,
   installMacDmg,
   launchInstaller,
   type UpdateEvent,
@@ -569,8 +570,35 @@ if ($proc) { Write-Output ("CMD " + $proc.CommandLine) }
 exit 0
 `;
 
+/**
+ * Linux：用 `ss -lptnH "sport = :PORT"` 定位监听者。
+ * `-p` 只能看到同用户进程（后端是我们自己起的，够用）；取不到 pid 返回 null，
+ * 上层会按「不像本项目后端」处理，不会误杀别人的服务。
+ * 为什么不用 lsof/fuser：ss 在 Ubuntu/Debian 默认随 iproute2 安装，无需额外依赖。
+ */
+async function findPortOwnerLinux(port: number): Promise<{ pid: number; commandLine: string } | null> {
+  const stdout = await new Promise<string>((resolve) => {
+    exec(`ss -lptnH "sport = :${port}"`, (_error, out) => resolve(String(out || "")));
+  });
+  const pid = Number(/pid=(\d+)/.exec(stdout)?.[1]);
+  if (!pid) return null;
+  let commandLine = "";
+  try {
+    commandLine = fs
+      .readFileSync(`/proc/${pid}/cmdline`, "utf8")
+      .split("\0")
+      .filter(Boolean)
+      .join(" ");
+  } catch {
+    /* 进程刚好退出：命令行留空，上层按不可判定处理 */
+  }
+  return { pid, commandLine };
+}
+
 async function findPortOwner(port: number): Promise<{ pid: number; commandLine: string } | null> {
-  if (process.platform !== "win32" || !port) return null;
+  if (!port) return null;
+  if (process.platform === "linux") return findPortOwnerLinux(port);
+  if (process.platform !== "win32") return null;
   let scriptPath: string;
   try {
     scriptPath = path.join(app.getPath("temp"), "guada-port-owner.ps1");
@@ -604,11 +632,13 @@ async function reclaimDevPort(port: number, repoRoot: string): Promise<void> {
   const owner = await findPortOwner(port);
   if (!owner) return;
 
-  const normalize = (s: string) => s.replace(/[\\/]+/g, "\\").toLowerCase();
+  const sep = process.platform === "win32" ? "\\" : "/";
+  const normalize = (s: string) =>
+    process.platform === "win32" ? s.replace(/[\\/]+/g, "\\").toLowerCase() : s.toLowerCase();
   const cmdLine = normalize(owner.commandLine);
   const isOurBackend =
     cmdLine.includes(normalize(repoRoot)) &&
-    /backend-ts\\/.test(cmdLine) &&
+    cmdLine.includes(`backend-ts${sep}`) &&
     /main\.(ts|js)/.test(cmdLine);
 
   if (!isOurBackend) {
@@ -621,14 +651,25 @@ async function reclaimDevPort(port: number, repoRoot: string): Promise<void> {
 
   log.warn(`[BackendReclaim] 端口 ${port} 被遗留后端 PID=${owner.pid} 占用，清理进程树...`);
   await new Promise<void>((resolve) => {
-    exec(`taskkill /pid ${owner.pid} /T /F`, { windowsHide: true }, (error, _out, stderr) => {
-      if (error) {
-        log.error(`[BackendReclaim] taskkill PID=${owner.pid} 失败: ${stderr || error.message}`);
-      } else {
-        log.info(`[BackendReclaim] 已清理遗留后端 PID=${owner.pid}`);
-      }
-      resolve();
-    });
+    if (process.platform === "win32") {
+      exec(`taskkill /pid ${owner.pid} /T /F`, { windowsHide: true }, (error, _out, stderr) => {
+        if (error) {
+          log.error(`[BackendReclaim] taskkill PID=${owner.pid} 失败: ${stderr || error.message}`);
+        } else {
+          log.info(`[BackendReclaim] 已清理遗留后端 PID=${owner.pid}`);
+        }
+        resolve();
+      });
+      return;
+    }
+    // Linux/macOS：监听者就是真实后端进程，先 SIGTERM 再补 SIGKILL
+    try {
+      process.kill(owner.pid, "SIGTERM");
+      log.info(`[BackendReclaim] 已向遗留后端 PID=${owner.pid} 发送 SIGTERM`);
+    } catch (err) {
+      log.error(`[BackendReclaim] 终止 PID=${owner.pid} 失败: ${(err as Error).message}`);
+    }
+    resolve();
   });
 
   // 等进程真正消失（最多 ~3s），避免紧接着 spawn 又撞上 EADDRINUSE
@@ -768,6 +809,11 @@ if (GUADA_DEV_DATA) {
   app.setPath("userData", path.join(app.getPath("appData"), "guada-prod-debug"));
 }
 // 锁键基于 userData —— 上述 setPath 必须在 requestSingleInstanceLock() 之前
+
+// ── Linux 沙箱 ──
+// 不做运行时处理：Ubuntu 23.10+ 限制非特权 userns 时，缺 setuid 的 chrome-sandbox
+// 会让进程在**加载应用脚本之前**就 abort，此时 appendSwitch('no-sandbox') 已经太晚
+// （实测仍 abort）。沙箱回退统一放在启动器 scripts/launch-electron.js（命令行传参）。
 
 function sendUpdateEvent(event: UpdateEvent): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1875,9 +1921,10 @@ function createWindow() {
       symbolColor: "#ffffff",
       height: TITLEBAR_HEIGHT,
     },
+    // 窗口图标按平台取：Linux 只认 PNG（传 .ico 会静默无图标），macOS 由 .icns 接管
     icon: isDev
-      ? path.join(__dirname, "..", "build-resources", "icon.ico")
-      : path.join(process.resourcesPath, "build-resources", "icon.ico"),
+      ? path.join(__dirname, "..", "build-resources", process.platform === "linux" ? "icon.png" : "icon.ico")
+      : path.join(process.resourcesPath, "build-resources", process.platform === "linux" ? "icon.png" : "icon.ico"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -1889,6 +1936,13 @@ function createWindow() {
       backgroundThrottling: false,
     },
     show: false,
+    // Linux：应用菜单是窗口内的一条横栏，与自绘标题行叠在一起会多占一行，
+    // 默认收起（Alt 唤出），与 GNOME 习惯一致
+    autoHideMenuBar: process.platform === "linux",
+    // Linux 的窗口是无边框的（titleBarStyle: hidden 生效）。
+    // 注意：**不要**在这里开 transparent —— 实测 X11（Ubuntu 24.04 + GNOME）下
+    // 透明窗口会让渲染进程整页空白（无合成路径），圆角/阴影方案见
+    // style.css 的 html.platform-linux（当前只做描边与圆角，阴影用原生装饰时才有）。
     backgroundColor: "#000000",
     // macOS：红绿灯与 40px 高标题行垂直对齐（默认位置偏上）
     trafficLightPosition: { x: 14, y: 13 },
@@ -2690,6 +2744,16 @@ function setupIpcHandlers() {
           app.relaunch({ execPath: bundlePath });
           app.exit(0);
         }, 500);
+        return { success: true };
+      }
+      if (process.platform === "linux") {
+        // Linux：用 pkexec 调 apt 安装 deb（弹一次 polkit 授权）。
+        // 安装完成后旧进程仍在跑旧文件，直接 relaunch 到新版本即可。
+        await installDeb(installerPath);
+        setTimeout(() => {
+          app.relaunch();
+          app.exit(0);
+        }, 300);
         return { success: true };
       }
       await launchInstaller(installerPath);

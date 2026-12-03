@@ -46,13 +46,18 @@ if (import.meta.env.DEV) {
 
 // 平台标记挂到 <html>：布局按平台差异处理
 // （Electron-Windows 有独立标题栏行，内容卡片顶/左不留边距；Web/Mac 卡片顶部留缝防吸顶）
-document.documentElement.classList.add(
-  isElectron
-    ? window.electronAPI?.platform === "darwin"
-      ? "platform-mac"
-      : "platform-win"
-    : "platform-web",
-);
+// 注意：classList.add 不接受空格分隔的多个类名（会抛 InvalidCharacterError），
+// 所以多标记要用数组展开。
+const platformClasses = isElectron
+  ? window.electronAPI?.platform === "darwin"
+    ? ["platform-mac"]
+    : window.electronAPI?.platform === "linux"
+      // Linux 沿用 Windows 的布局规则（独立标题栏行、卡片不留顶边距），
+      // 另外补一个 platform-linux 供平台专属样式使用
+      ? ["platform-win", "platform-linux"]
+      : ["platform-win"]
+  : ["platform-web"];
+document.documentElement.classList.add(...platformClasses);
 
 // 设备像素网格变量：挂载前写入，首帧即是吸附后的几何（避免首屏一次重排）
 initDevicePixelGrid();

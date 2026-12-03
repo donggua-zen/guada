@@ -193,12 +193,131 @@ export function reportSubpixel(opts: SubpixelAuditOptions = {}): SubpixelOffende
   return list;
 }
 
+/**
+ * 滚动残差：滚到极限时「内容底边」与「滚动容器底」的差距（px）。
+ *
+ * 为什么单独查这一项（scanSubpixel 查不出它）：
+ * - 小数几何只在"落点"上暴露，而**滚动容器的 scrollable overflow 会再取整一次**：
+ *   内容盒高 1714.1px 时，浏览器允许滚到内容底边距容器底 0.3px 的位置；
+ * - 于是 sticky 元素有两个几何位置——贴底时落在内容末端的**静态位**，离底后吸附到
+ *   **容器底**，两者相差正好等于这个残差；
+ * - 残差 0.3 CSS px @125% = 0.375 设备像素，足以让内部图标/文字跨过设备像素边界
+ *   整像素重栅格化（实测：贴底 vs 上滚 1px，图标区域 93 像素不同，按 1 设备像素
+ *   对齐后完全一致）。这类"贴底/离底跳一下"的 bug，根因就是这个残差 != 0。
+ */
+export interface ScrollResidueOffender {
+  /** 最近的 Vue 组件名 */
+  component: string;
+  /** 容器标签 + class */
+  where: string;
+  /** 残差 px（正=内容底边高于容器底，静止时"底部留了一条缝"） */
+  residuePx: number;
+  /** 内容底边到内容顶边的高度（含子元素自身高度，反映小数累积程度） */
+  contentHeight: number;
+  clientHeight: number;
+}
+
+/**
+ * 扫描所有可滚动容器的滚动残差（仅开发环境，手动触发）。
+ *
+ * 实现说明：残差只能靠"滚到极限再读"拿到（`scrollHeight` 是取整后的整数，算不出来），
+ * 因此本函数会临时写 `scrollTop` 再还原。写入与还原子同一宏任务内完成，浏览器的
+ * scroll 事件异步派发、只会看到还原后的位置，不会把界面滚走；但仍建议在**静止时**
+ * （没有流式输出、没有拖拽）执行，避免和自动贴底抢位置。
+ */
+export function scanScrollResidue(
+  opts: { root?: HTMLElement | null; tolerancePx?: number } = {},
+): ScrollResidueOffender[] {
+  const root = opts.root ?? (document.querySelector("#app") as HTMLElement | null);
+  if (!root) {
+    console.warn("[subpixel] 找不到扫描根");
+    return [];
+  }
+  const tolerancePx = opts.tolerancePx ?? EPS;
+  const out: ScrollResidueOffender[] = [];
+
+  for (const el of root.querySelectorAll<HTMLElement>("*")) {
+    if (el.getClientRects().length === 0) continue;
+    const style = getComputedStyle(el);
+    const oy = style.overflowY;
+    if (oy !== "auto" && oy !== "scroll" && oy !== "overlay") continue;
+    if (el.clientHeight === 0 || el.children.length === 0) continue;
+
+    const prev = el.scrollTop;
+    let residuePx = 0;
+    let contentHeight = 0;
+    try {
+      el.scrollTop = 1e7;
+      if (el.scrollTop <= 0) continue; // 不可滚动：残差恒 0，没意义
+      const box = el.getBoundingClientRect();
+      const padBottom = Number.parseFloat(style.paddingBottom) || 0;
+      let contentTop = Number.POSITIVE_INFINITY;
+      let contentBottom = Number.NEGATIVE_INFINITY;
+      for (const child of Array.from(el.children)) {
+        const rect = child.getBoundingClientRect();
+        if (rect.height <= 0) continue;
+        contentTop = Math.min(contentTop, rect.top);
+        contentBottom = Math.max(contentBottom, rect.bottom);
+      }
+      if (!Number.isFinite(contentTop)) continue;
+      contentHeight = contentBottom - contentTop;
+      residuePx = box.bottom - padBottom - contentBottom;
+    } finally {
+      el.scrollTop = prev;
+    }
+    if (Math.abs(residuePx) <= tolerancePx) continue;
+
+    const classes = typeof el.className === "string"
+      ? el.className.trim().split(/\s+/).slice(0, 3).join(".")
+      : "";
+    out.push({
+      component: componentNameOf(el),
+      where: `${el.tagName.toLowerCase()}${classes ? `.${classes}` : ""}`,
+      residuePx: Math.round(residuePx * 1000) / 1000,
+      contentHeight: Math.round(contentHeight * 1000) / 1000,
+      clientHeight: el.clientHeight,
+    });
+  }
+  return out;
+}
+
+/** 打印滚动残差扫描结果 */
+export function reportScrollResidue(
+  opts: { root?: HTMLElement | null; tolerancePx?: number } = {},
+): ScrollResidueOffender[] {
+  const list = scanScrollResidue(opts);
+  if (list.length === 0) {
+    console.log("%c[subpixel] 所有滚动容器残差均为 0（内容高度是整数 px）", "color:#10b981");
+    return list;
+  }
+  console.group(
+    `%c[subpixel] ${list.length} 个滚动容器带残差（贴底/离底时内部 sticky 元素会整像素跳动）`,
+    "color:#f59e0b;font-weight:600",
+  );
+  console.table(
+    list.map((item) => ({
+      组件: item.component,
+      容器: item.where,
+      "残差(px)": item.residuePx,
+      "内容高(px)": item.contentHeight,
+      "视口高(px)": item.clientHeight,
+    })),
+  );
+  console.log(
+    "修法：让内容高度回到整数 px（行高/内边距/边框取整），或用合成层把 sticky 元素位置钉在设备像素网格上。",
+  );
+  console.groupEnd();
+  return list;
+}
+
 /** 挂到 window，供控制台按需调用（不自动扫描，避免干扰启动时序） */
 export function installSubpixelAudit(): void {
-  (window as unknown as Record<string, unknown>).__subpixelAudit = (opts?: SubpixelAuditOptions) =>
-    reportSubpixel(opts ?? {});
+  const global = window as unknown as Record<string, unknown>;
+  global.__subpixelAudit = (opts?: SubpixelAuditOptions) => reportSubpixel(opts ?? {});
+  global.__subpixelScrollResidue = (opts?: { root?: HTMLElement | null; tolerancePx?: number }) =>
+    reportScrollResidue(opts ?? {});
   console.log(
-    "%c[subpixel] dev 自检已就绪：控制台执行 __subpixelAudit() 扫描小数几何",
+    "%c[subpixel] dev 自检已就绪：__subpixelAudit() 查小数几何，__subpixelScrollResidue() 查滚动残差",
     "color:#8b8d95",
   );
 }

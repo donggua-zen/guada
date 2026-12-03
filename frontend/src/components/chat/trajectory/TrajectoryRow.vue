@@ -3,6 +3,9 @@
     单行渲染（plain / virtual 两种台账模式共用）：两列网格 50px 事件列 + 1fr 内容列。
     - turn-header：回合分界线 + 线下的细标签
     - system / message：事件列 kind 徽章
+    行分隔线统一 1px（不放 0.5px）：Chromium 会把边框宽度吸附到整设备像素，
+    1x / 1.25x 下 0.5px 本来就是 1 设备像素（与 1px 完全相同），写 0.5px 只是让
+    lint 报错、并且让 2x 屏的线比其它 1px 线细一半。宽度固定 1px，深浅靠透明度调。
   -->
   <!-- 回合分界：分隔线 + 线下的细标签（不悬空、不压徽章列；已删除回合标记为红） -->
   <div
@@ -18,7 +21,7 @@
   <!-- SYSTEM 快照行 -->
   <template v-else-if="row.kind === 'system'">
     <div
-      class="cv-row grid grid-cols-[50px_1fr] items-center h-[30px] border-b-[0.5px] text-[12px] leading-[18px] border-(--gd-color-border)/60 hover:bg-(--gd-color-sidebar-bg-hover) transition-colors cursor-pointer text-[12px] leading-[18px]"
+      class="cv-row grid grid-cols-[50px_1fr] items-center h-[30px] border-b text-[12px] leading-[18px] border-(--gd-color-border)/60 hover:bg-(--gd-color-sidebar-bg-hover) transition-colors cursor-pointer text-[12px] leading-[18px]"
       :data-trajectory-source-kind="`system_${row.envelope.reason}`"
       @click="$emit('toggle', row.key)"
     >
@@ -41,7 +44,7 @@
     </div>
 
     <!-- 展开：diff + 系统提示词 + 工具清单 -->
-    <div v-if="expanded" class="cv-row border-b-[0.5px] border-(--gd-color-border)/60 py-[6px] pr-[8px] pl-[54px]">
+    <div v-if="expanded" class="cv-row border-b border-(--gd-color-border)/60 py-[6px] pr-[8px] pl-[54px]">
       <div
         v-if="diffInfo"
         class="overflow-y-auto rounded-[4px] font-mono text-[11px]/[17px]"
@@ -79,7 +82,7 @@
        compaction、turn/delete、未知事件——点击展开原始 JSON） -->
   <template v-else-if="row.kind === 'event'">
     <div
-      class="cv-row grid grid-cols-[50px_1fr] items-center h-[30px] border-b-[0.5px] border-(--gd-color-border)/40 hover:bg-(--gd-color-sidebar-bg-hover) cursor-pointer text-[12px] leading-[18px]"
+      class="cv-row grid grid-cols-[50px_1fr] items-center h-[30px] border-b border-(--gd-color-border)/40 hover:bg-(--gd-color-sidebar-bg-hover) cursor-pointer text-[12px] leading-[18px]"
       :class="row.deletedTurn ? 'opacity-50' : ''"
       :data-trajectory-event="row.event.type"
       @click="$emit('toggle', row.key)"
@@ -100,7 +103,7 @@
     </div>
     <div
       v-if="expanded"
-      class="cv-row border-b-[0.5px] border-(--gd-color-border)/60 py-[6px] pr-[8px] pl-[54px]"
+      class="cv-row border-b border-(--gd-color-border)/60 py-[6px] pr-[8px] pl-[54px]"
     >
       <pre class="max-h-60 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px]/[17px] text-(--gd-color-text)">{{ eventJson }}</pre>
     </div>

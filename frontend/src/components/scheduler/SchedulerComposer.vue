@@ -610,7 +610,8 @@ onMounted(() => {
 
 .option-desc {
   font-size: 11px;
-  line-height: 1.4;
+  /* 11 × 1.4 = 15.4 → 取整 */
+  line-height: 15px;
   color: var(--gd-color-text-gray);
 }
 
