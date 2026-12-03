@@ -27,7 +27,7 @@
         <span class="csb-icon">
           <Target20Regular class="w-4 h-4 csb-icon--muted" />
         </span>
-        <span class="csb-text" v-tooltip="tip(goal.objective)">{{ goal.objective }}</span>
+        <span class="csb-text">{{ goal.objective }}</span>
         <span class="csb-count">{{ goalCapsuleText }}</span>
         <button v-if="goal.phase === 'active' && goalState?.armed !== false" class="csb-goal-btn" v-tooltip="tip(t('chat.goal.pause'))"
           :aria-label="t('chat.goal.pause')" @click.stop="pauseGoal">
@@ -48,7 +48,7 @@
           <Checkmark16Regular v-else-if="currentTodo?.status === 'completed'" class="w-4 h-4 csb-icon--done" />
           <span v-else class="csb-ring"></span>
         </span>
-        <span class="csb-text" v-tooltip="tip(currentTodo?.content)">{{ currentTodo?.content }}</span>
+        <span class="csb-text">{{ currentTodo?.content }}</span>
         <span class="csb-count csb-count--done">{{ todoDoneCount }}/{{ todoItems.length }}</span>
       </span>
 
