@@ -569,8 +569,35 @@ if ($proc) { Write-Output ("CMD " + $proc.CommandLine) }
 exit 0
 `;
 
+/**
+ * Linux：用 `ss -lptnH "sport = :PORT"` 定位监听者。
+ * `-p` 只能看到同用户进程（后端是我们自己起的，够用）；取不到 pid 返回 null，
+ * 上层会按「不像本项目后端」处理，不会误杀别人的服务。
+ * 为什么不用 lsof/fuser：ss 在 Ubuntu/Debian 默认随 iproute2 安装，无需额外依赖。
+ */
+async function findPortOwnerLinux(port: number): Promise<{ pid: number; commandLine: string } | null> {
+  const stdout = await new Promise<string>((resolve) => {
+    exec(`ss -lptnH "sport = :${port}"`, (_error, out) => resolve(String(out || "")));
+  });
+  const pid = Number(/pid=(\d+)/.exec(stdout)?.[1]);
+  if (!pid) return null;
+  let commandLine = "";
+  try {
+    commandLine = fs
+      .readFileSync(`/proc/${pid}/cmdline`, "utf8")
+      .split("\0")
+      .filter(Boolean)
+      .join(" ");
+  } catch {
+    /* 进程刚好退出：命令行留空，上层按不可判定处理 */
+  }
+  return { pid, commandLine };
+}
+
 async function findPortOwner(port: number): Promise<{ pid: number; commandLine: string } | null> {
-  if (process.platform !== "win32" || !port) return null;
+  if (!port) return null;
+  if (process.platform === "linux") return findPortOwnerLinux(port);
+  if (process.platform !== "win32") return null;
   let scriptPath: string;
   try {
     scriptPath = path.join(app.getPath("temp"), "guada-port-owner.ps1");
@@ -604,11 +631,13 @@ async function reclaimDevPort(port: number, repoRoot: string): Promise<void> {
   const owner = await findPortOwner(port);
   if (!owner) return;
 
-  const normalize = (s: string) => s.replace(/[\\/]+/g, "\\").toLowerCase();
+  const sep = process.platform === "win32" ? "\\" : "/";
+  const normalize = (s: string) =>
+    process.platform === "win32" ? s.replace(/[\\/]+/g, "\\").toLowerCase() : s.toLowerCase();
   const cmdLine = normalize(owner.commandLine);
   const isOurBackend =
     cmdLine.includes(normalize(repoRoot)) &&
-    /backend-ts\\/.test(cmdLine) &&
+    cmdLine.includes(`backend-ts${sep}`) &&
     /main\.(ts|js)/.test(cmdLine);
 
   if (!isOurBackend) {
@@ -621,14 +650,25 @@ async function reclaimDevPort(port: number, repoRoot: string): Promise<void> {
 
   log.warn(`[BackendReclaim] 端口 ${port} 被遗留后端 PID=${owner.pid} 占用，清理进程树...`);
   await new Promise<void>((resolve) => {
-    exec(`taskkill /pid ${owner.pid} /T /F`, { windowsHide: true }, (error, _out, stderr) => {
-      if (error) {
-        log.error(`[BackendReclaim] taskkill PID=${owner.pid} 失败: ${stderr || error.message}`);
-      } else {
-        log.info(`[BackendReclaim] 已清理遗留后端 PID=${owner.pid}`);
-      }
-      resolve();
-    });
+    if (process.platform === "win32") {
+      exec(`taskkill /pid ${owner.pid} /T /F`, { windowsHide: true }, (error, _out, stderr) => {
+        if (error) {
+          log.error(`[BackendReclaim] taskkill PID=${owner.pid} 失败: ${stderr || error.message}`);
+        } else {
+          log.info(`[BackendReclaim] 已清理遗留后端 PID=${owner.pid}`);
+        }
+        resolve();
+      });
+      return;
+    }
+    // Linux/macOS：监听者就是真实后端进程，先 SIGTERM 再补 SIGKILL
+    try {
+      process.kill(owner.pid, "SIGTERM");
+      log.info(`[BackendReclaim] 已向遗留后端 PID=${owner.pid} 发送 SIGTERM`);
+    } catch (err) {
+      log.error(`[BackendReclaim] 终止 PID=${owner.pid} 失败: ${(err as Error).message}`);
+    }
+    resolve();
   });
 
   // 等进程真正消失（最多 ~3s），避免紧接着 spawn 又撞上 EADDRINUSE
