@@ -93,7 +93,7 @@ replayer.ts                    compaction/* 折叠（遮蔽回合 + 摘要事件
 | 文件 | 职责 |
 |------|------|
 | `backend-ts/src/modules/chat/compaction/tool-pairing.ts` | `toolPairingBalancedBefore`：压缩边界不切断未配对的 tool-call/result（本项目回合内已折叠配对，作防御兜底） |
-| `backend-ts/src/modules/chat/llm-summary.provider.ts` | `LLMSummaryProvider` 实现 `SummaryProvider` 接口；`COMPACTION_INSTRUCTION` 结构化摘要指令；增量合并旧检查点 |
+| `backend-ts/src/modules/chat/compaction/llm-summary.provider.ts` | `LLMSummaryProvider` 实现 `SummaryProvider` 接口；`COMPACTION_INSTRUCTION` 结构化摘要指令；增量合并旧检查点 |
 
 ### 4.2 关键改动
 

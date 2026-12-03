@@ -1,88 +1,90 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: 04e14b33
+covers: backend-ts/src/modules/scheduler/
+---
+
 # 定时任务管理
 
-Agent 按配置周期自动执行对话任务，支持 Cron 表达式与固定间隔两种调度方式。
+Agent 按配置自动执行对话任务。两种调度类型：`cron`（周期性）与 `once`（一次性定点）。**没有固定间隔（interval）调度**——需要"每 N 小时"请用 cron 表达。
 
 ## 架构
 
 ```
 scheduler.module.ts
-├── scheduler.controller.ts   → REST API（CRUD + 手动触发）
-├── scheduler.service.ts      → 业务逻辑层
-├── task-storage.service.ts   → 任务持久化（数据库）
-├── task-scheduler.service.ts → Cron 调度引擎
-├── task-executor.service.ts  → 任务执行器
-├── scheduler-tool.provider.ts→ Agent 工具接口
-└── types/
-    └── scheduler.types.ts    → 类型定义
+├── scheduler.controller.ts     → REST API（CRUD / toggle / run / test / 日志）
+├── scheduler.service.ts        → 业务逻辑 + 校验
+├── task-storage.service.ts     → tasks.json / logs.json 文件存储（非数据库）
+├── task-scheduler.service.ts   → node-cron 调度引擎 + 错过窗口对账
+├── task-executor.service.ts    → 任务执行器（建会话 → 发消息 → 记日志）
+├── types/scheduler.types.ts    → 类型定义
+├── dto/                        → create / update DTO（class-validator）
+└── plugins/scheduler.plugin.ts → Agent 工具（scheduler_* 5 个）
 ```
+
+REST 端点：`GET tasks`、`GET cron-presets`、`POST tasks`、`GET/PUT/DELETE tasks/:id`、`POST tasks/:id/{toggle,run,test}`、`GET tasks/:id/logs`、`GET logs`。
 
 ### 执行流程
 
 ```
-API 请求创建任务
-    ↓
-scheduler.service.createTask()
-    ├─ 生成任务 ID + 校验配置
-    └─ task-storage.service 持久化
-            ↓
-task-scheduler.service 注册到调度引擎
-    ├─ Cron 表达式 → node-schedule
-    └─ 固定间隔 → setInterval
-            ↓
-到达触发时间
-    ↓
-task-executor.service.executeTask()
-    ├─ 1. 查找/创建会话（绑定角色、继承配置）
-    ├─ 2. 构建用户消息（角色描述 + 任务提示词）
-    ├─ 3. 调用 ChatRunnerService.startStream() 启动 Agent
-    └─ 4. 记录执行日志
+创建任务 → scheduler.service 校验 → task-storage 落盘 → task-scheduler 注册 node-cron
+    ↓ 到达触发时间
+task-executor.executeTask()
+    ├─ 1. 按 targetMode 新建会话 / 复用既有会话（绑定智能体、继承配置）
+    ├─ 2. 构建用户消息（任务 prompt + 附件）
+    ├─ 3. 投递到 ChatRunnerService 的会话队列，启动 Agent 回合
+    └─ 4. 记录执行日志（状态 / 输出摘要 / 错误 / token）
 ```
+
+## 任务字段
+
+`CreateTaskDto`（`dto/create-task.dto.ts`，字段以该文件为准）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `name` / `prompt` | string | 任务名、发给 Agent 的指令 |
+| `scheduleType` | `'cron' \| 'once'` | 调度类型 |
+| `cronExpression` | string? | cron 表达式（5 位或 6 位，node-cron 语法） |
+| `executeAt` | string? | 一次性执行时刻（ISO），`once` 使用 |
+| `targetMode` | `'new_session' \| 'existing_session'` | 每次执行落在新会话还是指定会话 |
+| `outputMode` | `'independent' \| 'merged'`? | 输出归属独立会话或合并进一个会话 |
+| `targetSessionId` | string? | `existing_session` 时的目标会话 |
+| `agentId` | string? | 绑定智能体（**无 `characterId`**，角色已更名智能体） |
+| `modelId` | string? | 指定模型；缺省走智能体模型 |
+| `settings` | object? | 回合设置覆盖（工具/思考档位等） |
+| `workspacePath` | string? | 工作目录 |
+| `attachments` | object? | 预置附件（`工具名 → 文件路径[]`） |
+| `enabled` | boolean? | 是否启用 |
+| `expiresAt` | string? | 到期后自动停用 |
+| `unattended` | boolean? | 无人值守模式（遇到交互不阻塞等待） |
+| `maxRetries` / `retryInterval` | number? | 失败重试次数与间隔（分钟） |
+
+落盘实体会额外维护 `lastRunAt`、`nextRunAt`、`executionCount`、`mergedSessionId`、`createdAt` / `updatedAt`。存储文件按白名单剔除历史字段，旧 `userId` 等残留读时丢弃。
+
+## 持久化
+
+```
+<USERDATA_DIR|DATA_DIR|./data>/scheduler/
+├── tasks.json    全部任务
+└── logs.json     执行日志
+```
+
+**是 JSON 文件，不是数据库**。写入为整表重写 + 内存缓存。
 
 ## 核心能力
 
 | 能力 | 说明 |
-|------|------|
-| **Cron 调度** | 标准 5 位 Cron 语法，如 `0 9 * * 1`（每周一 9:00） |
-| **固定间隔** | 按分钟/小时/天为单位的循环执行 |
-| **角色绑定** | 可绑定特定角色，复用角色提示词、工具权限和模型参数 |
-| **会话隔离** | 每个定时任务拥有独立会话上下文，避免与人工对话冲突 |
-| **执行记录** | 完整记录每次执行结果与日志，可追溯历史 |
-| **手动测试** | 支持立即执行一次测试（`testTask`），验证任务配置 |
-| **启用/停用** | 动态控制任务执行，无需删除 |
-| **Cron 预设** | 内置常用 Cron 表达式预设，快速选择 |
-
-## 任务配置
-
-```typescript
-interface CreateTaskDto {
-  name: string;               // 任务名称
-  prompt: string;             // 任务提示词（发给 Agent 的指令）
-  scheduleType: 'cron' | 'interval';
-  cronExpression?: string;    // Cron 表达式
-  intervalMinutes?: number;   // 间隔分钟数
-  characterId?: string;       // 绑定角色 ID（可选）
-  enabled: boolean;           // 是否启用
-}
-```
-
-## 场景示例
-
-| 场景 | 配置 |
-|------|------|
-| **每日资讯摘要** | Cron `0 8 * * *`，绑定运营角色，抓取并总结最新资讯 |
-| **竞品监控** | 间隔每 2 小时，绑定浏览器工具 Agent，截图分析竞品页面 |
-| **每周报表** | Cron `0 10 * * 1`，绑定数据分析角色，自动生成周报 |
-| **定时清理** | Cron `0 0 * * 0`，执行维护脚本，清理临时文件 |
-
-## 执行记录
-
-每次执行后自动记录：
-- 执行时间、状态（成功/失败）
-- 输出内容摘要
-- 错误信息（如有）
-- 消耗 Token 数
-
-可通过 API 查询历史执行记录，用于审计与排查。
+|---|---|
+| Cron 调度 | node-cron，支持 5/6 段表达式 |
+| 一次性执行 | `once` + `executeAt`，执行后进入终态并停用 |
+| 智能体绑定 | 复用智能体的提示词、工具权限、模型参数 |
+| 会话隔离 / 复用 | `targetMode` 决定新会话还是并入指定会话 |
+| 执行记录 | 每次执行记录时间、状态、输出摘要、错误、token |
+| 手动触发 / 试运行 | `run`（真实执行一次）与 `test`（试运行，不落正式日志） |
+| 启用/停用 | 动态开关，无需删除 |
+| Cron 预设 | `GET cron-presets` 返回常用表达式 |
+| 失败重试 | `maxRetries` / `retryInterval` |
 
 ## 错过窗口（电脑休眠 / 应用未运行）
 

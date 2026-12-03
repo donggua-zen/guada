@@ -1,3 +1,9 @@
+---
+status: plan
+verified: 2026-12-03
+verified-at: 04e14b33
+---
+
 # DeepSeek OCR 接入知识库方案（可行性评估 + 改造清单）
 
 > 目标：把 DeepSeek 官方独立 OCR 接口（`POST /v1/tools/ocr`）接入本项目知识库的 OCR 供应商体系，作为 UMI-OCR、百度之外的第三选项；并复用搜索设置里那套「使用模型服务 Key」的机制，让用户不必二次粘贴 DeepSeek API Key。

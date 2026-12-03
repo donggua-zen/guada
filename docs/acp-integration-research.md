@@ -1,3 +1,9 @@
+---
+status: plan
+verified: 2026-12-03
+verified-at: 04e14b33
+---
+
 # ACP 集成调研报告
 
 > 调研日期：2026-11-08

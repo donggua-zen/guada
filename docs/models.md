@@ -1,128 +1,121 @@
-# 多模型管理
+---
+status: current
+verified: 2026-12-03
+verified-at: 04e14b33
+covers: backend-ts/src/modules/llm-core/, backend-ts/bundled-providers/
+---
 
-> ⚠️ 本文档描述的是 2026-09「供应商即数据」重构之前的旧架构（ProviderHub / LLMProvider 子类 / OllamaAdapter 等均已退役）。
-> 现行权威说明：
-> - `backend-ts/bundled-providers/README.md`（类型卡 YAML schema）
-> - `docs/PROJECT_ARCHITECTURE.md` §3.3（llm-core 架构）
-> - `docs/provider-packs.md`（供应商包/插件化接入）
+# 多模型管理（llm-core）
 
-统一 LLM 适配层，灵活接入多种模型供应商，支持多层级模型配置与动态切换。
+核心原则：**供应商即数据**。供应商实例、模型目录、思考档位的权威来源是 `providers/*.yaml` 文件，不是数据库表，也不是代码里的 provider 类。代码层只保留「wire 协议适配器」这一件事。
 
-## 架构
+> 字段级 schema 以 [`backend-ts/bundled-providers/README.md`](../backend-ts/bundled-providers/README.md) 为准——
+> 那里是唯一完整说明，本文只讲结构。供应商包（插件化接入）见 [provider-packs.md](provider-packs.md)。
+
+## 1. 架构
 
 ```
 llm-core/
-├── adapters/              → LLM 供应商适配器
-│   ├── openai.adapter.ts
-│   ├── anthropic.adapter.ts
-│   ├── azure-openai.adapter.ts
-│   ├── google.adapter.ts
-│   └── ollama.adapter.ts
-├── providers/             → 供应商配置管理
-├── provider-hub.service.ts → 供应商注册中心
-├── llm.service.ts         → LLM 调用统一入口
-├── types/
-│   └── llm.types.ts       → 类型定义
-└── utils/
-    └── tokenizer.service.ts → Token 计数服务
+├── provider-file.store.ts              → providers/*.yaml 读写、chokidar 热加载、原子写
+├── bundled-catalog.service.ts          → bundled 类型卡 + 插件类型卡合并
+├── provider-contribution.coordinator.ts→ 插件贡献的原子提交与启停联动
+├── adapter-registry.service.ts         → wire 协议注册表（单例）
+├── adapters/                           → openai / openai-response / anthropic / gemini / mock
+├── llm.service.ts                      → 唯一运行时 seam（流式 + usage 采集 + 超时）
+├── model-capability.service.ts         → 能力判定（上下文窗口 / 工具 / 思考）
+├── model-preset-library.ts             → 按模型名的内置目录（预设回退）
+├── thinking/                           → 思考档位拼装（含 CEL 表达式求值）
+├── media-budget.ts / tool-image-expansion.ts / tool-pairing.guard.ts
+└── types/                              → LLMCompletionParams / StreamChunk
 ```
 
-## 供应商抽象
+`providers/` 目录解析：`PROVIDERS_DIR` → Electron 注入的 `~/.guada/providers`；启动时从 `bundled-providers/` **补种**（已存在不覆盖），并做一次性 DB→文件迁移。
 
-每个供应商通过 `LLMProvider` 接口封装：
+## 2. 供应商实例（YAML）
 
-```typescript
-interface LLMProvider {
-  // 基础信息
-  readonly name: string;
-  readonly models: ModelConfig[];
-  
-  // 核心方法
-  complete(params: LLMCompletionParams): AsyncGenerator<LLMResponseChunk>;
-  countTokens(model: string, messages: MessageRecord[]): Promise<number>;
-  
-  // 能力检查
-  supportsFeature(feature: ModelFeature): boolean;
-}
+每个文件 = 一个供应商**实例**，文件名（去 `.yaml`）即实例 id，同时是模型 id 前缀：`{实例id}:{模型名}`，例如 `openai:gpt-4o`。
+
+```yaml
+id: openai
+type: openai            # 类型键，决定协议默认值与展示信息
+name: OpenAI
+enabled: true
+protocol: openai        # wire 协议
+apiUrl: https://api.openai.com/v1/
+apiKey: sk-xxx          # 明文存储
+thinking:
+  style: thinking-toggle
+models:
+  - modelName: deepseek-v4-pro
+    modelType: text     # text | embedding | image
+    config:
+      contextWindow: 1000000
+      maxOutputTokens: 384000
+      features: [tools]
+    thinkingEfforts: [none, high, max]
 ```
 
-`ProviderHubService` 统一管理所有已注册的供应商，根据 `modelId` 自动路由到对应适配器。
+- **同一 `type` 可建多个实例**（不同 key / 不同网关）。
+- **id 一旦被会话、智能体、知识库引用就不可改名**：改名 = 删旧建新，旧引用失效。
+- `enabled: false` 的实例不进入模型选择器，调用直接报错。
+- 内置类型卡见 `backend-ts/bundled-providers/`（openai / anthropic / azure-openai / deepseek / google / groq / minimax / 阿里百炼 / 百度千帆 / custom …）。
 
-## 配置层级
+## 3. 协议适配器
 
-| 层级 | 优先级 | 说明 | 配置位置 |
-|------|--------|------|----------|
-| **角色级** | 中 | 角色绑定的默认模型；新建会话时继承，老会话未绑定时作为运行期兜底 | 角色设置（`modelId`） |
-| **会话级** | 高 | 当前对话使用的模型；创建会话时固定写入 `session.modelId` | 会话设置 |
+`AdapterRegistry` 是**动态注册表**，不是硬编码分支：
 
-优先级：**会话级 > 角色级**
+| 内置协议 | 说明 |
+|---|---|
+| `openai` | chat completions 风格 |
+| `openai-response` | OpenAI Responses API 风格（信封不同，报文语义同源） |
+| `anthropic` | Messages API，含 extended thinking signature 回传 |
+| `gemini` | generateContent |
+| `mock` | 测试用 |
 
-> 已移除“全局默认对话模型”配置。新建会话必须从请求 `modelId` 或智能体 `modelId` 得到具体模型，两者都没有时创建接口返回 `MODEL_REQUIRED`；历史未绑定模型的主会话在启动时回填（智能体模型优先，其次第一个可用文本模型）。
+- 「协议名 + 内置 type」是保留位，插件覆盖会被拒绝。
+- 插件可通过 `PluginApi.registerProtocolAdapter()` 贡献新 wire 协议（如 Ollama 原生协议），由 `ProviderContributionCoordinator` 做原子提交与启停联动。
+- **`thinking.style` 只表达供应商方言，报文信封由 `protocol` 决定**：声明 `thinking-toggle` 的实例在 `openai-response` 协议下自动升级为 `reasoning.effort` + `thinking:{type}` 拼法。
 
-## 支持供应商
+## 4. 思考档位
 
-| 供应商 | 适配器 | 支持流式 | 支持 Thinking |
-|--------|--------|----------|---------------|
-| **OpenAI** | `OpenAIAdapter` | ✅ | ✅ (o1/o3) |
-| **Anthropic** | `AnthropicAdapter` | ✅ | ✅ (Claude 3.5+) |
-| **Azure OpenAI** | `AzureOpenAIAdapter` | ✅ | ✅ |
-| **Google** | `GoogleAdapter` | ✅ | ❌ |
-| **Ollama** | `OllamaAdapter` | ✅ | 取决于模型 |
+一个模型能不能思考，**由它声明的档位唯一表达**——空菜单/未声明即不能思考（不发参数、不回传推理内容、UI 不显示控件）。这是为了避免「任意模型白得档位」导致的上游 400。
 
-可通过自定义适配器接入更多供应商。
+档位声明链（后者回退）：
 
-## 核心能力
-
-### Thinking 配置
-
-支持推理强度控制，通过 `thinkingEffort` 参数配置：
-
-| 级别 | 说明 | 适用场景 |
-|------|------|----------|
-| `off` | 关闭推理，直接生成 | 简单问答、翻译 |
-| `low` | 轻度推理 | 常规对话 |
-| `medium` | 中等推理 | 复杂分析 |
-| `high` | 深度推理 | 数学、逻辑、代码 |
-
-同时支持为压缩任务指定专用模型（`compressionModel`），避免使用高推理模型执行压缩，降低成本。
-
-### Token 精准计数
-
-使用 `@huggingface/tokenizers` 进行精准 Token 计数：
-
-```typescript
-// 计数文本 Token
-countTextTokens(modelName: string, text: string): Promise<number>
-
-// 计数消息列表 Token
-countTokens(modelName: string, messages: MessageRecord[]): Promise<number>
+```
+模型条目 thinkingEfforts  >  实例 provider 级 thinking.defaultEfforts  >  preset 目录（按模型名）
 ```
 
-避免字符预估误差，支持按模型选择对应 tokenizer。System Prompt 的 Token 数单独统计并从上下文窗口中扣除，确保可用空间计算准确。
+`catalog-lint.spec.ts` 会拦截漏声明的条目。档位词表是中立的（`none / low / medium / high / max` 等），由适配器翻译成各家方言（`reasoning_effort` / `thinking.budget_tokens` / `thinkingConfig` …），思考档位差异不再侵入业务层。
 
-### 模型参数
+## 5. 模型解析与配置层级
 
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `temperature` | number (0-2) | 生成随机性，越高越随机 |
-| `topP` | number (0-1) | 核采样，动态选择 Token 集合 |
-| `frequencyPenalty` | number (-2~2) | 频率惩罚，降低重复 |
-| `maxTokens` | number | 最大输出 Token 数 |
-| `thinkingEffort` | string | 推理强度（off/low/medium/high） |
+| 层级 | 优先级 | 说明 |
+|---|---|---|
+| 会话级 | 高 | 创建会话时固定写入 `session.modelId` |
+| 智能体级 | 中 | 会话未绑定时兜底；新建会话按此继承 |
+| 全局默认 | **无** | 已移除。两者都没有则返回 `MODEL_REQUIRED` |
 
-## 错误处理
+两者都不可用时 **fail-loud**：抛 `MODEL_NOT_RESOLVED`，不静默换模型。历史未绑定模型的主会话在启动时回填（智能体模型优先，其次第一个可用文本模型）。
 
-| 错误类型 | 处理方式 |
-|----------|----------|
-| **超时** | 捕获并重试（可配置超时时间） |
-| **速率限制** | 指数退避重试 |
-| **上下文过长** | 触发压缩后重试 |
-| **模型不可用** | 按“会话模型 → 角色模型”解析；都不可用则 fail-loud（`MODEL_NOT_RESOLVED`），不静默换模型 |
+## 6. Token 与上下文窗口
 
-## Provider Hub
+- **真值锚点是 provider 返回的 usage**（`promptTokens` / `completionTokens` / `cachedTokens.read|written|missed`），本地计数只做估算、投影与兜底。
+- 本地 tokenizer 统一 **tiktoken**（`o200k_base`；gpt 家族用 `cl100k_base`），失败回退 `chars/4`。中文会被多算，因此压缩门控偏保守——这是有意为之。
+- 不存在 `@huggingface/tokenizers` 依赖，那是旧实现。
+- 上下文预算见 `media-budget.ts`（图片/媒体负载单独计量，有字节预算）。
 
-`ProviderHubService` 作为供应商注册中心，提供：
-- 供应商注册与发现
-- 模型列表查询（支持按能力过滤）
-- 模型路由（根据 modelId 自动选择供应商）
-- 健康检查（定期检测供应商可用性）
+## 7. 超时与错误
+
+| 情况 | 处理 |
+|---|---|
+| 流内空闲 | 默认 120s 空闲超时（`SK_SYS_LLM_IDLE_TIMEOUT_MS` 可配） |
+| 请求总时长 | 默认 600s 硬截止（`SK_SYS_LLM_REQUEST_TIMEOUT_MS` 可配） |
+| 上游断流 / 响应失败 | 抛类型化错误（`UpstreamStreamTruncatedError` / `UpstreamResponseFailedError`），交由 Core Stream Recovery 决定重试或终止 |
+| 超时 | `UpstreamTimeoutError` |
+| 上下文过长 | 触发压缩后重试（压缩订阅 `agent.pre_step`） |
+| 未支持的协议 / 已禁用实例 | `UnsupportedProtocolError` / `ProtocolDisabledError` |
+
+## 8. 历史：已退役的旧架构
+
+2026-09 之前的结构（`ProviderHubService` 注册中心 + 17 个 `LLMProvider` 子类 + `OpenAIAdapter`/`AzureOpenAIAdapter`/`GoogleAdapter`/`OllamaAdapter`）**已整体删除**。若在旧文档或旧 PR 里看到这些名字，按本节理解即可，不要照其描述改代码。

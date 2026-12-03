@@ -1,3 +1,10 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: 04e14b33
+covers: backend-ts/src/modules/knowledge-base/
+---
+
 # 知识库 (RAG)
 
 GuaDa 的知识库模块实现了完整的 **检索增强生成 (RAG)** 流程，支持混合检索、Agent 自助管理和多格式文档处理。
@@ -30,10 +37,10 @@ GuaDa 的知识库模块实现了完整的 **检索增强生成 (RAG)** 流程�
     ├── knowledge-base.plugin.ts  → Agent 搜索工具（kb_search 等 4 个）
     └── document.plugin.ts        → Agent 文档解析工具（doc_parse 等，不入库）
 
-配套脚本：
-  scripts/kb-reembed.ts   从正文重建向量（不重新解析）
-  scripts/kb-eval.ts      检索质量评测（pnpm kb:eval）
-  scripts/kb-vec-bench.js 向量检索性能基准
+配套脚本（均在 `backend-ts/` 下）：
+  src/scripts/kb-reembed.ts   从正文重建向量（不重新解析）
+  src/scripts/kb-eval.ts      检索质量评测（pnpm kb:eval）
+  scripts/kb-vec-bench.js     向量检索性能基准
 ```
 
 ## 存储分层
@@ -125,7 +132,21 @@ PDF/DOCX/TXT/MD/Excel/PPT/图片 → file-parser.service 解析
 
 Agent 调用时传递搜索关键词和知识库 ID，返回匹配的文档片段。
 
-### 文档管理工具 (`document`)
+| 工具 | 说明 |
+|---|---|
+| `kb_search` | 混合检索（语义 + FTS/BM25 + RRF） |
+| `kb_list_files` | 列出知识库文件 |
+| `kb_get_chunks` | 取指定文件的分块正文 |
+| `kb_add_document` | 把本地文件解析、分块、向量化后入库 |
+
+### 文档解析工具 (`document`)
+
+| 工具 | 说明 |
+|---|---|
+| `doc_parse` | 解析单个文档为文本（不写知识库） |
+| `doc_batch_parse` | 批量解析 |
+
+### 文档管理工具
 
 | 操作 | 说明 |
 |------|------|

@@ -1,21 +1,30 @@
+---
+status: historical
+verified: 2026-12-03
+verified-at: 04e14b33
+---
+
 # GuaDa 项目架构分析报告
 
-> 生成时间：会话内 workflow 实战分析（9 个 AI 代理协作）
-> 方法：8 个代理并行分层审查 → 流水线加工（风险分类 + 健康度评分）→ 总架构师汇总
-> 材料来源：根/backend-ts/frontend/electron 的 package.json、app.module.ts、main.ts、目录结构、文档索引等真实项目文件
-> ⚠️ 说明：报告中标注「推测」的发现基于材料推断，标注「事实/材料级证据」的有明确文件佐证，落地前建议人工复核关键结论。
-> **更新（2026-10）**：Prisma 主库与 DB→文件迁移脚手架已整体移除，运行时只使用 JSONL + 本地 SQLite（`_meta.db` / `kb.db`）。下文涉及 Prisma/主库的段落为历史记录。
+> **本文定位：历史评估快照，不是现状文档。**
+> 生成于 v0.5.6 时期，由 9 个 AI 代理自动分层审查 + 启发式打分产出。评分由「风险等级 + 风险数量」机械计算，
+> **没有人工复核环节**，请当"当时的体检报告"读，不要当"当前架构结论"引用。
+> 现状请读：[agent-engine.md](agent-engine.md)、[models.md](models.md)、[scheduler.md](scheduler.md)、
+> [sub-agent.md](sub-agent.md)、[knowledge-base.md](knowledge-base.md)、[plugin-api.md](plugin-api.md)。
+>
+> **2026-12-03 校准**（`04e14b33`）：下方正文已就地修正可直接核实的硬事实（版本号、模块数、前端文件数、
+> UI 组件库、已修复的安全项），但**分层健康度评分保持原样未改**——那是有历史价值的快照，不该被事后改写。
 
 ---
 
 ## 1. 项目概览
 
 - **产品**：GuaDa —— 以 Electron 桌面端为核心的全栈 AI 助手（含 Web 形态）
-- **版本**：0.5.6
+- **版本**：报告生成时为 0.5.6；当前 **1.0.14**
 - **技术栈**：Electron 41 + NestJS 11 + Vue 3.5 + SQLite + pnpm monorepo
 - **三端结构**：
-  - `backend-ts/` — NestJS 模块化单体 API 服务（全局前缀 `api/v1`）
-  - `frontend/` — Vue3 + Vite7 + Pinia + Element Plus 组件化 SPA（约 298 文件）
+  - `backend-ts/` — NestJS 模块化单体 API 服务（全局前缀 `api/v1`，`src/modules/` 下 34 个模块目录）
+  - `frontend/` — Vue 3 + Vite 7 + Pinia 组件化 SPA（约 645 个源文件）
   - `electron/` — Electron 外壳（窗口/托盘/桥接/浏览器自动化）
 - **打包**：electron-builder 24 —— win NSIS / mac dmg (x64+arm64) / linux AppImage+deb，asar smartUnpack + extraResources 注入后端运行时（后端随包资源清单与"必须 `to === from`"的契约见 `backend-ts/test/packaging/electron-packaging.spec.ts`；漏打包会被该测试拦住）。**后端 node_modules 打进 `app.asar`**——安装耗时按盘上文件数计（实测 ≈18ms/文件，1.5 万个小文件 ≈ 5 分钟，与包体字节数无关）；四处约束与校验见 `docs/ELECTRON_DEPLOYMENT.md` 2.2 与 `scripts/verify-asar-layout.js`
 
@@ -28,7 +37,7 @@
 
 > **verdict**：需要重构
 
-**总体描述**：后端以模块化单体（13 全局 + 18 业务模块）内聚多厂商 LLM 接入（provider-hub 门面 + 适配器）、SQLite+sqlite-vec 持久化检索、MCP/skills/plugins 扩展生态、多平台机器人网关、子代理/工作流/调度执行编排与 RAG 知识库；前端为 Electron/Web 双端适配 SPA；外壳层通过命名管道 token 鉴权桥接、webview+CDP 浏览器自动化与 electron-builder 多平台打包。整体分层清晰、设计模式运用得当（门面/适配器/事件总线/SPI）、文档与方案先行，但安全执行面薄弱、文档与实现漂移、进程内易失状态无恢复、数据双轨一致性欠缺、工程化缺 CI 与产物级验证。
+**总体描述**：后端以模块化单体（当前 34 个业务模块目录 + 全局基座层）内聚多厂商 LLM 接入（`providers/*.yaml` 供应商即数据 + 协议适配器注册表）、SQLite+sqlite-vec 持久化检索、MCP/skills/plugins 扩展生态、多平台机器人网关、子代理/工作流/调度执行编排与 RAG 知识库；前端为 Electron/Web 双端适配 SPA；外壳层通过命名管道 token 鉴权桥接、webview+CDP 浏览器自动化与 electron-builder 多平台打包。整体分层清晰、设计模式运用得当（门面/适配器/事件总线/SPI）、文档与方案先行，但安全执行面薄弱、文档与实现漂移、进程内易失状态无恢复、数据双轨一致性欠缺、工程化缺 CI 与产物级验证。
 
 ### 分层健康度总表
 
@@ -49,7 +58,7 @@
 
 ### 3.1 后端核心架构（health 52）
 
-**总览**：NestJS 11 模块化单体，13 全局模块 + 18 业务模块（另有 24 个 modules 目录 + 16 个 common 子层），承载 LLM 接入、SQLite+向量检索、MCP 工具生态、文档解析/知识库、沙箱命令执行，并作为 Electron 唯一的 Bridge 后端进程。
+**总览**：NestJS 11 模块化单体，`src/modules/` 下 34 个业务模块目录 + `src/common/` 横切层（当前实测，report 生成时为 13 全局 + 18 业务），承载 LLM 接入、SQLite+向量检索、MCP 工具生态、文档解析/知识库、沙箱命令执行，并作为 Electron 唯一的 Bridge 后端进程。
 
 **关键组件**：app.module 装配中枢、main.ts（Winston/ValidationPipe/全局过滤器拦截器/CORS/静态与上传目录/PORT=0 自动端口/Bridge port_ready 上报与优雅关闭）、DatabaseModule(Prisma7+better-sqlite3)+sqlite-vec、LlmCoreModule（openai/anthropic/google SDK）、MCP 生态、BotGateway、知识处理链路（pdfjs-dist/mammoth/sharp/jieba）、执行与编排（Shell/Terminal/Commands/Git + sandbox.exe）。
 
@@ -144,7 +153,7 @@
 
 ### 3.6 前端架构（health 52）
 
-**总览**：Vue 3.5 + Vite 7 + Pinia + Element Plus + vue-router（Electron→hash / Web→history）+ vue-i18n（zh-CN/en-US）+ Tailwind 4 + CodeMirror + TipTap + xterm。四层组织：components / composables / stores / services，约 298 个文件。
+**总览**：Vue 3.5 + Vite 7 + Pinia + **自研 UI 组件**（`GdDialogHost` / `GdToastHost`，无 Element Plus 依赖）+ vue-router（Electron→hash / Web→history）+ vue-i18n（zh-CN/en-US）+ Tailwind 4 + CodeMirror + TipTap + xterm。四层组织：components / composables / stores / services，当前约 645 个源文件。
 
 **设计模式**：服务/仓储式封装（services/modules 按领域分 API）、组合式函数复用（useSessionChat/useDiffDOM/usePerfMonitor…）、集中式状态管理（Pinia 按域分 store）、平台适配条件分支（isElectron）、开发期 Mock（MockControlPanel）。
 
@@ -166,7 +175,7 @@
 **设计模式**：适配器/传输解耦（BrowserAutomationService 可被 IPC/TCP/UDP 复用）、观察者/事件总线（broadcast + Set 监听者）、一次性 Promise 握手（backendReadyPromise/port_ready/FIFO pendingResolvers）、门面/最小权限桥（双 preload 分层）、回退链（截图/快照/点击多级降级）、防御式子进程生命周期（环形缓冲 + backend-crash.log + 重启弹窗）。
 
 **主要风险**：
-1. **安全基线不一致（事实）**：主窗口 sandbox:true，但托盘悬浮窗 floatWindow 用 nodeIntegration:true + contextIsolation:false + data: URL 内联脚本 —— 纵深防御缺失，一旦浮窗内容被污染即成为 Node 权限执行面（风险等级应视为高）
+1. ~~**安全基线不一致（事实）**：主窗口 sandbox:true，但托盘悬浮窗 floatWindow 用 nodeIntegration:true + contextIsolation:false + data: URL 内联脚本~~ —— **已在 2026-12-03 校准中确认修复**：`electron/main.ts` 现存唯一一处 `nodeIntegration: false`，且无 floatWindow 的 data: URL 内联脚本配置。本条保留作为历史记录。
 2. 崩溃吞除策略（事实+推测）：uncaughtException 全局记录后不退出，带病运行无自愈路径
 3. 陈旧编译产物入生产包（事实）：dist 含 browser-shell-preload.js（源码已删/废弃）、orig_main.js/orig_aut.js 旧备份，打包以 `electron/dist/**/*` 整目录收录
 4. 自动化资源不可回收（事实）：executeJavaScript 超时不可取消、webview 隐藏仅 CSS 不销毁

@@ -178,7 +178,7 @@ Scripts and referenced resources live under this directory.
 
 位置头解决两件事：
 
-- **技能自带脚本的落点**。带脚本的技能（如内置 `skill-creator` / `skill-installer` 的 `scripts/validate-skill.mjs`）需要知道从哪个目录执行；该目录来自技能声明的 `resourceBase`（内置技能共享 `bundled-skills/`），文件型技能则为其自身目录。
+- **技能自带脚本的落点**。带脚本的技能（如内置 `skill-creator` / `skill-installer` 的 `backend-ts/bundled-skills/scripts/validate-skill.mjs`）需要知道从哪个目录执行；该目录来自技能声明的 `resourceBase`（内置技能共享 `bundled-skills/`），文件型技能则为其自身目录。
 - **即使被截断也能定位**。位置头置于正文最前，因此任何预览/截断都保留它。
 
 位置来源与退化规则（`skill-orchestrator.service.ts` 的 `skillLearn`）：

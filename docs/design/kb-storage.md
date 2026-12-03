@@ -238,7 +238,7 @@ kbId**（`findById(kbId, id)`）——全局 id 空间已不存在。跨库方�
 - `kb-vector-index.ts` / `kb-vector-index.service.ts` 向量索引层（vec0 建表、KNN、回填、就绪判定）
 - `kb-tokenizer.ts` 分词（写入/查询同源）
 - `kb-search.service.ts` 语义 / FTS / BM25 重排 / RRF 融合
-- `../../common/database/kb-file.repository.ts`、`kb-chunk.repository.ts` 仓储（已迁移到 `modules/knowledge-base/`）
+- `backend-ts/src/modules/knowledge-base/kb-file.repository.ts`、`kb-chunk.repository.ts` 仓储（早期在 `common/database/` 下，已迁移到 `modules/knowledge-base/`）
 - ~~`../../common/database/bootstrap/kb-migration-bootstrap.service.ts`~~（迁移导入器，已随 Prisma 主库删除）
 - `kb:reembed` 从正文重建向量
 - 测试：`test/knowledge-base/kb-*.spec.ts`，搜索回归基线 `fixtures/kb-search-golden.json`

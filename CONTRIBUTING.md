@@ -260,6 +260,47 @@ refactor/<简短描述>    # 重构
 
 ---
 
+## 文档规范
+
+`docs/` 下 100+ 篇文档，漂移是这份仓库最容易积累的债。靠三条规则压住：
+
+### 1. 每篇文档必须有 status
+
+```yaml
+---
+status: current        # current | plan | historical
+verified: 2026-12-03   # 最近一次与代码核对通过的日期
+verified-at: 04e14b33  # 核对时的 commit 短 hash
+covers: backend-ts/src/modules/scheduler/   # 仅 current 文档：对应的代码范围
+---
+```
+
+- **current** — 描述「代码现在怎么工作」。必须与实际实现一致。
+- **plan** — 方案 / 设计 / 调研，可能未实施。允许引用尚不存在的文件。
+- **historical** — 已完成的迁移记录、旧架构评估、问题排查留档。允许引用已删除的文件。
+
+### 2. 文档不复制会变的结构细节
+
+事件词表、DTO 字段、钩子清单、文件列表——这些的**单一真相在代码文件顶部的注释**
+（如 `backend-ts/src/common/types/stream-chunk.types.ts`、`chat/types/hooks.contract.ts`、
+`backend-ts/bundled-providers/README.md`）。文档写「为什么」和「去哪看」，不复制全文。
+复制过去的每一条都会在下次改代码时变成新的漂移点。
+
+### 3. 引用路径必须能被机器校验
+
+```bash
+pnpm check:docs          # 校验 docs/ 下所有路径引用
+pnpm check:docs --all    # 连同仓库根 *.md
+```
+
+脚本解析两类引用（Markdown 链接、反引号里的路径），按 `status` 决定失败还是仅提示：
+`current` 文档引用失效即退出码 1；`plan` / `historical` 只提示。
+删除线（`~~path~~`）内的引用视为「已移除」，跳过。
+
+改动 `status: current` 文档对应的代码时，**同一次提交**里更新 `verified` / `verified-at`。
+
+---
+
 ## 插件开发
 
 GuaDa 的核心功能全部插件化。外部插件放在 `plugins/` 目录，开发模式下通过 ts-node 直接加载 `.ts` 文件。

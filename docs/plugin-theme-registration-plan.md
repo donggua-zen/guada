@@ -188,7 +188,7 @@ CSS 走**现有** assets 端点（`plugins.controller.ts:347`）——已具备�
 | 文件 | 改动 |
 |---|---|
 | `frontend/src/themes/index.ts` | ① `themePresets` 改为 `reactive([])`（或抽 Pinia store）并提供 `registerExternalThemes(list)` / `removeThemesByPlugin(pluginId)` / `replaceAll(list)`；② `getThemeCssUrl` 对插件主题走清单内 `cssUrl`（不再 fallback public）；③ 保留 `registerTheme()` 作为单条便捷封装 |
-| `frontend/src/stores/pluginSlots.js` | `applySlots` 同时消费 `data.themes`：`replaceAll` 注册；SSE `plugins_changed` 刷新时 diff → 对移除主题做 `removeThemesByPlugin` 并在"当前主题被移除"时回退 default（`useTheme` 联动） |
+| `frontend/src/stores/pluginSlots.ts` | `applySlots` 同时消费 `data.themes`：`replaceAll` 注册；SSE `plugins_changed` 刷新时 diff → 对移除主题做 `removeThemesByPlugin` 并在"当前主题被移除"时回退 default（`useTheme` 联动） |
 | `frontend/src/composables/useTheme.ts` | ① `applyThemePreset` 调用前查注册表，未知 id 置 pending；② 监听注册表变更补应用；③ 卸载回退钩子 `onThemeRemoved(id)` |
 | `frontend/src/components/setting/AppearanceSettings.vue` | `themePresetList` 改为 storeToRefs/ref 响应式引用（`themePresets` 已 reactive 后自动生效）；`mode: "dark"/"light"` 主题在非对应模式下置灰或提示"仅暗色" |
 | `frontend/index.html` | 插入 §4.1 内联脚本 |

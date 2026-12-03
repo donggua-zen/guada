@@ -100,5 +100,4 @@ pnpm run build:electron
 6. **Windows 用户**如需打包，可能需要安装 Visual Studio Build Tools
 
 详细文档请查看：
-- [ELECTRON_GUIDE.md](./ELECTRON_GUIDE.md) - Electron 使用指南
-- [ELECTRON_NATIVE_MODULES.md](./ELECTRON_NATIVE_MODULES.md) - 原生模块兼容性方案
+- [docs/ELECTRON_DEPLOYMENT.md](docs/ELECTRON_DEPLOYMENT.md) - Electron 部署、打包与原生模块编译

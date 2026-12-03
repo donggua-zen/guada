@@ -92,7 +92,7 @@
 - 指令要求 AI 用文件工具维护索引与明细，并**用绝对路径**（相对路径按工作目录解析，落在牢笼外）；
 - 请求前缀（system + tools + 完整 surface）与主请求逐字节一致，只追加 novel 后缀——复用 provider
   的 warm prefix cache。**收窄只在执行期做**（工具范围 + 牢笼），不得改为过滤工具定义或改写 system，
-  否则前缀失配、缓存失效（见 [design/summary-prefix-cache-plan.md](design/summary-prefix-cache-plan.md) §3）；
+  否则前缀失配、缓存失效（见 [summary-prefix-cache-plan.md](summary-prefix-cache-plan.md) §3）；
 - 每轮结束向 `<workspace>/.guada/logs/compression.jsonl` **追加一行 JSON**（真 JSONL；超过 5MB
   轮转一代到 `.1`）。影子轮次不入库、不发 SSE、模型输出在别处丢弃，该文件是它唯一的观测面：
   一行 = `{time, sessionId, records: [抽样上下文消息, 指令, 模型输出, 工具调用与结果]}`。
