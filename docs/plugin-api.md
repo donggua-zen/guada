@@ -1,3 +1,10 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: 5938d26c
+covers: backend-ts/src/modules/plugins/
+---
+
 # GuaDa 插件 API 参考（PluginApi v4）
 
 > **本文是三方插件开发的唯一权威入口。**
@@ -7,6 +14,7 @@
 > `backend-ts/src/modules/plugins/api/plugin-api.ts`、
 > `backend-ts/src/modules/plugins/types/plugin.types.ts` 保持一致，
 > 由 `backend-ts/src/modules/plugins/docs-api-contract.spec.ts` 自动校验（改实现忘了改文档会测试失败）。
+> **这是全仓文档防漂移的样板**——契约测试跑在 CI/本地测试里，比人工核对可靠。
 
 ---
 

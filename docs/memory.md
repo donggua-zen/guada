@@ -1,3 +1,10 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: 5938d26c
+covers: backend-ts/src/modules/plugins/builtins/memory.plugin.ts, backend-ts/src/common/utils/memory-path.util.ts
+---
+
 # 长期记忆（MEMORY.md 索引）
 
 长期记忆是**一个 Markdown 索引 + 按需读取的明细文件**，全部落在会话记忆目录下，由 AI 用

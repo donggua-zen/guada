@@ -1,3 +1,10 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: 5938d26c
+covers: backend-ts/src/modules/skills/, backend-ts/bundled-skills/
+---
+
 # Skills 技能框架
 
 基于 **Anthropic Skills 协议** 设计，以文件系统为存储。技能就是一个 Markdown 文件 + 可选脚本，人人都能编写和分享。
@@ -7,21 +14,22 @@
 ```
 skills.module.ts
 ├── core/
-│   ├── skill-discovery.service.ts   → 技能发现（文件系统扫描）
-│   ├── skill-loader.service.ts      → 技能加载（解析 SKILL.md）
-│   ├── skill-orchestrator.service.ts→ 技能编排
+│   ├── skill-source.manager.ts      → 技能来源注册（global / agents / workspace / 动态来源，含 TTL）
+│   ├── skill-loader.service.ts      → 解析 SKILL.md（frontmatter + 正文）
 │   ├── skill-registry.service.ts    → 技能注册中心
-│   ├── skill-watcher.service.ts     → 文件监听（热插拔）
-│   ├── skill-version-manager.service.ts → 版本管理
-│   └── skill-bundled.service.ts     → 内置技能管理
-├── execution/
-│   └── skill-script-executor.service.ts → 脚本执行器
-├── integration/
-│   └── skill-tool-bridge.service.ts → 技能→工具桥接
-├── api/
-│   └── skills.controller.ts         → REST API
-└── common/
-    └── skill-metadata.validator.ts  → 元数据校验
+│   ├── skill-orchestrator.service.ts→ 编排：合并、查询、skill_learn、reload
+│   ├── skill-watcher.service.ts     → chokidar 监听（热插拔）
+│   ├── skill-version-manager.service.ts → 安装版本记录（skills/.versions/versions.json）
+│   ├── skill-toggle-config.service.ts   → skills.yaml 开关覆盖表（全局 + 项目）
+│   └── skill-package.installer.ts   → 技能包安装
+├── common/
+│   ├── skill-location.util.ts       → 路径归一化（来源键、去重）
+│   └── skill-metadata.validator.ts  → 元数据校验
+├── interfaces/skill-manifest.interface.ts
+├── plugins/
+│   ├── skill.plugin.ts              → 框架插件：注册 skill_learn 工具与提示词段
+│   └── skill-bundled.plugin.ts      → 内置技能集（可独立启停）
+└── api/skills.controller.ts         → REST API
 ```
 
 ## 技能结构
@@ -194,7 +202,7 @@ Scripts and referenced resources live under this directory.
 
 ### 热插拔
 
-通过 `skill-watcher.service.ts` 监听 `backend-ts/skills/` 目录的文件变化（`fs.watch`）：
+`skill-watcher.service.ts` 用 **chokidar** 监听全部已注册来源目录（不是固定监听某一个目录）：
 
 | 操作 | 行为 |
 |------|------|
@@ -202,23 +210,27 @@ Scripts and referenced resources live under this directory.
 | **修改技能** | 重新加载，下次调用生效 |
 | **删除技能** | 自动注销，Agent 不再看到 |
 
-无需重启系统。
+监听路径由 `SkillSourceManager.addWatch()` 动态添加。两个已知坑写在实现注释里：chokidar v4 的 `add()` 传 glob 在 Windows 上不工作；不存在的路径不能交给 `add()`（会退化为监听父目录并永久过滤同父目录的后续新增）——所以目录不存在时不注册空来源。
 
-### Agent 原生调度
+### Agent 调度
 
-技能通过 `skill-tool-bridge.service.ts` 自动注册为 `skill__` 命名空间下的工具。Agent 在 ReAct 循环中像调用普通工具一样调用技能。
+技能**不**为每个技能注册独立工具，也不存在 `skill__` 命名空间。模型面只有两个入口：
+
+1. **L1 清单**：`# Skills` 提示词段（名称 + 描述，不含路径），由 `skill.plugin.ts` 注入；
+2. **`skill_learn`**：按名字取 L2 正文，正文开头带位置头（见上节）。
+
+这样技能数量增长不会线性膨胀工具定义，也不会每次会话都付全文 token。
 
 ### 脚本执行
 
-技能可关联可执行脚本（Shell / Python / Node.js），通过 `skill-script-executor.service.ts` 执行。脚本与技能目录绑定，可访问同目录下的资源文件。
+框架**没有专用脚本执行器**。技能自带脚本由模型用通用工具运行（`run_command` / shell），位置头告诉它 `cd` 到哪个目录、脚本在哪。好处是脚本与普通命令走同一套沙箱、策略与审计；代价是模型必须自己组合命令。
 
 ### 版本管理
 
-`skill-version-manager.service.ts` 提供：
-- 版本号追踪（SKILL.md 中的 version 字段）
-- 版本回退支持
-- 变更历史记录
+`skill-version-manager.service.ts` 在 `<SKILLS_DIR>/.versions/versions.json` 记录每个技能的 `version` + `contentHash` + 安装/更新时间，用于判断已安装技能是否需要更新。它不是 git 式的历史回退系统。
 
 ## 内置技能
 
-框架附带一系列内置技能，涵盖编码、写作、分析等场景，位于 `backend-ts/skills/` 目录。可通过 API 查询可用技能列表。
+位于 `backend-ts/bundled-skills/`（随包分发、启动补种），当前为 `skill-creator` / `skill-installer` 两个，共享 `bundled-skills/scripts/` 资源目录。它们由 `backend-ts/src/modules/skills/plugins/skill-bundled.plugin.ts` 以 **core** 分类单独注册，可独立启停而不影响整个技能框架。
+
+用户安装的技能在 `<SKILLS_DIR>`（默认 `backend-ts/skills/`），可用 `GET /skills` 查询。

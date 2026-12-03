@@ -1,3 +1,10 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: 5938d26c
+covers: backend-ts/src/modules/mobile-access/
+---
+
 # 移动访问（局域网 / 公网 SSH 隧道）
 
 移动访问让手机、平板等设备通过浏览器远程控制本机 GuaDa（对话、文件、终端等）。
