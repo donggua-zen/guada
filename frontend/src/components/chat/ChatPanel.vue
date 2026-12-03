@@ -3124,6 +3124,24 @@ async function scrollToMessage(messageId: string) {
 
 /* 输入区在 scroll-main 内（消息列统一避让，无需独立占位） */
 
+/* 输入区合成层：修「贴底 ⇄ 离底」时输入区底部「＋」图标跳 1px 并发虚。
+ *
+ * 两个状态的几何差：.chat-input-area 是 sticky bottom-0 且位于滚动内容里——
+ *   贴底时它落在**内容末端的静态位置**；离底后由 sticky 吸附到滚动容器底。
+ * 内容高度是小数（实测 1714.1px，行盒 24.5px 累加），滚动容器的 scrollable
+ * overflow 又比内容盒多一截小数（实测多 0.3px，鼠标滚到极限后内容底边距容器底
+ * 还有 0.3px）。两态因此相差 0.3 CSS px。
+ * 0.3 CSS px @125% = 0.375 设备像素，正好让内部「＋」图标跨过设备像素边界整像素
+ * 重栅格化——实测贴底 vs 上滚 1px 的图标区域有 93 个像素不同，错位量恰好 1 设备像素。
+ *
+ * will-change: transform 把输入区提升为合成层，位置由设备像素对齐，两态渲染完全一致
+ * （同条件 diff 实测降为 0，重复 3 次稳定）。
+ * 不要改成 transform: translateZ(0)：3D 变换层由合成器按亚像素平移，实测无效；
+ * 也不要加带偏移量的 transform——125% 下会让输入区整体发虚（见上方「亚像素决策记录」）。 */
+.chat-input-area {
+  will-change: transform;
+}
+
 /* aside 进出场：淡入淡出 + 滑移（缩放/右移） */
 .aside-fade-enter-active,
 .aside-fade-leave-active {
