@@ -27,6 +27,8 @@ export interface UpdateInfo {
     win?: UpdateDownloadAsset
     mac?: UpdateDownloadAsset
     darwin?: UpdateDownloadAsset
+    /** Linux（deb）：服务端下发后前端才展示「应用内更新」，否则退化为打开下载页 */
+    linux?: UpdateDownloadAsset
   }
   [key: string]: unknown
 }

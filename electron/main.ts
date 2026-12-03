@@ -31,6 +31,7 @@ import { BrowserAutomationService } from "./browser-automation-service";
 import { ComputerSidecarClient } from "./computer-sidecar-client";
 import {
   UpdateManager,
+  installDeb,
   installMacDmg,
   launchInstaller,
   type UpdateEvent,
@@ -2743,6 +2744,16 @@ function setupIpcHandlers() {
           app.relaunch({ execPath: bundlePath });
           app.exit(0);
         }, 500);
+        return { success: true };
+      }
+      if (process.platform === "linux") {
+        // Linux：用 pkexec 调 apt 安装 deb（弹一次 polkit 授权）。
+        // 安装完成后旧进程仍在跑旧文件，直接 relaunch 到新版本即可。
+        await installDeb(installerPath);
+        setTimeout(() => {
+          app.relaunch();
+          app.exit(0);
+        }, 300);
         return { success: true };
       }
       await launchInstaller(installerPath);
