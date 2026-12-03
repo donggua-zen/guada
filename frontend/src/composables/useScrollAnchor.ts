@@ -21,7 +21,7 @@ import { perfStart } from '@/utils/perf'
 // ── 纯函数区（无 DOM 依赖，可直接单测） ──
 
 /** 离底判定容差：小于该距离视为「在底部」。取值覆盖亚像素滚动与最后一行 padding。 */
-export const BOTTOM_ANCHOR_EPSILON_PX = 48
+export const BOTTOM_ANCHOR_EPSILON_PX = 28
 
 /** 未观察滚动的判定容差：小于该值的 scrollTop 回退视为亚像素抖动，不算用户上滚。 */
 export const UNOBSERVED_SCROLL_EPSILON_PX = 2
@@ -31,6 +31,9 @@ export const USER_SCROLL_INTENT_TTL_MS = 1200
 
 /** 布局滚动保护窗：本模块自身写入 scrollTop 时标记，窗内的 scroll 事件不改变 following。 */
 export const LAYOUT_SCROLL_GUARD_MS = 250
+
+/** 平滑贴底保护窗：smooth 动画会持续派发 scroll 事件，需覆盖整个动画期（约 300–500ms）。 */
+export const SMOOTH_SCROLL_GUARD_MS = 800
 
 export interface ScrollMetrics {
   /** 滚动容器 scrollTop。 */
@@ -215,12 +218,54 @@ function isScrollableBox(element: Element): boolean {
   return overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay'
 }
 
-/** wheel 事件是否最终由本容器消费（向上寻找最近的可滚动祖先）。 */
-function wheelConsumedByContainer(target: EventTarget | null, container: HTMLElement): boolean {
+/**
+ * 单个嵌套滚动框是否会消费这次滚轮（纯函数，便于单测）。
+ *
+ * 该方向还能滚 → 消费；已到边界时，只有 overscroll-behavior-y 为 contain/none
+ * 才会阻止链式传递（此时聊天区不会滚，也不应登记意图）；否则滚轮交给聊天区。
+ */
+export function nestedScrollerConsumesWheelInDirection(input: {
+  deltaY: number
+  scrollTop: number
+  clientHeight: number
+  scrollHeight: number
+  overscrollBehaviorY?: string
+}): boolean {
+  const canScrollInDirection =
+    input.deltaY < 0
+      ? input.scrollTop > 0
+      : input.scrollTop + input.clientHeight < input.scrollHeight - 1
+  if (canScrollInDirection) return true
+  return input.overscrollBehaviorY === 'contain' || input.overscrollBehaviorY === 'none'
+}
+
+/**
+ * 滚轮是否会被嵌套滚动框消费。
+ *
+ * 只有「该方向还能继续滚」的嵌套框才算消费；已经到边界时浏览器的滚动链会交给聊天
+ * 容器，必须让聊天区登记意图——否则聊天区实际上滚了却仍是 following=true，下一次
+ * 流式 resize 会把视图拽回底部（上滚很吃力的根因之一）。
+ */
+function nestedScrollerConsumesWheel(
+  target: EventTarget | null,
+  container: HTMLElement,
+  deltaY: number,
+): boolean {
   let node = target instanceof Element ? target : null
-  while (node) {
-    if (node === container) return true
-    if (isScrollableBox(node)) return false
+  while (node && node !== container) {
+    if (isScrollableBox(node)) {
+      if (
+        nestedScrollerConsumesWheelInDirection({
+          deltaY,
+          scrollTop: node.scrollTop,
+          clientHeight: node.clientHeight,
+          scrollHeight: node.scrollHeight,
+          overscrollBehaviorY: getComputedStyle(node).overscrollBehaviorY,
+        })
+      ) {
+        return true
+      }
+    }
     node = node.parentElement
   }
   return false
@@ -233,6 +278,8 @@ export interface ScrollAnchorOptions {
   onNearTop?: () => void
   /** 内容尺寸变化并完成对账后回调：父组件用于恢复会话滚动位置的重试。 */
   onContentResize?: (entry: ResizeObserverEntry) => void
+  /** 判定为用户滚动后回调（含无输入事件的回退路径）：宿主可据此放弃待恢复的位置重放。 */
+  onUserScroll?: () => void
   /** 到顶阈值（px），默认 LOAD_OLDER_TRIGGER_PX。 */
   nearTopThreshold?: number
 }
@@ -337,14 +384,17 @@ export function useScrollAnchor(options: ScrollAnchorOptions = {}) {
     })) {
       return
     }
-    markLayoutScroll()
+    // smooth 动画期间会持续派发 scroll 事件；用更长的保护窗，避免动画中途被当作
+    // 用户滚动按落点把 following 判成 false（按钮闪烁 / 流式不再贴底）。
+    layoutScrollGuardUntil = Date.now() + SMOOTH_SCROLL_GUARD_MS
     element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
   }
 
   /**
    * 内容尺寸变化（ResizeObserver on 内容元素）。
    *
-   * **跟随态一律贴底，宽度变化也不例外。** 拖拽分割条 / 缩放窗口会逐帧改宽度，
+   * 跟随态在贴底前先对账当前意图（away 优先）；没有用户输入时一律贴底，宽度变化
+   * 也不例外。拖拽分割条 / 缩放窗口会逐帧改宽度，
    * 文字重排使内容自然变高；贴底必须与这次变高同帧完成，否则用户会看到
    * 「滚动条脱离底部 → 停下 → 突然跳回」。
    *
@@ -361,7 +411,19 @@ export function useScrollAnchor(options: ScrollAnchorOptions = {}) {
     const reflowedByWidth = lastContentWidth > 0 && Math.abs(width - lastContentWidth) > 0.5
     lastContentWidth = width
     if (following.value) {
-      scrollToBottomImmediate()
+      // 贴底前先对账当前意图：明确的 awayFromBottom（含尚未派发 scroll 事件的同帧上滚）
+      // 必须让位；没有用户输入时保持跟随并正常贴底。
+      const metrics = getScrollMetrics()
+      const next = metrics
+        ? reconcileFollowingForContentAnchor({
+            following: following.value,
+            metrics,
+            lastObservedScrollTop,
+            userScrollIntent: getActiveUserScrollIntent(),
+          })
+        : following.value
+      commitFollowing(next)
+      if (next) scrollToBottomImmediate()
     } else if (!reflowedByWidth) {
       // 已解除跟随 + 内容收缩：折叠分组/删除消息使内容变短，浏览器把 scrollTop
       // 向底部钳制——几何上用户已被推到（或推近）底部，「离底阅读」的前提消失，
@@ -389,29 +451,27 @@ export function useScrollAnchor(options: ScrollAnchorOptions = {}) {
       contentHeight: element.scrollHeight,
     }
     const intent = getActiveUserScrollIntent()
-    const source: ScrollEventSource = intent === 'none' ? 'layout' : 'user'
-    // 对账要用「事件之前的账目值」，先算再记账
-    const previousObservedScrollTop = lastObservedScrollTop
+    // 无意图时：本模块/宿主的程序化写入有 250ms guard，归 layout；guard 外的滚动
+    // （滚动条拖拽、文本选择自动滚动、嵌套框到边界后的链式滚动）没有输入事件可供
+    // 登记，按 user 处理并按落点裁决——否则这类上滚永远无法解除 following。
+    const pendingLayoutWrite = intent === 'none' && Date.now() <= layoutScrollGuardUntil
+    const source: ScrollEventSource = pendingLayoutWrite ? 'layout' : 'user'
     // 容器变小会把 scrollTop 向下钳制：那不是用户上滚（旧实现的「容器变小导致的滚动
     // 不应该视为向上滚动」注释同意）。比较上一次账目的视口高度，事件到达时
     // clientHeight 已是缩小后的值。
     const viewportShrank = lastObservedViewportHeight > 0 && metrics.viewportHeight < lastObservedViewportHeight
 
-    const next = resolveFollowingAfterScroll({ following: following.value, metrics, source })
     if (source === 'user') {
-      commitFollowing(next)
+      commitFollowing(resolveFollowingAfterScroll({ following: following.value, metrics, source }))
+      options.onUserScroll?.()
     } else {
-      // 无意图的 scroll：可能是布局回退 / clamp，也可能是本模块刚写入而浏览器尚未派发的
-      // 上一轮「布局滚动」。后者不能按未观察上滚处理（点击回到底部的平滑滚动被打断等
-      // 情况，落点确实低于账目值）。用 layoutScrollGuardUntil 消费掉这一轮写入。
-      const pendingLayoutWrite = Date.now() <= layoutScrollGuardUntil
-      if (pendingLayoutWrite) layoutScrollGuardUntil = 0
+      // 本模块刚写入 scrollTop 后派发的那次事件：消费 guard，且账目基线置空
+      layoutScrollGuardUntil = 0
       commitFollowing(
         reconcileFollowingForContentAnchor({
           following: following.value,
           metrics,
-          // 本模块刚写入 scrollTop 后派发的那次事件：账目基线置空，跳过未观察上滚检测
-          lastObservedScrollTop: pendingLayoutWrite ? null : previousObservedScrollTop,
+          lastObservedScrollTop: null,
           userScrollIntent: 'none',
           viewportShrank,
         }),
@@ -440,8 +500,8 @@ export function useScrollAnchor(options: ScrollAnchorOptions = {}) {
 
   function handleWheel(event: WheelEvent): void {
     const container = scrollElementRef.value
-    if (container && !wheelConsumedByContainer(event.target, container)) return
-    if (isEditableScrollTarget(event.target) && !isScrollableBox(event.target as Element)) return
+    if (!container || event.deltaY === 0) return
+    if (nestedScrollerConsumesWheel(event.target, container, event.deltaY)) return
     markUserScrollIntent(wheelScrollIntent(event.deltaY))
   }
 

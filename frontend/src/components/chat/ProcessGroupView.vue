@@ -237,8 +237,10 @@ const canFadeTop = ref(false);
 const canFadeBottom = ref(false);
 let contentResizeObserver: ResizeObserver | null = null;
 
-/** 组内是否跟随底部：距底 ≤2px 视为跟随；初始跟随（打开分组定位到最新一步） */
+/** 组内是否跟随底部：贴在底部时保持跟随；初始跟随（打开分组定位到最新一步） */
 const groupFollowing = ref(true);
+/** 组内上次账目的 scrollTop：区分「用户向上滚」与「程序化贴底后内容又长高」 */
+let lastObservedGroupScrollTop = 0;
 /** 用户刚点击过组内：这段时间内的尺寸变化不吸底（展开/收起行进时保持阅读位置） */
 let userLayoutUntil = 0;
 
@@ -258,12 +260,29 @@ const syncGroupScroll = (): void => {
   }
   if (!groupFollowing.value) return;
   el.scrollTop = el.scrollHeight;
+  lastObservedGroupScrollTop = el.scrollTop;
 };
 
-/** 滚动：更新跟随态 + 触发滚动条显色 + 刷新两端渐隐 */
+/**
+ * 滚动：更新跟随态 + 触发滚动条显色 + 刷新两端渐隐。
+ *
+ * 不能只看「距底 ≤2px」：程序化贴底写入 scrollTop 后，scroll 事件是异步派发的；
+ * 若在这两步之间流式内容又长高，事件到达时 scrollTop 仍是旧值、distance 变大，
+ * 按几何判定会把 following 误关，表现为「滚动中突然不再置底」。因此只有 scrollTop
+ * 真正变小（用户向上滚）才解除跟随；落在底部（含收缩钳制）则恢复跟随。
+ */
 const onGroupScroll = (): void => {
   const el = scrollEl.value;
-  if (el) groupFollowing.value = el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+  if (el) {
+    const top = el.scrollTop;
+    const distance = el.scrollHeight - el.clientHeight - top;
+    if (distance <= 2) {
+      groupFollowing.value = true;
+    } else if (top < lastObservedGroupScrollTop - 1) {
+      groupFollowing.value = false;
+    }
+    lastObservedGroupScrollTop = top;
+  }
   markScrollActive();
 };
 
@@ -320,6 +339,9 @@ const bodyMounted = computed(() => {
 const refreshScrollEdges = async (): Promise<void> => {
   await nextTick();
   syncContentObserver();
+  const el = scrollEl.value;
+  // 以挂载时的实际位置作为账目基线，避免沿用上一次挂载的 scrollTop 误判上滚
+  if (el) lastObservedGroupScrollTop = el.scrollTop;
   syncGroupScroll();
   updateScrollEdges();
 };

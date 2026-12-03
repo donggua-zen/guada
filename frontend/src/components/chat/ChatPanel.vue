@@ -3,7 +3,8 @@
   <div data-gd-slot="conversation" class="flex-1 overflow-hidden w-full relative">
     <ScrollContainer ref="scrollContainerRef" class="h-full chat-scroll-container transition-opacity duration-300 px-5"
       :auto-scroll="isFollowingScroll" @scroll="handleScroll" @near-top="handleNearTop"
-      @following-change="handleFollowingChange" @content-resize="handleContentResizeForScrollRestore">
+      @following-change="handleFollowingChange" @content-resize="handleContentResizeForScrollRestore"
+      @user-scroll="handleUserScroll">
       <!-- 消息行：flex row（消息列 + 避让占位列）；占位在滚动内容右端 = 滚动条左侧 -->
       <div class="scroll-inner">
         <div class="scroll-main">
@@ -664,6 +665,18 @@ function handleFollowingChange(following: boolean) {
   // 但会话恢复自己也会 setFollowing，那不是用户意图——用 applyingScrollRestore
   // 显式排除，不靠调用顺序（否则恢复登记会被自己这一步同步清掉，位置永远停在顶部）。
   if (!following && pendingScrollRestore && !applyingScrollRestore) {
+    pendingScrollRestore = null;
+  }
+}
+
+/**
+ * 用户真实滚动（含滚动条拖拽、嵌套框到边界后的链式滚动）：
+ * 放弃待恢复的位置重放。following 在恢复路径里本来就是 false，不会触发
+ * following-change，因此必须靠这个独立事件清理；否则用户上滚后每次内容 resize
+ * 都可能被旧记忆重放拽回去。
+ */
+function handleUserScroll() {
+  if (pendingScrollRestore && !applyingScrollRestore) {
     pendingScrollRestore = null;
   }
 }

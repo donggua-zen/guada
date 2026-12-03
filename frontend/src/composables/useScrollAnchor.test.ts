@@ -5,6 +5,7 @@ import {
   initialFollowing,
   isAtBottom,
   keyboardScrollIntent,
+  nestedScrollerConsumesWheelInDirection,
   reconcileFollowingForContentAnchor,
   resolveFollowingAfterContentShrink,
   resolveFollowingAfterScroll,
@@ -35,7 +36,7 @@ describe('distanceToBottom / isAtBottom', () => {
     expect(distanceToBottom({ scrollTop: 0, viewportHeight: 900, contentHeight: 500 })).toBe(0)
   })
 
-  it('epsilon 边界：47 算贴底、48 算贴底、49 不算', () => {
+  it('epsilon 边界：27 算贴底、28 算贴底、29 不算', () => {
     expect(isAtBottom(metricsAt(BOTTOM_ANCHOR_EPSILON_PX - 1))).toBe(true)
     expect(isAtBottom(metricsAt(BOTTOM_ANCHOR_EPSILON_PX))).toBe(true)
     expect(isAtBottom(metricsAt(BOTTOM_ANCHOR_EPSILON_PX + 1))).toBe(false)
@@ -220,8 +221,8 @@ describe('resolveFollowingAfterContentShrink', () => {
     ).toBe(true)
   })
 
-  it('收缩落点距底在 epsilon 内也算贴底（47/48/49 边界）', () => {
-    // 内容收缩到 2000、视口 600：scrollTop 1351/1352/1353 → 距底 49/48/47
+  it('收缩落点距底在 epsilon 内也算贴底（27/28/29 边界）', () => {
+    // 内容收缩到 2000、视口 600：scrollTop 1371/1372/1373 → 距底 29/28/27
     const metricsAtDistance = (distance: number) => ({
       scrollTop: 2000 - 600 - distance,
       viewportHeight: 600,
@@ -512,5 +513,92 @@ describe('handleContentResize：跟随态贴底不受宽度变化抑制', () => 
     anchor.handleContentResize(contentResize(900, 600))
 
     expect(anchor.following.value).toBe(false)
+  })
+})
+
+describe('嵌套滚动框的滚轮归属', () => {
+  const box = { clientHeight: 300, scrollHeight: 1000 }
+
+  it('向上滚且框内还有内容 → 由嵌套框消费', () => {
+    expect(
+      nestedScrollerConsumesWheelInDirection({ deltaY: -100, scrollTop: 200, ...box }),
+    ).toBe(true)
+  })
+
+  it('向上滚但框已到顶 → 交给聊天区（登记上滚意图）', () => {
+    expect(
+      nestedScrollerConsumesWheelInDirection({ deltaY: -100, scrollTop: 0, ...box }),
+    ).toBe(false)
+  })
+
+  it('向下滚且框内还有内容 → 由嵌套框消费', () => {
+    expect(
+      nestedScrollerConsumesWheelInDirection({ deltaY: 100, scrollTop: 200, ...box }),
+    ).toBe(true)
+  })
+
+  it('向下滚但框已到底 → 交给聊天区', () => {
+    expect(
+      nestedScrollerConsumesWheelInDirection({ deltaY: 100, scrollTop: 700, ...box }),
+    ).toBe(false)
+  })
+
+  it('到边界且 overscroll-behavior 阻断链式传递 → 不交给聊天区', () => {
+    expect(
+      nestedScrollerConsumesWheelInDirection({
+        deltaY: -100, scrollTop: 0, ...box, overscrollBehaviorY: 'contain',
+      }),
+    ).toBe(true)
+    expect(
+      nestedScrollerConsumesWheelInDirection({
+        deltaY: -100, scrollTop: 0, ...box, overscrollBehaviorY: 'none',
+      }),
+    ).toBe(true)
+    expect(
+      nestedScrollerConsumesWheelInDirection({
+        deltaY: -100, scrollTop: 0, ...box, overscrollBehaviorY: 'auto',
+      }),
+    ).toBe(false)
+  })
+})
+
+describe('handleScroll：无输入滚动回退为 user', () => {
+  it('没有任何意图的 scroll 上滚 → 解除跟随', () => {
+    const el = makeScrollElement({ viewportHeight: 500, contentHeight: 1000, scrollTop: 500 })
+    const anchor = useScrollAnchor()
+    anchor.attach(el as unknown as HTMLElement)
+
+    el.scrollTop = 200
+    anchor.handleScroll()
+
+    expect(anchor.following.value).toBe(false)
+  })
+
+  it('layout guard 内的 scroll 不改变跟随（程序化写入保护）', () => {
+    const el = makeScrollElement({ viewportHeight: 500, contentHeight: 1000, scrollTop: 500 })
+    const anchor = useScrollAnchor()
+    anchor.attach(el as unknown as HTMLElement)
+
+    anchor.markLayoutScroll()
+    el.scrollTop = 200
+    anchor.handleScroll()
+
+    expect(anchor.following.value).toBe(true)
+  })
+
+  it('onUserScroll：真实滚动回调，layout guard 内不回调', () => {
+    const el = makeScrollElement({ viewportHeight: 500, contentHeight: 1000, scrollTop: 500 })
+    const onUserScroll = vi.fn()
+    const anchor = useScrollAnchor({ onUserScroll })
+    anchor.attach(el as unknown as HTMLElement)
+
+    anchor.markLayoutScroll()
+    el.scrollTop = 300
+    anchor.handleScroll()
+    expect(onUserScroll).not.toHaveBeenCalled()
+
+    el.scrollTop = 200
+    anchor.handleScroll()
+    expect(onUserScroll).toHaveBeenCalledTimes(1)
   })
 })

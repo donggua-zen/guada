@@ -44,6 +44,8 @@ const emit = defineEmits<{
     "near-top": [];
     /** 内容尺寸变化（完成对账与贴底之后）：父组件用于会话滚动位置恢复的重试。 */
     "content-resize": [entry: ResizeObserverEntry];
+    /** 判定为用户滚动（含无输入事件的回退路径）：父组件据此放弃待恢复的位置重放。 */
+    "user-scroll": [];
 }>();
 
 // 滚动条显隐通过 DOM classList 直接操作，不走 Vue 响应式
@@ -60,6 +62,9 @@ const scrollAnchor = useScrollAnchor({
     },
     onNearTop: () => {
         emit("near-top");
+    },
+    onUserScroll: () => {
+        emit("user-scroll");
     },
 });
 
