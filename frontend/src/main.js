@@ -50,7 +50,11 @@ document.documentElement.classList.add(
   isElectron
     ? window.electronAPI?.platform === "darwin"
       ? "platform-mac"
-      : "platform-win"
+      : window.electronAPI?.platform === "linux"
+        // Linux 沿用 Windows 的布局规则（独立标题栏行、卡片不留顶边距），
+        // 另外补一个 platform-linux 供「无边框窗口的圆角/描边/投影」这类平台样式使用
+        ? "platform-win platform-linux"
+        : "platform-win"
     : "platform-web",
 );
 

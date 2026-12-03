@@ -1938,7 +1938,11 @@ function createWindow() {
     // Linux：应用菜单是窗口内的一条横栏，与自绘标题行叠在一起会多占一行，
     // 默认收起（Alt 唤出），与 GNOME 习惯一致
     autoHideMenuBar: process.platform === "linux",
-    backgroundColor: "#000000",
+    // Linux 的窗口是无边框的（titleBarStyle: hidden 生效），圆角/投影只能自己在
+    // 渲染层画：窗口必须透明，否则四角是白底直角、也没有投影
+    // （具体形状见 style.css 的 html.platform-linux #app）。
+    transparent: process.platform === "linux",
+    backgroundColor: process.platform === "linux" ? "#00000000" : "#000000",
     // macOS：红绿灯与 40px 高标题行垂直对齐（默认位置偏上）
     trafficLightPosition: { x: 14, y: 13 },
   });

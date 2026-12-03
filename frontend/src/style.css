@@ -788,6 +788,36 @@ html.platform-mac .content-card.sidebar-collapsed::after {
   z-index: 1;
 }
 
+/* ============================================================
+ * Linux 无边框窗口的外形（圆角 / 描边 / 投影）
+ *
+ * titleBarStyle: "hidden" 在 Linux 也生效：窗口没有系统装饰、窗口按钮由原生
+ * titleBarOverlay 绘制。但 Linux 不会替我们画圆角、描边和投影——窗口默认就是
+ * 一块直角实心矩形。这里配合 main.ts 的 transparent: true，在 #app 上自绘：
+ *   - 四周留 6px 透明缝（body 透明），#app 自己圆角 + 1px 描边 + 投影；
+ *   - 因为外缩了 6px，高度要用 calc(100vh - 12px) 兜住，否则底部溢出。
+ * 壁纸层（body::before）在无壁纸时是透明的，所以缝隙默认透出桌面；
+ * 有壁纸时会透出壁纸色，属可接受的观感差异。
+ * ============================================================ */
+html.platform-linux,
+html.platform-linux body {
+  background: transparent !important;
+}
+
+html.platform-linux #app {
+  margin: 6px;
+  height: calc(100vh - 12px);
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+}
+
+html.platform-linux.dark #app {
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
 /* 确保 App.vue 内的 flex 容器在毛玻璃层之上 */
 .flex.flex-col.h-full {
   position: relative;
