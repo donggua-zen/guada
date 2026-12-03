@@ -183,13 +183,15 @@ const emit = defineEmits<{
   font-size: 13px;
   font-weight: 500;
   color: var(--gd-color-text);
-  line-height: 1.3;
+  /* 13 × 1.3 = 16.9 → 取整 */
+  line-height: 17px;
 }
 
 .start-item-desc {
   font-size: 12px;
   color: var(--gd-color-text-gray);
-  line-height: 1.3;
+  /* 12 × 1.3 = 15.6 → 取整 */
+  line-height: 16px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

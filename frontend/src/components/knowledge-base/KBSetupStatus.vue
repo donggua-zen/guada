@@ -151,7 +151,8 @@ const ocrHint = computed(() => t(props.ocrState === 'error' ? 'knowledge.setup.o
   padding: 2px 7px;
   border-radius: 5px;
   font-size: 11px;
-  line-height: 1.5;
+  /* 11 × 1.5 = 16.5 → 取整 */
+  line-height: 16px;
   font-weight: 600;
 }
 </style>

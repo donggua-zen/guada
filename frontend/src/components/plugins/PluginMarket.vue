@@ -519,7 +519,8 @@ function formatCount(n: number): string {
     margin: 0;
     font-family: var(--gd-font-mono, ui-monospace, monospace);
     font-size: 12px;
-    line-height: 1.6;
+    /* 12 × 1.6 = 19.2 → 取整 */
+    line-height: 19px;
     color: #9ecb8f;
     white-space: pre-wrap;
     word-break: break-all;

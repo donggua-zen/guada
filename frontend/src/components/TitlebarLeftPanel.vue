@@ -260,6 +260,7 @@ onUnmounted(() => {
 .update-badge:hover {
   background: color-mix(in srgb, var(--update-accent) 24%, transparent);
   border-color: color-mix(in srgb, var(--update-accent) 62%, transparent);
+  /* subpixel-ok: hover 抬升 0.5px 是光学微调（:active 回到 0），不参与布局几何 */
   transform: translateY(-0.5px);
   box-shadow: 0 2px 8px color-mix(in srgb, var(--update-accent) 18%, transparent);
 }

@@ -668,7 +668,8 @@ onMounted(() => {
 .template-desc {
   margin: 0;
   font-size: 12px;
-  line-height: 1.6;
+  /* 12 × 1.6 = 19.2 → 取整 */
+  line-height: 19px;
   color: var(--gd-color-text-gray);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -785,7 +786,8 @@ onMounted(() => {
   margin: 0;
   min-height: 40px;
   font-size: 12px;
-  line-height: 1.6;
+  /* 12 × 1.6 = 19.2 → 取整 */
+  line-height: 19px;
   color: var(--gd-color-text-gray);
   display: -webkit-box;
   -webkit-line-clamp: 2;

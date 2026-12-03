@@ -160,7 +160,8 @@ const RenderVNode = defineComponent({
 .gd-modal-html {
   margin: 0;
   font-size: 14px;
-  line-height: 1.6;
+  /* 14 × 1.6 = 22.4 → 取整 */
+  line-height: 22px;
   color: var(--gd-color-text);
   white-space: pre-wrap;
   word-break: break-word;

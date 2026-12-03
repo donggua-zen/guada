@@ -2064,7 +2064,8 @@ defineExpose({ refresh });
 .git-too-many-desc {
   max-width: 520px;
   font-size: 12px;
-  line-height: 1.6;
+  /* 12 × 1.6 = 19.2 → 取整 */
+  line-height: 19px;
   color: var(--gd-color-text-gray);
   word-break: break-word;
 }
@@ -2072,7 +2073,8 @@ defineExpose({ refresh });
 .git-collapsed-hint {
   padding: 6px 10px;
   font-size: 11px;
-  line-height: 1.5;
+  /* 11 × 1.5 = 16.5 → 取整 */
+  line-height: 16px;
   color: var(--gd-color-text-gray);
   border-bottom: 1px solid var(--gd-color-surface-border);
   word-break: break-all;
