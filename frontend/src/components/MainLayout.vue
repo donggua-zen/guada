@@ -3,9 +3,8 @@
   <FloatingChatPanel />
 
   <!-- Windows 标题栏行：左 logo/图标按钮，右窗口控制。
-       Mac 无此行（红绿灯悬浮侧栏顶部），Web 无窗口按钮需求；
-       Linux 用系统原生装饰（GNOME 负责圆角/投影/窗口按钮），也不画此行 -->
-  <CustomTitlebar v-if="isElectron && !isMac && !isLinux" />
+       Mac 无此行（红绿灯悬浮侧栏顶部），Web 无窗口按钮需求 -->
+  <CustomTitlebar v-if="isElectron && !isMac" />
 
   <SidebarLayout :sidebarVisible="layoutStore.sidebarEffectiveVisible" @update:sidebarVisible="handleSidebarUpdate"
     :sidebarWidth="layoutStore.sidebarWidth" resizable @update:sidebarWidth="layoutStore.setSidebarWidth"
@@ -64,7 +63,6 @@ const isSettingsRoute = computed(() => route.name === 'SystemSettings')
 
 const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 const isMac = isElectron && window.electronAPI?.platform === 'darwin'
-const isLinux = isElectron && window.electronAPI?.platform === 'linux'
 
 const handleSidebarUpdate = (val: boolean) => {
   layoutStore.setSidebarVisible(val)
