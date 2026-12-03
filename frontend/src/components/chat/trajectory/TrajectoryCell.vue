@@ -4,7 +4,7 @@
     整行点击展开/收起；展开区逐块卡片（mono 12px/19px、媒体占位标注、复制）。
   -->
   <div
-    class="cv-row grid grid-cols-[50px_1fr] border-b-[0.5px] border-(--gd-color-border)/40 hover:bg-(--gd-color-sidebar-bg-hover) cursor-pointer"
+    class="cv-row grid grid-cols-[50px_1fr] border-b border-(--gd-color-border)/40 hover:bg-(--gd-color-sidebar-bg-hover) cursor-pointer"
     :class="row.deletedTurn ? 'opacity-50' : ''"
     @click="emit('toggle', row.key)"
   >

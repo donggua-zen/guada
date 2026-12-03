@@ -91,7 +91,11 @@ function checkLine(file, lineNo, masked, original, originalLines) {
   if (!line || line.startsWith("//") || line.startsWith("*")) return out;
   const push = (rule, detail) => out.push({ file, line: lineNo, rule, detail, text: original.trim().slice(0, 90) });
 
-  // R2：分数 px 字面量（0.5px 之类也要报——半像素边框不是"更细的 1px"）
+  // R2：分数 px 字面量（0.5px 之类也要报）。
+  // 关于边框：Chromium 会把边框宽度吸附到**整设备像素**（实测 125% 下
+  // 0.5px / 1px / 1.5px 的计算值都是 0.8px = 1 设备像素），所以写 0.5px 在
+  // 1x/1.25x 下并不会更细，2x 下却比其它 1px 线细一半——本项目统一写 1px，
+  // 深浅靠透明度调（见 TrajectoryRow 的注释）。分数边框因此仍然照报。
   const fracPx = line.match(/(?<![\d.])(\d+\.\d+)px/g);
   if (fracPx) push("R2", fracPx.join(" "));
 
