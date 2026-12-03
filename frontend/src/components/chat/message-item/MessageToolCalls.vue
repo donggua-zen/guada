@@ -9,10 +9,10 @@
         :class="{ 'gd-run-shimmer': isToolExecuting(tool, toolIndex) }"
         @click.stop="toggleExpand(toolIndex)">
         <component v-if="tool.outcome === 'error' || tool.outcome === 'rejected'" :is="getToolIcon(tool)"
-          class="tool-call-icon w-4 h-4 shrink-0" style="color: var(--gd-color-danger);" />
+          class="tool-call-icon w-3.5 h-3.5 shrink-0" style="color: var(--gd-color-danger);" />
         <component v-else-if="tool.outcome === 'aborted' || tool.outcome === 'skipped'" :is="getToolIcon(tool)"
-          class="tool-call-icon w-4 h-4 shrink-0" style="color: var(--gd-color-text-subtlest);" />
-        <component v-else :is="getToolIcon(tool)" class="tool-call-icon w-4 h-4 shrink-0 text-(--gd-color-text-subtle)" />
+          class="tool-call-icon w-3.5 h-3.5 shrink-0" style="color: var(--gd-color-text-subtlest);" />
+        <component v-else :is="getToolIcon(tool)" class="tool-call-icon w-3.5 h-3.5 shrink-0 text-(--gd-color-text-subtle)" />
         <div class="ml-2 min-w-0 flex-1 flex items-center overflow-hidden">
           <span class="shrink-0"
             :class="tool.outcome === 'aborted' ? 'text-(--gd-color-text-subtlest)' : ''">{{
@@ -25,7 +25,7 @@
               :class="{ 'is-openable': canOpenToolFile(toolIndex) }"
               v-tooltip="rowDisplays[toolIndex].file!.fullPath"
               @click="openToolFile(toolIndex, $event)">
-              <img :src="rowDisplays[toolIndex].fileIcon" class="w-4 h-4 shrink-0" alt="" />
+              <img :src="rowDisplays[toolIndex].fileIcon" class="w-3.5 h-3.5 shrink-0" alt="" />
               <span class="tool-file-chip__name min-w-0 truncate text-(--gd-color-text)">{{ rowDisplays[toolIndex].file!.fileName }}</span>
             </span>
             <span v-if="rowDisplays[toolIndex].file!.dirPath" class="min-w-0 truncate ml-1.5 text-sm shrink-[2] text-(--gd-color-text-subtlest)"
@@ -644,6 +644,11 @@ const formatToolResponse = (response?: ToolCallResponseEntry): string => {
   color: var(--gd-color-primary);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+/* 图标按块级参与 flex 居中：避免行内基线的 1px 下沉 */
+.tool-call-icon {
+  display: block;
 }
 
 /* 只过渡文字色：过渡 background-color 会在扫光类移除时把整行背景从实色淡出

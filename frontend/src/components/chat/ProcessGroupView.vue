@@ -66,21 +66,35 @@
         'no-transition': instant,
       }">
       <div class="process-group__body">
-        <div v-if="bodyMounted" class="process-group__body-scroll space-y-2"
-          :class="{ 'py-2': group.isCollapsible, 'no-mask': !group.isCollapsible }">
-          <template v-for="item in group.items" :key="item.id">
-            <MessageThinkingSection v-if="item.type === 'think'"
-              :reasoning-content="item.reasoningContent || ''"
-              :is-thinking="item.source.state?.isThinking || false"
-              :thinking-duration-ms="item.source.thinkingDurationMs"
-              :thinking-started-at="item.source.thinkingStartedAt"
-              :persist-key="itemKeyOf(item.id)" />
-            <MessageToolCalls v-if="item.type === 'tool'"
-              :tool-calls="item.toolCalls || []"
-              :tool-responses="item.toolResponses"
-              :is-streaming="isStreaming" :session-id="sessionId"
-              :persist-key="itemKeyOf(item.id)" />
-          </template>
+        <div v-if="bodyMounted" ref="scrollEl" class="process-group__body-scroll"
+          :class="{
+            'py-2': group.isCollapsible,
+            'no-mask': !group.isCollapsible,
+            'is-hovering': scrollHover,
+            'is-scrolling': scrollActive,
+            'fade-top': canFadeTop,
+            'fade-bottom': canFadeBottom,
+          }"
+          @mouseenter="onScrollHover(true)"
+          @mouseleave="onScrollHover(false)"
+          @pointerdown="markUserLayout"
+          @scroll="onGroupScroll">
+          <div ref="contentEl" class="process-group__body-content space-y-2"
+            :class="{ 'process-group__body-content--nested': group.isCollapsible }">
+            <template v-for="item in group.items" :key="item.id">
+              <MessageThinkingSection v-if="item.type === 'think'"
+                :reasoning-content="item.reasoningContent || ''"
+                :is-thinking="item.source.state?.isThinking || false"
+                :thinking-duration-ms="item.source.thinkingDurationMs"
+                :thinking-started-at="item.source.thinkingStartedAt"
+                :persist-key="itemKeyOf(item.id)" />
+              <MessageToolCalls v-if="item.type === 'tool'"
+                :tool-calls="item.toolCalls || []"
+                :tool-responses="item.toolResponses"
+                :is-streaming="isStreaming" :session-id="sessionId"
+                :persist-key="itemKeyOf(item.id)" />
+            </template>
+          </div>
         </div>
       </div>
     </div>
@@ -88,7 +102,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, ref, type Component } from 'vue';
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ChevronDown12Regular } from '@vicons/fluent';
 import { ToolGenericIcon } from '@/components/icons/toolIcons';
@@ -208,9 +222,88 @@ function markGroupAnimating(groupId: string): void {
   }, GROUP_EXPAND_ANIMATION_MS + ANIMATION_SETTLE_MS));
 }
 
+// ── 组内滚动条显隐 + 底部跟随 + 溢出渐隐 ──────────────────────
+/* 滚动条伪元素对容器 :hover 的响应在 Chromium 下不稳定，
+   与 ScrollContainer 一致改用类切换；滚动中额外保持一小段时间，
+   键盘/程序化滚动同样可见。 */
+const scrollHover = ref(false);
+const scrollActive = ref(false);
+let scrollActiveTimer: ReturnType<typeof setTimeout> | null = null;
+
+const scrollEl = ref<HTMLElement | null>(null);
+const contentEl = ref<HTMLElement | null>(null);
+/** 组内上方/下方是否还有隐藏内容（决定对应边的渐隐） */
+const canFadeTop = ref(false);
+const canFadeBottom = ref(false);
+let contentResizeObserver: ResizeObserver | null = null;
+
+/** 组内是否跟随底部：距底 ≤2px 视为跟随；初始跟随（打开分组定位到最新一步） */
+const groupFollowing = ref(true);
+/** 用户刚点击过组内：这段时间内的尺寸变化不吸底（展开/收起行进时保持阅读位置） */
+let userLayoutUntil = 0;
+
+const markUserLayout = (): void => {
+  userLayoutUntil = performance.now() + 400;
+};
+
+/** 跟随态下贴底；用户刚点击过组内时保持视口位置（并按实际落点校正跟随态） */
+const syncGroupScroll = (): void => {
+  const el = scrollEl.value;
+  if (!el) return;
+  if (performance.now() < userLayoutUntil) {
+    // 展开/收起引发的尺寸变化不吸底；高度变化后已离底则解除跟随，
+    // 避免紧随其后的流式增量突然把视图拽回底部
+    groupFollowing.value = el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+    return;
+  }
+  if (!groupFollowing.value) return;
+  el.scrollTop = el.scrollHeight;
+};
+
+/** 滚动：更新跟随态 + 触发滚动条显色 + 刷新两端渐隐 */
+const onGroupScroll = (): void => {
+  const el = scrollEl.value;
+  if (el) groupFollowing.value = el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+  markScrollActive();
+};
+
+/** 两端渐隐：用内容矩形判断，与滚动方向无关 */
+const updateScrollEdges = (): void => {
+  const el = scrollEl.value;
+  const content = contentEl.value;
+  if (!el || !content) {
+    canFadeTop.value = false;
+    canFadeBottom.value = false;
+    return;
+  }
+  const er = el.getBoundingClientRect();
+  const cr = content.getBoundingClientRect();
+  canFadeTop.value = cr.top < er.top - 1;
+  canFadeBottom.value = cr.bottom > er.bottom + 1;
+};
+
+/** 内容高度随流式输出变化：跟随态继续贴底，并重新判定两端渐隐 */
+const syncContentObserver = (): void => {
+  contentResizeObserver?.disconnect();
+  contentResizeObserver = null;
+  const content = contentEl.value;
+  if (!content || typeof ResizeObserver === 'undefined') return;
+  contentResizeObserver = new ResizeObserver(() => {
+    syncGroupScroll();
+    updateScrollEdges();
+  });
+  contentResizeObserver.observe(content);
+};
+
 onBeforeUnmount(() => {
   for (const timer of animatingTimers.values()) clearTimeout(timer);
   animatingTimers.clear();
+  contentResizeObserver?.disconnect();
+  contentResizeObserver = null;
+  if (scrollActiveTimer !== null) {
+    clearTimeout(scrollActiveTimer);
+    scrollActiveTimer = null;
+  }
 });
 
 /** 分组 body 的子树是否挂载（收起且不在动画中 → 不挂载） */
@@ -223,14 +316,59 @@ const bodyMounted = computed(() => {
   });
 });
 
+/** 挂载后开始观察内容高度：跟随态贴底，并刷新两端渐隐 */
+const refreshScrollEdges = async (): Promise<void> => {
+  await nextTick();
+  syncContentObserver();
+  syncGroupScroll();
+  updateScrollEdges();
+};
+
+watch(bodyMounted, (mounted) => {
+  if (!mounted) {
+    // 收起后子树上卸载：重置跟随态（下次展开回到最新一步）与两端渐隐
+    groupFollowing.value = true;
+    canFadeTop.value = false;
+    canFadeBottom.value = false;
+    return;
+  }
+  void refreshScrollEdges();
+});
+
+watch(contentVisible, () => {
+  void refreshScrollEdges();
+});
+
+onMounted(() => {
+  void refreshScrollEdges();
+});
+
 const toggle = () => {
   const next = nextGroupExpandOverride(overrides.value, groupKey.value, props.isActive);
   setDisclosure(groupKey.value, next);
   // 收起时必须让内容多留一会儿：动画结束前摘掉子树，0fr 会当场塌掉。
   // 展开不需要（内容本来就要挂载）。
   if (!next && !instant.value) markGroupAnimating(props.group.id);
+  // 展开/收起后容器高度变化：动画结束再判定两端渐隐
+  setTimeout(updateScrollEdges, instant.value ? 0 : GROUP_EXPAND_ANIMATION_MS + 40);
   // 归因：点击次数 vs ChatPanel 的 chat.contentResize（每次尺寸变化 = 一帧重排）
   perfCount('turn.expand');
+};
+
+/** 鼠标进入/离开组内滚动区：切换滚动条显色 */
+const onScrollHover = (hovering: boolean): void => {
+  scrollHover.value = hovering;
+};
+
+/** 组内滚动：保持滚动条可见，停止滚动 700ms 后淡出 */
+const markScrollActive = (): void => {
+  updateScrollEdges();
+  scrollActive.value = true;
+  if (scrollActiveTimer !== null) clearTimeout(scrollActiveTimer);
+  scrollActiveTimer = setTimeout(() => {
+    scrollActiveTimer = null;
+    scrollActive.value = false;
+  }, 700);
 };
 
 // ── 分组标题 ────────────────────────────────────────────────────────
@@ -499,25 +637,77 @@ const onFileClick = (parts: GroupTitleParts, event: MouseEvent): void => {
 .process-group__body-scroll {
   overflow-y: auto;
   overflow-x: hidden;
-  /* 真实遮罩渐变（不叠加背景色，壁纸不受影响） */
-  -webkit-mask-image: linear-gradient(to bottom,
-      transparent 0,
-      black 16px,
-      black calc(100% - 16px),
-      transparent 100%);
-  mask-image: linear-gradient(to bottom,
-      transparent 0,
-      black 16px,
-      black calc(100% - 16px),
-      transparent 100%);
+  /* 普通滚动方向：底部跟随由 syncGroupScroll 负责，不用列反转 */
+  max-height: 420px;
 }
 
-/* 不可折叠的分组（单项内容）不需要遮罩和滚动限制 */
+/* 溢出渐隐：仅在对应方向还有内容时显示（由 updateScrollEdges 切类） */
+.process-group__body-scroll.fade-top {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 16px);
+  mask-image: linear-gradient(to bottom, transparent 0, black 16px);
+}
+
+.process-group__body-scroll.fade-bottom {
+  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+  mask-image: linear-gradient(to bottom, black calc(100% - 16px), transparent 100%);
+}
+
+.process-group__body-scroll.fade-top.fade-bottom {
+  -webkit-mask-image: linear-gradient(to bottom,
+      transparent 0, black 16px, black calc(100% - 16px), transparent 100%);
+  mask-image: linear-gradient(to bottom,
+      transparent 0, black 16px, black calc(100% - 16px), transparent 100%);
+}
+
+/* 组内内容：左缩进 + 细竖线（不占布局宽度） */
+.process-group__body-content--nested {
+  position: relative;
+  margin-left: 8px;
+  padding-left: 16px;
+}
+
+.process-group__body-content--nested::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid var(--gd-color-border);
+}
+
+/* 不可折叠的分组（单项内容）不需要遮罩、限高与缩进 */
 .process-group__body-scroll.no-mask {
   -webkit-mask-image: none;
   mask-image: none;
   max-height: none;
   overflow: visible;
+}
+
+/* 组内滚动条：与 Markdown 代码块同一套几何/配色（8px 槽位、4px 圆角、
+   1px 透明边内缩、轨道透明、--gd-md-scrollbar-thumb 颜色）；
+   默认透明，悬停容器或滑块时才显色。只作用于分组内滚动区，不改全局滚动条。 */
+.process-group__body-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.process-group__body-scroll::-webkit-scrollbar-track {
+  background-color: transparent;
+  margin: 2px;
+}
+
+.process-group__body-scroll::-webkit-scrollbar-thumb {
+  border: 1px solid transparent;
+  background-color: transparent;
+  background-clip: content-box;
+  border-radius: 4px;
+  transition: background-color 0.2s linear;
+}
+
+.process-group__body-scroll.is-hovering::-webkit-scrollbar-thumb,
+.process-group__body-scroll.is-scrolling::-webkit-scrollbar-thumb,
+.process-group__body-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--gd-md-scrollbar-thumb);
 }
 
 /* 收起态分组标题：仅本地、已完成工具的文件名可点；hover 用主题色 + 下划线提示 */

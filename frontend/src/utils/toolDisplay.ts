@@ -1,8 +1,6 @@
 import { ref, type Component } from "vue";
 import {
   ToolGenericIcon,
-  ToolReadIcon,
-  ToolWriteIcon,
   ToolEditIcon,
   ToolSearchIcon,
   ToolTerminalIcon,
@@ -84,9 +82,10 @@ export interface ToolDisplayConfig {
  * 纯前端渲染资源，不随语言包变化。
  */
 export const TOOL_ICON_MAP: Record<string, Component> = {
-  file: ToolReadIcon,
-  read: ToolReadIcon,
-  write: ToolWriteIcon,
+  /* 查看/读取文件与搜索共用放大镜；写入/添加文件与编辑共用触笔 */
+  file: ToolSearchIcon,
+  read: ToolSearchIcon,
+  write: ToolEditIcon,
   search: ToolSearchIcon,
   edit: ToolEditIcon,
   browser: ToolBrowserIcon,

@@ -5,7 +5,7 @@
       class="thinking-row group thinking-section__header flex items-center text-sm text-(--gd-color-text-subtle) cursor-pointer min-w-0"
       :class="{ 'gd-run-shimmer': isThinking }"
       @click.stop="handleToggle">
-      <ThinkingIcon :active="isThinking" class="thinking-icon w-4 h-4 shrink-0" />
+      <ThinkingIcon :active="isThinking" class="thinking-icon w-3.5 h-3.5 shrink-0" />
       <div class="ml-2 min-w-0 flex-1 flex items-center overflow-hidden">
         <span class="shrink-0">{{ isThinking ? t('chat.turn.thinkingActive') : t('chat.turn.thinkingDone') }}</span>
         <!-- 摘要：思考内容最后一行，仅思考中实时跟随；结束后只剩「已思考 + 时长」 -->
@@ -137,6 +137,11 @@ const formattedDuration = computed(() => {
   overflow-y: auto;
   display: flex;
   flex-direction: column-reverse;
+}
+
+/* 图标按块级参与 flex 居中：避免行内基线的 1px 下沉 */
+.thinking-icon {
+  display: block;
 }
 
 /* 只过渡文字色：避免扫光类移除时整行背景从实色淡出造成闪底。 */

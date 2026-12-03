@@ -60,7 +60,9 @@ describe("getToolIcon（共享语义映射）", () => {
     expect(getToolIcon({ name: "question" })).toBe(TOOL_ICON_MAP.chat);
     expect(getToolIcon({ name: "tool_use", arguments: { tool_name: "writer" } }))
       .toBe(TOOL_ICON_MAP.write);
-    expect(TOOL_ICON_MAP.write).not.toBe(TOOL_ICON_MAP.edit);
+    // 写入/添加文件与编辑共用触笔；查看/读取文件与搜索共用放大镜
+    expect(TOOL_ICON_MAP.write).toBe(TOOL_ICON_MAP.edit);
+    expect(TOOL_ICON_MAP.read).toBe(TOOL_ICON_MAP.search);
   });
 });
 
