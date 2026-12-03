@@ -1,3 +1,10 @@
+---
+status: historical
+verified: 2026-12-03
+verified-at: e2eb0148
+covers: backend-ts/src/common/services/ask.service.ts（现行替代实现）
+---
+
 # 工具审批与断点续传设计
 
 > **已被统一 Ask 体系取代（2026-08-29）**：审批/询问/迭代暂停合并为单一 ask 闭环（无超时、

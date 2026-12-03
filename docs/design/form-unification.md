@@ -143,7 +143,7 @@
 
 ## GdSlider
 
-滑块（`GdSlider.vue`），zcode 范式：原生 `<input type="range">` 透明交互层 + 纯 CSS 视觉层（轨道圆角条 + 主色填充 + 白色 thumb）。
+滑块（`GdSlider.vue`）：原生 `<input type="range">` 透明交互层 + 纯 CSS 视觉层（轨道圆角条 + 主色填充 + 白色 thumb）。
 
 | Prop | 类型 | 默认 | 说明 |
 |---|---|---|---|
@@ -204,7 +204,7 @@ line 型；`strokeWidth`（3/6/8 三档实测）、`showText`、`indeterminate` 
 
 ## GdFormField + useFormValidation（el-form 系 91 处已迁出）
 
-**表单布局**：`GdFormField.vue`——label + 控件 + 行内红字三明治（zcode FieldError 范式）。
+**表单布局**：`GdFormField.vue`——label + 控件 + 行内红字三明治（行内错误提示范式）。
 - 无 `labelWidth`：纵排（label 在上）；传 `labelWidth="120px"`：label 左置固定宽右对齐（对齐 el label-position="left"）
 - `required` 星号纯视觉；`error` prop 有值时显示行内红字 `role="alert"`；`hideRequiredAsterisk` 同 el
 - 钩子：`gd-form-field` + `data-error`。**控件的红描边手动接线**：`<GdInput :error="!!errors.x" @blur="validateField('x')" />`（GdInput/GdSelect/GdInputNumber 均支持 error prop）
@@ -232,7 +232,7 @@ line 型；`strokeWidth`（3/6/8 三档实测）、`showText`、`indeterminate` 
 
 ## 图标范式（el-icon 322 处已迁出）
 
-**图标不建 wrapper**：直接渲染 `@vicons/fluent` 组件 + Tailwind 尺寸类，与 zcode 的裸 lucide 范式一致。
+**图标不建 wrapper**：直接渲染 `@vicons/fluent` 组件 + Tailwind 尺寸类，不额外包 wrapper。
 
 ```vue
 <Checkmark16Regular class="w-4 h-4" />                 <!-- 16px -->

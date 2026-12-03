@@ -573,7 +573,7 @@ cd guada-agent && go test ./...
 
 ### 12.1 原则与目标
 
-化繁为简：**概念不新增、工具不冲突、能少则少**。参照 zcode（同级目录）的模型面——一个任务概念 + TaskOutput/TaskStop/SendMessage 三工具，无 process 工具、无 job/subagent 双列表——把 GuaDa 的后台工具收敛为**一个 job 概念、四个动词**。
+化繁为简：**概念不新增、工具不冲突、能少则少**。参照通行的模型面——一个任务概念 + TaskOutput/TaskStop/SendMessage 三工具，无 process 工具、无 job/subagent 双列表——把 GuaDa 的后台工具收敛为**一个 job 概念、四个动词**。
 
 ### 12.2 收敛后模型工具面
 
@@ -612,7 +612,7 @@ cd guada-agent && go test ./...
 
 ### 12.6 后续：`closedAt` 语义降级为「最近一次运行结束时间」（2026-11-19）
 
-第 12 节删掉了 `lifecycle` 参数与 `subagent_manager`，但**冻结语义本身仍在**：每次结果交付都会写 `closedAt`/`closeReason`、发 `subagent.closed`，`sendMessage` 还要先解冻。这套「关闭」概念与 zcode 的做法相反（zcode 只有 stop，没有 close；会话记录里根本没有 `closed_at`），且带来三个问题：前台子代理没有停止入口、解冻对前端不可见、崩溃遗留会话状态错判。
+第 12 节删掉了 `lifecycle` 参数与 `subagent_manager`，但**冻结语义本身仍在**：每次结果交付都会写 `closedAt`/`closeReason`、发 `subagent.closed`，`sendMessage` 还要先解冻。这套「关闭」概念与通行做法相反（后者只有 stop，没有 close；会话记录里根本没有 `closed_at`），且带来三个问题：前台子代理没有停止入口、解冻对前端不可见、崩溃遗留会话状态错判。
 
 本次把「会话可关闭」这一层彻底去掉，`closedAt` 降级为纯展示字段：
 
@@ -624,7 +624,7 @@ cd guada-agent && go test ./...
 | 「活跃 / 已结束」判据 | `closedAt` | **有无活跃流**；`closedAt` 仅作展示时间戳 |
 
 具体改动：
-- `SubAgentStopReason` 的 `"closed"` → `"stopped"`（对齐 zcode `SubagentTaskStatus`）；事件 `subagent.closed` → `subagent.run_ended`，SSE `sub_agent_closed` → `sub_agent_ended`。
+- `SubAgentStopReason` 的 `"closed"` → `"stopped"`（对齐既有任务状态词表）；事件 `subagent.closed` → `subagent.run_ended`，SSE `sub_agent_closed` → `sub_agent_ended`。
 - `disposeSession()` → `recordRunEnd()`，`maybeAutoDispose()` → `markRunEnded()`；`sendMessage` 删除解冻分支。
 - `countByParentId()` 连同配额校验一起删除（生产已零调用，只剩测试引用）——子代理会话数不再设上限。
 - 前端 `subagentDisplay` 的 `frozen` → `ended`，判据从 `closedAt` 改为活跃流（`peekStreamStatus === 'running' || isStreaming`），刷新后失败态由 `closeReason` 还原。
@@ -695,20 +695,27 @@ job 配额（每会话 10 个 running）的目的与实现自相矛盾：配额�
 
 | 时刻 | 行为 |
 |---|---|
-| job settle，会话**运行中** | 不投递，`noticePending=true`；本轮由 turn.stopping drain / 模型 job_read 负责 |
+| job settle，会话**运行中** | 不投递，`noticePending=true`；下一次工具边界（STEP_HANDOFF）落库为回合内消息，或由模型 job_read 取走 |
 | job settle，会话**空闲** | 立即投递：`markReported` → `enqueueMessage`（无 callbacks）；enqueue 后立刻 processQueue，近似"投递即消费" |
-| **回合开始**（`stream.status_changed` running） | `clearPendingNotices(sessionId)` —— 会话再运行就不投递，模型可 job_list 自行发现 |
-| **回合正常收尾**（新增内部事件 `chat.turn_finished`，normalFinish 与 processQueue 同一道门） | `takePendingNotices(sessionId)` → 逐个投递（批量由队列同 source.kind 合并承接） |
-| user_cancel / error / rate_limited 收尾 | 不投递；标记保留，下一次回合开始时被清除 |
+| **回合开始**（`stream.status_changed` running） | 不作废挂起标记——通知不能丢，留在下一边界/收尾机会投出 |
+| **回合正常收尾**（新增内部事件 `chat.turn_finished`，normalFinish 与 processQueue 同一道门） | `takePendingNotices(sessionId)` → 合并成一条消息投递 |
+| user_cancel / error / rate_limited 收尾 | 不投递；标记保留，下一次边界/收尾机会送达 |
+
+> **2026-12 变更**：`turn.stopping` 内置续跑钩子（shell 插件）已取消。过去 shell/remote-shell 的
+> 完成输出由它在进程层 `drainCompleted` 收割并续跑，与通知队列职责重叠；现在所有 kind
+> 统一走「边界注入 + 新回合兜底」。钩子本身仍对第三方插件开放。
+> 同时修正一处缺陷：通知构建读取不再提前置 `reported`（`readProcessLog` 新增 `observe:false`），
+> 否则落库失败后的重投会被 `markNoticePending` 的 `reported` 守卫拒绝，通知永久丢失。
+
 
 **去重**：
 - `markReported` 前移到投递时刻——"通知发出"即"结果已通告"；子 Agent 的 `onReported` 清理/冻结与 shell/remote 的 drain 跳过都以此为准；
 - `takePendingNotices` 只返回 `settled && !reported` 并清标记，天然不重复；
 - job 通知不再携带 `isValid`/`onConsumed` 闭包；ChatRunner 框架层的该机制保留给 scheduler / 子 Agent 旧信箱（Registry 未注入的测试场景）。
 
-### 15.3 zcode 对照
+### 15.3 与通行实现的对照
 
-zcode 同样是"投递时判定"：settle 只投一条中立命令，由活跃 turn 的 step 边界 inject 或 idle drain 竞争 claim（破坏性出队）；去重靠生产时 `notified` CAS；没有 wake budget、没有 idle sweep，靠入队即 drain + 批次结束二次检查补投。GuaDa 没有 step 边界注入，等价物是回合末 turn.stopping，因此用「挂起标记 + 正常收尾 sweep」替代其 re-entrant drain；「空闲且队列空」的严格条件经评估后放弃——它不带来额外正确性，反而引入"挂起永远等不到投递"的死角。
+通行实现同样是「投递时判定」：settle 只投一条中立命令，由活跃 turn 的 step 边界 inject 或 idle drain 竞争 claim（破坏性出队）；去重靠生产时 `notified` CAS；没有 wake budget、没有 idle sweep，靠入队即 drain + 批次结束二次检查补投。GuaDa 现在也走 step 边界注入（`HOOKS.STEP_HANDOFF`）+ 挂起标记 + 正常收尾 sweep；「空闲且队列空」的严格条件经评估后放弃——它不带来额外正确性，反而引入"挂起永远等不到投递"的死角。
 
 ### 15.4 改动
 

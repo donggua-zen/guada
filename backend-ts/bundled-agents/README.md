@@ -30,4 +30,4 @@
 `session.agentId` / `bot.defaultAgentId` / 调度任务 / 白名单的全部引用。
 `updateAgent` 对请求体中与路径不一致的 `id` 返回 400。
 
-字段说明见 `docs/design/character-file-format.md`。
+字段说明见 `docs/design/agent-file-format.md`。

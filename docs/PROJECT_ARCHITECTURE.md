@@ -79,7 +79,7 @@ verified-at: 04e14b33
 
 **去主库化分层（知识库已改为每库自包含目录）**：会话消息主存储 = JSONL 事件日志（sessions/<id>/seg-*.jsonl + snapshot）；知识库 = `<知识库根>/<kbId>/{kb.json, kb.db, raw/}`，条目元信息、分块正文、向量与 FTS 全在 `kb.db` 内（`KbDatabaseService` 管每库连接：懒开 + LRU + `user_version` schema 迁移，删除前必须关闭句柄），原件副本存 `raw/<itemId>/`，检索走 `KbSearchService`（语义 + FTS + BM25 重排 + RRF，库内暴力余弦）；删库 = 关连接 + 删目录。Prisma 主库已整体移除，旧 `ai_chat.db` 仅作为磁盘上的回滚快照保留。详见 [design/kb-storage.md](design/kb-storage.md)。
 
-**角色/智能体定义已文件化（2026-09）**：权威来源 = `agents/<id>/AGENT.md`（YAML frontmatter + Markdown 正文，目录名即 id，头像在同目录内）。`AgentFileStore` 双根解析（`AGENTS_DATA_DIR` → `USERDATA_DIR/agents` → `cwd()/data/agents`）+ chokidar 热重载 + 原子写；`bundled-agents/` 为随包内置模板，启动补种（已存在不覆盖、有墓碑不复活），UI 删除走 `.trash/` 回收站 + 墓碑。早期 DB `character`/`character_group` 表已随 Prisma 主库移除；角色分组功能与 `isPublic` 已移除，`title` 统一更名为 `name`。格式详见 `docs/design/character-file-format.md`。
+**角色/智能体定义已文件化（2026-09）**：权威来源 = `agents/<id>/AGENT.md`（YAML frontmatter + Markdown 正文，目录名即 id，头像在同目录内）。`AgentFileStore` 双根解析（`AGENTS_DATA_DIR` → `USERDATA_DIR/agents` → `cwd()/data/agents`）+ chokidar 热重载 + 原子写；`bundled-agents/` 为随包内置模板，启动补种（已存在不覆盖、有墓碑不复活），UI 删除走 `.trash/` 回收站 + 墓碑。早期 DB `character`/`character_group` 表已随 Prisma 主库移除；角色分组功能与 `isPublic` 已移除，`title` 统一更名为 `name`。格式详见 `docs/design/agent-file-format.md`。
 
 **会话/机器人/知识库元信息已文件化（2026-09，后续收敛为 `_meta.db`）**：当前权威来源 = `sessions/_meta.db`（会话元信息与分组，`SessionMetaStore`）、`bots/<id>.yaml`（机器人实例，同 providers 范式）、`data/kb/<kbId>/kb.json`（KB 配置；条目/分块/向量在 `kb.db`）。早期文件形态 `meta.json` / `_groups.json` 从未上线。各域 id 均保持原 cuid → 零引用改写。`SessionMetaStore` 启动时做孤儿/幽灵收敛；`BotFileStore` 为「启动全量扫文件建内存索引 + chokidar + 原子写 + 每 id 写互斥」。排序键（`lastActiveAt`/`updatedAt`/`createdAt`）落库而非用文件系统时间。启动期已无 `MetadataFileBootstrapService` / `MetadataBootstrapGate`（随 Prisma 主库一起删除）。格式详见 `docs/design/metadata-file-format.md`。
 
@@ -115,7 +115,7 @@ verified-at: 04e14b33
 2. tiktoken 对非 OpenAI 系（Anthropic/Gemini/MiniMax）统计不准，影响上下文预算与计费 — 推测
 3. MiniMax OpenAI 兼容适配层语义偏差（工具调用/流式事件/错误码）— 推测
 4. partial-json-parser 对纯 JSON 流强依赖，非 JSON 块致断流 — 推测
-5. 多份 plan 文档（SSE 断点续传/消息管道规范化/dsh 信封/上下文缓存）与实现漂移 — 推测
+5. 多份 plan 文档（SSE 断点续传/消息管道规范化/信封格式/上下文缓存）与实现漂移 — 推测
 
 **改进建议**：provider-hub 增加能力特性矩阵并在入口校验；按厂商替换官方 tokenizer；定义统一内部流式事件契约再归一化；建立 provider 契约/黄金测试并把 plan 固化为验收测试；方案拆小落地 + 可观测性验证。
 
@@ -194,7 +194,7 @@ verified-at: 04e14b33
 2. 测试覆盖不平衡：后端/前端单元测试为主，无打包产物级冒烟/e2e — 推测
 3. 数据修复脚本一次性化（*_repair_*.js + .guada_db_repair_backup*.json 散落根目录，历史孤儿数据问题）— 推测
 4. 多平台原生依赖 ABI 与 sandbox.exe 跨平台注入/签名需持续验证 — 部分推测
-5. 根目录资产膨胀：文档/脚本/数据/发布产物 + 9 个 AI 工具目录（.atomcode/.codely/.openclaw/.trae/.workbuddy/.zcode/.codely-cli 等）混放 — 推测
+5. 根目录资产膨胀：文档/脚本/数据/发布产物 + 9 个 AI 工具目录（.atomcode/.codely/.openclaw/.trae/.workbuddy 等）混放 — 推测
 
 **改进建议**：引入 CI（GitHub Actions）承载构建矩阵与自动发布；产物级冒烟「安装→启动→加载 webview→退出」最小链路；修复脚本版本化迁入 scripts/repair；electron-builder 配置版本化 + 代码签名 + 沙箱哈希校验；根目录与工具链分层规整。
 

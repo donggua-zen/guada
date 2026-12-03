@@ -188,7 +188,7 @@ backend-ts 的测试规模（2026-12-03 实测：360 个 spec 文件 = `src/` 14
 
 | 问题 | 现状 | 关联文件 |
 |---|---|---|
-| ~~子 Agent 运行中不支持 steer~~ | **已解决（2026-11-17）**：`job_send` 对运行中的子 Agent 走 `SubAgentManager.deliver`——消息进 steer inbox，由 `PRE_STEP` 钩子在两次工具调用之间注入同轮（`steered`）；最后窗口到达的由 `runSubAgentRounds` 兜底开新回合；空闲仍走解冻+新回合（`started`）。回执经 `JobSendResult` 透传 `steered/queued/started`。已知限制：卡在单个长工具里时消息要等该工具返回（同 zcode），此时只能 `job_stop` | `sub-agent.manager.ts`（`deliver`、`handleSubAgentPreStep`、`runSubAgentRounds`）、`job.types.ts`（`JobSendResult`）、`jobs.plugin.ts`（job_send 回执） |
+| ~~子 Agent 运行中不支持 steer~~ | **已解决（2026-11-17）**：`job_send` 对运行中的子 Agent 走 `SubAgentManager.deliver`——消息进 steer inbox，由 `PRE_STEP` 钩子在两次工具调用之间注入同轮（`steered`）；最后窗口到达的由 `runSubAgentRounds` 兜底开新回合；空闲仍走解冻+新回合（`started`）。回执经 `JobSendResult` 透传 `steered/queued/started`。已知限制：卡在单个长工具里时消息要等该工具返回（同属"卡在单个长工具里"这一限制），此时只能 `job_stop` | `sub-agent.manager.ts`（`deliver`、`handleSubAgentPreStep`、`runSubAgentRounds`）、`job.types.ts`（`JobSendResult`）、`jobs.plugin.ts`（job_send 回执） |
 | 生产方工具描述反向耦合 job 工具族 | `run_command`/`subagent_spawn` 的描述文本硬编码 job 工具用法；jobs 插件被全局关闭（或依赖全灭隐藏）后描述仍引导模型调用不存在的 job_read。反向已解决（job 工具族经 `requiresAnyKits` 跟随生产者隐藏、通知正文按可见性去指引）；正向需要工具描述动态化（按决议结果拼文案），收益低暂不做 | `shell.plugin.ts`（run_command 描述）、`sub-agent.plugin.ts`（subagent_spawn 描述） |
 
 ### 暂缓项 · 防休眠与错过窗口（2026-10-15）

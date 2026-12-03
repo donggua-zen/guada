@@ -1,3 +1,10 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: e2eb0148
+covers: backend-ts/src/common/store/, backend-ts/src/common/persistence/
+---
+
 # 存储后端可插拔架构
 
 > 面向企业版：把「会话元信息 + 对话轨迹」换成数据库或 HTTP 服务，核心代码不改。

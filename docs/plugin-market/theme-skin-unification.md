@@ -94,17 +94,17 @@ ownsBackground: true
 | 注册表 + 应用入口 | `frontend/src/themes/index.ts`（`applyThemePreset`） |
 | 选择 UI | `frontend/src/components/setting/AppearanceSettings.vue` |
 | 语义锚点 | `docs/plugin-market/skin-anchors.md` |
-| 端到端验证 | `docs/plugin-market/theme-e2e-maid.md`（maid-atelier 迁移实测） |
+| 端到端验证 | 用一个真实第三方主题跑过完整链路（验证用主题及其留档未随仓库发布） |
 
 ## 已验证的边界
 
-用真实主题（maid-atelier，9 个资源 / 双立绘 / 亮暗两套）跑过完整链路：
+用真实第三方主题（9 个资源 / 双立绘 / 亮暗两套）跑过完整链路：
 
 - ✅ 应用、亮暗切换、设置项实时生效
 - ✅ 卸载后 `data-theme` / body 属性 / CSS 变量 / link / script / 自建节点**零残留**
 - ✅ 与现有 11 个纯 CSS 主题共存
 
-过程中发现并修复了两个宿主缺陷（详见 `theme-e2e-maid.md`）：
+过程中发现并修复了两个宿主缺陷：
 
 1. `api.assetUrl()` 未拼 `assetBase` → 资源 404；
 2. `PUT /plugins/:id/config` 不接受主题 `settings` 键 → 主题设置无法保存。

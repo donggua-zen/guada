@@ -299,7 +299,7 @@ electron/preload.ts                                         (+getThemeBootstrap 
 ### 验证
 - 后端 `tsc --noEmit` 通过；契约测试 5/5
 - 前端 `vue-tsc --noEmit`：改动文件零错误（既有错误 30 行与此改动无关）
-- `vite build` 通过（需 `NODE_OPTIONS=` 绕过 WorkBuddy safe-delete shim）；dist/index.html 内联脚本保留
+- `vite build` 通过（需 `NODE_OPTIONS=` 绕过本机工具链的 safe-delete shim）；dist/index.html 内联脚本保留
 - Electron `tsc --noEmit` 通过
 
 ### 遗留 / 注意事项

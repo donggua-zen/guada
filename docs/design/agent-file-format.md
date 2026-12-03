@@ -1,4 +1,14 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: e2eb0148
+covers: backend-ts/src/modules/agents/
+---
+
 # 智能体文件格式（agents/\<id\>/AGENT.md）
+
+> 文件名说明：本文件原为 `character-file-format.md`。代码里「角色（character）」已整体更名为
+> 「智能体（agent）」，故同步改名，内容一直是现行格式。
 
 ## 背景
 

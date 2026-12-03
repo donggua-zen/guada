@@ -1,3 +1,10 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: e2eb0148
+covers: backend-ts/src/modules/users/, backend-ts/src/common/utils/password-strength.util.ts
+---
+
 # 单账户模型（account.json）
 
 ## 定位：这不是安全边界
@@ -9,11 +16,17 @@
 
 | 不做 | 原因 |
 |---|---|
-| 密码复杂度策略 | 数据都裸奔了，给账户装好锁没有意义 |
+| ~~密码复杂度策略~~ → **基础强度已做**（见下） | 早期判断是"数据都裸奔了，装锁没意义"；引入移动访问/公网隧道后，密码成为**唯一**外部门禁，故补了基础策略 |
 | 登录失败限流 / 锁定 | 同上；暴力破解者拿到的也只是明文本来就在磁盘上的数据 |
 | Token 吊销 / 会话管理 | 无多用户，token 只证明"你知道密码" |
 | 密码找回流程 | 见下「遗忘密码」 |
 | 二次验证 / 硬件密钥 | 超出"挡路人"的定位 |
+
+> **密码强度（2026-10 起）**：`user.service.ts` 的 `setPassword` 调用
+> `validatePasswordStrength()`。基础要求 ≥ 8 位且「字母/数字/符号」至少 2 类，常见弱密码与含
+> 用户名的密码一律拒绝；**公网访问开启期间**（`isPublicAccessEnabled()`）要求 ≥ 12 位、三类齐全。
+> 强度只在设置/修改密码时用明文校验一次，不在启动期或开启入口时对存量密码二次判断。
+> 详见 [mobile-access.md](../mobile-access.md#密码强度策略)。
 
 ## 账户存储
 

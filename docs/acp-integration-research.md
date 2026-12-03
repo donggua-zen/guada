@@ -8,7 +8,7 @@ verified-at: 04e14b33
 
 > 调研日期：2026-11-08
 > 状态：调研结论 + 实现蓝图（未实施）
-> 参考项目：D:\AI\nomifun-desktop（NomiFun，本项目前身生态，曾实现 ACP 双端）
+> 参考项目：本项目前身生态的一个桌面端（曾实现 ACP 双端，本地留有 shallow clone）
 
 ## 0. 结论先行
 
@@ -16,8 +16,8 @@ verified-at: 04e14b33
 |---|---|
 | 本项目能否实现 ACP？ | **能，且两条线都能。** 关键接入缝（引擎调度点、外部输入驱动范式、审批 UI、SSE 事件流）全部现成 |
 | 协议层要自研吗？ | 不用。官方 TS SDK `@agentclientprotocol/sdk`（原 `@zed-industries/agent-client-protocol`）提供 `AgentSideConnection` / `ClientSideConnection` 两端封装 |
-| 参考项目能抄代码吗？ | **不能**。nomifun 在 v0.6.4（2026-08-18）"引擎收敛"时把 ACP 连同 ~19 个第三方 CLI 适配整体删除，本地仓库是 shallow clone 无历史。能借鉴的是它的架构决策与教训 |
-| 先做哪条线？ | **线 A（被控制：GuaDa as ACP Agent）先行**。nomifun 删掉的正是"控制别人"线（成本原因），保留的是"被控制"方向——实践检验过的一条经验 |
+| 参考项目能抄代码吗？ | **不能**。前身项目在 v0.6.4（2026-08-18）"引擎收敛"时把 ACP 连同 ~19 个第三方 CLI 适配整体删除，本地仓库是 shallow clone 无历史。能借鉴的是它的架构决策与教训 |
+| 先做哪条线？ | **线 A（被控制：GuaDa as ACP Agent）先行**。前身项目删掉的正是"控制别人"线（成本原因），保留的是"被控制"方向——实践检验过的一条经验 |
 | 进程形态？ | 线 A 用**薄适配器**：stdio 入口经 HTTP+SSE 连本机运行中的 GuaDa 后端，不拉 headless |
 
 ---
@@ -64,7 +64,7 @@ npm 包 `@agentclientprotocol/sdk`（`@zed-industries/agent-client-protocol` 已
 
 ---
 
-## 2. nomifun-desktop 考古与教训
+## 2. 前身项目考古与教训
 
 ### 2.1 时间线
 
@@ -75,7 +75,7 @@ npm 包 `@agentclientprotocol/sdk`（`@zed-industries/agent-client-protocol` 已
 | **v0.6.4（2026-08-18）** | **"引擎收敛"：ACP、OpenClaw Gateway、Nanobot、Remote Agent 一次性删除，not deprecated, not feature-flagged**。CHANGELOG 原话："with ACP go the ~19 third-party CLI integrations" |
 | 现状 | 对外暴露方向改走 MCP（`/mcp` 入口，`open/turn/observe/cancel` 四工具），作者原话："**That is the opposite arrow and was never part of ACP.**" |
 
-> 注：本地 `D:\AI\nomifun-desktop` 是 2026-11-08 的 shallow clone（单 commit），历史需 `git fetch origin --unshallow` 从 gitee（5746 commits）拉取后 checkout v0.6.3 以前才能读到 ACP 源码。本次调研基于现存"架构化石"（CHANGELOG、残留类型、迁移脚本注释）还原。
+> 注：本地留档副本是 2026-11-08 的 shallow clone（单 commit），历史需 `git fetch origin --unshallow` 拉全（约 5700 个 commit）后 checkout v0.6.3 以前才能读到 ACP 源码。本次调研基于现存"架构化石"（CHANGELOG、残留类型、迁移脚本注释）还原。
 
 ### 2.2 为什么删（教训）
 
@@ -192,10 +192,10 @@ MVP 选 a：编辑器用户心智上 expects 权限审批在编辑器内；且�
 
 > 目标：在 GuaDa 的聊天 UI 里驱动 Claude Code / Gemini CLI 等外部 agent，像用自家引擎一样。**nomifun 删除的就是这条线，需要以更克制的形态做。**
 
-### 5.1 对冲 nomifun 教训的三条纪律
+### 5.1 对冲前身项目教训的三条纪律
 
 1. **通用注册表，不做 per-vendor 特判**：所有外部 agent 一律 `command/args/env` 配置描述，严格按 SDK 类型走协议；厂商差异（如 `session/load` 不支持）统一走 `_meta` 兼容策略，不写 if (vendor === 'claude')。
-2. **单一降级路径**：能力协商失败 → 明确报错并禁用该 agent，不做静默降级重试（nomifun 的"降级四次"即成本来源）。
+2. **单一降级路径**：能力协商失败 → 明确报错并禁用该 agent，不做静默降级重试（前身项目的「降级四次」即成本来源）。
 3. **引擎并列而非侵入**：ACP 会话是独立引擎路径，不与 `AgentEngine` 共享内部状态，只共享流事件契约。
 
 ### 5.2 架构
@@ -226,7 +226,7 @@ ChatRunner.runAgentEngine ──sessionType==="acp"──► AcpSessionEngine（
     "args": ["--experimental-acp"],
     "env": {},
     "enabled": true,
-    "probe": { "kind": "path" }   // 启动前 PATH 探测，缺失时前端明确置灰（参考 nomifun probe_resolved_command）
+    "probe": { "kind": "path" }   // 启动前 PATH 探测，缺失时前端明确置灰（先做 PATH 探测，缺失即置灰）
   }
   ```
 - 内置预设两个：`gemini-cli`（原生 ACP）、`claude-code`（`npx @zed-industries/claude-code-acp` 桥接）。
@@ -249,7 +249,7 @@ ChatRunner.runAgentEngine ──sessionType==="acp"──► AcpSessionEngine（
 - 外部 agent 的 `session/request_permission` → 复用 `AskService` 发 `ask_requested`（cardKind 建议新增 `acp-permission`）→ 前端 `SessionCards.vue` 渲染 → `POST /chat/respond` 唤醒 → 翻译回 ACP permission outcome（`allow_once` / `reject_once`…）。
 - 取消：现有 `POST /chat/stream/:sessionId/stop` → abortController → 映射 ACP `session/cancel` 通知。
 - 进程托管：spawn 模式参考 `shell/process-manager.service.ts`（Windows 下 Win32 Job 防孤儿）；进程意外退出 → 错误分类沿用 nomifun 词汇表（`HandshakeFailed` / `ProtocolMismatch` / `Disconnected`）发布 `error` 事件。
-- 每轮一连接 vs 长连接：MVP 用**每轮 spawn + prompt 完即收**（stateless，nomifun `TurnBoundaryRecycle` 同款），规避长连接状态同步复杂度；`session/load` 支持的 agent 可在配置里开 `keepAlive`。
+- 每轮一连接 vs 长连接：MVP 用**每轮 spawn + prompt 完即收**（stateless，与「回合边界回收」同款），规避长连接状态同步复杂度；`session/load` 支持的 agent 可在配置里开 `keepAlive`。
 
 ---
 
@@ -270,7 +270,7 @@ ChatRunner.runAgentEngine ──sessionType==="acp"──► AcpSessionEngine（
 | 审批跨进程时延（线 A 方案 a：Zed↔适配器↔后端↔GuaDa 前端） | 工具调用卡顿感 | MVP 选方案 a 后链路其实只有 Zed 侧一处 UI，无跨端双审批 |
 | SDK 与协议双端并发演进 | 版本漂移 | 锁定 minor 版本；AC `initialize` 里做协议版本协商（SDK 内置） |
 | Windows stdio 编码/换行 | 子进程通信乱码 | 参考本项目已有的 `computer-sidecar-client.ts` stdio JSON-RPC 经验（`electron/computer-sidecar-client.ts`） |
-| 外部 CLI agent 质量参差（nomifun 删除主因） | 线 B 维护面膨胀 | §5.1 三条纪律；能力缺失一律显式报错 |
+| 外部 CLI agent 质量参差（前身项目删除主因） | 线 B 维护面膨胀 | §5.1 三条纪律；能力缺失一律显式报错 |
 | token 管理不当导致本地提权面 | 安全 | 专用 token + 默认只绑 127.0.0.1 + 文档明示 |
 
 ## 8. 验证方案
@@ -301,4 +301,4 @@ ChatRunner.runAgentEngine ──sessionType==="acp"──► AcpSessionEngine（
 - SDK：npm `@agentclientprotocol/sdk`（`@zed-industries/agent-client-protocol` 的更名延续，0.4.x）
 - Claude Code 桥：npm `@zed-industries/claude-code-acp`
 - 本项目关键文件：`chat-runner.service.ts`（startStream :157 / enqueueMessage :313 / runAgentEngine :814）、`session-context.ts:109`、`agent-engine.service.ts:328`、`event-chunk.types.ts:315`、`ask.types.ts:55/78`、`bot-gateway/services/session-mapper.service.ts:35`、`session-events.controller.ts:22`
-- nomifun-desktop：v0.6.4 CHANGELOG（:306-421）、`nomifun-api-types/src/agent_discovery.rs`（BehaviorPolicy）、`agent_error.rs:41`
+- 前身项目：v0.6.4 CHANGELOG（:306-421）、其 `agent_discovery` 类型定义（BehaviorPolicy）、`agent_error.rs:41`

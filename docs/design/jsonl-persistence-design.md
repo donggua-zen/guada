@@ -1,3 +1,10 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: e2eb0148
+covers: backend-ts/src/common/persistence/
+---
+
 # GuaDa 对话记录 JSONL 持久化方案 — 详细设计
 
 > 版本：2.0 | 日期：2026-08-20 | 状态：已确认（事件溯源方案）

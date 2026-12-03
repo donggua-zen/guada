@@ -1,7 +1,14 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: e2eb0148
+covers: backend-ts/src/common/store/, backend-ts/src/modules/bot-gateway/bot-file.store.ts
+---
+
 # 元信息文件格式（会话 / 机器人 / 知识库 / MCP）
 
 本文档描述会话 / 机器人 / 知识库 / MCP 四个数据域的本地存储格式。
-角色/智能体定义见 [character-file-format.md](./character-file-format.md)。
+角色/智能体定义见 [agent-file-format.md](./agent-file-format.md)。
 
 > **现状提示（Prisma 主库已移除）**：会话元数据与分组已改为
 > `<sessions根>/_meta.db`（`SessionMetaStore`，原生 SQLite + `better-sqlite3`）。

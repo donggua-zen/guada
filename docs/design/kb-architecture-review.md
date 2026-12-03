@@ -197,7 +197,7 @@ processed = processed.replace(/\s+/g, " ");   // 所有空白（含换行、制�
 
 ### P2 — 检索结果没有相邻分块扩展，且 `kb_search` 的文本投影丢掉了定位信息
 
-返回的是孤立分块，没有"命中块 ± N 相邻块"的拼接。对照 Qoder 的 QMind：检索接口直接返回服务端拼好的 `promptContext`，客户端零加工。
+返回的是孤立分块，没有"命中块 ± N 相邻块"的拼接。对照成熟的检索接口：直接返回服务端拼好的 `promptContext`，客户端零加工。
 
 配套有一个**确凿的小 bug**。`kb_search` 的工具输出长这样（`knowledge-base.plugin.ts:111-118`）：
 

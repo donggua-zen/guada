@@ -130,13 +130,13 @@
 
 ## 六、参考实现对照
 
-### ZCode（zai-org/ZCode，已克隆 `../zcode`）
+### 参考实现 A（同类 Electron 客户端）
 
-- 聊天滚动容器（`packages/ui/src/v4/ConversationTimeline.tsx`）**无** `will-change` / `translateZ` / `contain`；
-- **没有**包住聊天区的带边框内容卡（`SessionPane.tsx` 里只有小元素用 border）；
+- 聊天滚动容器**无** `will-change` / `translateZ` / `contain`；
+- **没有**包住聊天区的带边框内容卡（只有小元素用 border）；
 - 策略：整数设计值 + 浏览器默认渲染，不做任何像素对齐 → 该类瑕疵在它那里不存在。
 
-### Qoder CN（`D:\Program Files (x86)\Qoder CN`，app.asar，未混淆保护可直接读）
+### 参考实现 B（同类 Electron 客户端，app.asar 未混淆可直接读）
 
 - 主 UI 在 `out/renderer/`（React），样式集中在 `out/renderer/assets/index-*.css`（467KB）；
 - **边缘渐隐用 `mask-image` 实现**（不用覆盖层）：

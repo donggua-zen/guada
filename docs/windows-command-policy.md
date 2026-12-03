@@ -166,5 +166,5 @@ node scripts/cleanup-sandbox-grants.mjs --db "%USERPROFILE%\.guada\sessions\_met
 - 项目级文件是**手写增量**，不会被重置覆盖；注意别把机器相关绝对路径写进随仓库提交的文件。
 - `cmd.exe` 作执行壳（既无 Git Bash 也无 PowerShell，极罕见）没有名单 → 只读档一律拒绝、工作档按规则表。
 - 判定是字符串层的保守启发式：**不能**阻止名单命令 + 恶意外部资源的组合（如 `git` 读取被篡改的
-  `.git/config` 触发 hook），也不做 syscall 拦截（对标产品 WorkBuddy 用 APC 注入 + Nt\* hook，
+  `.git/config` 触发 hook），也不做 syscall 拦截（对标产品用 APC 注入 + Nt\* hook，
   工程量与 AV 风险是另一个量级，本轮明确排除）。

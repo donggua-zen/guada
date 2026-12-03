@@ -699,7 +699,7 @@ chmod +x diagnose.sh
 - 条目上限 `MAX_STATUS_FILES = 2000`，超过标记 `truncated` 并返回 `totalFiles`。
 - status/numstat 走 `runGitWithOutputCap`：stdout/stderr 各自 512KB 上限，超限立即 kill 子进程，截断结果直接丢弃、不解析；15s 硬超时。`-u all` 超限/超时自动回退 `-u normal`，并记住该 repoRoot 不再尝试；`-u normal` 仍超限则返回 `statusError: "too_many_changes"`（60s TTL 内不重复 spawn）。
 - 同一 workspace 的 status 请求 in-flight 合并。
-- 未跟踪行数统计对齐 ZCode：先 `stat`，超过 1MB 不读；4 个 worker、每个 64KB buffer、分块读、遇 NUL 判二进制；最多统计 500 个文件。
+- 未跟踪行数统计：先 `stat`，超过 1MB 不读；4 个 worker、每个 64KB buffer、分块读、遇 NUL 判二进制；最多统计 500 个文件。
 - `getDiff` 的未跟踪判断改用 `git ls-files --error-unmatch -- <file>`，不再触发全量 status。
 
 前端：
@@ -745,11 +745,11 @@ printf '\nworkbuddy-market/\n' >> /d/AI/ai_web/.git/info/exclude
 
 ### 参考
 
-本方案的关键取舍参考了同级项目 `D:\AI\zcode`：
-- `packages/services/src/git/repo/gitCliRepo.ts`：512KB 输出上限 + 超限折叠 `-u normal`；
-- `packages/services/src/git/repo/gitCliHelpers.ts`：未跟踪行数 4×64KB 读取预算；
-- `packages/ui/src/GitPane.tsx`、`workspace-file-tree/WorkspaceFileTree.tsx`：虚拟列表/虚拟树；
-- `packages/services/src/fileWatcher/fileWatcherService.ts`：按目录非递归 watcher + 目录级事件（P2 再对齐；P1 已先落地 scope 过滤、速率熔断、overflow 和 5s 宽限）。
+本方案的关键取舍参考了同类桌面客户端的既有实现：
+- Git 命令输出：512KB 上限 + 超限折叠 `-u normal`；
+- 未跟踪行数：4×64KB 读取预算；
+- 工作区面板：虚拟列表 / 虚拟树；
+- 文件监听：按目录非递归 watcher + 目录级事件（P2 再对齐；P1 已先落地 scope 过滤、速率熔断、overflow 和 5s 宽限）。
 
 ---
 
