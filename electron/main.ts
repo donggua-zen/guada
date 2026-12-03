@@ -1911,15 +1911,25 @@ function createWindow() {
     // 不用 frame: false —— 完全无边框会移除原生 caption，丢失 Win11 贴靠布局
     // （snap layouts）、贴靠键盘动画等 DWM 能力；hidden 保留不可见原生标题栏，
     // 自绘标题栏照常覆盖其上
-    titleBarStyle: "hidden", // Windows：隐藏但保留原生 caption；macOS：隐藏红绿灯栏
+    //
+    // Linux 例外：走系统原生装饰。原因：
+    //   - hidden 在 Linux 也生效，但系统不再画圆角/投影/描边，窗口是一块直角矩形；
+    //   - 自绘圆角需要透明窗口，而 X11 下 Electron 透明窗口会整页空白（实测）；
+    //   - GNOME 的原生装饰自带圆角 + 投影 + 主题化按钮，观感与系统其它应用一致。
+    titleBarStyle: process.platform === "linux" ? "default" : "hidden",
     // Windows：原生窗口按钮（Win11 贴靠布局 flyout 的前提）。overlay 底色全透明
     // （Qoder 同款做法）——去掉系统灰底，按钮符号直接画在主题标题栏上；
     // 符号色由渲染进程按主题经 IPC（titlebar-overlay-color）同步，高度来自 TITLEBAR_HEIGHT
-    titleBarOverlay: {
-      color: "#00000000",
-      symbolColor: "#ffffff",
-      height: TITLEBAR_HEIGHT,
-    },
+    // Linux 用系统装饰，不设 overlay（否则会与系统按钮重叠）。
+    ...(process.platform === "linux"
+      ? {}
+      : {
+          titleBarOverlay: {
+            color: "#00000000",
+            symbolColor: "#ffffff",
+            height: TITLEBAR_HEIGHT,
+          },
+        }),
     // 窗口图标按平台取：Linux 只认 PNG（传 .ico 会静默无图标），macOS 由 .icns 接管
     icon: isDev
       ? path.join(__dirname, "..", "build-resources", process.platform === "linux" ? "icon.png" : "icon.ico")
