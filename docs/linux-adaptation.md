@@ -26,18 +26,30 @@
 | 启动即退出 / 白屏 | 缺 `libxss1 libatk-bridge2.0-0 libcups2 libatspi2.0-0 libnss3 libgbm1` | `setup-linux.sh` 统一安装 |
 | 启动报 `SUID sandbox helper ... not configured correctly` | Ubuntu 23.10+ `kernel.apparmor_restrict_unprivileged_userns=1`，且源码/AppImage 的 `chrome-sandbox` 没有 root:root + 4755 | `scripts/launch-electron.js` 启动前检测，缺失就补 `--no-sandbox`。**注意：`main.ts` 里 `app.commandLine.appendSwitch('no-sandbox')` 来不及**（Electron 在加载应用脚本前就判定沙箱，实测仍 abort），必须命令行传参 |
 
-## 三、待办
+## 三、已决策：Linux 窗口外观（保持无边框自绘）
+
+实测与参考：
+
+| 事实 | 说明 |
+|---|---|
+| `titleBarStyle: "hidden"` 在 Linux **生效** | 窗口无系统装饰，三个窗口按钮由原生 `titleBarOverlay` 绘制 |
+| 系统不再代画圆角/投影 | 结果是直角、无阴影（GNOME 只给原生装饰的窗口加这些） |
+| 自绘圆角/阴影需要透明窗口 | 实测 X11（Ubuntu 24.04 + GNOME）下 Electron 透明窗口**整页空白**，已回滚（commit `4dcee619`） |
+| 参考实现 | OpenAI 官方 ChatGPT Linux 版（deb `26.1123.101703`）同样是无边框 + 自绘按钮 + 直角无阴影 |
+
+**决策：保持无边框 + 自绘标题栏（方案 C）**，只修窗口按钮配色——
+`CustomTitlebar.syncOverlayColors()` 现在 win32 与 linux 都会同步 `symbolColor`
+（浅色 `#000000` / 深色 `#ffffff`），已在两种主题下截图验证按钮均清晰可见。
+原生装饰（方案 A）的试用已撤销。
+
+## 四、待办
 
 ### P1
 
 1. **AppImage 的沙箱参数**：`AppRun` 直接 exec 二进制，绕过了 `launch-electron.js`，仍会命中 SUID 沙箱问题。需要给 AppImage 的 desktop entry `Exec=` 加 `--no-sandbox`（或 patch AppRun）；deb 由 electron-builder 设 4755，不受影响。
-2. **窗口外观（双标题栏）**：`createWindow()` 用 `titleBarStyle: "hidden"`，Linux 不支持该值 → 出现原生标题栏；而 `MainLayout.vue` 的 `CustomTitlebar` 在 Linux 也渲染（`v-if="!isMac"`）。目前已在 `autoHideMenuBar` 上缓解菜单栏，标题栏仍需二选一：
-   - A. Linux 走 `frame: false` + 在自绘标题栏补窗口按钮（现在按钮由 Windows 的原生 `titleBarOverlay` 绘制，Linux 没有）；
-   - B. Linux 隐藏自绘标题栏，把其中的搜索/主题/GitHub 放进应用菜单或侧栏。
-   需要一台带窗口管理器的桌面做视觉验收（Xvfb 无 WM，看不出装饰差异）。
 2. **dev 依赖 `npx`**：`main.ts:1176` 开发模式用 `npx ts-node-dev` 启后端，PATH 里没有 npx 时报 `/bin/sh: 1: npx: not found`（退出码 127）。从 .desktop 启动的开发场景 PATH 很干净 → 建议改成 `node_modules/.bin/ts-node-dev` 绝对路径。打包版走 `process.execPath` + `ELECTRON_BIN_RUN_AS_NODE`，不受影响。
 3. **kill 脚本**：`kill:web|kill:backend|kill:ports|kill:dev` 调 `kill-port.bat`，Linux 不可用 → 换成 Node 实现的跨平台脚本（Windows 用 `netstat`/`taskkill`，Linux 用 `ss`/`kill`）。
-4. **dev 端口占用清理**：`findPortOwner()` 仅 Windows（`main.ts:573` 直接 return null），Linux 上残留后端占 3000 时不会自动清理。
+4. **dev 端口占用清理**：`findPortOwner()` 已补 Linux 分支（`ss -lptnH` + `/proc/<pid>/cmdline`，commit `5040f451`），实测可回收孤儿后端；macOS 仍未覆盖。
 5. **Computer Use sidecar**：`sidecar.lock.json` 只有 `win32-x64` / `darwin-arm64`；需从 `guada-computer` 仓库构建 `guada-computer-linux-x64`（`scripts/build-sidecar.js` 已跨平台，需 Rust 工具链）并登记校验和，否则该功能在 Linux 不可用。
 6. **自动更新**：`build.publish` 仍是占位 `your-username/guada`；Linux 只能走 AppImage 通道，需真实发布源。
 
