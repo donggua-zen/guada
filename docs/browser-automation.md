@@ -1,3 +1,10 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: 01c79416
+covers: electron/browser-*.ts, backend-ts/src/modules/plugins/builtins/browser-script/
+---
+
 # 浏览器自动化
 
 > **已退役（2026-10）**：本文描述的扁平 `browser_*` 工具已从内置插件移除。当前浏览器自动化入口是 `browser-script` 插件的 `browser_run`，见 [browser-script.md](./browser-script.md)。底层 `BrowserAutomationService`、`BrowserWebviewManager`、`BrowserActionEngine` 与 CDP 快照管线仍被复用。

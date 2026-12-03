@@ -1,3 +1,10 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: 01c79416
+covers: backend-ts/src/modules/plugins/toolkit/, backend-ts/src/modules/skills/
+---
+
 # 能力包（Capability Packs）：工具包 + 工具 + 提示词 + 技能
 
 > PluginApi v4.1 起，工具包升级为「能力包」：除工具与提示词外，还可以注册技能。

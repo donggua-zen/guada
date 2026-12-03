@@ -1,3 +1,10 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: 01c79416
+covers: backend-ts/src/modules/plugins/external/, backend-ts/src/modules/llm-core/, plugins/provider-*
+---
+
 # 供应商包（Provider Pack）
 
 供应商包是插件体系的一种贡献类型：用现有插件安装/启停/卸载机制，把「供应商类型卡」和/或「wire 协议适配器」带入运行时不改应用代码。
@@ -73,8 +80,7 @@ avatarUrl: assets/logo.svg    # 相对插件根
 models:
   - modelName: acme-chat-pro
     name: Acme Chat Pro
-    supportsThinking: true
-    thinkingEfforts: [none, low, medium, high]
+    thinkingEfforts: [none, low, medium, high]   # 档位声明 = 能否思考
     modelType: text
     config:
       inputCapabilities: [text, image]
@@ -88,7 +94,9 @@ models:
 
 - `type` 是全局唯一键；**内置 `bundled-providers` 的 type 是保留位**，插件不得覆盖（防止伪装官方模板）。
 - `protocol` 必须已注册；内置协议可直接使用，插件协议由代码包注册。
-- 模型条目建议显式声明 `supportsThinking`（缺省按「不能思考」处理）。
+- **能力 = 档位声明**：能不能思考由 `thinkingEfforts` 唯一表达，未声明/空菜单即不能思考。
+  `supportsThinking` 是兼容字段——显式声明时优先，`thinkingEfforts: false` 折叠为 `false`，
+  有档位数组则折叠为 `true`（见 `bundled-catalog.service.ts` 的归一化）。新包一律写 `thinkingEfforts`。
 - 思考差异优先用数据表达：`compat.thinkingFormat`、`thinkingEffortsMap`、
   `thinkingEffortsPatch`、`thinkingPatchExpr`（CEL）。只有这些表达不了时才需要代码适配器。
 

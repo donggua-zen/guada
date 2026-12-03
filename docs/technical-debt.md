@@ -1,3 +1,10 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: 01c79416
+covers: 跨模块（条目内逐条标注关联文件）
+---
+
 # 技术债清单
 
 记录已识别、但尚未立项或明确暂缓的问题。每条包含现状、风险、改造方向与关联文件。
@@ -6,6 +13,11 @@
 
 - **待办**：已确认需要处理，等待排期立项。
 - **暂缓项**：已确认存在，但当前明确不处理（保留记录以免遗忘）。
+
+> 这是一份**会腐坏的活文档**：里面的数字（覆盖数量、文件路径、行号）会随代码演进失效。
+> 2026-12-03 校准：更新测试规模、前端测试文件数与 `findOrphan` 行号；顺带复核
+> 「`waitForComplete` 无 state 时不短路」与「`findOrphan` 死代码」两条，结论仍成立。
+> 其余条目未逐条复核，引用前请自己确认。
 
 ---
 
@@ -60,7 +72,7 @@
 
 **现状**
 
-backend-ts 现有 185 个 spec / 2770 个用例，但分布极不均衡：chat / plugins / knowledge-base / llm-core 占了绝大多数；**执行层**（子代理编排、终端 PTY、后端↔Electron 桥接）长期为零覆盖。
+backend-ts 的测试规模（2026-12-03 实测：360 个 spec 文件 = `src/` 142 + `test/` 218），但分布极不均衡：chat / plugins / knowledge-base / llm-core 占了绝大多数；**执行层**（子代理编排、终端 PTY、后端↔Electron 桥接）长期为零覆盖。
 
 2026-10-15 已补齐 7 个模块，新增 10 个 spec、约 230 个用例：
 
@@ -81,7 +93,7 @@ backend-ts 现有 185 个 spec / 2770 个用例，但分布极不均衡：chat /
 **仍缺口（建议后续立项）**
 
 - **`electron/` 全层**：仅 `accessibility-snapshot` 有 `node:test` 脚本；`electron/bridge-server.ts`（token 鉴权、消息编解码）与 `electron/browser-automation-service.ts`（handler 分派）无测试。这两者是「后端 ↔ Electron」协议的另一半，桥接改协议时没有回归网。
-- **前端组件层**：frontend 有 35 个 vitest 文件，但只覆盖 store / composables / utils / services；`ChatInput`、`ChatPanel`、`GitChangesPanel`、`GlobalSidebar` 等超大组件无组件测试（未安装 `@vue/test-utils` + `jsdom`，`vite.config.ts` 的 test environment 为 `node`）。
+- **前端组件层**：frontend 有 121 个 vitest 文件（2026-12-03 实测），但只覆盖 store / composables / utils / services；`ChatInput`、`ChatPanel`、`GitChangesPanel`、`GlobalSidebar` 等超大组件无组件测试（未安装 `@vue/test-utils` + `jsdom`，`vite.config.ts` 的 test environment 为 `node`）。
 - **后端薄覆盖模块**：`agents`（1 个用例）、`git`（2 个）、`scheduler`（2 个）。
 
 **风险**
@@ -97,7 +109,7 @@ backend-ts 现有 185 个 spec / 2770 个用例，但分布极不均衡：chat /
 未修（本轮只记录）：
 
 2. **`waitForComplete()` 无 state 时不短路**：父会话从未创建过子代理时，`await waitForComplete()` 不会立即返回空数组，而是一路等到超时（默认 120 秒）。只有 `state` 存在且 `running` 为空才走「立即返回」分支。见 `backend-ts/src/modules/sub-agent/sub-agent.manager.ts` 的 `waitForComplete`；测试已按真实行为钉住（`test/sub-agent/sub-agent.manager.spec.ts`）。
-3. **`TerminalGateway.findOrphan()` 是死代码**：已定义但无任何调用方，`handleConnection` 用内联的 `terminalService.get()` + `disconnectedAt` 判断代替。见 `backend-ts/src/modules/terminal/terminal.gateway.ts:175`。
+3. **`TerminalGateway.findOrphan()` 是死代码**：已定义但无任何调用方，`handleConnection` 用内联的 `terminalService.get()` + `disconnectedAt` 判断代替。见 `backend-ts/src/modules/terminal/terminal.gateway.ts:202`。
 4. **jest 全量运行有一处「worker 未优雅退出」告警**：在 `--forceExit` 之外即存在，非本轮新增，疑似某处未 `unref()` 的定时器，尚未定位。
 
 **另：同名 spec 双份，建议合并**

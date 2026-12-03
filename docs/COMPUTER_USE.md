@@ -1,3 +1,10 @@
+---
+status: current
+verified: 2026-12-03
+verified-at: 01c79416
+covers: backend-ts/src/modules/plugins/builtins/computer-script/, electron/computer-sidecar-client.ts
+---
+
 # Computer Use
 
 Desktop automation for GuaDa on Windows and macOS. The capability is
