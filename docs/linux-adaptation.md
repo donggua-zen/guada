@@ -54,9 +54,12 @@
 6. **自动更新（deb）**：客户端已按 deb 补齐——`updater.pickAsset()` 认 `downloads.linux`，
    安装走新增的 `installDeb()`（`pkexec apt-get install -y <deb>`，弹一次 polkit 授权，
    失败时错误信息带 `sudo apt install <path>` 供手动兜底），`stores/update.ts` 的
-   `canInPlaceUpdate` 也认 `downloads.linux`。**仍缺服务端字段**：`/api/check_update`
-   的 `downloads` 目前只有 `win`/`mac`，需要补 `linux: { url, fileName, sha512, size }`；
-   CI 也需要加 `build-linux`（在 ubuntu:20.04 容器内构建）产出 deb。
+   `canInPlaceUpdate` 也认 `downloads.linux`。**服务端字段与 CI 已补齐（2026-12-04 预跑）**：
+   `sync-official-update-config.mjs --linux-file` 可写入 `linux: { url, fileName, sha512, size }`；
+   `release.yml` 新增 `build-linux`（ubuntu:22.04 容器，gcc 11 + C++20）产出
+   `GuaDa-<version>-linux-amd64.deb` + `latest-linux.yml`；`upload-gitcode-release.mjs`
+   支持 `.deb` 与 `--only/--file`。预跑结果：deb 构建通过、GitCode 下载 302→206、
+   `/api/check_update?platform=linux` 已返回 `downloads.linux`。
    AppImage 暂不做（不发、不自更新）。
 
 ### P2
