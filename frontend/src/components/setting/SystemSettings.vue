@@ -15,15 +15,15 @@
                     </div>
                 </div>
                 <!-- 分组列表 -->
-                <ScrollContainer class="flex-1 py-3">
-                    <div v-for="group in groupedSidebarItems" :key="group.label" class="mb-2">
+                <ScrollContainer class="flex-1 py-1">
+                    <div v-for="group in groupedSidebarItems" :key="group.label" class="mb-1">
                         <div
-                            class="px-4 pt-2 pb-1.5 text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wide">
+                            class="pl-2 pr-2 pt-2 pb-1.5 text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wide">
                             {{ group.label }}
                         </div>
-                        <div class="px-2 space-y-1">
+                        <div class="space-y-0.5">
                             <div v-for="item in group.items" :key="item.path" @click="handleItemClick(item.path)"
-                                class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg cursor-pointer transition-all duration-200"
+                                class="flex items-center gap-1.5 py-1.5 pr-1 pl-2 mr-0.5 rounded-lg cursor-pointer transition-all duration-200"
                                 :class="currentTabValue === item.path
                                     ? 'bg-(--gd-color-sidebar-bg-active) text-(--gd-color-sidebar-text-active)'
                                     : 'text-(--gd-color-text) hover:bg-(--gd-color-sidebar-bg-hover) hover:text-(--gd-color-sidebar-text-hover)'">
