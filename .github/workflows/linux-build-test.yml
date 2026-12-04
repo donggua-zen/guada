@@ -1,10 +1,14 @@
 name: Linux build test
 
 # 只做 Linux deb 构建冒烟，不发 Release：
-#   Actions → Linux build test → Run workflow
+#   - Actions → Linux build test → Run workflow（需要工作流在默认分支）
+#   - 或推一个 linux-test-* tag（不匹配 release.yml 的 v*，不会建 Release）
 # 产物：GuaDa-<version>-linux-x64.deb + latest-linux.yml（artifact）
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - 'linux-test-*'
 
 jobs:
   build-linux:
