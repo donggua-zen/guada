@@ -219,7 +219,8 @@ const groupMap = computed<Record<string, string>>(() => ({
 
 // ── 插件 slots（v2）：把已启用插件的设置页并入侧边栏 ──
 const pluginSlots = usePluginSlots()
-onMounted(() => pluginSlots.init())
+// 每次进入设置页强制重拉：覆盖「插件在后端启动后才加载」的首屏竞态
+onMounted(() => { void pluginSlots.init(true) })
 const pluginSidebarItems = computed(() =>
   pluginSlots
     .resolve('settings')

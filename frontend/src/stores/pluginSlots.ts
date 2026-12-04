@@ -95,6 +95,9 @@ function asyncPluginComponent(item: SlotItem): Component {
 // 已注册主题的插件集合：模块级而非 pinia state（Set 不适合进响应式 state）
 let registeredThemePlugins: Set<string> | null = null
 
+// plugins_changed 监听只装一次；init(true) 可以重复拉清单，但不能再注册监听
+let refreshWatching = false
+
 /**
  * 插件 Slot 注册表（Pinia store）
  *
@@ -133,13 +136,26 @@ export const usePluginSlots = defineStore('pluginSlots', {
   },
 
   actions: {
-    async init() {
-      if (this.initialized) return
-      const data = await apiService.getPluginSlots()
-      // applySlots 内部会 await 前的同步调用 syncSkins，这里不再重复
-      this.applySlots(data.slots || {}, data.themes || [], data.skins || [])
-      this.initialized = true
+    /**
+     * 初始化 slot 清单。
+     *
+     * force=true 时即使已初始化也重新拉取（设置页每次打开都调一次）——
+     * 插件在后端启动/重扫后加载时，首屏 fetch 可能早于插件注册完成，
+     * 只靠 plugins_changed 事件会漏掉；每次进入设置页补一次最稳。
+     */
+    async init(force = false) {
+      if (this.initialized && !force) return
+      // 先订阅再拉取：避免 fetch 期间插件加载发出的 plugins_changed 被丢掉
       this.watchRefresh()
+      await this.refresh()
+      this.initialized = true
+    },
+
+    /** 强制从后端重拉 slot / theme 清单（不依赖缓存） */
+    async refresh() {
+      const data = await apiService.getPluginSlots()
+      this.slots = {}
+      this.applySlots(data.slots || {}, data.themes || [], data.skins || [])
     },
 
     applySlots(
@@ -281,16 +297,16 @@ export const usePluginSlots = defineStore('pluginSlots', {
     // 复用全局 Session SSE（MainLayout 里 apiService.connectSessionEvents() 建立），
     // 插件注册/卸载/启停时后端广播 plugins_changed，这里全量刷新（简单可靠）
     watchRefresh() {
+      if (refreshWatching) return
       try {
         apiService.onSessionEvent('plugins_changed', async () => {
           try {
-            const data = await apiService.getPluginSlots()
-            this.slots = {}
-            this.applySlots(data.slots || {}, data.themes || [], data.skins || [])
+            await this.refresh()
           } catch (e) {
             console.error('[pluginSlots] refresh failed', e)
           }
         })
+        refreshWatching = true
       } catch (e) {
         console.warn('[pluginSlots] SSE 订阅不可用（无全局连接时降级为仅首屏加载）', e)
       }
