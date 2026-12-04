@@ -13,34 +13,25 @@ on:
 jobs:
   build-linux:
     name: Linux x64 (deb)
-    # 20.04 容器 + gcc-11（toolchain PPA）：gcc 10 的 libstdc++ 没有 Electron 41
-    # 头文件需要的 <source_location>；同时静态链接 libstdc++/libgcc，避免要求
-    # Ubuntu 20.04 自带 libstdc++ 提供更新的 GLIBCXX 版本。
+    # 22.04 容器：gcc 11 支持 C++20（node-pty/Electron 41 头文件需要）。
+    # 最低兼容 Ubuntu 22.04 / Debian 12（原生模块 glibc 2.34+）。
     runs-on: ubuntu-22.04
     container:
-      image: ubuntu:20.04
+      image: ubuntu:22.04
     timeout-minutes: 60
     defaults:
       run:
         shell: bash
-    env:
-      CC: gcc-11
-      CXX: g++-11
-      LDFLAGS: '-static-libstdc++ -static-libgcc'
-      GUADA_NATIVE_FROM_SOURCE: '1'
     steps:
       - name: 安装容器基础依赖
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            git curl ca-certificates build-essential software-properties-common python3 fakeroot dpkg \
+            git curl ca-certificates build-essential python3 fakeroot dpkg \
             libarchive-tools xz-utils libnss3 libgbm1 libgtk-3-0 libxss1 \
             libatk-bridge2.0-0 libcups2 libatspi2.0-0 libasound2 \
             libxshmfence1 libdrm2 libxcomposite1 libxdamage1 libxrandr2 \
             libpango-1.0-0 libcairo2 libatk1.0-0 libnotify4 libxtst6 libsecret-1-0
-          add-apt-repository -y ppa:ubuntu-toolchain-r/test
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y gcc-11 g++-11
 
       - name: 检出代码
         uses: actions/checkout@v7
