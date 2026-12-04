@@ -36,16 +36,26 @@ function resolveLayout(appDirArg) {
   }
 
   const isMac = appDir.endsWith('.app');
+  const isLinux = appDir.endsWith('linux-unpacked');
   const resourcesDir = isMac
     ? path.join(appDir, 'Contents', 'Resources')
     : path.join(appDir, 'resources');
+
+  // Linux 的可执行文件名由 electron-builder 从 productName/package name 生成，
+  // 可能是 GuaDa 或 guada；优先取实际存在的那个。
+  const linuxCandidates = isLinux
+    ? [path.join(appDir, 'guada'), path.join(appDir, 'GuaDa')]
+    : [];
+  const linuxBin = linuxCandidates.find((p) => fs.existsSync(p)) || linuxCandidates[0];
 
   return {
     appDir,
     resourcesDir,
     electronBin: isMac
       ? path.join(appDir, 'Contents', 'MacOS', 'GuaDa')
-      : path.join(appDir, 'GuaDa.exe'),
+      : isLinux
+        ? linuxBin
+        : path.join(appDir, 'GuaDa.exe'),
     asarPath: path.join(resourcesDir, 'app.asar'),
     backendDir: path.join(resourcesDir, 'backend-ts'),
   };
