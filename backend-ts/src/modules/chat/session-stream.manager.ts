@@ -44,6 +44,74 @@ function blockStateKey(messageId: string, index: number): string {
 }
 
 /**
+ * 实时增量合并窗口（毫秒）。
+ *
+ * 目的：把逐核 delta 攒成一个时间窗再出帧，帧数从"token 数"降到"窗口数"。
+ * 取值 30ms：约 33 帧/秒的出帧上限，肉眼仍是"逐段出现"；
+ * 首字延迟不受影响——`block_start`、`block_end` 等非增量帧永远立即出帧，
+ * 只有正文首片最多延后一个窗口。
+ */
+const DELTA_FLUSH_MS = 30;
+
+/** 窗口内单会话合并体积上限：超过立即出帧，避免单帧过大 */
+const DELTA_MERGE_MAX_BYTES = 256 * 1024;
+
+/** 可合并的增量帧（内容只增不减，拼接语义） */
+function isMergeableDelta(type: StreamEvent["type"]): boolean {
+  return (
+    type === "text_delta" ||
+    type === "reasoning_delta" ||
+    type === "tool_call_delta"
+  );
+}
+
+/** 增量帧的内容体积（字节）：用于单帧上限判断 */
+function deltaContentBytes(event: StreamEvent): number {
+  const anyEvent = event as { text?: string; argumentsDelta?: string };
+  const payload = anyEvent.text ?? anyEvent.argumentsDelta ?? "";
+  return Buffer.byteLength(payload, "utf8");
+}
+
+/**
+ * 合并两片增量：内容拼接，身份字段取首个非空，logSeq 取最新。
+ *
+ * 只动传输层的帧，不改落库内容（落库仍由 BlockAssembler 逐片累积）。
+ */
+function mergeDelta(prev: StreamEvent, next: StreamEvent): StreamEvent {
+  const prevAny = prev as {
+    toolCallId?: string;
+    name?: string;
+    argumentsDelta?: string;
+    text?: string;
+    logSeq?: number;
+  };
+  const nextAny = next as {
+    toolCallId?: string;
+    name?: string;
+    argumentsDelta?: string;
+    text?: string;
+    logSeq?: number;
+  };
+  const logSeq = nextAny.logSeq ?? prevAny.logSeq;
+  if (next.type === "tool_call_delta") {
+    return {
+      ...prev,
+      ...(prevAny.toolCallId || nextAny.toolCallId
+        ? { toolCallId: prevAny.toolCallId || nextAny.toolCallId }
+        : {}),
+      ...(prevAny.name || nextAny.name ? { name: prevAny.name || nextAny.name } : {}),
+      argumentsDelta: `${prevAny.argumentsDelta ?? ""}${nextAny.argumentsDelta ?? ""}`,
+      ...(logSeq === undefined ? {} : { logSeq }),
+    } as StreamEvent;
+  }
+  return {
+    ...prev,
+    text: `${prevAny.text ?? ""}${nextAny.text ?? ""}`,
+    ...(logSeq === undefined ? {} : { logSeq }),
+  } as StreamEvent;
+}
+
+/**
  * 活跃流任务
  */
 interface ActiveStream {
@@ -53,6 +121,16 @@ interface ActiveStream {
   eventBuffer: StreamEvent[];
   /** 在飞块的绝对态（key = messageId\0index） */
   blockStates: Map<string, BlockStateRecord>;
+  /**
+   * 实时增量合并窗口：key = `type\0messageId\0index`，值为已拼接的帧。
+   * 窗口到期（或遇到非增量帧 / 超过体积上限）时统一出帧。
+   */
+  pendingDeltas: Map<string, StreamEvent>;
+  /** 窗口内已累计的内容字节（触发提前出帧） */
+  pendingBytes: number;
+  pendingTimer: NodeJS.Timeout | null;
+  /** 最近一次窗口出帧时间（诊断用） */
+  lastFlushAt?: number;
   maxBufferSize: number;
   isRunning: boolean;
   startedAt: Date;
@@ -164,6 +242,9 @@ export class SessionStreamManager {
       subscribers: new Map(),
       eventBuffer: [],
       blockStates: new Map(),
+      pendingDeltas: new Map(),
+      pendingBytes: 0,
+      pendingTimer: null,
       maxBufferSize: this.DEFAULT_MAX_BUFFER_SIZE,
       isRunning: true,
       startedAt: new Date(),
@@ -245,6 +326,26 @@ export class SessionStreamManager {
       return;
     }
 
+    // 真实落库游标（生产者赋值、未钳制）：到达即记账。
+    // 必须在入窗口之前更新——`getLastPersistedSeq` 是终态墓碑/诊断的读口，
+    // 不能因为 30ms 的合并窗口而延后（否则停流瞬间读到的水位是旧值）。
+    const arrivedLogSeq =
+      typeof event.logSeq === "number" && Number.isFinite(event.logSeq)
+        ? event.logSeq
+        : undefined;
+    if (arrivedLogSeq !== undefined) {
+      const prev = this.lastPersistedSeqBySession.get(sessionId);
+      if (prev === undefined || arrivedLogSeq > prev) {
+        this.lastPersistedSeqBySession.set(sessionId, arrivedLogSeq);
+      }
+    }
+
+    // 顺序契约：任何非增量帧之前，先把窗口里的增量吐出去。
+    // 否则 block_end / finish 会先于正文到达，前端按完整块重建时会把窗口内的字覆盖掉。
+    if (!isMergeableDelta(event.type)) {
+      this.flushPendingDeltas(sessionId, stream);
+    }
+
     // 收到 finish 事件时，清理该 content 的中间事件
     if (event.type === "finish" && event.messageId) {
       this.cleanupIntermediateEvents(stream, event.messageId);
@@ -255,17 +356,33 @@ export class SessionStreamManager {
     // 返回值 = "已被绝对态吸收" → 跳过 eventBuffer，但仍照常转发给在线订阅者。
     const absorbedByBlockState = this.accumulateBlockState(stream, event);
 
+    // 增量帧进窗口（拼接后统一出帧；绝对态已在上面即时累积，补发不受窗口影响）
+    if (isMergeableDelta(event.type)) {
+      this.enqueueDelta(stream, event);
+      return;
+    }
+
+    // absorbed=true 表示"已被绝对态吸收" → 不进 buffer（取反后用 storeInBuffer 表达）
+    this.publishNow(stream, sessionId, event, !absorbedByBlockState);
+  }
+
+  /**
+   * 把一个事件真正发出去（盖戳 → 可选入 buffer → 扇出 → relay）。
+   *
+   * 从 `publish` 拆出来是为了让窗口 flush 复用同一条出帧路径：
+   * 位置戳必须在**出帧时**计算（窗口内可能跨过一次落库，base 要前进）。
+   */
+  private publishNow(
+    stream: ActiveStream,
+    sessionId: string,
+    event: StreamEvent,
+    storeInBuffer: boolean,
+  ): void {
     // 真实落库游标（生产者赋值、未钳制）：终态墓碑与 SSE logSeq 共用
     const rawLog =
       typeof event.logSeq === "number" && Number.isFinite(event.logSeq)
         ? event.logSeq
         : undefined;
-    if (rawLog !== undefined) {
-      const prev = this.lastPersistedSeqBySession.get(sessionId);
-      if (prev === undefined || rawLog > prev) {
-        this.lastPersistedSeqBySession.set(sessionId, rawLog);
-      }
-    }
 
     // 传输位置 = 落库区间(base) + 区间内帧序号(ord)。
     // base 取 logSeq（发布时刻的入库游标）；并发 publishStream 可能乱序，回退时
@@ -286,8 +403,8 @@ export class SessionStreamManager {
       streamBootId: this.bootId,
     };
 
-    // 缓存事件（已被绝对态吸收的 delta 不进 buffer：补发改由 block_state 承担）
-    if (!absorbedByBlockState) {
+    // 缓存事件（增量帧与已被绝对态吸收的帧不进 buffer：补发改由 block_state 承担）
+    if (storeInBuffer) {
       stream.eventBuffer.push(stamped);
       if (stream.eventBuffer.length > stream.maxBufferSize) {
         stream.eventBuffer.shift();
@@ -308,6 +425,65 @@ export class SessionStreamManager {
 
     // SSE 直投：所有在线客户端（单账户，多窗口）
     this.streamRelay?.(sessionId, stamped);
+  }
+
+  /** 增量入窗口：按块拼接，窗口到期统一出帧（首帧不动，后续片累加） */
+  private enqueueDelta(stream: ActiveStream, event: StreamEvent): void {
+    const anyEvent = event as { messageId?: string; index?: number };
+    const key = `${event.type}\u0000${anyEvent.messageId ?? ""}\u0000${
+      anyEvent.index ?? ""
+    }`;
+    const prev = stream.pendingDeltas.get(key);
+    stream.pendingDeltas.set(key, prev ? mergeDelta(prev, event) : { ...event });
+    stream.pendingBytes += deltaContentBytes(event);
+
+    // 体积上限：不等窗口，立即出帧（避免单帧过大）
+    if (stream.pendingBytes >= DELTA_MERGE_MAX_BYTES) {
+      this.flushPendingDeltas(stream.sessionId, stream);
+      return;
+    }
+
+    if (stream.pendingTimer) return;
+    const timer = setTimeout(() => {
+      stream.pendingTimer = null;
+      this.flushPendingDeltas(stream.sessionId, stream);
+    }, DELTA_FLUSH_MS);
+    // CLI/测试进程退出不被窗口定时器挂住
+    timer.unref?.();
+    stream.pendingTimer = timer;
+  }
+
+  /**
+   * 排空窗口：清定时器 + 逐帧出帧。
+   *
+   * 出帧时按块在 Map 中的顺序发（同一块的先后由拼接保证），位置戳在出帧时计算。
+   */
+  private flushPendingDeltas(
+    sessionId: string,
+    stream?: ActiveStream,
+  ): void {
+    const target = stream ?? this.activeStreams.get(sessionId);
+    if (!target) return;
+    if (target.pendingTimer) {
+      clearTimeout(target.pendingTimer);
+      target.pendingTimer = null;
+    }
+    if (target.pendingDeltas.size === 0) return;
+
+    const frames = [...target.pendingDeltas.values()];
+    target.pendingDeltas.clear();
+    target.pendingBytes = 0;
+    target.lastFlushAt = Date.now();
+
+    for (const frame of frames) {
+      // 增量帧不进 buffer（补发由 block_state 承担），但仍要出帧
+      this.publishNow(target, sessionId, frame, false);
+    }
+  }
+
+  /** 宿主/测试驱动：立即把窗口内的增量出帧（不等定时器） */
+  flushDeltaWindow(sessionId: string): void {
+    this.flushPendingDeltas(sessionId);
   }
 
   /**
@@ -533,6 +709,9 @@ export class SessionStreamManager {
       return;
     }
 
+    // 先把窗口里的增量吐出去再关流：否则取消时最后 30ms 的文字用户看不到
+    this.flushPendingDeltas(sessionId, stream);
+
     stream.isRunning = false;
     stream.stopReason = reason;
 
@@ -567,6 +746,10 @@ export class SessionStreamManager {
     isRunning: boolean;
     subscriberCount: number;
     bufferedEventCount: number;
+    /** 窗口内待出帧的增量条数（诊断/测试用） */
+    pendingDeltaCount: number;
+    /** 最近一次窗口出帧时间 */
+    lastFlushAt?: number;
     startedAt?: Date;
   } | null {
     const stream = this.activeStreams.get(sessionId);
@@ -578,6 +761,8 @@ export class SessionStreamManager {
       isRunning: stream.isRunning,
       subscriberCount: stream.subscribers.size,
       bufferedEventCount: stream.eventBuffer.length,
+      pendingDeltaCount: stream.pendingDeltas.size,
+      ...(stream.lastFlushAt === undefined ? {} : { lastFlushAt: stream.lastFlushAt }),
       startedAt: stream.startedAt,
     };
   }

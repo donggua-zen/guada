@@ -170,6 +170,10 @@ describe("SessionEventsService 连接与订阅", () => {
       questions: [],
     } as any);
 
+    // 增量帧走 30ms 合并窗口：断言直播结果前先手动 flush（宿主驱动口径）
+    streamManager.flushDeltaWindow("s1");
+    streamManager.flushDeltaWindow("s2");
+
     const watcherPayloads = events(watcher.received);
     expect(
       watcherPayloads.filter((e: any) => e.method === "stream/text_delta"),
@@ -287,6 +291,8 @@ describe("SessionEventsService 连接与订阅", () => {
       index: 0,
       text: "你",
     } as any);
+    // 合并窗口：先 flush 再断言信封形状
+    streamManager.flushDeltaWindow("s1");
 
     const delta = events(received).find(
       (e: any) => e.method === "stream/text_delta",

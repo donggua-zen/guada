@@ -33,6 +33,8 @@ describe('SessionStreamManager publish（唯一发布入口）', () => {
     expect(mgr.getInFlightBlockStates('s1')).toEqual([
       expect.objectContaining({ type: 'block_state', messageId: 'm1', blockType: 'text', text: '你好' }),
     ]);
+    // 实时走 30ms 合并窗口：先手动 flush（宿主驱动口径），再断言直播帧
+    mgr.flushDeltaWindow('s1');
     // 直投：单账户，无需用户维度；live 通道仍收到原始 delta
     expect(relay).toHaveBeenCalledTimes(1);
     expect(relay).toHaveBeenCalledWith('s1', expect.objectContaining({ type: 'text_delta' }));
@@ -44,6 +46,7 @@ describe('SessionStreamManager publish（唯一发布入口）', () => {
     mgr.subscribe('s1', 'bot', (e) => received.push(e), () => {}, () => {});
 
     mgr.publish('s1', chunkEvent({ type: 'text_delta', messageId: 'm1', text: 'hi' }));
+    mgr.flushDeltaWindow('s1');
 
     expect(received).toHaveLength(1);
     expect(received[0].type).toBe('text_delta');

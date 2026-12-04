@@ -66,6 +66,8 @@ describe("block_state：补发与快照", () => {
     const first = connect(service, "c1");
     service.watchSessions(first.connection, [SID]);
     for (let i = 1; i <= 100; i += 1) manager.publish(SID, textDelta(i));
+    // 实时走 30ms 合并窗口：断言直播帧前先手动 flush
+    manager.flushDeltaWindow(SID);
     expect(first.body()).toContain("stream/text_delta");
 
     // 断线 → 新连接（客户端已丢失内存态）
