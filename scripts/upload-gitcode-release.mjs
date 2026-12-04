@@ -11,6 +11,8 @@
  *   node scripts/upload-gitcode-release.mjs v1.0.2                   # 本地没有就从 GitHub 下载
  *   node scripts/upload-gitcode-release.mjs v1.0.2 --dir ./release   # 直接用本地已有的安装包
  *   node scripts/upload-gitcode-release.mjs v1.0.2 --skip x64        # 跳过名字含 x64 的资产
+ *   node scripts/upload-gitcode-release.mjs v1.0.2 --only linux      # 只传名字含 linux 的资产
+ *   node scripts/upload-gitcode-release.mjs v1.0.2 --file ./x.deb    # 只传指定本地文件（可不依赖 GitHub release）
  *   node scripts/upload-gitcode-release.mjs v1.0.2 --dry-run         # 只打印计划
  *
  * token 来源（按顺序）：环境变量 `GITCODE_TOKEN` → `git credential fill`（host=gitcode.com）。
@@ -35,6 +37,8 @@ const tag = args.find((a) => !a.startsWith('--'));
 const dryRun = args.includes('--dry-run');
 const dirArg = args.includes('--dir') ? args[args.indexOf('--dir') + 1] : null;
 const skipArg = args.includes('--skip') ? args[args.indexOf('--skip') + 1] : null;
+const onlyArg = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
+const fileArg = args.includes('--file') ? args[args.indexOf('--file') + 1] : null;
 // 默认跑完清理临时工作目录；--keep-temp 可保留（重跑时复用已下载的安装包）。
 const keepTemp = args.includes('--keep-temp');
 
@@ -111,24 +115,41 @@ async function main() {
   );
   console.log(`GitCode release 已存在，现有附件 ${existing.size} 个`);
 
-  // 2) 要传哪些文件：以 GitHub release 的资产清单为准
-  const gh = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/tags/${tag}`, {
-    headers: { 'User-Agent': 'guada-upload', Accept: 'application/vnd.github+json' },
-  });
-  if (!gh.ok) {
-    console.error(`❌ 读 GitHub release 失败：HTTP ${gh.status}`);
-    process.exit(1);
-  }
-  const ghAssets = ((await gh.json()).assets || [])
-    .filter((a) => UPLOAD_EXTS.some((e) => a.name.endsWith(e)))
-    .filter((a) => {
-      if (!skipArg) return true;
-      const skipped = a.name.toLowerCase().includes(skipArg.toLowerCase());
-      if (skipped) console.log(`跳过 ${a.name}（命中 --skip ${skipArg}）`);
-      return !skipped;
+  // 2) 要传哪些文件：--file 指定本地文件；否则以 GitHub release 资产清单为准
+  let ghAssets = [];
+  if (fileArg) {
+    const p = path.resolve(fileArg);
+    if (!fs.existsSync(p)) {
+      console.error(`❌ 本地文件不存在：${p}`);
+      process.exit(1);
+    }
+    ghAssets = [{ name: path.basename(p), size: fs.statSync(p).size, browser_download_url: null }];
+    console.log(`仅上传本地文件：${p}`);
+  } else {
+    const gh = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/tags/${tag}`, {
+      headers: { 'User-Agent': 'guada-upload', Accept: 'application/vnd.github+json' },
     });
+    if (!gh.ok) {
+      console.error(`❌ 读 GitHub release 失败：HTTP ${gh.status}`);
+      process.exit(1);
+    }
+    ghAssets = ((await gh.json()).assets || [])
+      .filter((a) => UPLOAD_EXTS.some((e) => a.name.endsWith(e)))
+      .filter((a) => {
+        if (!onlyArg) return true;
+        const included = a.name.toLowerCase().includes(onlyArg.toLowerCase());
+        if (!included) console.log(`跳过 ${a.name}（未命中 --only ${onlyArg}）`);
+        return included;
+      })
+      .filter((a) => {
+        if (!skipArg) return true;
+        const skipped = a.name.toLowerCase().includes(skipArg.toLowerCase());
+        if (skipped) console.log(`跳过 ${a.name}（命中 --skip ${skipArg}）`);
+        return !skipped;
+      });
+  }
   if (!ghAssets.length) {
-    console.error('❌ GitHub release 里没有可上传的 dmg/exe/blockmap/yml 资产');
+    console.error('❌ 没有可上传的资产（GitHub release 无匹配项，或 --file 为空）');
     process.exit(1);
   }
 
@@ -146,11 +167,15 @@ async function main() {
       a.name.localeCompare(b.name),
   );
 
-  const workDir = dirArg ? path.resolve(dirArg) : path.join(os.tmpdir(), `guada-${tag}`);
+  const workDir = dirArg
+    ? path.resolve(dirArg)
+    : fileArg
+      ? path.dirname(path.resolve(fileArg))
+      : path.join(os.tmpdir(), `guada-${tag}`);
   fs.mkdirSync(workDir, { recursive: true });
   console.log(`本地目录: ${workDir}`);
-  // 只有脚本自己创建的临时目录才清理；--dir 指向用户目录时绝不动。
-  const ownsWorkDir = !dirArg;
+  // 只有脚本自己创建的临时目录才清理；--dir / --file 指向用户目录时绝不动。
+  const ownsWorkDir = !dirArg && !fileArg;
   if (ownsWorkDir && !keepTemp) {
     // 脚本里有多个 process.exit() 提前返回的分支，用 exit 钩子保证每条路径都清理。
     // 每次发版这里会留一份 500MB+ 的安装包，不清就会越攒越多。
@@ -203,7 +228,7 @@ async function main() {
   let uploaded = 0;
   const failed = [];
   for (const asset of ghAssets) {
-    let local = findLocal(asset);
+    let local = fileArg ? path.resolve(fileArg) : findLocal(asset);
     if (!local) {
       const target = path.join(workDir, asset.name);
       console.log(`\n↓ 下载 ${asset.name}（${(asset.size / 1048576).toFixed(1)} MB）…`);

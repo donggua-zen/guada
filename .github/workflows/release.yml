@@ -386,6 +386,113 @@ jobs:
             [ -f "$f" ] && gh release upload "$tag" "$f" --clobber
           done
 
+  # ---------------------------------------------------------------- Linux
+  # Linux 只发 deb（应用内更新走 downloads.linux）；AppImage 暂不发布。
+  # 22.04 容器：gcc 11 支持 C++20（node-pty 需要），与项目目标 Ubuntu 22.04/24.04 对齐。
+  build-linux:
+    name: Linux x64 (deb)
+    runs-on: ubuntu-22.04
+    container:
+      image: ubuntu:22.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: 安装容器基础依赖
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            git curl ca-certificates build-essential python3 fakeroot dpkg \
+            libarchive-tools xz-utils libnss3 libgbm1 libgtk-3-0 libxss1 \
+            libatk-bridge2.0-0 libcups2 libatspi2.0-0 libasound2
+
+      - name: 检出代码
+        uses: actions/checkout@v7
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: 安装 Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            backend-ts/pnpm-lock.yaml
+            frontend/pnpm-lock.yaml
+
+      - name: 校验 tag 与 package.json 版本一致
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const pkgVersion = require("./package.json").version;
+            const tag = process.env.TAG_NAME.replace(/^v/, "");
+            if (tag === pkgVersion) {
+              console.log("版本一致：" + pkgVersion);
+            } else if (/^\d+\.\d+\.\d+$/.test(tag)) {
+              console.log("::error::tag " + process.env.TAG_NAME + " 与 package.json 的版本 " + pkgVersion + " 不一致");
+              process.exit(1);
+            } else {
+              console.log("::warning::非正式 tag（" + process.env.TAG_NAME + "），跳过版本一致性校验；产物版本号为 package.json 的 " + pkgVersion);
+            }
+          '
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 准备构建（清理 release/ + 编译 Electron 主进程）
+        run: pnpm run build:electron:pre
+
+      - name: 构建后端（含原生模块裁剪与重建）
+        run: pnpm run build:electron:backend
+
+      - name: 构建前端
+        run: pnpm run build:electron:frontend
+
+      - name: 校验 Computer sidecar / ABI
+        run: |
+          pnpm run verify:sidecar
+          pnpm run test:computer-sidecar
+
+      - name: 打包 deb
+        run: pnpm run build:electron:package:linux
+
+      - name: 校验 asar 布局与运行期依赖
+        run: pnpm run verify:asar
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: GuaDa-linux-x64
+          path: |
+            release/*.deb
+            release/latest-linux.yml
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 附加到 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if [ -f "docs/releases/$tag.md" ]; then
+            notes=(--notes-file "docs/releases/$tag.md")
+          else
+            notes=(--generate-notes)
+          fi
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$tag" "${notes[@]}" || true
+          gh release edit "$tag" --draft=false --latest 2>/dev/null || true
+          gh release upload "$tag" release/*.deb --clobber
+          if [ -f release/latest-linux.yml ]; then
+            gh release upload "$tag" release/latest-linux.yml --clobber
+          fi
+
   # ------------------------------------------------- Gitee / GitCode 镜像 release
   # Gitee **只发 release**：单附件上限 100M（官方文档），安装包 200M+ 放不进去。
   # GitCode **发 release（含说明）**，但**不在这里传二进制**：实测 GitHub 海外 runner 传到
