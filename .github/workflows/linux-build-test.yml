@@ -13,20 +13,24 @@ on:
 jobs:
   build-linux:
     name: Linux x64 (deb)
-    # 22.04 容器：gcc 11 支持 C++20（node-pty 需要），与项目目标 Ubuntu 22.04/24.04 对齐
+    # 20.04 容器 + gcc-10：gcc 9 不支持 -std=gnu++20，gcc-10 可以；
+    # 用 20.04 编译可把原生模块的 glibc 下限压到 2.31（Ubuntu 20.04/Debian 11）。
     runs-on: ubuntu-22.04
     container:
-      image: ubuntu:22.04
+      image: ubuntu:20.04
     timeout-minutes: 60
     defaults:
       run:
         shell: bash
+    env:
+      CC: gcc-10
+      CXX: g++-10
     steps:
       - name: 安装容器基础依赖
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            git curl ca-certificates build-essential python3 fakeroot dpkg \
+            git curl ca-certificates build-essential gcc-10 g++-10 python3 fakeroot dpkg \
             libarchive-tools xz-utils libnss3 libgbm1 libgtk-3-0 libxss1 \
             libatk-bridge2.0-0 libcups2 libatspi2.0-0 libasound2
 
