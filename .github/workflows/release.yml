@@ -474,23 +474,41 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # ubuntu:22.04 容器里没有 gh；附加 Release 放到独立 runner 上做，
+  # 避免 Linux 构建成功后卡在最后一步，也可单独重跑附加。
+  attach-linux:
+    name: Attach Linux deb
+    needs: build-linux
+    if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码（取 docs/releases 说明）
+        uses: actions/checkout@v7
+
+      - name: 下载 Linux 产物
+        uses: actions/download-artifact@v4
+        with:
+          name: GuaDa-linux-x64
+          path: linux-assets
+
       - name: 附加到 GitHub Release
-        if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          if [ -f "docs/releases/$tag.md" ]; then
-            notes=(--notes-file "docs/releases/$tag.md")
-          else
-            notes=(--generate-notes)
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            if [ -f "docs/releases/$tag.md" ]; then
+              gh release create "$tag" --title "$tag" --notes-file "docs/releases/$tag.md"
+            else
+              gh release create "$tag" --title "$tag" --generate-notes
+            fi
           fi
-          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$tag" "${notes[@]}" || true
           gh release edit "$tag" --draft=false --latest 2>/dev/null || true
-          gh release upload "$tag" release/*.deb --clobber
-          if [ -f release/latest-linux.yml ]; then
-            gh release upload "$tag" release/latest-linux.yml --clobber
+          gh release upload "$tag" linux-assets/*.deb --clobber
+          if [ -f linux-assets/latest-linux.yml ]; then
+            gh release upload "$tag" linux-assets/latest-linux.yml --clobber
           fi
 
   # ------------------------------------------------- Gitee / GitCode 镜像 release
@@ -502,7 +520,7 @@ jobs:
   # 未配置 token 时跳过；任何失败都不影响 GitHub 这条主发布线。
   publish-mirrors:
     name: Gitee / GitCode release
-    needs: [build-macos, build-windows, build-linux]
+    needs: [build-macos, build-windows, build-linux, attach-linux]
     # 发布源开关：仓库变量 PUBLISH_MIRRORS=false 时本次只发 GitHub，
     # 跳过 Gitee/GitCode（官网改版期间用；改版完成后把变量置回 true/删除即可）。
     if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-') && vars.PUBLISH_MIRRORS != 'false'
