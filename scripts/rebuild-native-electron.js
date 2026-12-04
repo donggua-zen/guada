@@ -438,6 +438,31 @@ async function main() {
           ? '⚠️  按配置强制源码编译（需要 gcc/g++/make）...'
           : '⚠️  预编译下载失败，回退 node-gyp 源码编译...',
       )
+      // optimize-electron-deps 会裁掉 better-sqlite3 的 deps/ 与 src/（预编译包用不到），
+      // 但源码编译需要它们；强制源码模式下从 dev 包临时复制，编译完再删。
+      const copiedSourceDirs = []
+      const cleanupSourceDirs = () => {
+        const prodBs3 = path.join(productionModulesPath, 'better-sqlite3')
+        for (const dir of copiedSourceDirs) {
+          fs.rmSync(path.join(prodBs3, dir), { recursive: true, force: true })
+        }
+      }
+      if (FORCE_SOURCE_NATIVE) {
+        const prodBs3 = path.join(productionModulesPath, 'better-sqlite3')
+        const devBs3 = path.join(backendPath, 'node_modules', 'better-sqlite3')
+        for (const dir of ['deps', 'src']) {
+          const src = path.join(devBs3, dir)
+          const dest = path.join(prodBs3, dir)
+          if (!fs.existsSync(dest) && fs.existsSync(src)) {
+            fs.cpSync(src, dest, { recursive: true })
+            copiedSourceDirs.push(dir)
+          }
+        }
+        if (copiedSourceDirs.length) {
+          console.log(`  · 临时复制源码目录：${copiedSourceDirs.join(', ')}`)
+        }
+      }
+
       try {
         const { rebuild } = require('@electron/rebuild')
 
@@ -454,10 +479,12 @@ async function main() {
           buildFromSource: FORCE_SOURCE_NATIVE,
           prebuildTagPrefix: 'v',
         })
+        cleanupSourceDirs()
 
         console.log()
         console.log(`✓ ${COMPILE_MODULES.join(', ')} rebuilt for Electron`)
       } catch (error) {
+        cleanupSourceDirs()
         console.error()
         console.error('❌ Native module rebuild failed:', error.message)
         console.error('   Windows: 需要 Visual Studio Build Tools (Desktop development with C++)')
