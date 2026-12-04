@@ -1,6 +1,16 @@
 <template>
-    <!-- 方案二：DOM 节点级增量更新 -->
-    <div class="markdown-content" @click="handleClick" @keydown="handleKeydown" @load.capture="handleImageEvent"
+    <!-- 新链路：mdast + 组件树（默认）。图片 URL 存组件内部 ref，流式不闪 -->
+    <MarkdownText
+      v-if="useComponentRender"
+      class="markdown-content"
+      :text="renderedContent"
+      :session-id="sessionId"
+      :streaming="streaming"
+      @click="handleClick"
+      @preview-image="(urls: string[], index: number) => emit('previewImage', urls, index)"
+    />
+    <!-- 旧链路：marked → HTML 字符串 → DiffDOM（保留作回退） -->
+    <div v-else class="markdown-content" @click="handleClick" @keydown="handleKeydown" @load.capture="handleImageEvent"
         @error.capture="handleImageEvent">
         <div ref="markdownContainerRef"></div>
     </div>
@@ -13,13 +23,14 @@ import { useMarkdown, delegateMarkdownCodeClick, createMarkedInstance } from "..
 import { useDiffDOM } from "../../composables/useDiffDOM";
 import { useThrottledValue } from "../../composables/useThrottledValue";
 import { createGroupedBlockRenderer, type GroupedRenderResult } from "../../utils/markdownImageBlocks";
-import { applyImageNaturalSize, renderMarkdownImageCard, type MarkdownImageResolution } from "../../utils/markdownImages";
+import { applyImageNaturalSize, renderMarkdownImageCard } from "../../utils/markdownImages";
 import {
     loadImageObjectUrl,
     peekImageObjectUrl,
     invalidateImageObjectUrl,
 } from "../../utils/markdownImageLoader";
 import { DiffDOM } from 'diff-dom';
+import MarkdownText from '@/components/markdown/MarkdownText.vue';
 import { perfStart } from '../../utils/perf';
 import { toast } from '@/components/ui/toastService';
 // 图片卡片样式必须跟着组件走：卡片是 v-html 注入的节点，scoped 样式够不到，
@@ -37,11 +48,6 @@ const props = withDefaults(defineProps<{
      */
     sessionId?: string;
     /**
-     * 图片地址解析覆盖（仅临时预览页使用）：注入演示/自选来源，复用同一套卡片与分组。
-     * 生产链路不要传，交给 sessionId 走会话工作目录解析。
-     */
-    resolveImage?: (src: string) => MarkdownImageResolution;
-    /**
      * 可选：图片地址 → 已知原始尺寸。
      *
      * 正文里的图片只是文本（模型写的 `![](path)`），拿不到工具结果的 FileRef；
@@ -50,11 +56,20 @@ const props = withDefaults(defineProps<{
      * 缺省 = 不做预留，加载后按 naturalWidth 定尺寸（现状行为）。
      */
     imageSizes?: (src: string) => { width?: number; height?: number } | undefined;
+    /**
+     * 渲染方式。
+     *
+     * - `component`（默认）：mdast 增量解析 + Vue 组件树。节点有稳定 key，
+     *   图片的 blob URL 存在组件内部 ref 里，流式追加时不会被父级重渲染触碰——不闪烁。
+     * - `html`（回退）：旧链路（marked → HTML 字符串 → DiffDOM）。
+     *   仅在需要对照排查时使用，新代码不要再依赖。
+     */
+    renderMode?: 'component' | 'html';
 }>(), {
     streaming: false,
     sessionId: '',
-    resolveImage: undefined,
     imageSizes: undefined,
+    renderMode: 'component',
 });
 
 const emit = defineEmits<{
@@ -298,7 +313,7 @@ function syncAllImageCards() {
 // 图片渲染依赖「消息所属会话」，不同消息上下文不同；useMarkdown() 是模块单例
 // （只有首次 options 生效），所以有图片上下文时建独立实例，其余消费方沿用单例。
 const { marked: sharedMarked } = useMarkdown();
-const imageContextEnabled = computed(() => Boolean(props.sessionId || props.resolveImage));
+const imageContextEnabled = computed(() => Boolean(props.sessionId));
 const marked = imageContextEnabled.value
     ? createMarkedInstance({
         escapeHtml: true,
@@ -307,7 +322,6 @@ const marked = imageContextEnabled.value
             alt,
             title,
             sessionId: props.sessionId,
-            resolveImage: props.resolveImage,
             retry: imageRetries.get(src) || 0,
             // 已知尺寸时用于加载前预留（来自工具结果 FileRef.width/height）
             ...(props.imageSizes?.(src) ?? {}),
@@ -320,6 +334,8 @@ const marked = imageContextEnabled.value
 const STREAM_RENDER_INTERVAL_MS = 150;
 const throttledContent = useThrottledValue(() => props.content, STREAM_RENDER_INTERVAL_MS);
 const renderedContent = computed(() => (props.streaming ? throttledContent.value : props.content));
+
+const useComponentRender = computed(() => props.renderMode === 'component');
 
 // 块级渲染缓存：流式追加时复用稳定块的 HTML，只重渲染尾部块；
 // 分组在 token 阶段完成（相邻纯图片段落合并成画廊），不做渲染后的 DOM 扫描。
@@ -382,8 +398,9 @@ function syncOffscreenCards() {
     }
 }
 
-// 生命周期：初始化 diff-dom
+// 生命周期：初始化 diff-dom（仅旧 HTML 链路需要）
 onMounted(() => {
+    if (useComponentRender.value) return;
     diffEngine = useDiffDOM();
     initialRender(); // 初始渲染，直接使用 innerHTML
 });
@@ -514,6 +531,8 @@ const renderWithDiffDOM = () => {
 watch(
     renderedContent,
     () => {
+        // 组件化渲染时由 MarkdownText 自己响应 text 变化，这里不再跑旧链路
+        if (useComponentRender.value) return;
         renderWithDiffDOM();
     },
 );

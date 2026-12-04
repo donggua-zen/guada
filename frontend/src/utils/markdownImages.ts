@@ -10,6 +10,7 @@
  */
 
 import { apiService } from '@/services/ApiService'
+import { peekImageObjectUrl } from '@/utils/markdownImageLoader'
 import { baseNameOf, fileUrlToPath, isAbsoluteLocalPath, toSessionAttachmentStoragePath } from '@/utils/localPath'
 import { toResourceUrl } from '@/utils/url'
 
@@ -220,13 +221,6 @@ export function resolveMarkdownImageTarget(
   }
 }
 
-/** 重试计数追加到查询串（`raw-file` 忽略未知参数，值变化即触发浏览器重新请求） */
-export function withRetryParam(url: string, retry: number): string {
-  if (!retry) return url
-  const separator = url.includes('?') ? '&' : '?'
-  return `${url}${separator}_mdRetry=${retry}`
-}
-
 /** HTML 属性转义：alt/title/src 都来自模型输出，必须逐项转义 */
 export function escapeHtmlAttribute(value: string): string {
   return value
@@ -246,12 +240,6 @@ export interface MarkdownImageRenderInput {
   /** 已知原始尺寸（用于加载前预留空间，避免跳版） */
   width?: number
   height?: number
-  /**
-   * 地址解析器覆盖：默认按会话工作目录解析（生产路径）。
-   * 临时预览页用它注入演示图片，从而与正式实现共用同一套卡片/分组/交互代码。
-   * 返回旧形态（MarkdownImageResolution）时走「直连 src」路径，保持预览页兼容。
-   */
-  resolveImage?: (src: string) => MarkdownImageResolution
 }
 
 /** 被拦截/不可用图片的占位图标（内联 SVG，不依赖外部资源与图标库） */
@@ -290,7 +278,7 @@ export function renderMarkdownImageCard(input: MarkdownImageRenderInput): string
     ? `role="img" aria-label="图片不可用：${escapeHtmlAttribute(reason)}"`
     : `tabindex="0" role="button" aria-label="查看图片：${labelAttr}" title="${labelAttr}"`
 
-  const imgTag = blocked ? '' : renderImageTag(plan, labelAttr, titleAttr)
+  const imgTag = blocked ? '' : renderImageTag(plan, labelAttr, titleAttr, input.retry)
 
   return `<span class="markdown-image-card" data-md-image-src="${escapeHtmlAttribute(input.src)}" data-md-image-state="${state}"${ratioAttrs} ${interactiveAttrs}>
   <span class="markdown-image-card__body">
@@ -307,32 +295,48 @@ export function renderMarkdownImageCard(input: MarkdownImageRenderInput): string
 </span>`
 }
 
-/** 统一入口：既支持「预览页注入旧形态」，也支持新 target 计划 */
+/** 解析出加载计划（渲染入口，旧 HTML 链路使用） */
 function resolvePlan(input: MarkdownImageRenderInput): MarkdownImagePlan {
-  if (!input.resolveImage) return resolveMarkdownImageTarget(input.src, input.sessionId, input)
-
-  const legacy = input.resolveImage(input.src)
-  if (!legacy.url) {
-    return { target: { kind: 'blocked', reason: legacy.rejectedReason ?? '图片不可用' }, fileName: legacy.fileName }
-  }
-  return {
-    target: { kind: 'direct', url: withRetryParam(legacy.url, input.retry) },
-    fileName: legacy.fileName,
-    ...(input.width ? { width: input.width } : {}),
-    ...(input.height ? { height: input.height } : {}),
-  }
+  return resolveMarkdownImageTarget(input.src, input.sessionId, input)
 }
 
-function renderImageTag(plan: MarkdownImagePlan, labelAttr: string, titleAttr: string): string {
+/**
+ * 生成 `<img>` 标记。
+ *
+ * blob 目标的关键点：**渲染时就查询缓存，命中则直接写 src**。
+ *
+ * 为什么必须这样：DiffDOM 比较的是「本轮渲染产物」与「当前 DOM」。如果产物里
+ * img 永远没有 src（只留 pending 等水合），那么每次流式新块到达，diff 都会把
+ * DOM 里已有的 src 摘掉，再由水合补回去——一摘一补就是用户看到的闪烁。
+ *
+ * 渲染产物与 DOM 状态一致后，diff 找不到差异，图片节点完全不被动。
+ * 未命中缓存（首次出现 / 重试）才留 pending，交给水合异步取字节。
+ */
+function renderImageTag(
+  plan: MarkdownImagePlan,
+  labelAttr: string,
+  titleAttr: string,
+  retry: number,
+): string {
   if (plan.target.kind === 'direct') {
     return `<img src="${escapeHtmlAttribute(plan.target.url)}" alt="${labelAttr}"${titleAttr} loading="lazy" decoding="async" />`
   }
-  if (plan.target.kind === 'blob') {
-    // 关键：不写 src。水合时才取字节并赋 blob URL，
-    // 这样 token 不会出现在 HTML/消息文本里。
-    return `<img data-md-image-blob="pending" data-md-image-url="${escapeHtmlAttribute(plan.target.url)}" data-md-image-session="${escapeHtmlAttribute(plan.target.sessionId)}" data-md-image-key="${escapeHtmlAttribute(plan.target.fileKey)}" alt="${labelAttr}"${titleAttr} decoding="async" />`
+  if (plan.target.kind !== 'blob') return ''
+
+  const target = plan.target
+  const attrs = [
+    `data-md-image-url="${escapeHtmlAttribute(target.url)}"`,
+    `data-md-image-session="${escapeHtmlAttribute(target.sessionId)}"`,
+    `data-md-image-key="${escapeHtmlAttribute(target.fileKey)}"`,
+  ].join(' ')
+
+  const cached = peekImageObjectUrl(target, retry)
+  if (cached) {
+    // 已缓存：连同 src 一起输出，与 DOM 完全一致 → diff 不会碰它
+    return `<img src="${escapeHtmlAttribute(cached)}" data-md-image-blob="ready" ${attrs} alt="${labelAttr}"${titleAttr} decoding="async" />`
   }
-  return ''
+  // 未缓存：先留占位，水合时取字节（token 不进 HTML）
+  return `<img data-md-image-blob="pending" ${attrs} alt="${labelAttr}"${titleAttr} decoding="async" />`
 }
 
 /** 画廊卡片宽度：按缩略图高度反推比例，宽图占得宽、竖图占得窄，避免整行空出一大片 */

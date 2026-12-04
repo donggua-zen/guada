@@ -6,7 +6,6 @@ import {
   renderMarkdownImageCard,
   resolveMarkdownImage,
   resolveMarkdownImageTarget,
-  withRetryParam,
 } from './markdownImages'
 
 /**
@@ -207,11 +206,6 @@ describe('renderMarkdownImageCard', () => {
     expect(html).not.toContain('data-md-image-ratio')
     expect(html).not.toContain('--md-image-ratio')
   })
-
-  it('解析器可覆盖（预览页注入演示来源）', () => {
-    const html = renderMarkdownImageCard({ ...base, resolveImage: () => ({ url: 'blob:demo', fileName: 'demo.png' }) })
-    expect(html).toContain('src="blob:demo"')
-  })
 })
 
 describe('applyImageNaturalSize', () => {
@@ -246,13 +240,7 @@ describe('applyImageNaturalSize', () => {
   })
 })
 
-describe('withRetryParam / escapeHtmlAttribute', () => {
-  it('按是否已有查询串选择分隔符', () => {
-    expect(withRetryParam('/a', 1)).toBe('/a?_mdRetry=1')
-    expect(withRetryParam('/a?x=1', 1)).toBe('/a?x=1&_mdRetry=1')
-    expect(withRetryParam('/a', 0)).toBe('/a')
-  })
-
+describe('escapeHtmlAttribute', () => {
   it('转义 HTML 属性特殊字符', () => {
     expect(escapeHtmlAttribute('a&b"c<d>e')).toBe('a&amp;b&quot;c&lt;d&gt;e')
   })
