@@ -13,10 +13,10 @@ on:
 jobs:
   build-linux:
     name: Linux x64 (deb)
-    # 20.04 容器保证 deb 的 glibc 下限与旧版 Ubuntu 兼容
+    # 22.04 容器：gcc 11 支持 C++20（node-pty 需要），与项目目标 Ubuntu 22.04/24.04 对齐
     runs-on: ubuntu-22.04
     container:
-      image: ubuntu:20.04
+      image: ubuntu:22.04
     timeout-minutes: 60
     defaults:
       run:
