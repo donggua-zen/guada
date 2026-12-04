@@ -449,6 +449,9 @@ async function main() {
           arch: TARGET_ARCH,
           onlyModules: COMPILE_MODULES,
           force: true,
+          // 旧 glibc 构建环境必须真正源码编译；否则 @electron/rebuild 仍会优先
+          // 使用 prebuild-install 下载的预编译包（可能要求 GLIBC_2.33+）。
+          buildFromSource: FORCE_SOURCE_NATIVE,
           prebuildTagPrefix: 'v',
         })
 
