@@ -11,6 +11,8 @@
  * 环境变量：
  *   TARGET_ARCH     覆盖目标架构（默认 process.arch，交叉构建时使用）
  *   ELECTRON_VERSION 覆盖 Electron 版本（默认读取已安装的 electron）
+ *   GUADA_NATIVE_FROM_SOURCE=1 跳过 better-sqlite3 预编译包，强制源码编译
+ *                              （旧 glibc 发行版如 Ubuntu 20.04 需要）
  *   GUADA_VCRUNTIME_DIR 指定 VC++ 运行时 DLL 来源目录（默认自动查找）
  */
 
@@ -40,6 +42,10 @@ const TARGET_PLATFORM =
 
 // 需要针对 Electron ABI 重新编译的模块
 const COMPILE_MODULES = ['better-sqlite3']
+
+// Ubuntu 20.04 等旧 glibc 构建环境：Electron 预编译包可能按较新 glibc 编译，
+// 加载会失败，需强制从源码编译以链接目标发行版的 glibc。
+const FORCE_SOURCE_NATIVE = process.env.GUADA_NATIVE_FROM_SOURCE === '1'
 
 // 预编译模块：仅校验目标平台二进制是否存在
 const PREBUILT_MODULES = [
@@ -412,15 +418,23 @@ async function main() {
     console.log()
 
     // 优先尝试 better-sqlite3 自带的 electron 预编译包（走 npmmirror 镜像），
-    // 无需本地工具链；失败才回退 @electron/rebuild 源码编译（需要 VS / Xcode）
-    const prebuildOk = await tryPrebuildInstall()
+    // 无需本地工具链；失败才回退 @electron/rebuild 源码编译（需要 VS / Xcode）。
+    // GUADA_NATIVE_FROM_SOURCE=1 时跳过预编译包（旧 glibc 发行版必须源码编译）。
+    if (FORCE_SOURCE_NATIVE) {
+      console.log('GUADA_NATIVE_FROM_SOURCE=1：跳过 Electron 预编译包，强制源码编译')
+    }
+    const prebuildOk = FORCE_SOURCE_NATIVE ? false : await tryPrebuildInstall()
 
     if (prebuildOk) {
       console.log()
       console.log(`✓ ${COMPILE_MODULES.join(', ')} prebuilt for Electron downloaded`)
     } else {
       console.log()
-      console.log('⚠️  预编译下载失败，回退 node-gyp 源码编译...')
+      console.log(
+        FORCE_SOURCE_NATIVE
+          ? '⚠️  按配置强制源码编译（需要 gcc/g++/make）...'
+          : '⚠️  预编译下载失败，回退 node-gyp 源码编译...',
+      )
       try {
         const { rebuild } = require('@electron/rebuild')
 

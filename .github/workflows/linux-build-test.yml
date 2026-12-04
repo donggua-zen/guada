@@ -25,6 +25,7 @@ jobs:
     env:
       CC: gcc-10
       CXX: g++-10
+      GUADA_NATIVE_FROM_SOURCE: '1'
     steps:
       - name: 安装容器基础依赖
         run: |
