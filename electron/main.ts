@@ -3553,17 +3553,6 @@ app.whenReady().then(async () => {
       avatarId: petSettings.avatarId,
       preloadPath: path.join(__dirname, "pet-preload.js"),
       positionFile: path.join(app.getPath("userData"), "pet-window.json"),
-      // macOS：桌宠以 screen-saver 层级浮在所有窗口之上，showInactive() 会把本应用
-      // 踢出激活状态（主窗口 blur 但 isVisible 仍为 true），表现为启动页结束后
-      // 主界面跑到后台、需要点一次 Dock 才回来。这里把焦点还给主窗口。
-      onShown:
-        process.platform === "darwin"
-          ? () => {
-              if (!mainWindow || mainWindow.isDestroyed()) return;
-              if (!mainWindow.isVisible() || mainWindow.isMinimized()) return;
-              mainWindow.focus();
-            }
-          : undefined,
     });
 
     // 立即创建窗口，不用等后端启动
