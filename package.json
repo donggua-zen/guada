@@ -2,7 +2,7 @@
   "name": "guada",
   "version": "1.0.14",
   "description": "GuaDa Application with Web and Electron support",
-  "author": "GuaDa <support@dingd.cn>",
+  "author": "",
   "private": true,
   "main": "electron/dist/main.js",
   "packageManager": "pnpm@11.7.0",
@@ -104,7 +104,6 @@
     "electron",
     "vue"
   ],
-  "author": "",
   "license": "ISC",
   "devDependencies": {
     "@electron/asar": "^3.4.1",
@@ -314,7 +313,8 @@
           "from": "sandbox/sandbox",
           "to": "sandbox/sandbox"
         }
-      ]
+      ],
+      "maintainer": "GuaDa <support@dingd.cn>"
     },
     "deb": {
       "artifactName": "GuaDa-${version}-linux-${arch}.deb"
