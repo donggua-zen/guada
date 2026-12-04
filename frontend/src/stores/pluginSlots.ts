@@ -98,6 +98,22 @@ let registeredThemePlugins: Set<string> | null = null
 // plugins_changed 监听只装一次；init(true) 可以重复拉清单，但不能再注册监听
 let refreshWatching = false
 
+// 已 prepare 的插件前端模块 rev：产物更新（rev 变化）时先卸载旧模块，
+// 否则 plugin-loader 的 registry/loadCache 会继续返回旧代码，界面不会变。
+const preparedModuleRevs = new Map<string, string>()
+
+function slotModuleId(item: SlotItem): string {
+  return `${item.pluginId}:${item.component}`
+}
+
+function unloadModule(id: string): void {
+  try {
+    moduleLoader().unload(id)
+  } catch {
+    /* loader 未初始化时忽略 */
+  }
+}
+
 /**
  * 插件 Slot 注册表（Pinia store）
  *
@@ -163,6 +179,22 @@ export const usePluginSlots = defineStore('pluginSlots', {
       themes: PluginThemeManifest[] = [],
       skins: unknown[] = [],
     ) {
+      // 先清掉本轮清单里已不存在的模块（插件禁用/卸载/换了组件名）
+      const nextIds = new Set<string>()
+      for (const items of Object.values(slots)) {
+        for (const item of items) {
+          if (item.component && !item.component.startsWith('builtin:')) {
+            nextIds.add(slotModuleId(item))
+          }
+        }
+      }
+      for (const id of [...preparedModuleRevs.keys()]) {
+        if (!nextIds.has(id)) {
+          unloadModule(id)
+          preparedModuleRevs.delete(id)
+        }
+      }
+
       for (const [slot, items] of Object.entries(slots)) {
         for (const item of items) {
           this.prepareExternal(item)
@@ -271,16 +303,31 @@ export const usePluginSlots = defineStore('pluginSlots', {
       // 产物目录由后端按 manifest.entries.frontend 下发（缺省 frontend/dist）；
       // 旧后端不返回该字段，这里兜底，保证前后端版本不必严格同步
       const dir = (item.assetDir || 'frontend/dist').replace(/^\/+|\/+$/g, '')
+      const id = slotModuleId(item)
+      const rev = String(item.rev || '')
+      const prevRev = preparedModuleRevs.get(id)
+      if (prevRev !== undefined && prevRev !== rev) {
+        // 前端产物已更新：先卸载旧模块，下一次 import 才会重新拉新 URL
+        unloadModule(id)
+      }
+      preparedModuleRevs.set(id, rev)
       moduleLoader().prepare({
-        id: `${item.pluginId}:${item.component}`,
-        url: `${base}/plugins/${item.pluginId}/assets/${dir}/${item.component}.js?rev=${item.rev || ''}`,
-        cssUrl: `${base}/plugins/${item.pluginId}/assets/${dir}/${item.component}.css?rev=${item.rev || ''}`,
+        id,
+        url: `${base}/plugins/${item.pluginId}/assets/${dir}/${item.component}.js?rev=${rev}`,
+        cssUrl: `${base}/plugins/${item.pluginId}/assets/${dir}/${item.component}.css?rev=${rev}`,
       })
     },
 
     // 从所有 slot 移除某插件的条目（插件禁用时）
     removePlugin(pluginId: string) {
       for (const name of Object.keys(this.slots)) {
+        for (const item of this.slots[name]) {
+          if (item.pluginId === pluginId) {
+            const id = slotModuleId(item)
+            unloadModule(id)
+            preparedModuleRevs.delete(id)
+          }
+        }
         const before = this.slots[name].length
         this.slots[name] = this.slots[name].filter((x) => x.pluginId !== pluginId)
         if (this.slots[name].length !== before) {

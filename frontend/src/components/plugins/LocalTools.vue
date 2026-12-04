@@ -167,9 +167,11 @@ import PluginConfigDialog from './PluginConfigDialog.vue'
 import type { PluginRowMenuItem, PluginViewSwitchItem } from './pluginList.types'
 import type { PluginQueryPlugin } from '@/services/modules/settings.api'
 import { usePluginViewQuery } from '@/composables/usePluginViewQuery'
+import { usePluginSlots } from '@/stores/pluginSlots'
 
 const { t } = useI18n()
 const { confirm } = usePopup()
+const pluginSlots = usePluginSlots()
 
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -327,6 +329,16 @@ async function refreshPlugins() {
 
   try {
     const rescan = await apiService.rescanPlugins()
+    /*
+     * 即使后端指纹判定 unchanged（只改了 frontend/dist，manifest/入口未变），
+     * 前端产物 rev 也可能变化。强制重拉 slot 清单，让 prepareExternal 检测 rev
+     * 并卸载旧模块；否则插件 UI 会一直用 loader 里缓存的旧代码。
+     */
+    try {
+      await pluginSlots.refresh()
+    } catch (e) {
+      console.warn('刷新插件 slots 失败:', e)
+    }
     const changed =
       rescan.added.length + rescan.reloaded.length + rescan.removed.length > 0
     if (rescan.errors.length) {
