@@ -206,6 +206,41 @@ describe("http-compression 中间件", () => {
   });
 });
 
+describe("http-compression 大文件流式（反压回归）", () => {
+  // 回归：压缩态下 res.write 的返回值来自 zip，而 pipe 等的是 res 的 'drain'。
+  // 若不在 zip 排空时代发 drain，大静态文件会在第一次反压后永久挂起
+  // （症状：HTML 能打开、主 JS 包一直不完成 → 页面白屏）。
+  it("512KB 静态文件能完整传完并正确解压", async () => {
+    const fs = await import("fs");
+    const os = await import("os");
+    const pathMod = await import("path");
+    const dir = fs.mkdtempSync(pathMod.join(os.tmpdir(), "gd-compress-"));
+    const payload = "0123456789abcdef".repeat(32 * 1024); // 512KB
+    fs.writeFileSync(pathMod.join(dir, "big.txt"), payload);
+
+    const app = express();
+    app.use(createHttpCompression());
+    app.use(express.static(dir, { index: false }));
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+
+    try {
+      const res = await request(port, "/big.txt", {
+        headers: { "accept-encoding": "gzip" },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers["content-encoding"]).toBe("gzip");
+      const plain = zlib.gunzipSync(res.body).toString("utf8");
+      expect(plain.length).toBe(payload.length);
+      expect(plain).toBe(payload);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+});
+
 describe("http-compression 关闭开关", () => {
   it("enabled=false 时完全旁路", async () => {
     const harness = await startApp({ enabled: false });

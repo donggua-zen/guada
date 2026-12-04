@@ -170,7 +170,14 @@ export function createHttpCompression(
             })
           : zlib.createGzip({ level: 6 });
 
-      zip.on("data", (chunk: Buffer) => originalWrite(chunk));
+      zip.on("data", (chunk: Buffer) => {
+        // 反压回传：socket 忙时暂停 zip，等 res 的 drain 再恢复，
+        // 否则大文件会一直往 socket 里堆。
+        if (!originalWrite(chunk)) {
+          zip!.pause();
+          res.once("drain", () => zip?.resume());
+        }
+      });
       zip.on("end", () => {
         zipEnded = true;
         originalEnd();
@@ -183,6 +190,22 @@ export function createHttpCompression(
           /* 连接已断 */
         }
       });
+    };
+
+    /**
+     * 写入压缩流并正确传播反压。
+     *
+     * `pipe()` 依据 res.write 的返回值暂停/恢复源流，并等待 **res 的 'drain'**。
+     * 但压缩态下真正的写入发生在 zip 的 'data' 回调里，res 自己不会因为
+     * zip 内部缓冲满而发 drain —— 必须由 zip 排空时代发一次，否则大文件
+     * （>16KB 的 zip highWaterMark）会在第一次反压后永久挂起。
+     */
+    const writeCompressed = (buf: Buffer): boolean => {
+      const ok = zip!.write(buf);
+      if (!ok) {
+        zip!.once("drain", () => res.emit("drain"));
+      }
+      return ok;
     };
 
     const writeRawBody = (buf: Buffer): boolean => {
@@ -218,7 +241,7 @@ export function createHttpCompression(
         return originalWrite(buffer);
       }
       if (state === "compress") {
-        return zip!.write(buffer);
+        return writeCompressed(buffer);
       }
 
       // pending：攒到阈值再决策
@@ -235,7 +258,7 @@ export function createHttpCompression(
       startCompression();
       let ok = true;
       for (const part of pending) {
-        ok = zip!.write(part) && ok;
+        ok = writeCompressed(part) && ok;
       }
       pending = [];
       return ok;
