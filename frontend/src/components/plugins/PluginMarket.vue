@@ -141,7 +141,7 @@
 
                 <div>
                     <div class="text-xs text-gray-500 dark:text-[#8b8d95] mb-1">{{ t('plugins.localTools.descLabel') }}</div>
-                    <p class="text-sm text-gray-700 dark:text-[#d0d1d5] leading-relaxed">{{ currentPlugin.description }}</p>
+                    <p class="text-sm text-gray-700 dark:text-[#d0d1d5] leading-relaxed whitespace-pre-wrap">{{ currentPlugin.description }}</p>
                 </div>
 
                 <div v-if="detail?.latest?.changelog">
