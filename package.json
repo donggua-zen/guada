@@ -2,6 +2,7 @@
   "name": "guada",
   "version": "1.0.14",
   "description": "GuaDa Application with Web and Electron support",
+  "author": "GuaDa <support@dingd.cn>",
   "private": true,
   "main": "electron/dist/main.js",
   "packageManager": "pnpm@11.7.0",
