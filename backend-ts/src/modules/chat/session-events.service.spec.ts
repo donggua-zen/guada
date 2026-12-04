@@ -273,4 +273,52 @@ describe("SessionEventsService 连接与订阅", () => {
 
     expect(second.received.length).toBe(before + 1);
   });
+
+  it("delta 帧走紧凑信封：不带 id/timestamp，payload 完整", () => {
+    const { connection, received } = connect("compact");
+    streamManager.startStream("s1", new AbortController(), "chat");
+    service.watchSessions(connection, ["s1"]);
+    received.length = 0;
+
+    streamManager.publish("s1", {
+      type: "text_delta",
+      messageId: "m1",
+      turnId: "t1",
+      index: 0,
+      text: "你",
+    } as any);
+
+    const delta = events(received).find(
+      (e: any) => e.method === "stream/text_delta",
+    ) as any;
+    expect(delta).toBeDefined();
+    // 高频 delta 不再铸造 id / 时间戳（前端只按 (baseSeq, chunkSeq) 去重）
+    expect(delta).not.toHaveProperty("id");
+    expect(delta).not.toHaveProperty("timestamp");
+    expect(delta.payload).toMatchObject({
+      type: "text_delta",
+      messageId: "m1",
+      turnId: "t1",
+      index: 0,
+      text: "你",
+      sessionId: "s1",
+    });
+    expect(JSON.stringify(delta)).not.toContain("evt_");
+  });
+
+  it("低频帧保留完整信封（id + timestamp）", () => {
+    const { connection, received } = connect("full");
+    streamManager.startStream("s1", new AbortController(), "chat");
+    service.watchSessions(connection, ["s1"]);
+    received.length = 0;
+
+    streamManager.publish("s1", { type: "turn_start", turnId: "t1" } as any);
+
+    const frame = events(received).find(
+      (e: any) => e.method === "stream/turn_start",
+    ) as any;
+    expect(frame).toBeDefined();
+    expect(String(frame.id)).toMatch(/^evt_/);
+    expect(typeof frame.timestamp).toBe("string");
+  });
 });

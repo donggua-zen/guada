@@ -194,6 +194,48 @@ describe("SessionEventsService（WebSocket）连接", () => {
     service.disconnect();
   });
 
+  it("紧凑 delta 帧（后端不再下发 id/timestamp）按传输位置原样路由", async () => {
+    const { streamEventHub } = await import("./StreamEventHub");
+    const route = vi.spyOn(streamEventHub, "route").mockImplementation(() => {});
+    const service = createService();
+    service.connect();
+    lastSocket().ready();
+
+    lastSocket().push({
+      kind: "event",
+      data: {
+        method: "stream/text_delta",
+        payload: {
+          sessionId: "s1",
+          type: "text_delta",
+          messageId: "m1",
+          index: 0,
+          text: "你",
+          baseSeq: 12,
+          chunkSeq: 3,
+          streamBootId: "boot-1",
+        },
+      },
+    });
+
+    expect(route).toHaveBeenCalledTimes(1);
+    const routed: any = route.mock.calls[0][0];
+    expect(routed).toMatchObject({
+      sessionId: "s1",
+      type: "text_delta",
+      messageId: "m1",
+      text: "你",
+      baseSeq: 12,
+      chunkSeq: 3,
+      streamBootId: "boot-1",
+    });
+    expect(routed.id).toBeUndefined();
+    expect(routed.timestamp).toBeUndefined();
+
+    route.mockRestore();
+    service.disconnect();
+  });
+
   it("终态帧按 terminalId 入口去重", () => {
     const service = createService();
     service.connect();

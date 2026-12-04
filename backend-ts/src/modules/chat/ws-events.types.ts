@@ -6,7 +6,7 @@
  * 跨会话信号（审批/询问、workflow 进度、压缩失败）仍广播。
  */
 import type { SessionEvent } from "./session-events.service";
-import type { UnifiedEvent } from "../../common/events/unified-event.types";
+import type { CompactEvent, UnifiedEvent } from "../../common/events/unified-event.types";
 import type { FileChangeEvent } from "../../common/services/workspace-watcher.service";
 
 /** WS 端点（挂在 HTTP server 上，路径含全局前缀） */
@@ -58,8 +58,13 @@ export type WsClientMessage =
 
 export interface WsEventMessage {
   kind: "event";
-  /** UnifiedEvent（stream/*）或裸 SessionEvent */
-  data: UnifiedEvent | SessionEvent;
+  /**
+   * UnifiedEvent（低频 stream/*）、CompactEvent（高频 delta）或裸 SessionEvent。
+   *
+   * 三类形状的消费口径一致：前端只按 `method` 前缀路由、取 `payload`；
+   * delta 帧刻意不带 `id`/`timestamp`（见 CompactEvent 说明）。
+   */
+  data: UnifiedEvent | CompactEvent | SessionEvent;
 }
 
 export interface WsWorkspaceMessage {

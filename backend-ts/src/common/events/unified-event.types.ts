@@ -100,6 +100,31 @@ export function createUnifiedEvent<P extends Record<string, any>>(
   };
 }
 
+/**
+ * 紧凑流帧信封：只保留 method + payload（字段名与 UnifiedEvent 一致，便于对照）。
+ *
+ * 仅用于高频增量帧（text/reasoning/tool_call delta）。`id` 与 `timestamp` 在这条
+ * 链路上没有任何消费方：
+ * - 前端 `routeEvent()` 只读 `data.method` 与 `data.payload`；
+ * - 续传/去重靠 `(baseSeq, chunkSeq, streamBootId)`（见 StreamEventHub），不用 id；
+ * - 后端也不拿它做日志关联（原文由事件日志承载）。
+ *
+ * 省下的是一条 `evt_<uuid>`（~45B）+ ISO 时间戳（~34B），占单帧 382B 的 ~21%；
+ * 叠加 permessage-deflate 后线上字节再降 ~10%。回退方式：改回 createUnifiedEvent。
+ */
+export type CompactEvent<P = Record<string, any>> = {
+  method: EventMethod;
+  payload: P;
+};
+
+/** 生成紧凑流帧（不铸造 id/uuid，省一次 randomUUID） */
+export function createCompactEvent<P extends Record<string, any>>(
+  method: EventMethod,
+  payload: P,
+): CompactEvent<P> {
+  return { method, payload };
+}
+
 /** 事件 ID:rpcId 语义,前缀+uuid(统一铸造规则:瞬时句柄=可读前缀+crypto.randomUUID) */
 export function generateEventId(): string {
   return `evt_${randomUUID()}`;

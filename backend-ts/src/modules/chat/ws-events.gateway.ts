@@ -30,6 +30,17 @@ import {
 /** 服务端 ping 间隔；连续两个周期没有 pong 即判定半开并断开 */
 const WS_HEARTBEAT_INTERVAL_MS = 30_000;
 
+/**
+ * permessage-deflate 的 zlib 等级。
+ *
+ * 流式帧只有 ~380B，等级对压缩率影响很小；等级过高主要是拖慢大会话快照
+ * （1.7MB 一次性压缩）的 CPU。默认 4，可用 WS_DEFLATE_LEVEL 覆盖。
+ */
+const WS_DEFLATE_LEVEL = (() => {
+  const raw = Number(process.env.WS_DEFLATE_LEVEL);
+  return Number.isFinite(raw) && raw >= 0 && raw <= 9 ? raw : 4;
+})();
+
 interface ConnectionState {
   connection: EventConnection;
   ws: WebSocket;
@@ -82,6 +93,25 @@ export class WsEventsGateway implements OnApplicationBootstrap, OnModuleDestroy 
     // 各自按 pathname 接管。
     this.server = new WebSocketServer({
       noServer: true,
+      // permessage-deflate：这条 WS 上绝大部分是重复键的 JSON 帧（单条 delta ~380B，
+      // 信封占 98%），上下文接管能把连续帧压到几十字节。低带宽中转（手机/SSH 隧道）
+      // 是最直接的受益方。WS_DEFLATE=off 可整条关闭（纯 loopback 时是纯开销）。
+      perMessageDeflate:
+        process.env.WS_DEFLATE === "off"
+          ? false
+          : {
+              // 上下文接管生效时 ws 不比较 threshold（sender.js:382），显式给 0
+              // 表明「小帧也要压」——否则 380B 的 delta 会被跳过。
+              threshold: 0,
+              concurrencyLimit: 10,
+              zlibDeflateOptions: {
+                level: WS_DEFLATE_LEVEL,
+                memLevel: 8,
+                chunkSize: 16 * 1024,
+              },
+              serverNoContextTakeover: false,
+              clientNoContextTakeover: false,
+            },
       // 代理可能剥离子协议：此时不选协议照常握手（鉴权回退 query token）；
       // 客户端明确提供了其它协议但不含我们的 → 拒绝。
       handleProtocols: (protocols) =>
@@ -101,7 +131,12 @@ export class WsEventsGateway implements OnApplicationBootstrap, OnModuleDestroy 
       });
     };
     httpServer.on("upgrade", this.upgradeHandler);
-    this.logger.log(`[ws-events] listening on ${WS_EVENTS_PATH}`);
+    this.logger.log(
+      `[ws-events] listening on ${WS_EVENTS_PATH}` +
+        (process.env.WS_DEFLATE === "off"
+          ? " (permessage-deflate off)"
+          : ` (permessage-deflate level ${WS_DEFLATE_LEVEL})`),
+    );
   }
 
   onModuleDestroy(): void {

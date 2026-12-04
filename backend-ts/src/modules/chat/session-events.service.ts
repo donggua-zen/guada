@@ -18,6 +18,7 @@ import {
 } from "../../common/events/stream.events";
 import {
   EVENT_METHOD,
+  createCompactEvent,
   createUnifiedEvent,
   type EventMethod,
 } from "../../common/events/unified-event.types";
@@ -112,6 +113,19 @@ interface PendingSnapshot {
  */
 const INCREMENTAL_STREAM_TYPES: ReadonlySet<string> = new Set([
   "block_start",
+  "text_delta",
+  "reasoning_delta",
+  "tool_call_delta",
+]);
+
+/**
+ * 走紧凑信封的流帧类型（无 id/timestamp）。
+ *
+ * 只收三类逐 token 的 delta：它们占下行帧数 95% 以上，而 id/timestamp 在全链路
+ * 都没有消费方（前端只按 method+payload 路由、按 (baseSeq,chunkSeq) 去重）。
+ * turn/block/usage/finish/ask/workflow 等低频帧保持完整信封，便于日志关联与排查。
+ */
+const COMPACT_STREAM_TYPES: ReadonlySet<string> = new Set([
   "text_delta",
   "reasoning_delta",
   "tool_call_delta",
@@ -872,11 +886,14 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
   private pushStreamEvent(sessionId: string, chunk: SessionStreamEvent): void {
     if (this.connections.size === 0) return;
 
-    const unified = createUnifiedEvent(
-      this.mapStreamMethod(chunk.type),
-      { sessionId, ...chunk } as Record<string, any>,
-    );
-    const message = this.wrapEvent(unified);
+    const method = this.mapStreamMethod(chunk.type);
+    const payload = { sessionId, ...chunk } as Record<string, any>;
+    // 高频 delta 走紧凑信封（不带 id/timestamp）；低频帧保留完整信封。
+    // 两者序列化结果形状兼容：前端只读 method + payload。
+    const event = COMPACT_STREAM_TYPES.has(chunk.type)
+      ? createCompactEvent(method, payload)
+      : createUnifiedEvent(method, payload);
+    const message = this.wrapEvent(event);
     const logSeq = (chunk as { logSeq?: number }).logSeq;
     const alwaysBroadcast = ALWAYS_BROADCAST_STREAM_TYPES.has(chunk.type);
 

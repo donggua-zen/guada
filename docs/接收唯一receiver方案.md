@@ -135,7 +135,28 @@ S→C: { kind:"snapshot", requestId, payload }        ← 先写快照
 409 `SESSION_STREAMING`。成功后广播 `session_cleared`；其他窗口清空本地树/水位/去重游标
 并整页重拉，不长期停留在旧内容。
 
-## 九、验收标准
+## 九、下行帧格式与压缩
+
+**信封分级**：`kind:"event"` 的 `data` 有两种形状，消费方口径一致（只读 `method` 与 `payload`）：
+
+| 帧 | 形状 | 说明 |
+|---|---|---|
+| 高频 delta（text / reasoning / tool_call） | `{ method, payload }` | 不带 `id` / `timestamp`——全链路无消费方（去重靠 `(baseSeq, chunkSeq, streamBootId)`），单帧省约 79B |
+| 其余 `stream/*` 与会话事件 | `UnifiedEvent` / `SessionEvent` | 保留 `id` / `timestamp`，便于日志关联与排查 |
+
+回退方式：`pushStreamEvent` 改回 `createUnifiedEvent` 即可，前端无需改动。
+
+**传输压缩**：
+
+- HTTP：`createHttpCompression()`（`main.ts` 挂在所有静态路由之前）对 JSON / JS / CSS / HTML / SVG 做
+  br（优先）/ gzip 流式压缩，**显式排除 `text/event-stream`**（SSE 一旦被 zlib 缓冲就不再吐字）；
+  `HTTP_COMPRESSION=off` 可整条关闭，路由也可用 `X-No-Compression: 1` 单独跳过。
+- WebSocket：网关开启 `perMessageDeflate`（level 4、上下文接管），把连续的重复键 JSON 帧压到几十字节；
+  `WS_DEFLATE=off` / `WS_DEFLATE_LEVEL` 可关闭或调档。
+- 实测参考：15 轮事件页 0.68~1.72MB → gzip 228~454KB、brotli 141~261KB；
+  单条 delta 382B（去掉 id/timestamp 后约 303B）。
+
+## 十、验收标准
 
 - [ ] 流式事件消费全项目仅一处（`StreamEventHub.subscribeAll`）。
 - [ ] 内容帧只发给 watch 该会话的连接；跨会话信号保持全局广播。
@@ -144,9 +165,10 @@ S→C: { kind:"snapshot", requestId, payload }        ← 先写快照
 - [ ] 水位只用 `logSeq` 推进，且在投影成功之后。
 - [ ] 打开/重拉历史的快照与后续事件同通道有序，客户端无事件邮箱/stash。
 - [ ] 回绕/接缝/批内任一异常都退回整页重拉，不静默应用残缺批。
+- [ ] 高频 delta 帧不带 id/timestamp，其余帧保留；压缩对 `text/event-stream` 关闭。
 - [ ] 双端类型检查 0 错误。
 
-## 十、已知残留（TODO）
+## 十一、已知残留（TODO）
 
 缺 manifest 级日志代次（`logGeneration`），因此"回绕后日志又长过本地旧水位、且该窗口全程
 未触发 resync"检测不到——批首 seq 恰好合法，接缝校验放行，本窗口少应用几条 seq 被复用的

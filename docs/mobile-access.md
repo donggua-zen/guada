@@ -47,6 +47,16 @@ covers: backend-ts/src/modules/mobile-access/
 - 前端页面由后端直接 serve（生产）或 Vite（开发）；深链接刷新在生产模式下已通过
   注入 `<base href="/">` 处理。
 
+## 弱网优化（默认开启，无需配置）
+
+- **WebSocket 压缩**：实时事件通道启用 `permessage-deflate`（`ws-events.gateway.ts`，zlib level 4，
+  上下文接管）。连续事件帧是高度重复的 JSON，压缩后单帧常降到几十字节。
+- **HTTP 压缩**：后端对 JSON / JS / CSS / HTML / SVG 做 brotli（优先）或 gzip 流式压缩
+  （`common/middleware/http-compression.middleware.ts`），15 轮历史页可从 ~1.7MB 降到 140~450KB。
+  `text/event-stream` 显式不压，SSE 行为不变。
+- 关闭方式（排障用，通常不需要）：环境变量 `HTTP_COMPRESSION=off`（只关 HTTP）、
+  `WS_DEFLATE=off`（只关 WebSocket）、`WS_DEFLATE_LEVEL=0..9`（调档，默认 4）。
+
 ## 公网访问（SSH 反向隧道）
 
 本机主动连接你自己的公网服务器，建立 `ssh -R` 反向隧道，无需公网 IP、路由器端口

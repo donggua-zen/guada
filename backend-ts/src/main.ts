@@ -8,6 +8,7 @@ import { UrlService } from "./common/services/url.service";
 import { resolveAttachmentResponseHeaders } from "./common/utils/attachment-serving.util";
 import { createWinstonConfig } from './common/logger/winston.config';
 import { RequestTimingInterceptor } from "./common/interceptors/request-timing.interceptor";
+import { createHttpCompression } from "./common/middleware/http-compression.middleware";
 import { resolveSessionsBasePath } from "./common/utils/session-path.util";
 import * as express from "express";
 import * as path from "path";
@@ -182,6 +183,12 @@ async function bootstrap() {
   // 增强对中文文件名的支持
   app.use(express.urlencoded({ extended: true, limit: "50mb" }));
   app.use(express.json({ limit: "50mb" }));
+
+  // 响应压缩（br 优先 / gzip 兜底）：事件页与 SPA 产物体积大，低带宽访问
+  // （手机经 SSH 反向隧道）靠它把下行字节降到 1/4~1/8。必须挂在所有
+  // express.static 之前才能覆盖静态资源与 SPA 兜底路由。
+  // HTTP_COMPRESSION=off 可整条旁路（出问题时的 kill switch）。
+  app.use(createHttpCompression());
 
   // 基础静态文件目录（程序自带资源，如图片、模型等）
   const staticPath = process.env.STATIC_DIR || path.join(__dirname, "..", "static");
