@@ -92,6 +92,10 @@ function dirPath(filePath: string): string {
   overflow: hidden;
   background: var(--gd-color-surface);
   font-size: 12px;
+  /* 卡片是 .assistant-section（flex 列，align-items 非 stretch）的 shrink-to-fit 子项：
+     文件名 nowrap + 目录 nowrap 会把 max-content 撑出消息列，窄屏（移动端）下
+     列宽变成 max-content → 消息区出现横向滚动。宽度上限跟消息列走，行内再自行收缩。 */
+  max-width: 100%;
 }
 
 .fcb__header {
@@ -171,6 +175,7 @@ function dirPath(filePath: string): string {
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
+  min-width: 0;
   cursor: pointer;
   transition: background 0.15s;
 }
@@ -186,6 +191,11 @@ function dirPath(filePath: string): string {
   color: var(--gd-color-text);
   font-weight: 500;
   white-space: nowrap;
+  /* 文件名可收缩并省略：默认 min-width:auto 会锁在内容宽度，长文件名/长目录
+     互相顶宽，把整行撑出卡片 */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 文件名＝「打开文件」入口：用链接样式提示（hover 主题色 + 下划线），不加 tooltip；
