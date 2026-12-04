@@ -631,8 +631,10 @@ export class ShellPlugin extends PluginBase {
     if (pid && ctx?.session.sessionId) {
       // 旧 agent（<0.7）没有 process_done/readProcess：只登记 processId 供
       // turn.stopping 收割，不注册一个永远不会结算的 job。
-      const canRegisterJob =
-        !!execResult.jobId && target.provider.supportsRemoteJobs;
+      // 注意不能把 execResult.jobId 当作能力判据：该字段是 agent 对 execute
+      // 入参 jobId 的原样回显，而当前后端并未下发 jobId（恒为空）。能力只由
+      // agent 版本决定，否则 0.7+ agent 也永远不会注册，job_read 必然 unknown job。
+      const canRegisterJob = target.provider.supportsRemoteJobs;
       jobId = this.workspaceRouter.registerRemoteProcess(
         ctx.session.sessionId,
         pid,
@@ -652,9 +654,12 @@ export class ShellPlugin extends PluginBase {
     const jobHint = jobId
       ? ` Use job_read ${jobId} to read the output or job_stop to stop it.`
       : "";
+    // 只有真正注册成功的 job 才配叫 Job ID；否则退回旧的 processId 文案。
+    // 把 r:<连接>:<pid> 冒充 Job ID 会让模型拿它去 job_read，必然 unknown job。
+    const jobRef = jobId ? `Job ID: ${jobId}` : `processId: ${pid}`;
     const moved = args.background === true
-      ? `[Process moved to background. Job ID: ${jobId ?? pid}.`
-      : `[Command exceeded ${this.BACKGROUND_THRESHOLD_MS / 1000}s on the remote server, switched to background. Job ID: ${jobId ?? pid}.`;
+      ? `[Process moved to background. ${jobRef}.`
+      : `[Command exceeded ${this.BACKGROUND_THRESHOLD_MS / 1000}s on the remote server, switched to background. ${jobRef}.`;
     const content = `${execResult.output ? this.sanitize(execResult.output) : "(no output)"}${truncatedNote}\n${moved}${jobHint} Output is written to the remote log file: ${execResult.logFilePath || "(unknown)"} — read it with the read tool (workspace="${target.connectionName}").]`;
     meta.backgrounded = true;
     meta.processId = pid;

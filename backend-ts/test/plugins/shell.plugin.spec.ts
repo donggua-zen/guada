@@ -431,6 +431,135 @@ describe('ShellPlugin', () => {
     });
   });
 
+  describe('远程后台 job 注册', () => {
+    async function setupRemote(options: {
+      supportsRemoteJobs?: boolean;
+      execResult?: Record<string, any>;
+      registeredJobId?: string;
+    }) {
+      const tools: any[] = [];
+      const provider = {
+        supportsRemoteJobs: options.supportsRemoteJobs !== false,
+        execute: jest.fn(async () =>
+          options.execResult ?? {
+            kind: 'backgrounded',
+            processId: 'r:conn:p1',
+            // 0.7+ agent 对 execute 入参 jobId 的原样回显；后端未下发时为空
+            jobId: '',
+            output: '',
+            uptimeMs: 10,
+            waitMs: 10,
+            logFilePath: '/tmp/guada-logs/p1.out',
+          },
+        ),
+      };
+      const registerRemoteProcess = jest.fn(() => options.registeredJobId);
+      const pm = {
+        kill: jest.fn(),
+        writeToStdin: jest.fn(),
+        drainCompleted: jest.fn(async () => []),
+        listBySession: jest.fn(() => []),
+        getShellKind: () => 'gitbash',
+        getShellInfo: () => 'Git Bash',
+        isSandboxAvailable: jest.fn(async () => false),
+        execute: jest.fn(),
+      };
+
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          ShellPlugin,
+          { provide: ProcessManagerService, useValue: pm },
+          {
+            provide: AskService,
+            useValue: new AskService(new InteractionWaitService()),
+          },
+          { provide: PolicyRulesService, useValue: policyRulesStub() },
+          {
+            provide: WorkspaceToolRouter,
+            useValue: {
+              resolveRemoteTarget: async () => ({
+                connectionName: 'conn',
+                basePath: '/remote',
+                provider,
+              }),
+              registerRemoteProcess,
+            },
+          },
+        ],
+      }).compile();
+
+      const plugin = module.get<ShellPlugin>(ShellPlugin);
+      const api = {
+        registerNls: jest.fn(),
+        registerToolKit: jest.fn(() => ({
+          registerTool: jest.fn((tool: any) => tools.push(tool)),
+          registerPrompt: jest.fn(),
+        })),
+      };
+      await plugin.onLoad(api as any);
+      const tool = tools.find((t) => t.name === 'run_command');
+      const ctx = {
+        session: { sessionId: 'sess-remote', workspacePath: '/ws' },
+      } as any;
+      return { tool, ctx, provider, registerRemoteProcess };
+    }
+
+    it('0.7+ agent 未回显 jobId 也注册本地 job，Job ID 用 job-*', async () => {
+      const { tool, ctx, registerRemoteProcess } = await setupRemote({
+        registeredJobId: 'job-remote-1',
+      });
+
+      const result = await tool.execute(
+        { command: 'sleep 100', background: true },
+        ctx,
+        undefined,
+      );
+
+      // 能力只看 agent 版本；不能因为 jobId 回显为空就跳过注册
+      expect(registerRemoteProcess).toHaveBeenCalledWith(
+        'sess-remote',
+        'r:conn:p1',
+        'conn',
+        undefined,
+        expect.objectContaining({
+          command: 'sleep 100',
+          logFilePath: '/tmp/guada-logs/p1.out',
+        }),
+      );
+      expect(String(result.content)).toContain('Job ID: job-remote-1');
+      expect(String(result.content)).not.toContain('Job ID: r:conn:p1');
+      expect(result.meta.jobId).toBe('job-remote-1');
+    });
+
+    it('注册失败/旧 agent：回退 processId 文案，不冒充 Job ID', async () => {
+      const { tool, ctx, registerRemoteProcess } = await setupRemote({
+        supportsRemoteJobs: false,
+        registeredJobId: undefined,
+        execResult: {
+          kind: 'backgrounded',
+          processId: 'r:conn:p2',
+          output: '',
+          uptimeMs: 60_001,
+          waitMs: 60_001,
+          logFilePath: '/tmp/guada-logs/p2.out',
+        },
+      });
+
+      const result = await tool.execute({ command: 'sleep 100' }, ctx, undefined);
+
+      expect(registerRemoteProcess).toHaveBeenCalledWith(
+        'sess-remote',
+        'r:conn:p2',
+        'conn',
+        undefined,
+        undefined,
+      );
+      expect(String(result.content)).toContain('processId: r:conn:p2');
+      expect(String(result.content)).not.toContain('Job ID:');
+      expect(result.meta.jobId).toBeUndefined();
+    });
+  });
+
   // handleTurnStopping 已移除：回合续跑不再由 shell 插件承担。
   // job 完成改由 JobNotifier 的边界注入（回合内）+ 新回合兜底统一交付，
   // 覆盖见 src/modules/jobs/job-notifier.service.spec.ts。
