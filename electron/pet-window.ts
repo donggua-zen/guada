@@ -872,7 +872,17 @@ export class PetWindowController {
     // 悬浮于全屏应用之上（macOS 需要显式声明；Windows 靠 alwaysOnTop 的 screen-saver 层级）
     win.setAlwaysOnTop(true, "screen-saver");
     if (process.platform === "darwin") {
-      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      // skipTransformProcessType 必须为 true。
+      //
+      // 默认（false）时 Electron 会在 UIElementApplication 与 ForegroundApplication
+      // 之间做进程类型转换，官方文档明确说明这会「每次调用都短暂隐藏窗口和 Dock」，
+      // 实测表现为本应用失活、主窗口 blur（isVisible 仍为 true）——用户看到的就是
+      // 启动页结束后主界面跑到后台、要点一下 Dock 才回来。
+      // 加上这个选项后不再做转换，桌宠依旧全空间 + 全屏可见，且不打断激活状态。
+      win.setVisibleOnAllWorkspaces(true, {
+        visibleOnFullScreen: true,
+        skipTransformProcessType: true,
+      });
     }
     // Windows：阻止点击抢焦点（focusable 保持 true，否则 forward 转发失效）
     try {
