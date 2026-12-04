@@ -340,9 +340,10 @@ function verifyBetterSqlite3Abi() {
     })
     return true
   } catch (e) {
-    const detail = String(e.stderr || e.message || '')
-      .split(/\r?\n/)
-      .find((line) => line.includes('NODE_MODULE_VERSION'))
+    const raw = String(e.stderr || e.message || '').trim()
+    const detail =
+      raw.split(/\r?\n/).find((line) => line.includes('NODE_MODULE_VERSION')) ||
+      raw.split(/\r?\n/).find(Boolean)
     console.warn(`  ⚠️  better-sqlite3 无法在 Electron ${ELECTRON_VERSION} 下加载${detail ? '：' + detail.trim() : ''}`)
     return false
   }

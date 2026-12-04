@@ -33,7 +33,9 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y \
             git curl ca-certificates build-essential gcc-10 g++-10 python3 fakeroot dpkg \
             libarchive-tools xz-utils libnss3 libgbm1 libgtk-3-0 libxss1 \
-            libatk-bridge2.0-0 libcups2 libatspi2.0-0 libasound2
+            libatk-bridge2.0-0 libcups2 libatspi2.0-0 libasound2 \
+            libxshmfence1 libdrm2 libxcomposite1 libxdamage1 libxrandr2 \
+            libpango-1.0-0 libcairo2 libatk1.0-0 libnotify4 libxtst6 libsecret-1-0
 
       - name: 检出代码
         uses: actions/checkout@v7
