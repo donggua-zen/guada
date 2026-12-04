@@ -15,6 +15,7 @@
  *   --config <path>       默认 ../ai_web/backend/config.json
  *   --file <path>         改用本地 latest.yml（默认从 GitCode 拉取）
  *   --mac-file <path>     可选：本地 latest-mac-arm64.yml，用于写入 downloads.mac（macOS 应用内更新）
+ *   --linux-file <path>   可选：本地 latest-linux.yml，用于写入 downloads.linux（Linux deb 应用内更新）
  *   --version-code <n>    手动指定 versionCode（默认按 major*100 + minor*10 + patch 计算）
  *   --date <YYYY-MM-DD>   默认今天
  *   --description <text>  覆盖更新说明（默认保留 config 现有值）
@@ -179,6 +180,25 @@ async function main() {
     };
   }
 
+  // Linux 应用内更新：downloads.linux 指向 deb（AppImage 暂不发、不自更新）。
+  let linuxDownload = null;
+  if (args["linux-file"]) {
+    const linuxPath = path.resolve(repoRoot, args["linux-file"]);
+    if (!fs.existsSync(linuxPath)) throw new Error(`latest-linux.yml 不存在：${linuxPath}`);
+    const linuxMeta = yaml.load(fs.readFileSync(linuxPath, "utf8"));
+    const linuxFile = Array.isArray(linuxMeta?.files) ? linuxMeta.files[0] : null;
+    if (!linuxFile?.url || !linuxFile?.sha512) {
+      throw new Error("latest-linux.yml 缺少 files[0].url 或 sha512");
+    }
+    const linuxName = path.basename(decodeURIComponent(String(linuxFile.url)));
+    linuxDownload = {
+      url: `${GITCODE_REPO}/releases/download/v${version}/${encodeURIComponent(linuxName)}`,
+      fileName: linuxName,
+      sha512: String(linuxFile.sha512),
+      size: Number(linuxFile.size || 0),
+    };
+  }
+
   const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
   const next = {
     ...config,
@@ -197,10 +217,14 @@ async function main() {
         blockmapUrl,
       },
       ...(macDownload ? { mac: macDownload } : {}),
+      ...(linuxDownload ? { linux: linuxDownload } : {}),
     },
   };
   if (!macDownload && next.downloads.mac) {
     console.warn("⚠️  未提供 --mac-file，downloads.mac 保留旧值，请在发版时更新");
+  }
+  if (!linuxDownload && next.downloads.linux) {
+    console.warn("⚠️  未提供 --linux-file，downloads.linux 保留旧值，请在发版时更新");
   }
 
   if (args.description) next.description = String(args.description);
@@ -219,6 +243,10 @@ async function main() {
   if (macDownload) {
     console.log(`  macOS 应用内更新：${macDownload.fileName}（${(macDownload.size / 1024 / 1024).toFixed(1)} MB）`);
     console.log(`    ${macDownload.url}`);
+  }
+  if (linuxDownload) {
+    console.log(`  Linux 应用内更新：${linuxDownload.fileName}（${(linuxDownload.size / 1024 / 1024).toFixed(1)} MB）`);
+    console.log(`    ${linuxDownload.url}`);
   }
   console.log("");
 

@@ -28,7 +28,7 @@ const GITCODE_REPO = 'donggua_sherlock/GuaDaAI';
 const GITHUB_REPO = 'donggua-zen/guada';
 const GITCODE_API = `https://api.gitcode.com/api/v5/repos/${GITCODE_REPO}`;
 // .blockmap 是 NSIS 差量更新的元数据，必须和新版安装包放在同一个 release 目录。
-const UPLOAD_EXTS = ['.dmg', '.exe', '.yml', '.blockmap'];
+const UPLOAD_EXTS = ['.dmg', '.exe', '.deb', '.yml', '.blockmap'];
 
 const args = process.argv.slice(2);
 const tag = args.find((a) => !a.startsWith('--'));

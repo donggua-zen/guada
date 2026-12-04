@@ -422,7 +422,7 @@ jobs:
             echo ""
             echo "### GitHub 直链"
             echo ""
-            jq -r '.assets[] | select(.name | endswith(".dmg") or endswith(".exe")) | "- \(.name)（\(.size / 1048576 | floor) MB）：\(.browser_download_url)"' /tmp/gh-release.json
+            jq -r '.assets[] | select(.name | endswith(".dmg") or endswith(".exe") or endswith(".deb")) | "- \(.name)（\(.size / 1048576 | floor) MB）：\(.browser_download_url)"' /tmp/gh-release.json
           } > /tmp/body-gitcode.md
           # Gitee 镜像：说明 + 官网下载页（不附二进制，也不列 GitHub 直链）
           {

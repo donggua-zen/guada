@@ -1,0 +1,75 @@
+name: Linux build test
+
+# 只做 Linux deb 构建冒烟，不发 Release：
+#   Actions → Linux build test → Run workflow
+# 产物：GuaDa-<version>-linux-x64.deb + latest-linux.yml（artifact）
+on:
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    name: Linux x64 (deb)
+    # 20.04 容器保证 deb 的 glibc 下限与旧版 Ubuntu 兼容
+    runs-on: ubuntu-22.04
+    container:
+      image: ubuntu:20.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: 安装容器基础依赖
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            git curl ca-certificates build-essential python3 fakeroot dpkg \
+            libarchive-tools xz-utils libnss3 libgbm1 libgtk-3-0 libxss1 \
+            libatk-bridge2.0-0 libcups2 libatspi2.0-0 libasound2
+
+      - name: 检出代码
+        uses: actions/checkout@v7
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: 安装 Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            backend-ts/pnpm-lock.yaml
+            frontend/pnpm-lock.yaml
+
+      - name: 安装依赖
+        run: pnpm install
+
+      - name: 准备构建（清理 release/ + 编译 Electron 主进程）
+        run: pnpm run build:electron:pre
+
+      - name: 构建后端（含原生模块裁剪与重建）
+        run: pnpm run build:electron:backend
+
+      - name: 构建前端
+        run: pnpm run build:electron:frontend
+
+      - name: 校验 Computer sidecar / ABI
+        run: |
+          pnpm run verify:sidecar
+          pnpm run test:computer-sidecar
+
+      - name: 打包 deb
+        run: pnpm run build:electron:package:linux
+
+      - name: 校验 asar 布局与运行期依赖
+        run: pnpm run verify:asar
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: GuaDa-linux-x64
+          if-no-files-found: error
+          path: |
+            release/*.deb
+            release/latest-linux.yml
