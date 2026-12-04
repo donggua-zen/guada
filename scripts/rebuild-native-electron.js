@@ -320,6 +320,7 @@ function verifyBetterSqlite3Abi() {
     console.warn('  ⚠️  better-sqlite3 原生二进制不存在')
     return false
   }
+  console.log(`  · 校验二进制：${nativeBinary}（${fs.statSync(nativeBinary).size} bytes）`)
 
   let electronBin
   try {
@@ -345,6 +346,7 @@ function verifyBetterSqlite3Abi() {
       raw.split(/\r?\n/).find((line) => line.includes('NODE_MODULE_VERSION')) ||
       raw.split(/\r?\n/).find(Boolean)
     console.warn(`  ⚠️  better-sqlite3 无法在 Electron ${ELECTRON_VERSION} 下加载${detail ? '：' + detail.trim() : ''}`)
+    console.warn(`     完整错误：${raw.slice(0, 1200).replace(/\n/g, '\n       ')}`)
     return false
   }
 }
