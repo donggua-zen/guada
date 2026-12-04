@@ -36,6 +36,13 @@ export const PET_WINDOW_HEIGHT = 380;
 
 /** 宠物基准显示高度（CSS px） */
 export const PET_BASE_PX = 210;
+/**
+ * macOS 桌宠显示后归还焦点的延迟（ms）。
+ *
+ * showInactive() 导致的失活是异步生效的：同一 tick 内 focus() 会被随后的失活
+ * 覆盖（实测 delay=0 无效、100ms 稳定生效）。
+ */
+const FOCUS_RESTORE_DELAY_MS = 120;
 /** 缩放范围：60% ~ 200%。下限保证还看得清，上限避免占满半个屏幕 */
 export const PET_MIN_SCALE = 0.6;
 export const PET_MAX_SCALE = 2;
@@ -477,6 +484,15 @@ export interface PetWindowOptions {
   preloadPath: string;
   /** 位置记忆文件绝对路径 */
   positionFile: string;
+  /**
+   * 桌宠窗口显示后回调（仅 macOS 需要）。
+   *
+   * macOS 上「screen-saver 层级 + 全空间可见」的悬浮窗调用 showInactive() 时
+   * 会把本应用从当前激活状态踢掉（实测主窗口收到 blur 但 isVisible() 仍为 true），
+   * 表现为「启动页结束后主窗口跑到后台，要点一下 Dock 才回来」。
+   * 主进程在此回调里把焦点还给主窗口。
+   */
+  onShown?: () => void;
 }
 
 /** 桌宠气泡列表里的一条会话摘要（与前端 petState.ts 的 PetSessionBrief 同构） */
@@ -636,7 +652,7 @@ export class PetWindowController {
       return;
     }
     // 新窗的首次 show 是「装载显示」，不该再触发重建
-    fresh.showInactive();
+    this.showInactiveGuarded(fresh);
     // 新窗已经开始绘制后再移除旧窗，避免中间出现空帧
     setTimeout(() => {
       if (!old.isDestroyed()) old.destroy();
@@ -666,7 +682,7 @@ export class PetWindowController {
       return;
     }
     if (!win.isVisible()) {
-      win.showInactive();
+      this.showInactiveGuarded(win);
     }
     this.startPoll();
     this.startStateSampler();
@@ -967,7 +983,7 @@ export class PetWindowController {
     const win = this.ensureWindow();
     if (!win) return;
     if (!win.isVisible()) {
-      win.showInactive();
+      this.showInactiveGuarded(win);
       // 重新显示后强制重新判定一次穿透
       this.appliedIgnore = null;
       this.startPoll();
@@ -990,9 +1006,31 @@ export class PetWindowController {
   show(): void {
     const win = this.ensureWindow();
     if (!win || win.isVisible()) return;
-    win.showInactive();
+    this.showInactiveGuarded(win);
     this.appliedIgnore = null;
     this.startPoll();
+  }
+
+  /**
+   * 显示桌宠窗口，并把被抢走的激活状态还给主窗口。
+   *
+   * 仅在 macOS 上会出问题：窗口同时具备「screen-saver 层级」和「全空间可见」时，
+   * showInactive() 会让本应用失活 —— 主窗口 isVisible() 仍为 true，但已排到
+   * 其他应用之后，用户必须点一次 Dock 才回来。见 PetWindowOptions.onShown。
+   *
+   * 两个约束（都经实测）：
+   * - 必须延迟归还：失活是异步生效的，同一 tick 里 focus() 会被随后的失活覆盖，
+   *   实测 100ms 后调用即可稳定生效。
+   * - 仅在显示前本应用处于激活状态时归还：用户正用别的应用时，桌宠因设置变更或
+   *   系统唤醒重新显示，不应把焦点抢过来。
+   */
+  private showInactiveGuarded(win: BrowserWindow): void {
+    const shouldRestoreFocus =
+      process.platform === "darwin" && BrowserWindow.getFocusedWindow() !== null;
+    win.showInactive();
+    if (shouldRestoreFocus) {
+      setTimeout(() => this.options.onShown?.(), FOCUS_RESTORE_DELAY_MS);
+    }
   }
 
   hide(): void {
