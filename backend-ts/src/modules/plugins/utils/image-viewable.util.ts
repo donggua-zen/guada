@@ -84,45 +84,69 @@ export function isViewableImageExtension(ext?: string | null): boolean {
   return VIEWABLE_EXTENSION_SET.has((ext ?? "").replace(/^\./, "").toLowerCase());
 }
 
+/** 文件名里的扩展名（小写、不带点）；无扩展名返回空串 */
+function extensionOf(fileName: string): string {
+  return (fileName.match(/\.([^.]+)$/) ?? [])[1]?.toLowerCase() ?? "";
+}
+
 /**
- * 判定一张磁盘图片能否被 `image_view` 查看。能 → 返回真实 MIME 与尺寸；
- * 不能 → 抛出带**可执行建议**的错误（模型据以转格式，而不是拿到一句自相矛盾的成功）。
+ * 第 1 道：扩展名白名单（**零 IO**）。
  *
- * 第 1 道只看扩展名（零 IO）；第 2 道读字节做 metadata()，只读头部、不解码像素
- * （实测 4000x3000 的 JPEG：metadata ≈1ms，完整转码 ≈687ms）。
+ * 调用方必须在读文件**之前**调用：不在表里的连文件都不读——否则模型把一个大视频、
+ * 压缩包误当图片调用时，会先把整个文件读进内存再拒绝。
+ * 这一道也让「bmp 不能看」在扩展名层面就确定，不依赖 sharp 构建的具体能力。
+ * 不在白名单 → 抛出带支持格式清单的错误；通过 → 原样返回。
  */
-export async function assertViewableImageFile(
-  filePath: string,
+export function assertViewableImageExtension(fileName: string): void {
+  const ext = extensionOf(fileName);
+  if (isViewableImageExtension(ext)) return;
+  throw new Error(
+    `无法查看图片「${fileName}」：不支持的图片格式${ext ? ` .${ext}` : "（无扩展名）"}。` +
+      `image_view 支持：${[...new Set(VIEWABLE_IMAGE_EXTENSIONS)]
+        .map((e) => `.${e}`)
+        .join(" / ")}。` +
+      `请先将该文件转换为 PNG 或 JPEG，再重新调用。`,
+  );
+}
+
+/**
+ * 第 2 道：字节探测（sharp metadata()）。扩展名在白名单不代表内容是那个格式
+ * （改了后缀、文件损坏、用了本环境解不了的编码如 HEVC 的 HEIC），字节才是真相。
+ *
+ * 只读头部元数据、不解码像素（实测 4000x3000 的 JPEG：metadata ≈1ms，完整转码 ≈687ms）。
+ * 能解码 → 返回按字节判定的真实 MIME 与尺寸；不能 → 抛出带可执行建议的错误。
+ */
+export async function assertDecodableImage(
+  fileName: string,
   bytes: Buffer,
 ): Promise<ViewableImageProbe> {
-  const fileName = filePath.replace(/^.*[/\\]/, "");
-  const ext = (fileName.match(/\.([^.]+)$/) ?? [])[1]?.toLowerCase() ?? "";
-
-  // 第 1 道：扩展名白名单。不在表里直接拒——省掉一次读盘与解码尝试，
-  // 也让「bmp 不能看」这件事在扩展名层面就确定，不依赖 sharp 构建的具体能力。
-  if (!isViewableImageExtension(ext)) {
-    throw new Error(
-      `无法查看图片「${fileName}」：不支持的图片格式${ext ? ` .${ext}` : "（无扩展名）"}。` +
-        `image_view 支持：${[...new Set(VIEWABLE_IMAGE_EXTENSIONS)]
-          .map((e) => `.${e}`)
-          .join(" / ")}。` +
-        `请先将该文件转换为 PNG 或 JPEG，再重新调用。`,
-    );
-  }
-
-  // 第 2 道：字节探测。扩展名在白名单不代表内容是那个格式（改了后缀、文件损坏、
-  // 用了本环境解不了的编码如 HEVC 的 HEIC）。
   let meta: sharp.Metadata;
   try {
     meta = await sharp(bytes, PROBE_OPTS).metadata();
   } catch (error: any) {
-    throw new Error(describeUnviewable(error, fileName, ext));
+    throw new Error(describeUnviewable(error, fileName, extensionOf(fileName)));
   }
   return {
     mimeType: FORMAT_TO_MIME[meta.format ?? ""] ?? `image/${meta.format}`,
     width: meta.width ?? 0,
     height: meta.height ?? 0,
   };
+}
+
+/**
+ * 两道关的组合，供**字节已在手**的调用方使用（先零 IO 判扩展名，再按字节探测）。
+ * 需要自己读文件的调用方请分开调用两道，把 readFile 夹在中间。
+ *
+ * 能看 → 返回真实 MIME 与尺寸；不能 → 抛错（模型据以转格式，而不是拿到一句
+ * 自相矛盾的成功）。
+ */
+export async function assertViewableImageFile(
+  filePath: string,
+  bytes: Buffer,
+): Promise<ViewableImageProbe> {
+  const fileName = filePath.replace(/^.*[/\\]/, "");
+  assertViewableImageExtension(fileName);
+  return assertDecodableImage(fileName, bytes);
 }
 
 /**

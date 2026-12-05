@@ -169,3 +169,18 @@ export function resolveThinkingEffort(
   if (resolution.unsupported) return undefined;
   return resolution.effort;
 }
+
+/**
+ * 模型是否接受图片输入 —— L1 管线、请求组装、摘要回退与 image_view 共用的**唯一判据**
+ * （inputCapabilities 含 image）。
+ *
+ * 必须只有这一份：管线按它决定图片块是原样送出还是投影成文本，image_view 按它决定
+ * 直接回图还是交给视觉助手描述。两处判定一旦不一致（此前插件额外认 features 里的
+ * vision 标记），就会出现「工具把图回给模型 → 模型其实收不到 → 投影文案又让模型
+ * 再调一次工具」的循环。
+ */
+export function acceptsImageInput(
+  model: { config?: { inputCapabilities?: string[] } } | undefined | null,
+): boolean {
+  return model?.config?.inputCapabilities?.includes('image') ?? false;
+}

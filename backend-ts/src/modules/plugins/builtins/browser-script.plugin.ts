@@ -355,7 +355,7 @@ The script may use top-level await and must end with \`return <JSON-serializable
     const output: any = { content: parts.join("\n") };
 
     // 不只附图给多模态模型：会话副本始终存在，纯文本模型由 L1 管线投影成
-    // 「会话路径 + 调 image_recognize」的文本。
+    // 「会话路径 + 调 image_view」的文本。
     const withRef = result.screenshots.filter(
       (shot): shot is BrowserScriptScreenshot & { ref: FileRef } => !!shot.ref,
     );

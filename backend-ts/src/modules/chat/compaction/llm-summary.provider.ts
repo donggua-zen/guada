@@ -13,7 +13,10 @@
 import { Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { LLMService } from '../../llm-core/llm.service';
-import { resolveThinkingEffort } from '../../llm-core/utils/model-config.helper';
+import {
+  acceptsImageInput,
+  resolveThinkingEffort,
+} from '../../llm-core/utils/model-config.helper';
 import type { RuntimeProviderConfig } from '../../llm-core/utils/provider-runtime.util';
 import { BlockAssembler } from '../block-assembler';
 import type { Message } from '../../../common/types/conversation.types';
@@ -200,8 +203,7 @@ export class LLMSummaryProvider implements SummaryProvider {
         params.model = this.model.modelName || params.model;
         params.providerConfig = this.model.provider ?? params.providerConfig;
         params.modelCapabilities = {
-          supportsImageInput:
-            this.model.config?.inputCapabilities?.includes('image') ?? false,
+          supportsImageInput: acceptsImageInput(this.model),
         };
         params.thinkingEffort = resolveThinkingEffort(this.model, 'none');
         params.temperature = this.model.config?.temperature ?? 0.4;

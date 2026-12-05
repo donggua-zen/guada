@@ -469,6 +469,28 @@ export class PluginsController {
       );
     }
 
+    // 看图入口统一为 image_view（image_recognize 是纯文本模型专用的识别工具，已并入，
+    // 不再注册）。此处保留展示映射，使历史会话中持久化的 image_recognize 工具调用块
+    // 仍按原样渲染；NLS 键保留在 image_recognition 语言包中（插件仍加载，故可解析）。
+    if (!result["image_recognize"]) {
+      result["image_recognize"] = this.nlsService.resolveDisplay(
+        "image_recognition",
+        {
+          text: {
+            executing: "%image_recognize.executing%",
+            completed: "%image_recognize.completed%",
+          },
+          aggregate: {
+            executing: "%image_recognize.aggregate.executing%",
+            completed: "%image_recognize.aggregate.completed%",
+          },
+          argsKey: "image_path",
+          icon: "vision",
+        },
+        nlsLocale,
+      );
+    }
+
     return result;
   }
 
