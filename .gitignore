@@ -103,5 +103,8 @@ pet-market/
 # qi-dusk-skin 独立仓库工作区（dev 加载用 junction，见 ../guada_plugins）
 plugins/qi-dusk-skin/
 
+# clay-skin 同上（黏土拟态主题，junction → ../guada_plugins/guada-plugin-clay-skin）
+plugins/clay-skin/
+
 # 本地演示/调试页面（不参与构建与发布）
 /demo/

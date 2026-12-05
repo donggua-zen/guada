@@ -5,3 +5,8 @@
 #   - task.toml / *.py / *.mjs：由 Linux 工具链读取，统一 LF 避免噪音
 # Windows 上 core.autocrlf=true 时，若不钉死，checkout 会转成 CRLF 而弄坏它们。
 eval/** text eol=lf
+
+# ── husky 钩子脚本固定 LF ───────────────────────────────────────────────────
+# Windows 上 core.autocrlf=true 时检出会把它们写成 CRLF；能否照常执行取决于跑钩子的
+# sh 是否容忍行尾的 CR（Git for Windows 的 sh 容忍，别的环境不保证），所以钉死为 LF。
+.husky/* text eol=lf

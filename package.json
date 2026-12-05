@@ -92,6 +92,7 @@
     "build:electron:mac": "pnpm run build:electron:pre && concurrently --names BACKEND,FRONTEND \"pnpm run build:electron:backend\" \"pnpm run build:electron:frontend\" && pnpm run build:electron:package:mac",
     "build:electron:dir": "pnpm run build:electron-ts && concurrently --names BACKEND,FRONTEND \"pnpm run build:electron:backend\" \"pnpm run build:electron:frontend\" && pnpm run build:electron:package:dir",
     "postinstall": "pnpm --dir backend-ts install && pnpm --dir frontend install && node scripts/ensure-pty-spawn-helper.js --warn-only",
+    "prepare": "husky",
     "manual:pet-real-drag": "node scripts/run-electron.cjs scripts/manual-test-pet-real-drag.js",
     "manual:pet-unlock-drag": "node scripts/run-electron.cjs scripts/manual-test-pet-unlock-drag.js",
     "test:pet-lifecycle:electron": "node scripts/run-electron.cjs scripts/test-pet-interacting-lifecycle.js",
@@ -118,7 +119,9 @@
     "electron-builder": "^24.13.3",
     "esbuild": "^0.28.2",
     "glob": "^10.5.0",
+    "husky": "^9.1.7",
     "ivya": "1.8.2",
+    "lint-staged": "^16.4.0",
     "rcedit": "^5.0.1",
     "typescript": "^6.0.0",
     "wait-on": "^9.0.0"
