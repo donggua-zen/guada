@@ -19,7 +19,9 @@
               <span class="text-base text-gray-900 dark:text-[#e8e9ed]">{{ t('settings.userSecurity.loginManagedBy', { name: providerName }) }}</span>
               <span class="text-xs text-gray-500 dark:text-[#8b8d95]">{{ t('settings.userSecurity.loginManagedByDesc') }}</span>
             </div>
-            <GdButton @click="handleLogout">{{ t('ui.sidebar.logout') }}</GdButton>
+            <!-- 只在「确实需要登录」时提供退出：免密模式下退出会被 /login 的反向守卫
+                 立刻自动进入，按钮点了也没有效果（侧边栏同款条件）。 -->
+            <GdButton v-if="authStore.authRequired" @click="handleLogout">{{ t('ui.sidebar.logout') }}</GdButton>
           </div>
         </div>
       </div>

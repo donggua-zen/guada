@@ -197,7 +197,7 @@ const SYSTEM_REMINDER_RE = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
 const TASK_NOTIFICATION_RE = /<task-notification>[\s\S]*?<\/task-notification>/g;
 
 /**
- * user content 块数组 → 人类真实提问（对齐 dsh-chat-import 的口径）：
+ * user content 块数组 → 人类真实提问：
  * 1) 权威：<user_query> 包住的正文；
  * 2) 回退：剥掉 <system-reminder> / <task-notification> 整块后去标签取纯文本。
  * 始终去首尾空白；非数组 content 得 ''。

@@ -4,7 +4,7 @@
  * 源格式：~/.claude/projects/{转义项目目录}/{sessionId}.jsonl，每行一个 JSON 对象。
  * 目录名是项目路径的转义形式，本解析器不解读它——真实 cwd 从记录的 cwd 字段读。
  *
- * 解析规则（参照 zcode claudeNativeSessionImportParser 的口径，输出换成我们的 Turn[]）：
+ * 解析规则（源格式 → 本项目 Turn[]）：
  * - 一条可见 user 记录开一个新 Turn；其后到下一条 user 之间的 assistant / tool_result
  *   记录都归入该 Turn。
  * - assistant 连续多条记录（text / tool_use 混合）合成一条 assistant Message：

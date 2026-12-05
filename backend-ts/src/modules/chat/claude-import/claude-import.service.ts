@@ -65,7 +65,7 @@ import { resolveContextWindowBudget } from "../compaction/window-budget";
 
 /** 候选列表的展示附加字段（两来源共用，缺省即 UI 不渲染该项） */
 interface ImportCandidateExtras {
-  /** 源 jsonl 字节数（claudeCode 专用：zcode 的库体积对每条候选都一样，无意义） */
+  /** 源 jsonl 字节数（claudeCode 专用：该来源的库体积对每条候选都一样，无意义） */
   sizeBytes?: number;
   /** 源会话消息行数（zcode 专用：claudeCode 扫描只读头部，不算全量） */
   messageCount?: number;
@@ -746,7 +746,7 @@ export class ClaudeImportService {
       return;
     }
 
-    // workspace：源 directory 仍存在才复用（对齐 Claude 导入的校验策略）
+    // workspace：源 directory 仍存在才复用（与其它导入源同一套校验策略）
     const dir = summary.directory;
     let workspacePath: string | undefined;
     if (dir && fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
@@ -955,7 +955,7 @@ export class ClaudeImportService {
     });
 
     try {
-      // 压缩点合成为我们的 compaction 三事件（与 ZCode/Claude 导入同一套语义）
+      // 压缩点合成为我们的 compaction 三事件（与其它导入源同一套语义）
       const compactions = this.buildImportCompactions(parsed.turns, parsed.compactions);
       const importOpts = {
         ...(compactions.length > 0 ? { compactions } : {}),

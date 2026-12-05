@@ -1,7 +1,7 @@
 /**
  * ZCode 自家会话库（~/.zcode/cli/db/db.sqlite）只读 reader → 本项目 Turn[]。
  *
- * 数据模型（见 zcode 仓库 apps/zcode-cli/packages/adapters/src/storage/session-store/）：
+ * 数据模型：
  * - session 表：会话元数据（title/time_created/time_updated/directory/task_type/parent_id/
  *   time_deleted）。导入候选只取 interactive|fork 且 parent_id IS NULL（subagent、workflow
  *   子会话、侧边问答是独立 session 行，靠 task_type/parent_id 过滤）。
@@ -12,9 +12,9 @@
  *
  * 读取规则：
  * - 权威顺序：message 按 (sequence IS NULL), sequence, time_created, rowid；part 按
- *   (sequence IS NULL), sequence, time_created, id（对齐 zcode repositories/messages.ts）。
+ *   (sequence IS NULL), sequence, time_created, id。
  * - 只读打开：`mode=ro`；不执行任何 PRAGMA/写入，避免触发库内迁移账本。WAL 模式下
- *   并发只读不阻塞 zcode 写入方。用完即关。
+ *   并发只读不阻塞写入方。用完即关。
  * - 宽容解析：data 是无 schema 演进的 JSON，旧冻结字段（providerID/modelID/variant、
  *   user 的 model:{}）忽略；坏 JSON 行跳过；sequence NULL 由排序兜底。
  * - 非对话内容全部丢弃：timeline / compaction / retry / step-start / step-finish /
@@ -83,14 +83,14 @@ export interface ParsedZcodeCompaction {
 
 // ─── 数据库定位 ───
 
-/** 多候选根：覆盖 zcode 数据目录被重定向的场景（对齐 Claude 扫描的多根策略） */
+/** 多候选根：覆盖数据目录被重定向的场景（多根扫描策略与其它导入源一致） */
 export function zcodeDbPaths(): string[] {
   const roots = new Set<string>();
   const home = os.homedir();
   if (home) roots.add(path.join(home, ".zcode", "cli", "db", "db.sqlite"));
   const envHome = process.env.HOME;
   if (envHome) roots.add(path.join(envHome, ".zcode", "cli", "db", "db.sqlite"));
-  // zcode 的 getDataBaseDir() 支持 ZCODE_DATA_BASE_DIR 覆盖；我们兼容该变量与本项目惯例的 USERDATA_DIR
+  // 兼容数据目录覆盖变量 ZCODE_DATA_BASE_DIR；也支持本项目惯例的 USERDATA_DIR
   const dataBase = process.env.ZCODE_DATA_BASE_DIR;
   if (dataBase) roots.add(path.join(dataBase, "cli", "db", "db.sqlite"));
   const userdata = process.env.USERDATA_DIR;
@@ -121,7 +121,7 @@ function parseJsonField(raw: unknown): Record<string, any> {
   }
 }
 
-/** zcode 的 session.revert（conversation rewind 游标） */
+/** 会话回退游标（revert 表：conversation rewind） */
 export interface ZcodeSessionRevert {
   targetMessageID?: string;
   createdMessageID?: string;
@@ -130,9 +130,9 @@ export interface ZcodeSessionRevert {
 }
 
 /**
- * 计算当前活跃对话分支（对齐 zcode contracts/src/rewind 的 selectActiveConversationBranch）。
+ * 计算当前活跃对话分支（按 keptMessageIDs / branchCutAfterMessageID 还原活跃视图）。
  *
- * zcode 是 append-only 存储：编辑/重试走 rewind，旧分支消息仍留在库里。
+ * 该存储是 append-only：编辑/重试走 rewind，旧分支消息仍留在库里。
  * active branch = keptMessageIDs + branchCutAfterMessageID 之后新追加的消息；
  * 旧分支（kept 之后、cut 及之前）被排除。只按最新一条 revert 记录即可：
  * keptMessageIDs 是对"当时活跃视图"算出来的，旧旧分支既不在 kept 也不在 cut 之后。
@@ -151,7 +151,7 @@ export function selectActiveBranch<T extends { id: string }>(
 
   let kept: T[];
   if (revert.keptMessageIDs) {
-    // 与 zcode 一致：空数组也算「显式 kept 为空」
+    // 空数组也算「显式 kept 为空」
     kept = revert.keptMessageIDs
       .map((id) => byId.get(id))
       .filter((message): message is T => message !== undefined);

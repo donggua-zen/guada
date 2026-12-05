@@ -1,8 +1,8 @@
 /**
  * 思考档位中立词表
  *
- * 规范档位 8 档，结构对齐 pi-ai 的 ModelThinkingLevel 词表，
- * 禁用档保留本项目历史拼写 `none`（pi-ai 为 `off`，YAML 加载时归一）。
+ * 规范档位 8 档。
+ * 禁用档保留本项目历史拼写 `none`（YAML 加载时归一）。
  *
  * `on`（"思考模式"）是正典档位：表达"纯开关承载"的思考——开启但不指定
  * 强度。它只对**有真开关字段**的 thinkingFormat 有意义（deepseek/zai/qwen/
@@ -63,7 +63,7 @@ export function normalizeThinkingEffort(
 }
 
 /**
- * 逐模型档位→wire 值映射（对齐 pi-ai thinkingLevelMap）。
+ * 逐模型档位→wire 值映射（档位 → wire 字面量）。
  * 键为规范档位；值为 wire 侧字面量，null 表示该档不支持。
  * 完整语义与归一规则见文件下方 `ThinkingEffortMap` 的文档与 normalizeEffortMap。
  */

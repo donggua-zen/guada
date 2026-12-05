@@ -20,7 +20,7 @@
  *   `function_call_output`、`custom_tool_call`、`custom_tool_call_output`、`reasoning`。
  *   `reasoning` 的可读文本在 `summary[].text`，`encrypted_content` 不读。
  *
- * 注入过滤（与 dsh-chat-import 插件同口径）：user 消息里以 `<` 开头的环境块、
+ * 注入过滤：user 消息里以 `<` 开头的环境块、
  * `# AGENTS.md` 等注入前缀、以及 `<external_codex_apps_open_page>…</…>` 页面上下文
  * 都不是人类输入，过滤后为空的消息不开轮。图片不迁移，记 `[attachment]` 占位。
  */

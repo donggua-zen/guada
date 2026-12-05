@@ -42,7 +42,7 @@ models:               # 可选；缺省时回退类型内置目录
     isActive: true    # false = 从选择器隐藏但保留配置
 ```
 
-> **能力 = 档位声明（对齐 DSH）**：一个模型能不能思考，由它声明的档位唯一表达。
+> **能力 = 档位声明**：一个模型能不能思考，由它声明的档位唯一表达。
 > 空菜单 / 未声明即不能思考——不发思考参数、不回传推理内容、UI 不显示档位控件。
 > 实例文件也可以在 provider 级写 `thinking.defaultEfforts`（显式声明，供整组
 > 未单独声明的模型继承）；类型卡**不再**预置这种兜底，避免任意模型白得档位。
@@ -64,7 +64,7 @@ style 只表达**供应商方言**（三种）；报文信封（chat completions
 > 历史遗留：曾存在 `thinking-toggle-response`（Responses 变体）与
 > `reasoning-split`（MiniMax 自家 `reasoning_split` 参数）两种拼法。前者语义与
 > `thinking-toggle` 在 Responses 侧完全一致，后者随 MiniMax 切到 Anthropic 兼容
-> 端点（`api.minimax.io/anthropic`，对齐 DSH/pi-ai）而废弃。均已删除——旧文件
+> 端点（`api.minimax.io/anthropic`）而废弃。均已删除——旧文件
 > 若含这些值按未知风格处理，回退协议默认。
 
 档位中立词表：`none | minimal | low | medium | high | xhigh | max`
@@ -72,8 +72,8 @@ style 只表达**供应商方言**（三种）；报文信封（chat completions
 
 ## thinkingEffortsMap（显示与 wire 值解耦）
 
-前端菜单永远只显示中立档位；本表决定**实际发给网关的字符串**（对齐 DSH
-thinkingLevelMap）。声明在模型条目上，目录卡与实例条目均可写；实例 map 整体
+前端菜单永远只显示中立档位；本表决定**实际发给网关的字符串**（档位 → wire
+值映射）。声明在模型条目上，目录卡与实例条目均可写；实例 map 整体
 覆盖目录 map。
 
 ```yaml

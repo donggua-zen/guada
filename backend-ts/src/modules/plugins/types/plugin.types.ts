@@ -687,7 +687,7 @@ export interface PluginConfigField {
  *
  * - 单键形式：`{ field, equals }` —— 字段值等于 equals 时显示
  * - 组合形式：`{ anyOf: [{field, equals}, ...] }` —— 任一满足即显示
- *   （对齐 dsh 皮肤的 `visibleWhen.anyOf`，用于「桌面端或移动端任一开启」这类条件）
+ *   （`visibleWhen.anyOf`：任一条件满足即显示，用于「桌面端或移动端任一开启」这类条件）
  */
 export type PluginConfigShowIf =
   | { field: string; equals: unknown }

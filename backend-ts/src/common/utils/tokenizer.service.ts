@@ -4,7 +4,7 @@ import type { Message, ContentBlock } from "../types/conversation.types";
 import { TokenCacheService } from "./token-cache.service";
 
 /**
- * 统一 token 计量服务（tiktoken-only，dsh 式）。
+ * 统一 token 计量服务（tiktoken-only）。
  *
  * 设计说明：
  * - 精确真值由 provider 返回的 usage（promptTokens/completionTokens/cachedTokens）
@@ -32,7 +32,7 @@ export class TokenizerService {
     gpt35: "cl100k_base",
   };
 
-  /** 懒加载共享 tiktoken 计数编码器；失败时回退 chars/4（同 dsh estimate） */
+  /** 懒加载共享 tiktoken 计数编码器；失败时回退 chars/4 的粗估 */
   private getHeuristicEncoder(): tiktoken.Tiktoken | undefined {
     if (this.tiktokenHeuristicEncoder === undefined) {
       try {
@@ -48,7 +48,7 @@ export class TokenizerService {
   }
 
   /**
-   * tiktoken 轻量计数（含缓存）。用于 dsh 式的估算/投影；
+   * tiktoken 轻量计数（含缓存）。用于轻量估算/投影；
    * 精确真值由 provider 返回的 usage 提供，见 persistent-session-context.usageAnchor。
    */
   private async countTiktokenHeuristic(

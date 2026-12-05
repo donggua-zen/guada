@@ -40,7 +40,7 @@ export function composeThinkingFields(
   const isNone = level === 'none';
   const isOn = level === 'on';
   const enable = !isNone; // on（legacy）按"开启"处理
-  // 多数 format：未映射时 wire 值 = 档位名（对齐 pi-ai 的 `?? level` 回退）
+  // 多数 format：未映射时 wire 值 = 档位名（未声明映射则原样回退）
   const wireValue = mappedValue ?? level;
 
   // 强度值上 wire 的统一门控：仅真实强度档 + compat 允许
@@ -111,7 +111,7 @@ export function composeThinkingFields(
       break;
     }
     case 'ant-ling': {
-      // 仅映射过的档位才发（对齐 pi-ai：`map[level]` 是 string 才发）；关闭不发
+      // 仅映射过的档位才发（映射值是 string 才发）；关闭不发
       if (enable && !isOn && typeof mappedValue === 'string' && mappedValue) {
         fields.reasoning = { effort: mappedValue };
       }
