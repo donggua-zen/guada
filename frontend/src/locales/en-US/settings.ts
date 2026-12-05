@@ -720,7 +720,6 @@ export default {
     nicknameRequired: 'Please enter a nickname',
     usernameRequired: 'Please enter a username',
     usernameFormat: 'Username can only contain letters, numbers, and underscores (3-20 chars)',
-    usernameTaken: 'This username is already taken',
     saveSuccess: 'User info saved successfully',
     saveFailed: 'Failed to save user info',
   },

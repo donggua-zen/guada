@@ -715,7 +715,6 @@ export default {
     nicknameRequired: '请输入昵称',
     usernameRequired: '请输入用户名',
     usernameFormat: '用户名只能包含字母、数字、下划线，长度3-20位',
-    usernameTaken: '该用户名已被占用',
     saveSuccess: '用户信息保存成功',
     saveFailed: '用户信息保存失败',
   },

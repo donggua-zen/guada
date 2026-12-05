@@ -46,18 +46,13 @@ const userForm = ref({
   avatarUrl: '',
 })
 
-// 校验（原 el-form :rules → useFormValidation；含 async 查重名）
+// 校验（原 el-form :rules → useFormValidation）
+// 用户名不做重名校验：单账户模型下不存在重名，后端也没有对应的接口
 const { errors, validate, validateField, clearValidate } = useFormValidation({
   nickname: [{ validator: (v) => (String(v ?? '') ? null : t('settings.userProfile.nicknameRequired')) }],
   username: [
     { validator: (v) => (String(v ?? '') ? null : t('settings.userProfile.usernameRequired')) },
     { validator: (v) => (/^[a-zA-Z0-9_]{3,20}$/.test(String(v ?? '')) ? null : t('settings.userProfile.usernameFormat')) },
-    { validator: async (v) => {
-      const value = String(v ?? '')
-      if (!value || value === originalUserForm.value.username) return null
-      const { available } = await apiService.checkUsername(value)
-      return available ? null : t('settings.userProfile.usernameTaken')
-    } },
   ],
 }, () => userForm.value)
 

@@ -27,7 +27,6 @@ export interface AuthApi {
   autoLogin(): Promise<{ accessToken: string; user: User }>;
   getProfile(): Promise<User>;
   updateProfile(data: UpdateProfilePayload): Promise<User>;
-  checkUsername(username: string): Promise<{ available: boolean }>;
   changePassword(
     oldPassword: string | undefined,
     newPassword: string,
@@ -61,11 +60,6 @@ export const authApi: AuthApi = {
     return await this._request<User>("/user/profile", { method: "PUT", data });
   },
 
-  async checkUsername(this: ApiContext, username: string) {
-    return await this._request<{ available: boolean }>("/user/check-username", {
-      params: { username },
-    });
-  },
 
   async changePassword(
     this: ApiContext,
