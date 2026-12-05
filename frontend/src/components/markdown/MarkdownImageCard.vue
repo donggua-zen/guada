@@ -10,7 +10,7 @@
  *
  * 现在 URL 是**组件内部的 ref**：
  * - 组件实例由父级的稳定 key 保持，不会因父级重渲染而重建
- * - `url` 不变 → `<img src>` 的绑定值不变 → Vue 完全不触碰这个属性
+ * - `loadableUrl` 不变 → `<img src>` 的绑定值不变 → Vue 完全不触碰这个属性
  *
  * ## 生命周期
  *
@@ -49,7 +49,8 @@ const plan = computed(() =>
 )
 
 const state = ref<CardState>('loading')
-const url = ref('')
+/** 实际可加载的地址（blob: 或直链）；与 prop 的 `url`（Markdown 里的原始路径）区分命名 */
+const loadableUrl = ref('')
 /** 重试次数：每次 +1 会绕开缓存重新取字节 */
 const retry = ref(0)
 
@@ -80,12 +81,12 @@ async function load() {
 
   if (target.kind === 'blocked') {
     state.value = 'blocked'
-    url.value = ''
+    loadableUrl.value = ''
     return
   }
   if (target.kind === 'direct') {
     // 外部图直连：不做字节中转（第三方图床无 CORS）
-    url.value = target.url
+    loadableUrl.value = target.url
     state.value = 'loading'
     return
   }
@@ -93,14 +94,14 @@ async function load() {
   state.value = 'loading'
   const cached = peekImageObjectUrl(target as ImageFetchTarget, retry.value)
   if (cached) {
-    url.value = cached
+    loadableUrl.value = cached
     return
   }
   try {
-    url.value = await loadImageObjectUrl(target as ImageFetchTarget, { retry: retry.value })
+    loadableUrl.value = await loadImageObjectUrl(target as ImageFetchTarget, { retry: retry.value })
   } catch {
     state.value = 'error'
-    url.value = ''
+    loadableUrl.value = ''
   }
 }
 
@@ -128,12 +129,12 @@ function retryLoad() {
 function openPreview() {
   // 必须传**当前可加载的地址**（blob: 或 direct），不能传 props.url——
   // 那是 Markdown 里的原始路径（如 generated/a.png），查看器拿到它必然加载失败。
-  if (state.value !== 'ready' || !url.value) return
+  if (state.value !== 'ready' || !loadableUrl.value) return
   // 画廊里的卡片由 MarkdownText 监听 @preview（需要组内切换）；
   // 段落内的单图没有监听者，走 provide 回落到「只预览自己」。
   const hasListener = Boolean(instance?.vnode.props?.onPreview)
-  if (hasListener) emit('preview', url.value)
-  else previewViaProvide?.(url.value)
+  if (hasListener) emit('preview', loadableUrl.value)
+  else previewViaProvide?.(loadableUrl.value)
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -149,7 +150,7 @@ watch(() => props.url, () => { void load() })
 <template>
   <span
     class="markdown-image-card"
-    :data-md-image-src="url"
+    :data-md-image-src="loadableUrl"
     :data-md-image-state="state"
     :data-md-image-ratio="hasRatio ? 'true' : undefined"
     :style="ratioStyle"
@@ -169,8 +170,8 @@ watch(() => props.url, () => { void load() })
 
       <template v-else>
         <img
-          v-if="url"
-          :src="url"
+          v-if="loadableUrl"
+          :src="loadableUrl"
           :alt="label"
           :title="title"
           decoding="async"

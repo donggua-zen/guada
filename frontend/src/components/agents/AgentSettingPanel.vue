@@ -1,15 +1,15 @@
 <template>
   <div class="agent-setting-panel-root h-full">
-    <div class="flex h-full overflow-hidden">
-      <!-- 侧边栏 -->
-      <div class="w-40 shrink-0 overflow-y-auto py-3">
-        <div v-for="group in sidebarGroups" :key="group.label" class="mb-2">
-          <div class="px-2 pt-2 pb-1.5 text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wide">
+    <div class="agent-panel-body flex h-full overflow-hidden">
+      <!-- 侧边栏：桌面为左侧竖栏；移动端（html.mobile）折成顶部横向 tab 条 -->
+      <div class="agent-nav w-40 shrink-0 overflow-y-auto py-3">
+        <div v-for="group in sidebarGroups" :key="group.label" class="agent-nav-group mb-2">
+          <div class="agent-nav-label px-2 pt-2 pb-1.5 text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wide">
             {{ group.label }}
           </div>
-          <div class="pr-2 space-y-1">
+          <div class="agent-nav-items pr-2 space-y-1">
             <div v-for="item in group.items" :key="item.path" @click="tabsValue = item.path"
-              class="flex items-center gap-2.5 px-2 py-1.5 rounded-lg cursor-pointer transition-all duration-200"
+              class="agent-nav-item flex items-center gap-2.5 px-2 py-1.5 rounded-lg cursor-pointer transition-all duration-200"
               :class="tabsValue === item.path
                 ? 'bg-(--gd-color-sidebar-bg-active) text-(--gd-color-sidebar-text-active)'
                 : 'text-(--gd-color-text) hover:bg-(--gd-color-sidebar-bg-hover) hover:text-(--gd-color-sidebar-text-hover)'">
@@ -22,14 +22,14 @@
         </div>
       </div>
       <!-- 内容区：横向内边距放在各 tab 的滚动容器上，滚动条才会贴外边界 -->
-      <div class="flex-1 overflow-hidden flex flex-col">
+      <div class="agent-panel-content flex-1 min-h-0 overflow-hidden flex flex-col">
         <!-- 基础设置 -->
         <div v-show="tabsValue === 'basic'" class="flex-1 overflow-hidden">
-          <div class="h-full overflow-y-auto px-4 py-4">
+          <div class="agent-tab-scroll h-full overflow-y-auto px-4 py-4">
             <div class="flex flex-col gap-3">
               <div class="rounded-xl border border-gray-200 dark:border-[#2e3035] bg-white dark:bg-[#232428] overflow-hidden">
                 <!-- 头像设置 -->
-                <div class="px-4 py-3.5 flex items-center justify-between gap-4 border-b border-gray-100 dark:border-[#2e3035] w-full">
+                <div class="agent-setting-row px-4 py-3.5 flex items-center justify-between gap-4 border-b border-gray-100 dark:border-[#2e3035] w-full">
                   <div class="flex flex-col gap-1 w-1/2">
                     <span class="text-base text-gray-900 dark:text-[#e8e9ed]">{{ t('agents.setting.avatarTitle') }} <span class="text-xs text-gray-400">{{ t('agents.setting.avatarOptional') }}</span></span>
                     <span class="text-xs text-gray-500 dark:text-[#8b8d95]">{{ t('agents.setting.avatarHint') }}</span>
@@ -42,7 +42,7 @@
                   </div>
                 </div>
                 <!-- 智能体名称 -->
-                <div class="px-4 py-3.5 flex items-center justify-between gap-4 border-b border-gray-100 dark:border-[#2e3035] w-full">
+                <div class="agent-setting-row px-4 py-3.5 flex items-center justify-between gap-4 border-b border-gray-100 dark:border-[#2e3035] w-full">
                   <div class="flex flex-col gap-1 w-1/2">
                     <span class="text-base text-gray-900 dark:text-[#e8e9ed]">{{ t('agents.setting.titleLabel') }}</span>
                     <span class="text-xs text-gray-500 dark:text-[#8b8d95]">{{ t('agents.setting.titleHint') }}</span>
@@ -52,7 +52,7 @@
                   </div>
                 </div>
                 <!-- 智能体描述 -->
-                <div class="px-4 py-3.5 flex items-center justify-between gap-4 border-b border-gray-100 dark:border-[#2e3035] w-full">
+                <div class="agent-setting-row px-4 py-3.5 flex items-center justify-between gap-4 border-b border-gray-100 dark:border-[#2e3035] w-full">
                   <div class="flex flex-col gap-1 w-1/2">
                     <span class="text-base text-gray-900 dark:text-[#e8e9ed]">{{ t('agents.setting.descLabel') }} <span class="text-xs text-gray-400">{{ t('agents.setting.descOptional') }}</span></span>
                     <span class="text-xs text-gray-500 dark:text-[#8b8d95]">{{ t('agents.setting.descHint') }}</span>
@@ -63,7 +63,7 @@
                   </div>
                 </div>
                 <!-- 标识符（目录名即 id）：新建时可自定义，编辑时只读 -->
-                <div class="px-4 py-3.5 flex items-center justify-between gap-4 w-full">
+                <div class="agent-setting-row px-4 py-3.5 flex items-center justify-between gap-4 w-full">
                   <div class="flex flex-col gap-1 w-1/2">
                     <span class="text-base text-gray-900 dark:text-[#e8e9ed]">
                       {{ t('agents.setting.idLabel') }}
@@ -83,7 +83,7 @@
               <!-- 模型选择 -->
               <div class="mt-3 rounded-xl border border-gray-200 dark:border-[#2e3035] bg-white dark:bg-[#232428] overflow-hidden">
                 <div class="flex flex-col gap-3">
-                  <div class="px-4 py-3.5 flex items-center justify-between gap-4 w-full">
+                  <div class="agent-setting-row px-4 py-3.5 flex items-center justify-between gap-4 w-full">
                     <div class="flex flex-col gap-1 w-1/2">
                       <span class="text-base text-gray-900 dark:text-[#e8e9ed]">{{ t('agents.setting.modelLabel') }} <span class="text-xs text-gray-400">{{ t('agents.setting.modelOptional') }}</span></span>
                       <span class="text-xs text-gray-500 dark:text-[#8b8d95]">{{ t('agents.setting.modelHint') }}</span>
@@ -100,7 +100,7 @@
               <div class="mt-3 rounded-xl border border-gray-200 dark:border-[#2e3035] bg-white dark:bg-[#232428] overflow-hidden">
                 <!-- 压缩策略档位（档位同时决定触发时机/保留比例/摘要方式） -->
                 <div class="flex flex-col gap-3">
-                  <div class="px-4 py-3.5 flex items-center justify-between gap-4 w-full">
+                  <div class="agent-setting-row px-4 py-3.5 flex items-center justify-between gap-4 w-full">
                     <div class="flex flex-col gap-1 w-1/2">
                       <span class="text-base text-gray-900 dark:text-[#e8e9ed]">{{ t('agents.setting.compressionTier') }}</span>
                       <span class="text-xs text-gray-500 dark:text-[#8b8d95]">{{ t('agents.setting.compressionTierHint') }}</span>
@@ -130,7 +130,7 @@
         <!-- 提示词：外层负责滚动，内层至少铺满高度（内容超出时改为滚动而非裁切）；
              顶部内边距按左导航的首行对齐收窄，避免上方大片留白 -->
         <div v-show="tabsValue === 'prompt'" class="flex-1 overflow-y-auto">
-          <div class="px-4 pt-2 pb-6 min-h-full flex flex-col">
+          <div class="agent-prompt-body px-4 pt-2 pb-6 min-h-full flex flex-col">
             <div class="px-0 flex-1 flex flex-col min-h-0">
               <div class="flex-1 flex flex-col min-h-0">
                 <div class="flex items-center w-full justify-between" style="flex-shrink: 0;">
@@ -159,7 +159,7 @@
 
         <!-- 本地工具 -->
         <div v-show="tabsValue === 'local_tools'" class="flex-1 overflow-hidden">
-          <div class="px-4 py-6 h-full overflow-y-auto">
+          <div class="agent-tab-scroll px-4 py-6 h-full overflow-y-auto">
             <div class="px-0">
               <div class="flex flex-col gap-3">
                 <!-- 全部禁用与白名单模式 同一行左对齐 + 右对齐 -->
@@ -227,7 +227,7 @@
 
         <!-- MCP 工具 -->
         <div v-show="tabsValue === 'mcp_tools'" class="flex-1 overflow-hidden">
-          <div class="px-4 py-6 h-full overflow-y-auto">
+          <div class="agent-tab-scroll px-4 py-6 h-full overflow-y-auto">
             <div class="px-0">
               <div class="flex flex-col gap-3">
                 <!-- MCP 全部禁用与白名单模式 同一行 -->
@@ -290,7 +290,7 @@
 
         <!-- Skills 技能 -->
         <div v-show="tabsValue === 'skills'" class="flex-1 overflow-hidden">
-          <div class="px-4 py-6 h-full overflow-y-auto">
+          <div class="agent-tab-scroll px-4 py-6 h-full overflow-y-auto">
             <div class="px-0">
               <div class="flex flex-col gap-3">
                 <!-- Skills 全部禁用与白名单模式 同一行 -->
@@ -354,7 +354,7 @@
 
         <!-- 子代理 -->
         <div v-show="tabsValue === 'agent_presets'" class="flex-1 overflow-hidden">
-          <div class="px-4 py-6 h-full overflow-y-auto">
+          <div class="agent-tab-scroll px-4 py-6 h-full overflow-y-auto">
             <div class="px-0">
               <div class="flex flex-col gap-3">
                 <!-- 全部禁用与白名单模式 同一行 -->
@@ -1447,6 +1447,79 @@ defineExpose({
   border-bottom: none !important;
   padding-bottom: 0 !important;
   margin-bottom: 0 !important;
+}
+
+/* ==================== 移动端（html.mobile 门控） ====================
+   桌面弹窗在手机上只有约 347px 宽：左侧 160px 竖栏会把内容区压到约 160px，
+   双列行各约 60px，中文提示逐字换行。移动端改为「顶部横向 tab 条 + 全宽内容」，
+   行内标签与控件上下堆叠；弹窗本身的全屏化见 AgentModal 的全局样式。 */
+html.mobile .agent-panel-body {
+  flex-direction: column;
+}
+
+/* 导航：分组拍平成一条可横滑的 tab 条 */
+html.mobile .agent-nav {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 12px 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-bottom: 1px solid var(--gd-color-border);
+  scrollbar-width: none;
+}
+
+html.mobile .agent-nav::-webkit-scrollbar {
+  display: none;
+}
+
+html.mobile .agent-nav-group {
+  display: contents;
+}
+
+html.mobile .agent-nav-label {
+  display: none;
+}
+
+html.mobile .agent-nav-items {
+  display: flex;
+  gap: 4px;
+  padding-right: 0;
+}
+
+/* space-y-1 在横排里会变成纵向外边距，清掉 */
+html.mobile .agent-nav-items > * + * {
+  margin-top: 0;
+}
+
+html.mobile .agent-nav-item {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 6px 10px;
+}
+
+/* 内容区：全宽 + 收紧留白 */
+html.mobile .agent-tab-scroll {
+  padding: 12px;
+}
+
+/* 提示词页：外层自滚动，内层负责留白 */
+html.mobile .agent-prompt-body {
+  padding: 10px 12px 16px;
+}
+
+/* 双列行 → 标签在上、控件在下，控件全宽 */
+html.mobile .agent-setting-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+
+html.mobile .agent-setting-row > * {
+  width: 100%;
 }
 
 

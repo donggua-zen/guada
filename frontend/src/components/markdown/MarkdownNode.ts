@@ -45,12 +45,6 @@ function childrenOf(node: Node): Node[] {
   return 'children' in node ? (node.children as Node[]) : []
 }
 
-/**
- * 递归自引用：defineComponent 的 setup 在初始化之后才执行，
- * 因此这里先声明、后赋值即可让渲染函数拿到自身组件定义（避免 TDZ）。
- */
-let MarkdownNodeSelf: unknown
-
 const MarkdownNode = defineComponent({
   name: 'MarkdownNode',
   props: {
@@ -58,6 +52,7 @@ const MarkdownNode = defineComponent({
     ctx: { type: Object as PropType<MarkdownRenderContext>, required: true },
   },
   setup(props) {
+    // 自引用经模块底部的 MarkdownNodeSelf 后绑定（说明见该处）
     const Self = () => MarkdownNodeSelf as never
 
     const renderChildren = (nodes: Node[], ctx = props.ctx): VNode[] =>
@@ -230,6 +225,10 @@ const MarkdownNode = defineComponent({
   },
 })
 
-MarkdownNodeSelf = MarkdownNode
+/**
+ * 递归自引用：渲染函数经由这里拿到自身组件定义。
+ * defineComponent 的 setup 要等组件实例化时才执行，届时本行早已求值，不会触发 TDZ。
+ */
+const MarkdownNodeSelf: unknown = MarkdownNode
 
 export default MarkdownNode

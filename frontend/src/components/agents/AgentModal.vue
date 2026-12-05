@@ -192,4 +192,40 @@ const handleSave = async (): Promise<void> => {
 .l-dialog.agent-setting-dialog .l-dialog__body {
     padding-top: 0;
 }
+
+/* 移动端：全屏。GdDialog 把 width/max-width/height 以内联样式下发（含 AgentModal 传入的
+   70vh / 90vw），只能用 !important 覆盖；.agent-setting-dialog 类名仅本组件使用。
+   遮罩的 5vh/16px 内边距一并清零，否则全宽对话框会被内边距挤出视口。 */
+html.mobile .l-dialog__overlay:has(> .agent-setting-dialog) {
+    padding: 0;
+    align-items: stretch;
+}
+
+html.mobile .l-dialog.agent-setting-dialog {
+    /* 100% 而不是 100vw/vh：遮罩已清零内边距，百分比按视口内容盒算，
+       不会被桌面端滚动条宽度顶出横向溢出 */
+    width: 100% !important;
+    max-width: 100% !important;
+    height: 100% !important;
+    max-height: 100% !important;
+    border: none !important;
+    border-radius: 0 !important;
+}
+
+html.mobile .l-dialog.agent-setting-dialog .l-dialog__header {
+    padding: 10px 12px 8px;
+}
+
+html.mobile .l-dialog.agent-setting-dialog .l-dialog__body {
+    padding: 0;
+}
+
+html.mobile .l-dialog.agent-setting-dialog .l-dialog__footer {
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+}
+
+/* 底部按钮等宽铺满（取消/应用全部设置） */
+html.mobile .l-dialog.agent-setting-dialog .l-dialog__footer > * {
+    flex: 1;
+}
 </style>

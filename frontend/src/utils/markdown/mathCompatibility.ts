@@ -128,9 +128,8 @@ const tokenizeBackslashMathText: Tokenizer = function (effects, ok, nok) {
 
 function createMathFlow(marker: number, openMarker: number, closeMarker: number, multiline: boolean): Construct {
   const tokenize: Tokenizer = function (effects, ok, nok) {
-    const self = this
     let oddBackslashRun = false
-    const tail = self.events[self.events.length - 1]
+    const tail = this.events[this.events.length - 1]
     const initialSize = tail?.[1].type === types.linePrefix
       ? tail[2].sliceSerialize(tail[1], true).length
       : 0
@@ -288,11 +287,11 @@ function createMathFlow(marker: number, openMarker: number, closeMarker: number,
 }
 
 const tokenizeNonLazyContinuation: Tokenizer = function (effects, ok, nok) {
-  const self = this
+  // 状态函数写成箭头函数，以便直接用 this 访问分词上下文
+  const lineStart = (code: number | null): State | undefined =>
+    this.parser.lazy[this.now().line] ? nok(code) : ok(code)
 
-  return start
-
-  function start(code: number | null): State | undefined {
+  const start = (code: number | null): State | undefined => {
     if (code === codes.eof) return ok(code)
     if (!markdownLineEnding(code)) return nok(code)
     effects.enter(types.lineEnding)
@@ -301,9 +300,7 @@ const tokenizeNonLazyContinuation: Tokenizer = function (effects, ok, nok) {
     return lineStart
   }
 
-  function lineStart(code: number | null): State | undefined {
-    return self.parser.lazy[self.now().line] ? nok(code) : ok(code)
-  }
+  return start
 }
 
 const nonLazyContinuation: Construct = {

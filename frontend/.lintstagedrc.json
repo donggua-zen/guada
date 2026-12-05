@@ -1,0 +1,3 @@
+{
+  "src/**/*.{ts,tsx,mts,cts,vue,js,mjs,cjs}": "eslint --max-warnings=0 --no-warn-ignored"
+}
