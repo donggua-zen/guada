@@ -473,7 +473,7 @@ export class WeComAiBotAdapter extends BaseBotAdapter {
     const iv = keyBuffer.slice(0, 16);
     const key = keyBuffer;
 
-    // 使用手动 PKCS#7 填充处理（参考 AstrBot）
+    // 手动处理 PKCS#7 填充：自动去填充对异常数据不透明，这里显式校验长度与字节
     const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
     decipher.setAutoPadding(false);
 

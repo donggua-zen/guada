@@ -1,7 +1,7 @@
 /**
  * 会话图片转码 —— 「体积优先」的自适应质量阶梯（单一来源）。
  *
- * 设计取向（参考 Qoder CN 的模型侧转码，见 outputs/QoderCN-图片上传机制-逆向与对比.md）：
+ * 设计取向（体积优先的模型侧转码）：
  * 目标约束是**输出体积**，不是最长边。边长只是达成体积的手段——固定「1024px + q85」
  * 无法回答「这张图到底多大」，大图很容易产出数百 KB，直接变成模型的图片 token 成本。
  *
@@ -44,7 +44,7 @@ export const DEFAULT_IMAGE_TARGET_KB = 384;
  */
 export const DEFAULT_TOOL_IMAGE_TARGET_KB = 150;
 
-/** 解压炸弹防护：输入像素上限（64MP，与 Qoder 取值一致） */
+/** 解压炸弹防护：输入像素上限（64MP） */
 export const IMAGE_LIMIT_INPUT_PIXELS = 64 * 1024 * 1024;
 
 /** 缩略图参数（会话列表 / 附件卡片展示用，与模型侧无关） */

@@ -182,7 +182,7 @@ export function delegateMarkdownCodeClick(
     navigator.clipboard
       ?.writeText(text)
       .then(() => {
-        // 图标自身给一次短暂强调色反馈（与 Qoder 复制后转 success 一致）
+        // 图标自身给一次短暂强调色反馈
         copyBtn.classList.add("is-copied");
         setTimeout(() => copyBtn.classList.remove("is-copied"), 1200);
         onCopyResult?.(true);
@@ -235,7 +235,7 @@ export function createMarkedInstance(options?: MarkdownOptions): Marked {
       // fence 信息串来自模型输出：只允许类名字符集进入 class / 文案，避免属性逃逸
       const lang = rawLang.replace(/[^a-zA-Z0-9_+-]/g, "").toLowerCase() || "text";
       const lines = code.text.split("\n").length;
-      // 折叠与否按行数判定（对齐 Qoder 的 280px 折叠高度）：读 DOM 尺寸会在流式期反复触发强制布局
+      // 折叠与否按行数判定：读 DOM 尺寸会在流式期反复触发强制布局
       const collapsible = lines > CODE_COLLAPSE_MIN_LINES;
       // 高亮放在 renderer 而不是 lex 的 walkTokens：块级缓存复用的稳定块不再重复跑
       // hljs（旧实现由 marked-highlight 在 lex 阶段高亮整篇所有代码块，缓存无法省掉）。

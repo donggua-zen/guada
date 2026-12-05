@@ -1,5 +1,5 @@
 <template>
-  <!-- 思考中状态行：3×3 点阵动画 + 轮播文案 + 可选耗时（对齐 Qoder 思考指示的动效参数） -->
+  <!-- 思考中状态行：3×3 点阵动画 + 轮播文案 + 可选耗时 -->
   <span class="thinking-status">
     <span class="ts-icon" aria-hidden="true">
       <span class="ts-grid">
@@ -32,7 +32,7 @@ const props = withDefaults(defineProps<{
 
 const { t, tm } = useI18n();
 
-/** 行优先错峰的 9 个点延迟（对齐 Qoder DOT_MATRIX_DELAYS） */
+/** 行优先错峰的 9 个点延迟（毫秒，逐点递增） */
 const DOT_DELAYS = [0, 0.12, 0.24, 0.36, 0.48, 0.6, 0.72, 0.84, 0.96];
 
 /** 文案池（i18n 数组，按语言取）；取不到时回退到 chat.turn.working。

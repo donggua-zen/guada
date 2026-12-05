@@ -2149,8 +2149,8 @@ function createWindow() {
     // （snap layouts）、贴靠键盘动画等 DWM 能力；hidden 保留不可见原生标题栏，
     // 自绘标题栏照常覆盖其上
     titleBarStyle: "hidden", // Windows：隐藏但保留原生 caption；macOS：隐藏红绿灯栏
-    // Windows：原生窗口按钮（Win11 贴靠布局 flyout 的前提）。overlay 底色全透明
-    // （Qoder 同款做法）——去掉系统灰底，按钮符号直接画在主题标题栏上；
+    // Windows：原生窗口按钮（Win11 贴靠布局 flyout 的前提）。overlay 底色全透明，
+    // 去掉系统灰底，按钮符号直接画在主题标题栏上；
     // 符号色由渲染进程按主题经 IPC（titlebar-overlay-color）同步，高度来自 TITLEBAR_HEIGHT
     titleBarOverlay: {
       color: "#00000000",

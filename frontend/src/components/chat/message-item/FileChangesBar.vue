@@ -1,6 +1,6 @@
 <template>
   <div class="file-changes-bar">
-    <!-- 折叠态：摘要行（对齐 Qoder：图标块 + 半粗标题 + 增删统计） -->
+    <!-- 折叠态：摘要行（图标块 + 半粗标题 + 增删统计） -->
     <div class="fcb__header" @click="expanded = !expanded">
       <span class="fcb__icon-chip">
         <EditIcon class="fcb__icon-glyph" />

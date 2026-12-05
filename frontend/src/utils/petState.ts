@@ -214,7 +214,7 @@ export function resolveClip(
   return "idle";
 }
 
-/** 状态优先级：待答最需要用户介入，排最前（对齐 Qoder 的择优策略） */
+/** 状态优先级：待答最需要用户介入，排最前 */
 const STATUS_PRIORITY: Record<PetSessionStatus, number> = {
   awaiting: 0,
   running: 1,

@@ -31,7 +31,7 @@ const isMac = computed(() => {
 
 // ============ Windows 原生窗口按钮（titleBarOverlay）配色同步 ============
 // overlay 底色固定全透明（灰底不存在，符号直接画在主题标题栏上），
-// 这里只需按标题栏背景亮度决定按钮符号的黑/白（Qoder 同款策略）
+// 这里只需按标题栏背景亮度决定按钮符号的黑/白
 
 const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
 
