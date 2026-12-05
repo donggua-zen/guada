@@ -8,9 +8,7 @@ import {
   Param,
   Query,
   Logger,
-  UseGuards,
 } from '@nestjs/common';
-import { AuthGuard } from '../../auth/auth.guard';
 import { BotAdminService } from '../services/bot-admin.service';
 import {
   CreateBotDto,
@@ -26,7 +24,6 @@ import {
  * 鉴权仅由 AuthGuard 承担（能否访问本服务）；单账户下无归属校验。
  */
 @Controller('bot-admin')
-@UseGuards(AuthGuard)
 export class BotAdminController {
   private readonly logger = new Logger(BotAdminController.name);
 

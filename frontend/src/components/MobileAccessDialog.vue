@@ -58,8 +58,8 @@
           <code v-if="currentUrl" class="text-xs text-blue-600 dark:text-blue-400 break-all text-center select-all">{{ currentUrl }}</code>
         </div>
 
-        <!-- 未设密码提示 -->
-        <div v-if="!passwordSet" class="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 px-4 py-3 flex items-center justify-between gap-3">
+        <!-- 没有登录保护的提示 -->
+        <div v-if="!authRequired" class="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 px-4 py-3 flex items-center justify-between gap-3">
           <span class="text-xs text-amber-700 dark:text-amber-400">{{ t('ui.mobileAccess.needPassword') }}</span>
           <GdButton size="small" type="warning" plain @click="goSecurity">{{ t('ui.mobileAccess.setPassword') }}</GdButton>
         </div>
@@ -93,7 +93,8 @@ const selectedMode = ref<'lan' | 'public'>('lan')
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const anyEnabled = computed(() => !!status.value && (status.value.lan.enabled || status.value.public.enabled))
-const passwordSet = computed(() => status.value?.passwordSet ?? true)
+// 有登录保护才允许进入；状态未知时按「有」处理，交给后端裁决
+const authRequired = computed(() => status.value?.authRequired ?? status.value?.passwordSet ?? true)
 
 const modeOptions = computed(() => {
   const options: Array<{ value: 'lan' | 'public'; label: string }> = []

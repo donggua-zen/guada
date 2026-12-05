@@ -20,6 +20,17 @@ services:
       - PORT=3000
       - JWT_SECRET=${JWT_SECRET:-change-this-to-a-strong-secret-key-in-production}
       - JWT_EXPIRES_IN=7d
+      # 登录方式：local（本地账户，缺省）/ oidc（对接外部账号体系）。
+      # 注意：account.json（访问密码）与外部登录的资料镜像落在 SETTINGS_DIR（缺省 /app/.config，
+      # 不在下面的持久化卷里），容器重建后需要重新登录。
+      - GUADA_AUTH_PROVIDER=${GUADA_AUTH_PROVIDER:-local}
+      # OIDC / OAuth2 对接，仅 GUADA_AUTH_PROVIDER=oidc 时需要；变量含义见 backend-ts/.env.example
+      - GUADA_AUTH_OIDC_ISSUER_URL=${GUADA_AUTH_OIDC_ISSUER_URL:-}
+      - GUADA_AUTH_OIDC_CLIENT_ID=${GUADA_AUTH_OIDC_CLIENT_ID:-}
+      - GUADA_AUTH_OIDC_CLIENT_SECRET=${GUADA_AUTH_OIDC_CLIENT_SECRET:-}
+      - GUADA_AUTH_OIDC_REDIRECT_URI=${GUADA_AUTH_OIDC_REDIRECT_URI:-}
+      - GUADA_AUTH_OIDC_ALLOWED_USERS=${GUADA_AUTH_OIDC_ALLOWED_USERS:-}
+      - GUADA_AUTH_OIDC_DISPLAY_NAME=${GUADA_AUTH_OIDC_DISPLAY_NAME:-}
       - BASE_URL=
       # 前端通过 Nginx 反向代理访问后端，BASE_URL 留空表示使用相对路径
       # 如需外部访问，可设置为 http://localhost:3000 或实际域名

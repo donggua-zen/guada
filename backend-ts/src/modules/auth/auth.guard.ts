@@ -5,28 +5,27 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
-import { JwtService } from "@nestjs/jwt";
 import { Request } from "express";
 import { IS_PUBLIC_KEY } from "./public.decorator";
-import { AccountFileStore, AccountView } from "./account-file.store";
+import { AuthenticatorService } from "./authenticator.service";
 
 /**
- * 鉴权守卫（单账户）
+ * 鉴权守卫
  *
- * 两种放行路径：
- * 1. 带 token → 校验 JWT，挂载账户视图
- * 2. 不带 token 且**未设密码** → 直接放行并挂载账户（免登录模式）
+ * 以 APP_GUARD 全局注册（见 AuthModule）：所有控制器默认受保护，@Public() 是唯一的
+ * 公开白名单。两条放行路径：
+ * 1. 带 token → 解析会话，挂载主体
+ * 2. 不带 token 且 provider 不要求登录（本地账户未设密码）→ 直接放行并挂载主体
  *
- * 已设密码且无有效 token → 401。
- * 注意：这里保留的是「鉴权」（能不能访问本服务），与已移除的
+ * 要求登录却没有有效 token → 401。
+ * 注意：这里只管「鉴权」（能不能访问本服务），与已移除的
  * 「归属校验」（这条数据是不是你的）是两件事——后者在单账户下无意义。
  */
 @Injectable()
 export class AuthGuard implements CanActivate {
   constructor(
-    private jwtService: JwtService,
     private reflector: Reflector,
-    private accountStore: AccountFileStore,
+    private authenticator: AuthenticatorService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -39,30 +38,23 @@ export class AuthGuard implements CanActivate {
       return true;
     }
 
-    // 必须先确保账户已加载：预热前读到空账户会把「已设密码」误判为免登录而放行
-    await this.accountStore.ensureReady();
+    // 只管 HTTP：两个 WebSocket 网关是裸 ws + 握手鉴权，各自调用 AuthenticatorService。
+    // 日后若新增 @SubscribeMessage 处理器，也不会因为取不到 request 而报错。
+    if (context.getType() !== "http") {
+      return true;
+    }
 
     const request = context.switchToHttp().getRequest();
     const token = this.extractTokenFromHeader(request);
 
-    if (!token) {
-      // 未设密码 → 免登录直通（取代原先的 autoLoginEnabled 开关）
-      if (!this.accountStore.isPasswordSet()) {
-        request["user"] = this.accountStore.getView();
-        return true;
-      }
-      throw new UnauthorizedException("Missing authentication token");
+    // 无 token 时不在这里直接拒绝：是否允许匿名进入由 provider 裁决
+    const principal = await this.authenticator.authenticate(token);
+    if (!principal) {
+      throw new UnauthorizedException(
+        token ? "Invalid token" : "Missing authentication token",
+      );
     }
-
-    try {
-      // 不传 secret：复用 JwtModule 的配置（与签发同源），
-      // 避免 ConfigService 带兜底值、process.env 裸读无兜底导致的密钥不一致
-      await this.jwtService.verifyAsync(token);
-      request["user"] = this.accountStore.getView();
-    } catch {
-      throw new UnauthorizedException("Invalid token");
-    }
-
+    request["user"] = principal;
     return true;
   }
 
@@ -86,21 +78,5 @@ export class AuthGuard implements CanActivate {
       return cookies.ws_token;
     }
     return undefined;
-  }
-}
-
-/** 供非 HTTP 通道（WebSocket 等）复用：校验 token 并返回账户视图 */
-export async function verifyTokenToAccount(
-  jwtService: JwtService,
-  accountStore: AccountFileStore,
-  token: string,
-): Promise<AccountView | null> {
-  try {
-    // 不传 secret：复用 JwtModule 的配置（与签发同源）
-    await jwtService.verifyAsync(token);
-    await accountStore.ensureReady();
-    return accountStore.getView();
-  } catch {
-    return null;
   }
 }

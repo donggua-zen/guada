@@ -1,5 +1,10 @@
 import type { ApiContext } from "./api-context";
-import type { LoginRequest, LoginResponse, User } from "@/types/service";
+import type {
+  AuthStatus,
+  LoginRequest,
+  LoginResponse,
+  User,
+} from "@/types/service";
 
 /** updateProfile 请求体（镜像后端 user.service.updateProfile 参数表） */
 export interface UpdateProfilePayload {
@@ -15,16 +20,32 @@ export interface PasswordOperationResult {
   passwordSet: boolean
 }
 
+/** 跳转式登录：后端给出的授权地址与 state（原样带回回调） */
+export interface AuthorizeResult {
+  authorizeUrl: string;
+  state: string;
+}
+
+/** 登录凭据（与 LoginResponse 同形，后端不返回 tokenType） */
+export interface AuthCredentials {
+  accessToken: string;
+  user: User;
+}
+
 /**
  * 认证与账户 API（单账户）
  *
- * 密码可选：未设密码时 `/auth/auto-login` 直接签发凭据（免登录），
- * 设了密码则必须走 `/auth/login`。`/auth/status` 供前端判断是否需要强制登录。
+ * 登录方式由后端的认证 provider 决定（见 GET /auth/status）：
+ * - 不需要登录时 `/auth/auto-login` 直接签发凭据；
+ * - 账号密码走 `/auth/login`；
+ * - 跳转式登录（如 OIDC）先 `/auth/authorize` 拿授权地址，回来后 `/auth/callback` 换凭据。
  */
 export interface AuthApi {
-  getAuthStatus(): Promise<{ passwordSet: boolean }>;
+  getAuthStatus(): Promise<AuthStatus>;
   login(credentials: LoginRequest): Promise<LoginResponse>;
-  autoLogin(): Promise<{ accessToken: string; user: User }>;
+  autoLogin(): Promise<AuthCredentials>;
+  authorize(methodId?: string): Promise<AuthorizeResult>;
+  completeLogin(methodId: string, code: string, state: string): Promise<AuthCredentials>;
   getProfile(): Promise<User>;
   updateProfile(data: UpdateProfilePayload): Promise<User>;
   changePassword(
@@ -36,7 +57,7 @@ export interface AuthApi {
 
 export const authApi: AuthApi = {
   async getAuthStatus(this: ApiContext) {
-    return await this._request<{ passwordSet: boolean }>("/auth/status");
+    return await this._request<AuthStatus>("/auth/status");
   },
 
   async login(this: ApiContext, credentials: LoginRequest) {
@@ -47,8 +68,22 @@ export const authApi: AuthApi = {
   },
 
   async autoLogin(this: ApiContext) {
-    return await this._request<{ accessToken: string; user: User }>("/auth/auto-login", {
+    return await this._request<AuthCredentials>("/auth/auto-login", {
       method: "POST",
+    });
+  },
+
+  async authorize(this: ApiContext, methodId?: string) {
+    return await this._request<AuthorizeResult>("/auth/authorize", {
+      method: "POST",
+      data: { methodId },
+    });
+  },
+
+  async completeLogin(this: ApiContext, methodId: string, code: string, state: string) {
+    return await this._request<AuthCredentials>("/auth/callback", {
+      method: "POST",
+      data: { methodId, code, state },
     });
   },
 
@@ -59,7 +94,6 @@ export const authApi: AuthApi = {
   async updateProfile(this: ApiContext, data: UpdateProfilePayload) {
     return await this._request<User>("/user/profile", { method: "PUT", data });
   },
-
 
   async changePassword(
     this: ApiContext,

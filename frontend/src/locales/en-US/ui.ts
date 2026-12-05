@@ -15,6 +15,13 @@
     invalidCredentials: 'Invalid username or password. Please check and try again.',
     requireBoth: 'Please enter both username and password',
     checkInput: 'Please check your input',
+    // Redirect sign-in (e.g. corporate SSO)
+    redirecting: 'Redirecting to sign in...',
+    or: 'or',
+    callbackWorking: 'Finishing sign-in...',
+    backToLogin: 'Back to sign in',
+    redirectFailed: 'Sign-in was not completed: {reason}',
+    redirectStateMismatch: 'This sign-in request is no longer valid. Please start again',
   },
 
   // ── 密码设置页 ──

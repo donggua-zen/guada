@@ -1,6 +1,5 @@
 import { Module, OnModuleInit, Logger } from "@nestjs/common";
 import { SubAgentModule } from "../sub-agent/sub-agent.module";
-import { AuthModule } from "../auth/auth.module";
 import { ChatModule } from "../chat/chat.module";
 import { AgentsModule } from "../agents/agents.module";
 import { PluginManager } from "../plugins";
@@ -19,7 +18,7 @@ import { JobsModule } from "../jobs/jobs.module";
  * （前端 workflowRuns store 基线），实时增量走 workflow_event SSE 流通道。
  */
 @Module({
-  imports: [SubAgentModule, AuthModule, ChatModule, AgentsModule, JobsModule],
+  imports: [SubAgentModule, ChatModule, AgentsModule, JobsModule],
   controllers: [WorkflowController],
   providers: [WorkflowEngineService, WorkflowFileStore, WorkflowPlugin],
   exports: [WorkflowEngineService],

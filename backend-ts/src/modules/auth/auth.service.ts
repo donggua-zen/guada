@@ -1,100 +1,118 @@
-import { Injectable, Logger } from "@nestjs/common";
-import { JwtService } from "@nestjs/jwt";
-import { AccountFileStore, AccountView } from "./account-file.store";
+import { BadRequestException, Inject, Injectable } from "@nestjs/common";
 import { UrlService } from "../../common/services/url.service";
+import { AccountFileStore } from "./account-file.store";
+import { AuthUserView, toUserView } from "./auth-user-view";
+import {
+  AUTH_PROVIDER_PORT,
+  isLocalPasswordSet,
+  type AuthMethodDescriptor,
+  type AuthPrincipal,
+  type AuthProviderDescriptor,
+  type AuthProviderPort,
+  type RedirectBegin,
+  type RedirectCallback,
+} from "./providers/auth-provider.port";
+import { SessionTokenService } from "./session-token.service";
+
+export interface AuthStatus {
+  /** 是否设了本地密码（只有托管密码的 provider 才可能为 true；保留给前端的旧逻辑） */
+  passwordSet: boolean;
+  /** 无凭据的请求是否必须先登录 */
+  authRequired: boolean;
+  provider: AuthProviderDescriptor;
+}
+
+export interface AuthCredentials {
+  accessToken: string;
+  user: AuthUserView;
+}
 
 /**
- * 认证服务（单账户）
+ * 认证服务：登录入口的编排层
  *
- * 账户权威来源是 account.json（见 AccountFileStore）。
- * 密码可选：未设密码时无需登录（autoLogin 直通），设了密码则必须登录。
+ * 身份校验交给 AUTH_PROVIDER_PORT（见 providers/），这里只负责
+ * 「校验通过 → 签发会话令牌 → 组装用户视图」。
  */
 @Injectable()
 export class AuthService {
-  private readonly logger = new Logger(AuthService.name);
-
   constructor(
-    private jwtService: JwtService,
-    private accountStore: AccountFileStore,
-    private urlService: UrlService,
+    @Inject(AUTH_PROVIDER_PORT) private readonly provider: AuthProviderPort,
+    private readonly sessionToken: SessionTokenService,
+    private readonly accountStore: AccountFileStore,
+    private readonly urlService: UrlService,
   ) {}
 
-  /** 校验用户名 + 密码（用户名与密码均大小写不敏感，沿用既有行为） */
-  async validateCredentials(
-    username: string,
-    password: string,
-  ): Promise<boolean> {
-    const account = this.accountStore.get();
-    if (!account) {
-      this.logger.warn("登录失败：账户未初始化");
-      return false;
-    }
-    if (account.username.toLowerCase() !== username.toLowerCase()) {
-      this.logger.warn(`登录失败：用户名不匹配 - ${username}`);
-      return false;
-    }
-    // 未设密码（免密模式）：用户名匹配即放行。
-    // 免密实例不该有"任何密码都失败"的死路——这与 /auth/auto-login 的放行语义一致。
-    if (!this.accountStore.isPasswordSet()) {
-      this.logger.debug(`免密模式登录放行 - ${username}`);
-      return true;
-    }
-    const ok = await this.accountStore.verifyPassword(password);
-    if (!ok) this.logger.warn(`登录失败：密码错误 - ${username}`);
-    return ok;
+  /** 前端据此决定是直接进入、走登录页，还是跳转外部登录 */
+  async getStatus(): Promise<AuthStatus> {
+    const authRequired = await this.provider.isAuthRequired();
+    return {
+      passwordSet: isLocalPasswordSet(this.provider, authRequired),
+      authRequired,
+      provider: this.provider.descriptor,
+    };
   }
 
-  /** 签发登录凭据 */
-  login(): { accessToken: string; user: AccountView } {
-    const account = this.accountStore.get();
-    const payload = { username: account?.username ?? "guada" };
-    return {
-      accessToken: this.jwtService.sign(payload),
-      user: this.withAbsoluteAvatar(this.accountStore.getView()),
-    };
+  /** 账号密码登录；校验失败返回 null（不区分用户名或密码错误） */
+  async loginWithPassword(
+    username: string,
+    password: string,
+  ): Promise<AuthCredentials | null> {
+    const principal = await this.provider.verifyPassword?.({ username, password });
+    return principal ? this.issueCredentials(principal) : null;
+  }
+
+  /** 跳转式登录（如 OIDC）：生成授权地址；前端带上 state 跳过去，回来后调 completeRedirect */
+  async beginRedirect(methodId?: string): Promise<RedirectBegin> {
+    const method = this.resolveRedirectMethod(methodId);
+    return this.provider.beginRedirect!(method.id);
+  }
+
+  /** 跳转式登录回调：code + state 换成本应用凭据（与 loginWithPassword 同形） */
+  async completeRedirect(
+    methodId: string | undefined,
+    callback: RedirectCallback,
+  ): Promise<AuthCredentials> {
+    const method = this.resolveRedirectMethod(methodId);
+    const principal = await this.provider.completeRedirect!(method.id, callback);
+    return this.issueCredentials(principal);
   }
 
   /**
-   * 未设密码时的自动登录（取代原先独立的 autoLoginEnabled 开关）。
-   * @returns 凭据；已设密码时返回 null（此时必须显式登录）
+   * 不需要登录时的自动进入（取代原先独立的 autoLoginEnabled 开关）。
+   * @returns 凭据；需要登录时返回 null（此时必须显式登录）
    */
-  autoLoginIfPasswordless(): { accessToken: string; user: AccountView } | null {
-    if (this.accountStore.isPasswordSet()) {
-      this.logger.debug("已设置密码，跳过自动登录");
-      return null;
-    }
-    return this.login();
+  async autoLogin(): Promise<AuthCredentials | null> {
+    const principal = await this.provider.resolveAnonymous();
+    return principal ? this.issueCredentials(principal) : null;
   }
 
-  /** 前端据此决定是否需要强制登录 */
-  getStatus(): { passwordSet: boolean } {
-    return { passwordSet: this.accountStore.isPasswordSet() };
-  }
-
-  /** 是否已设密码（= 是否需要登录） */
-  isPasswordSet(): boolean {
-    return this.accountStore.isPasswordSet();
-  }
-
-  /** 供控制器在调用前确保账户已加载（避免预热前误判免登录） */
-  async ensureReady(): Promise<void> {
-    await this.accountStore.ensureReady();
-  }
-
-  /** 账户视图（含头像绝对 URL） */
-  getProfile(): AccountView {
-    return this.withAbsoluteAvatar(this.accountStore.getView());
-  }
-
-  private withAbsoluteAvatar(view: AccountView): AccountView {
+  /** 为已通过校验的主体签发登录凭据 */
+  async issueCredentials(principal: AuthPrincipal): Promise<AuthCredentials> {
+    const authRequired = await this.provider.isAuthRequired();
     return {
-      ...view,
-      avatarUrl: view.avatarUrl
-        ? this.urlService.toResourceAbsoluteUrl(view.avatarUrl)
-        : null,
-      wallpaperUrl: view.wallpaperUrl
-        ? this.urlService.toResourceAbsoluteUrl(view.wallpaperUrl)
-        : null,
+      accessToken: this.sessionToken.sign({
+        sub: principal.id,
+        provider: principal.provider,
+      }),
+      user: toUserView(
+        principal,
+        {
+          passwordSet: isLocalPasswordSet(this.provider, authRequired),
+          wallpaperUrl: this.accountStore.getView().wallpaperUrl,
+        },
+        this.urlService,
+      ),
     };
   }
+
+  /** 按 id 找跳转式登录方式；不传 id 时取第一个。provider 没有跳转方式 → 400 */
+  private resolveRedirectMethod(methodId?: string): AuthMethodDescriptor {
+    const methods = this.provider.descriptor.methods.filter((m) => m.kind === "redirect");
+    const method = methodId ? methods.find((m) => m.id === methodId) : methods[0];
+    if (!method || !this.provider.beginRedirect || !this.provider.completeRedirect) {
+      throw new BadRequestException("当前登录方式不支持跳转登录");
+    }
+    return method;
+  }
 }
+

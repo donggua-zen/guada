@@ -6,9 +6,7 @@ import {
   Param,
   Post,
   Query,
-  UseGuards,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { SkillHubMarketService } from "./skillhub-market.service";
 
 /**
@@ -18,7 +16,6 @@ import { SkillHubMarketService } from "./skillhub-market.service";
  * 后续要接第二个源时不必改前端路径结构。
  */
 @Controller("skill-market")
-@UseGuards(AuthGuard)
 export class SkillMarketController {
   constructor(private readonly skillhub: SkillHubMarketService) {}
 

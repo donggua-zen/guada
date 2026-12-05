@@ -24,9 +24,18 @@ function createService(options: {
       state.stored = { ...data };
     }),
   };
-  const accountStore = {
-    ensureReady: jest.fn(async () => undefined),
-    isPasswordSet: jest.fn(() => state.passwordSet),
+  // 内置本地账户的替身：是否需要登录 = 是否设了密码
+  const authProvider = {
+    descriptor: {
+      id: "local",
+      displayName: "本地账户",
+      methods: [],
+      managesPassword: true,
+      editableProfile: true,
+    },
+    isAuthRequired: jest.fn(async () => state.passwordSet),
+    resolveAnonymous: jest.fn(async () => null),
+    resolvePrincipal: jest.fn(async () => null),
   };
   const tunnel = {
     apply: jest.fn(async () => undefined),
@@ -41,11 +50,11 @@ function createService(options: {
   };
   const service = new MobileAccessService(
     storage as any,
-    accountStore as any,
+    authProvider as any,
     tunnel as any,
     httpAdapterHost as any,
   );
-  return { service, storage, accountStore, tunnel, state };
+  return { service, storage, authProvider, tunnel, state };
 }
 
 afterEach(() => {
@@ -121,6 +130,28 @@ describe("MobileAccessService 密码门禁", () => {
     const { service } = createService({ passwordSet: true });
     const result = await service.updateConfig({ lanEnabled: true });
     expect(result.restartRequired).toBe(false);
+  });
+
+  it("外部登录方式：需要登录即视为有门禁，可开启局域网，且 passwordSet 恒为 false", async () => {
+    const { service, authProvider } = createService({ passwordSet: false });
+    authProvider.descriptor = { ...authProvider.descriptor, id: "oidc", managesPassword: false };
+    authProvider.isAuthRequired.mockImplementation(async () => true);
+
+    const result = await service.updateConfig({ lanEnabled: true });
+
+    expect(result.lanEnabled).toBe(true);
+    expect(result.authRequired).toBe(true);
+    expect(result.passwordSet).toBe(false);
+  });
+
+  it("配置视图与状态同时给出 authRequired 与 passwordSet", async () => {
+    const { service } = createService({ passwordSet: true });
+
+    const config = await service.getConfigView();
+    const status = await service.getStatus();
+
+    expect(config).toMatchObject({ authRequired: true, passwordSet: true });
+    expect(status).toMatchObject({ authRequired: true, passwordSet: true });
   });
 });
 

@@ -274,7 +274,7 @@
             <Settings16Regular class="w-4 h-4 mr-2" />
             {{ t('ui.sidebar.settingsCenter') }}
           </DropdownMenuItem>
-          <DropdownMenuItem v-if="authStore.passwordSet" command="logout" class="border-t border-(--gd-color-border)">
+          <DropdownMenuItem v-if="authStore.authRequired" command="logout" class="border-t border-(--gd-color-border)">
             <DoorArrowLeft16Regular class="w-4 h-4 mr-2" />
             {{ t('ui.sidebar.logout') }}
           </DropdownMenuItem>

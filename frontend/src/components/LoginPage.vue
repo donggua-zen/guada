@@ -10,7 +10,17 @@
         <p class="text-sm text-(--gd-color-text-gray) m-0">{{ t('ui.login.welcome') }}</p>
       </div>
 
-      <div class="flex flex-col gap-5" @keyup.enter="handleLogin">
+      <!-- 跳转式登录（如企业统一登录）：每种方式一个按钮，点了整页跳走。不自动跳转，免得对方报错时死循环 -->
+      <div v-if="redirectMethods.length" class="flex flex-col gap-3 mb-5">
+        <GdButton v-for="method in redirectMethods" :key="method.id" type="primary" size="large"
+          :loading="redirecting === method.id" class="h-11 text-base font-medium rounded-xl"
+          @click="handleRedirectLogin(method)">
+          {{ redirecting === method.id ? t('ui.login.redirecting') : method.label }}
+        </GdButton>
+        <div v-if="showPasswordForm" class="text-center text-xs text-(--gd-color-text-gray)">{{ t('ui.login.or') }}</div>
+      </div>
+
+      <div v-if="showPasswordForm" class="flex flex-col gap-5" @keyup.enter="handleLogin">
         <GdFormField :error="errors.username || undefined">
           <GdInput v-model="form.username" :placeholder="t('ui.login.username')" size="large" clearable
             :error="!!errors.username" @blur="validateField('username')">
@@ -39,22 +49,23 @@
       </div>
     </div>
   </div>
-</div>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
     Person16Regular as UserIcon,
     LockClosed16Regular as LockIcon
 } from '@vicons/fluent'
 
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 
-import { useAuthStore } from '../stores/auth'
+import { useAuthStore, isSafeRedirectTarget } from '../stores/auth'
 import { NetworkError } from '@/utils/errors'
 import { getApiErrorStatus, getErrorMessage } from '@/utils/errorMessage'
+import type { AuthMethod } from '@/types/service'
 import { toast } from '@/components/ui/toastService';
 import GdButton from '@/components/ui/GdButton.vue';
 import GdCheckbox from '@/components/ui/GdCheckbox.vue';
@@ -68,6 +79,7 @@ const authStore = useAuthStore()
 const { t } = useI18n()
 
 const router = useRouter()
+const route = useRoute()
 
 // 表单数据 - 类型化
 interface LoginForm {
@@ -86,6 +98,22 @@ const rememberMe = ref(false)
 // 加载状态 - 类型化
 const loading = ref(false)
 
+// 正在跳转的外部登录方式 id
+const redirecting = ref('')
+
+const redirectMethods = computed(() => authStore.redirectMethods)
+
+// 有账号密码方式、或状态未知（后端未就绪）时显示表单；后者沿用旧行为，至少让用户能试
+const showPasswordForm = computed(() => authStore.authStatus === null || authStore.passwordMethods.length > 0)
+
+// 登录成功后跳回来源页（?redirect=）；只接受站内相对路径
+const loginTarget = computed(() => (isSafeRedirectTarget(route.query.redirect) ? route.query.redirect : '/'))
+
+// 可能由 401 全局跳转直接落到登录页（没经过入口决策）：补查一次，拿到登录方式
+onMounted(() => {
+  void authStore.fetchAuthStatus()
+})
+
 // 校验（原 el-form :rules → useFormValidation；错误经 GdFormField 行内红字展示）
 const { errors, validate, validateField } = useFormValidation({
   username: [{
@@ -100,7 +128,7 @@ const { errors, validate, validateField } = useFormValidation({
   }],
 }, () => form)
 
-// 登录处理 - 类型化
+// 账号密码登录
 const handleLogin = async (): Promise<void> => {
   const valid = await validate()
   if (valid) {
@@ -115,7 +143,7 @@ const handleLogin = async (): Promise<void> => {
         }
 
         await authStore.login(loginData)
-        router.replace('/')
+        router.replace(loginTarget.value)
       } catch (error) {
         console.error('登录失败:', error)
 
@@ -125,19 +153,19 @@ const handleLogin = async (): Promise<void> => {
 
         // 网络错误
         if (error instanceof NetworkError) {
-          errorMessage = t('ui.login.cannotConnect')
+            errorMessage = t('ui.login.cannotConnect')
         }
         // 用户名或密码错误（401）
         else if (getApiErrorStatus(error) === 401 || msg.includes('用户名或密码错误')) {
-          errorMessage = t('ui.login.invalidCredentials')
+            errorMessage = t('ui.login.invalidCredentials')
         }
         // 必填字段缺失（400）
         else if (getApiErrorStatus(error) === 400 || msg.includes('不能为空')) {
-          errorMessage = t('ui.login.requireBoth')
+            errorMessage = t('ui.login.requireBoth')
         }
         // 其他已知错误
         else if (error instanceof Error && error.message) {
-          errorMessage = msg
+            errorMessage = msg
         }
 
         toast.error(errorMessage)
@@ -147,7 +175,22 @@ const handleLogin = async (): Promise<void> => {
     } else {
       toast.error(t('ui.login.checkInput'))
     }
+}
+
+// 跳转式登录：拿到授权地址后整页跳走，回来时落到 /auth/callback
+const handleRedirectLogin = async (method: AuthMethod): Promise<void> => {
+  redirecting.value = method.id
+  try {
+    await authStore.loginWithRedirect(method.id, loginTarget.value)
+  } catch (error) {
+    redirecting.value = ''
+    console.error('跳转登录失败:', error)
+    const message = error instanceof NetworkError
+      ? t('ui.login.cannotConnect')
+      : (getErrorMessage(error) || t('ui.login.failed'))
+    toast.error(message)
   }
+}
 </script>
 
 <style scoped>

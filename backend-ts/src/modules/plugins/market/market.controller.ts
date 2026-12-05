@@ -54,8 +54,8 @@ export class PluginMarketController {
    * 一键安装：查索引取安装源 → 复用既有安装任务。
    * 返回 jobId 后走既有 GET /plugins/install-log/:jobId 轮询，
    * 安装成功后自动向官网上报计数。
+   * 浏览类接口公开，安装会改动本机插件，必须登录。
    */
-  @Public()
   @Post("install/:id")
   async install(@Param("id") id: string): Promise<{ jobId: string; source: string }> {
     const { jobId, source } = await this.marketService.installFromMarket(id);

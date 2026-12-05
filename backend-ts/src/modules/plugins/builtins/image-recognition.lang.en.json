@@ -1,6 +1,7 @@
 {
   "imageRecognition.name": "Image Recognition",
   "imageRecognition.description": "Image content recognition tools",
+  "imageRecognition.toolkitName": "Image Recognition",
   "imageRecognition.imageViewName": "Image View",
   "image_recognize.executing": "Recognizing image",
   "image_recognize.completed": "Recognized image",
@@ -10,6 +11,7 @@
   "image_view.completed": "Viewed image",
   "image_view.aggregate.executing": "Viewing {n} images",
   "image_view.aggregate.completed": "Viewed {n} images",
-  "imageRecognition.imageViewDescription": "View images: vision-capable models get the image itself, other models get a text description from the vision assistant"
+  "imageRecognition.toolkitDescription": "Recognize image content, extract text and visual information",
+  "imageRecognition.imageViewDescription": "View details of image attachments in the session"
 
 }

@@ -6,9 +6,7 @@ import {
   Param,
   Post,
   Put,
-  UseGuards,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { ProjectGroupService } from "./project-group.service";
 
 /**
@@ -18,7 +16,6 @@ import { ProjectGroupService } from "./project-group.service";
  * 新建会话写时注册产生，不走手工创建，避免空分组与自动目录膨胀。
  */
 @Controller("project-groups")
-@UseGuards(AuthGuard)
 export class ProjectGroupController {
   constructor(private readonly projectGroupService: ProjectGroupService) {}
 

@@ -7,13 +7,10 @@ import {
   Body,
   Param,
   Query,
-  UseGuards,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { KnowledgeBaseService } from "./knowledge-base.service";
 
 @Controller("knowledge-bases")
-@UseGuards(AuthGuard)
 export class KnowledgeBasesController {
   constructor(private kbService: KnowledgeBaseService) {}
 

@@ -89,7 +89,9 @@ describe("TerminalGateway（WS 集成）", () => {
   let handles: Map<string, FakeHandle>;
   const openSockets: WebSocket[] = [];
 
-  let jwtResolve: () => void;
+  // 鉴权替身的状态：默认 = 需要登录 + token 合法（对应「已设密码 + 有效 JWT」）
+  let authRequired: boolean;
+  let tokenValid: boolean;
   let sessionResult: any;
   const disposeMock = jest.fn();
   const markDisconnectedMock = jest.fn();
@@ -114,17 +116,25 @@ describe("TerminalGateway（WS 集成）", () => {
       markDisconnected: markDisconnectedMock,
       list: (sessionId: string) => [...handles.values()].filter((h) => h.sessionId === sessionId),
     };
+    const principal = {
+      id: "local",
+      provider: "local",
+      username: "tester",
+      nickname: null,
+      avatarUrl: null,
+      wallpaperUrl: null,
+    };
     return {
       terminalService,
       workspaceService: { resolveSessionWorkspaceDir: async () => "D:/ws" },
       sessionService: { getSessionById: async () => sessionResult },
-      jwtService: {
-        verifyAsync: async () => {
-          if (jwtResolve) return;
-          throw new Error("invalid signature");
-        },
+      authenticator: {
+        // 与 AuthenticatorService 同语义：不需要登录时无 token 也放行；否则 token 必须有效
+        authenticate: jest.fn(async (token?: string) => {
+          if (!token) return authRequired ? null : principal;
+          return tokenValid ? principal : null;
+        }),
       },
-      accountStore: { getView: () => ({ username: "tester" }) },
     };
   }
 
@@ -135,8 +145,7 @@ describe("TerminalGateway（WS 集成）", () => {
       deps.terminalService as any,
       deps.workspaceService as any,
       deps.sessionService as any,
-      deps.jwtService as any,
-      deps.accountStore as any,
+      deps.authenticator as any,
       {} as any,
     );
   }
@@ -174,7 +183,8 @@ describe("TerminalGateway（WS 集成）", () => {
     jest.spyOn(Logger.prototype, "log").mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
-    jwtResolve = () => undefined; // 默认 JWT 通过
+    authRequired = true; // 默认需要登录
+    tokenValid = true; // 默认 token 合法
     sessionResult = { id: "s1" };
     disposeMock.mockReset();
     markDisconnectedMock.mockReset();
@@ -200,7 +210,7 @@ describe("TerminalGateway（WS 集成）", () => {
   });
 
   describe("鉴权闸门", () => {
-    it("缺 token → 下发 error 并以 1011 关闭", async () => {
+    it("需要登录时缺 token → 下发 error 并以 1011 关闭", async () => {
       const { messages, closed } = openClient("/api/v1/terminal/ws?sessionId=s1");
 
       expect(await closed).toBe(1011);
@@ -214,13 +224,22 @@ describe("TerminalGateway（WS 集成）", () => {
       expect(messages[0]).toMatchObject({ type: "error", message: "Missing sessionId" });
     });
 
-    it("JWT 校验失败 → 下发 error 并关闭", async () => {
-      jwtResolve = undefined as any; // 让 verifyAsync 抛错
+    it("token 校验失败 → 下发 error 并关闭（不泄露校验内部报错）", async () => {
+      tokenValid = false;
 
       const { messages, closed } = openClient();
 
       expect(await closed).toBe(1011);
-      expect(messages[0]).toMatchObject({ type: "error", message: "invalid signature" });
+      expect(messages[0]).toMatchObject({ type: "error", message: "Invalid token" });
+    });
+
+    it("不需要登录（本地账户未设密码）时，无 token 也能连接", async () => {
+      authRequired = false;
+
+      const { messages } = openClient("/api/v1/terminal/ws?sessionId=s1");
+      await waitFor(() => messages.length > 0);
+
+      expect(messages[0]).toMatchObject({ type: "ready", terminalId: "created-1" });
     });
 
     it("会话不存在 → 下发 error 并关闭", async () => {

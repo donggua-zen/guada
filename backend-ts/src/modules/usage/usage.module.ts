@@ -1,6 +1,5 @@
 import { Global, Module } from "@nestjs/common";
 
-import { AuthModule } from "../auth/auth.module";
 import { UsageController } from "./usage.controller";
 import { UsageService } from "./usage.service";
 import { UsageStore } from "./usage.store";
@@ -14,7 +13,6 @@ import { UsageStore } from "./usage.store";
  */
 @Global()
 @Module({
-  imports: [AuthModule],
   controllers: [UsageController],
   providers: [UsageStore, UsageService],
   exports: [UsageService],

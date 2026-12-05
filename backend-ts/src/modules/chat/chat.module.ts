@@ -14,7 +14,6 @@ import { ProjectGroupService } from "./project-group.service";
 import { SessionsController } from "./sessions.controller";
 import { WorkspaceEventsController } from "./workspace-events.controller";
 import { SessionService } from "./session.service";
-import { AuthModule } from "../auth/auth.module";
 import { ToolsModule } from "../tools/tools.module";
 import { AgentsModule } from "../agents/agents.module";
 import { LlmCoreModule } from "../llm-core/providers.module";
@@ -53,7 +52,7 @@ import { ClaudeImportService } from "./claude-import/claude-import.service";
 import { TagParserPipeline } from "./parsers/tag-parser-pipeline.service";
 
 @Module({
-  imports: [AuthModule, ToolsModule, AgentsModule, LlmCoreModule, SkillsModule, SettingsModule, KnowledgeBaseModule, RemoteWorkspaceModule, JobsModule],
+  imports: [ToolsModule, AgentsModule, LlmCoreModule, SkillsModule, SettingsModule, KnowledgeBaseModule, RemoteWorkspaceModule, JobsModule],
   controllers: [ChatController, MessagesController, SessionsController, SessionGroupController, ProjectGroupController, WorkspaceEventsController, SessionQueueController, ClaudeImportController],
   providers: [
     AgentEngine,

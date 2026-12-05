@@ -6,7 +6,6 @@ import {
   Param,
   Body,
   Query,
-  UseGuards,
   HttpException,
   HttpStatus,
   Logger,
@@ -14,7 +13,6 @@ import {
   Res,
 } from "@nestjs/common";
 import { Request, Response } from "express";
-import { AuthGuard } from "../auth/auth.guard";
 import { SessionService } from "../chat/session.service";
 import { WorkspaceService } from "../../common/services/workspace.service";
 import { GitService, GitFileChange } from "./git.service";
@@ -22,7 +20,6 @@ import * as path from "path";
 import * as fsPromises from "fs/promises";
 
 @Controller()
-@UseGuards(AuthGuard)
 export class GitController {
   private readonly logger = new Logger(GitController.name);
 

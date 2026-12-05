@@ -6,14 +6,11 @@ import {
   Query,
   UseInterceptors,
   UploadedFile,
-  UseGuards,
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
-import { AuthGuard } from "../auth/auth.guard";
 import { FileService } from "./file.service";
 
 @Controller()
-@UseGuards(AuthGuard)
 export class FilesController {
   constructor(private readonly fileService: FileService) {}
 

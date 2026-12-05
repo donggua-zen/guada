@@ -726,6 +726,8 @@ export default {
 
   userSecurity: {
     login: 'Login',
+    loginManagedBy: 'Sign-in is managed by "{name}"',
+    loginManagedByDesc: 'Your password and sign-in method are managed there and cannot be changed here',
     accessPassword: 'Access Password',
     accessPasswordDesc: 'No login required when no password is set (default for local use). Once set, accessing this app requires the account and password. Mobile access requires a password, and public access requires a strong one.',
     setPasswordTitle: 'Set Access Password',

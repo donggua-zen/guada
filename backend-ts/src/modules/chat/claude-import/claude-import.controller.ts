@@ -1,9 +1,7 @@
-import { Body, Controller, Post, UseGuards } from "@nestjs/common";
-import { AuthGuard } from "../../auth/auth.guard";
+import { Body, Controller, Post } from "@nestjs/common";
 import { ClaudeImportService, type ImportSource } from "./claude-import.service";
 
 @Controller("claude-import")
-@UseGuards(AuthGuard)
 export class ClaudeImportController {
   constructor(private readonly claudeImportService: ClaudeImportService) {}
 

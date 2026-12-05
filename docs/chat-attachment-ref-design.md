@@ -153,22 +153,6 @@ uploadFile(sessionId, file)
 - **旧会话兼容**：历史数据里的隐藏图片 user 消息（`source.plugin='image'`）继续可读，
   不回填、不迁移。
 
-### 3.3 看图入口：`image_view`（唯一工具名）与可查看性拦截
-
-- **一个工具名覆盖两类模型**：模型能直接收图（`inputCapabilities` 含 `image`）→ 以磁盘
-  引用回传，引擎物化后注入；不能 → 调视觉助手返回文字描述。分支判据与 L1 管线同源
-  （`acceptsImageInput`）——两处不一致会让模型陷入「回图 → 收不到 → 占位文案再调一次」的循环。
-  原纯文本模型专用的 `image_recognize` 已并入（旧名保留迁移提示与历史展示映射）。
-- **两道关，都在回传/送模型之前**（`plugins/utils/image-viewable.util.ts`）：
-  1. 扩展名白名单（零 IO，不在表里的连文件都不读）；
-  2. `sharp` 按字节探测（只读头部元数据，不解码像素；大图约 1ms）。
-  探测与引擎物化同源（都调 `metadata()`），探测通过则引擎必能转码，不会误杀。
-- **白名单以实测为准**：`png apng jpg jpeg jfif webp gif tif tiff avif heic heif svg`。
-  本项目的 sharp 构建**没有 BMP 解码器**，任何 BMP 都解不了（与压缩方式无关），
-  故不沿用含 bmp 的 `RASTER_IMAGE_EXTENSIONS`。
-- **识别路径统一转 JPEG**（复用 `transcodeImage`，最长边 1024）：视觉助手网关普遍只收
-  png/jpeg/gif/webp，白名单里的 tiff/heif/svg 原样发会被拒。
-
 ### 3.1 没有类型白名单
 
 普通文件既是路径引用，限制可附格式就没有意义，所以限制整体取消：
@@ -262,7 +246,7 @@ uploadFile(sessionId, file)
 | `pdf doc docx xls xlsx ppt pptx` | `document.doc_parse`（`read` 只会读到二进制乱码） |
 | 其余 | `read` |
 
-这是对图片侧既有做法的对称补齐：图片有 `image_view` 的明确指引，
+这是对图片侧既有做法的对称补齐：图片有 `image_recognize` 的明确指引，
 而文件侧原先只有一行 `[文件: name (path)]`，模型不知道该调什么工具。
 
 ---

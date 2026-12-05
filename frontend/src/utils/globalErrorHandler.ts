@@ -43,22 +43,40 @@ export function initGlobalErrorHandler(router: ReturnType<typeof useRouter>) {
 }
 
 /**
+ * 当前页面的地址（站内路径 + 查询串，不含 hash 模式的 #）。
+ *
+ * 必须读 window.location 而不是 router.currentRoute：整页加载时，路由要等目标页
+ * 组件的代码块加载完才完成首次导航，在那之前 currentRoute 一直是初始值 "/"。
+ * 此时若因 401 跳转，就会把用户真正要去的页面打断。
+ */
+function currentPagePath(): string {
+  const { pathname, search, hash } = window.location
+  return hash ? hash.substring(1) : `${pathname}${search}`
+}
+
+/**
  * 处理认证错误，执行跳转
+ *
+ * 带上当前页作为 redirect：登录页登录成功后会跳回来
+ * （外部登录要经过一次整页跳转，不带的话用户登录完总是落回首页）。
  */
 function handleAuthError() {
   if (!routerInstance) {
     console.error('Router 实例未初始化，无法执行跳转')
     return
   }
-  
-  // 避免重复跳转
-  // Hash 模式下使用 hash，History 模式下使用 pathname
-  const currentPath = window.location.hash ? window.location.hash.substring(1) : window.location.pathname
-  if (currentPath === '/login' || currentPath === '') {
+
+  const pagePath = currentPagePath()
+  const pageRoute = pagePath.split(/[?#]/)[0]
+  // 这些页面上的 401 不跳转：
+  // - 登录页：会形成循环
+  // - 外部登录回调页：地址里的一次性授权码不能丢，成功与失败由页面自己处理
+  // - 后端等待页：冷启动时的 401 是后端未就绪所致，就绪后路由守卫自会把用户送到该去的页面
+  if (pageRoute === '/login' || pageRoute === '/auth/callback' || pageRoute === '/empty') {
     return
   }
-  
-  routerInstance.replace('/login')
+
+  routerInstance.replace({ name: 'Login', query: { redirect: pagePath } })
 }
 
 /**

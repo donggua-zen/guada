@@ -5,16 +5,13 @@ import {
   Param,
   Query,
   Body,
-  UseGuards,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { ProviderFileStore } from '../llm-core/provider-file.store';
 import { KbMetaStore, normalizeFusionWeights } from "./kb-meta.store";
 import { KbSearchService, SearchResult } from "./kb-search.service";
 import { EmbeddingService } from "./embedding.service";
 
 @Controller("knowledge-bases/:kb_id/search")
-@UseGuards(AuthGuard)
 export class KbSearchController {
   constructor(
     private providerStore: ProviderFileStore,

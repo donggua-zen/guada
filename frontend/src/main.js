@@ -167,6 +167,13 @@ const routes = [
     component: () => import("./components/LoginPage.vue"),
   },
   {
+    // 外部登录（如 OIDC）的回调落点：公开路由，由页面自己拿 code / state 换凭据
+    path: "/auth/callback",
+    name: "AuthCallback",
+    meta: { titleKey: "common.route.authCallback" },
+    component: () => import("./components/AuthCallback.vue"),
+  },
+  {
     path: "/test",
     name: "Test",
     meta: { title: "UI 测试" },

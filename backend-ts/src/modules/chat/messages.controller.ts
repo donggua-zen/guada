@@ -9,11 +9,9 @@ import {
   Headers,
   HttpException,
   HttpStatus,
-  UseGuards,
   Logger,
   Inject,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import {
   IMessageStore,
   MESSAGE_STORE_TOKEN,
@@ -23,7 +21,6 @@ import { SessionReplayService } from "./session-replay.service";
 import { EventBusService } from "../../common/events/event-bus.service";
 
 @Controller()
-@UseGuards(AuthGuard)
 export class MessagesController {
   private readonly logger = new Logger(MessagesController.name);
   constructor(

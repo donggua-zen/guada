@@ -7,14 +7,12 @@
  * 与 AI 侧的 workflow_run 工具共享 WorkflowEngineService，按 HTTP 语义校验
  * 会话归属，防止跨会话读取。实时增量由 workflow_event SSE 喂前端同一 reducer。
  */
-import { Controller, Get, Param, UseGuards, NotFoundException } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
+import { Controller, Get, Param, NotFoundException } from "@nestjs/common";
 import { SessionService } from "../chat/session.service";
 import { WorkflowEngineService } from "./workflow-engine.service";
 import { WorkflowFileStore } from "./workflow-file-store.service";
 
 @Controller()
-@UseGuards(AuthGuard)
 export class WorkflowController {
   constructor(
     private readonly workflowEngine: WorkflowEngineService,

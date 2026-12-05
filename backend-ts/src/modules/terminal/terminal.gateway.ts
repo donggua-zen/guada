@@ -1,13 +1,12 @@
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from "@nestjs/common";
 import { HttpAdapterHost } from "@nestjs/core";
-import { JwtService } from "@nestjs/jwt";
 import { ConfigService } from "@nestjs/config";
 import { WebSocketServer, WebSocket } from "ws";
 import { IncomingMessage } from "node:http";
 import { TerminalService } from "./terminal.service";
 import { WorkspaceService } from "../../common/services/workspace.service";
 import { SessionService } from "../chat/session.service";
-import { AccountFileStore } from "../auth/account-file.store";
+import { AuthenticatorService } from "../auth/authenticator.service";
 import { ClientTerminalMessage, ServerTerminalMessage, PtyHandle } from "./types";
 
 function pathnameOf(url: string | undefined): string {
@@ -29,7 +28,7 @@ interface WsSession {
  * 终端 WebSocket 网关
  *
  * 挂载到同一 HTTP server（同端口升级），路径 /api/v1/terminal/ws。
- * 鉴权：query.token (JWT) 校验通过即放行（单账户，无归属校验）。
+ * 鉴权：query.token 经 AuthenticatorService 校验，与 HTTP 守卫同一裁决点（无归属校验）。
  *
  * 关键设计：
  *  - WS 断连（页面刷新/会话切换）不调 dispose → PTY 保留为 orphan
@@ -53,8 +52,7 @@ export class TerminalGateway implements OnModuleInit, OnModuleDestroy {
     private terminalService: TerminalService,
     private workspaceService: WorkspaceService,
     private sessionService: SessionService,
-    private jwtService: JwtService,
-    private accountStore: AccountFileStore,
+    private authenticator: AuthenticatorService,
     private configService: ConfigService,
   ) {}
 
@@ -99,13 +97,13 @@ export class TerminalGateway implements OnModuleInit, OnModuleDestroy {
       const token = url.searchParams.get("token");
       const sessionIdRaw = url.searchParams.get("sessionId");
       const requestedTerminalId = url.searchParams.get("terminalId");
-      if (!token) throw new Error("Missing token");
       if (!sessionIdRaw) throw new Error("Missing sessionId");
 
-      // 不传 secret：复用 JwtModule 的配置（与签发同源）
-      await this.jwtService.verifyAsync(token);
-      // 单账户：token 有效即代表本机唯一账户，无需再查库
-      user = this.accountStore.getView();
+      // 与 HTTP 守卫同一裁决点：要求登录时 token 必须有效；
+      // 不要求登录（本地账户未设密码）时无 token 也放行。
+      const principal = await this.authenticator.authenticate(token);
+      if (!principal) throw new Error(token ? "Invalid token" : "Missing token");
+      user = principal;
 
       sessionId = sessionIdRaw;
       const session = await this.sessionService.getSessionById(sessionId);

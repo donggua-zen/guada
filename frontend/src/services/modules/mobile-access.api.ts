@@ -28,6 +28,8 @@ export interface MobileAccessConfigView {
   publicEnabled: boolean;
   hasPassword: boolean;
   passwordSet: boolean;
+  /** 是否有登录保护——开启任一入口的前提（本地账户 = 已设密码；外部登录方式天然满足） */
+  authRequired: boolean;
   /** 后端本次启动是否真的绑在 0.0.0.0（false = 局域网开关还没生效，需重启） */
   lanActive: boolean;
   port: number | null;
@@ -49,6 +51,8 @@ export interface MobileAccessUpdateInput {
 
 export interface MobileAccessStatusView {
   passwordSet: boolean;
+  /** 是否有登录保护（见 MobileAccessConfigView） */
+  authRequired: boolean;
   port: number | null;
   lan: {
     enabled: boolean;

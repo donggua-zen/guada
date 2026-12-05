@@ -5,10 +5,8 @@ import {
   Param,
   Req,
   Res,
-  UseGuards,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
-import { AuthGuard } from "../../auth/auth.guard";
 import { PluginManager } from "../plugin.manager";
 import { PluginPathsService } from "../paths/plugin-paths.service";
 import { buildHttpContext, PluginHttpRegistry } from "./plugin-http.registry";
@@ -21,7 +19,7 @@ import { buildHttpContext, PluginHttpRegistry } from "./plugin-http.registry";
  * 为什么用独立段 `http`：
  * - 与既有 `/plugins/:id/rpc/:method`、`/plugins/:id/assets/*path`、`/plugins/:id/data`
  *   完全不重叠，避免通配路由抢占。
- * - 鉴权在控制器级统一施加（`AuthGuard`），插件无法绕过；需要公开媒体时用 assets 端点。
+ * - 鉴权由全局 `AuthGuard` 统一施加，插件无法绕过；需要公开媒体时用 assets 端点。
  *
  * handler 拿到原生 `req`/`res`，因此可以：
  * - `res.write()` 多次做 SSE / 分块流
@@ -29,7 +27,6 @@ import { buildHttpContext, PluginHttpRegistry } from "./plugin-http.registry";
  * - 自定义状态码与 header
  */
 @Controller("plugins")
-@UseGuards(AuthGuard)
 export class PluginHttpController {
   private readonly logger = new Logger(PluginHttpController.name);
 

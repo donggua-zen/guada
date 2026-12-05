@@ -9,7 +9,9 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { BadRequestException } from "@nestjs/common";
 import { UserService } from "../../src/modules/users/user.service";
+import type { AuthPrincipal } from "../../src/modules/auth/providers/auth-provider.port";
 
 jest.mock("sharp", () => {
   const toFile = jest.fn(async () => undefined);
@@ -65,17 +67,35 @@ class FakeAccountStore {
   }
 }
 
+/** 按守卫的做法，由账户视图拼出请求主体（本地账户） */
+function principalOf(store: FakeAccountStore): AuthPrincipal {
+  const view = store.getView() as any;
+  return {
+    id: "local",
+    provider: "local",
+    username: view.username ?? "guada",
+    nickname: view.nickname ?? null,
+    avatarUrl: view.avatarUrl ?? null,
+    wallpaperUrl: view.wallpaperUrl ?? null,
+  };
+}
+
 describe("UserService", () => {
   let tmpRoot: string;
   let accountStore: FakeAccountStore;
   let urlService: any;
   let uploadPathService: any;
+  let authProvider: any;
   let service: UserService;
 
   beforeEach(() => {
     tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "user-service-"));
     accountStore = new FakeAccountStore();
-    urlService = { toResourceAbsoluteUrl: (p: string) => `http://localhost:3000${p}` };
+    // 与真实 UrlService 一致：绝对 http(s) 地址原样直通，相对路径补前缀
+    urlService = {
+      toResourceAbsoluteUrl: (p: string) =>
+        /^https?:\/\//.test(p) ? p : `http://localhost:3000${p}`,
+    };
     uploadPathService = {
       getPhysicalPath: (sub: string) => {
         const dir = path.join(tmpRoot, sub);
@@ -85,11 +105,15 @@ describe("UserService", () => {
       getStoragePath: (sub: string, name: string) => `/uploads/${sub}/${name}`,
       toPhysicalPath: (stored: string) => path.join(tmpRoot, stored.replace("/uploads/", "")),
     };
+    // 内置本地账户：密码与资料都归本应用管
+    authProvider = {
+      descriptor: { id: "local", displayName: "本地账户", methods: [], managesPassword: true, editableProfile: true },
+    };
     service = new UserService(uploadPathService, accountStore as any, urlService, {
       // 密码门禁/强度要求：测试环境默认无外部入口开启（基础强度策略仍生效）
       isAnyAccessEnabled: async () => false,
       isPublicAccessEnabled: async () => false,
-    } as any);
+    } as any, authProvider);
     sharpMock.mockClear();
     sharpMock.__chain.resize.mockClear();
     sharpMock.__chain.jpeg.mockClear();
@@ -104,16 +128,50 @@ describe("UserService", () => {
     it("无头像/壁纸时对应字段为 null", () => {
       accountStore.account = { username: "u" };
 
-      expect(service.getProfile()).toMatchObject({ username: "u", avatarUrl: null, wallpaperUrl: null });
+      expect(service.getProfile(principalOf(accountStore))).toMatchObject({
+        username: "u",
+        avatarUrl: null,
+        wallpaperUrl: null,
+      });
     });
 
     it("有头像/壁纸时转换为绝对 URL", () => {
       accountStore.account = { username: "u", avatarUrl: "/uploads/avatars/a.jpg", wallpaperUrl: "/uploads/w/b.jpg" };
 
-      const profile = service.getProfile();
+      const profile = service.getProfile(principalOf(accountStore));
 
       expect(profile.avatarUrl).toBe("http://localhost:3000/uploads/avatars/a.jpg");
       expect(profile.wallpaperUrl).toBe("http://localhost:3000/uploads/w/b.jpg");
+    });
+
+    it("已设密码时 passwordSet 为 true，且不下发 passwordHash", () => {
+      accountStore.account = { username: "u", passwordHash: "hash" };
+
+      const profile = service.getProfile(principalOf(accountStore));
+
+      expect(profile.passwordSet).toBe(true);
+      expect(profile).not.toHaveProperty("passwordHash");
+    });
+
+    it("外部登录的主体：头像已是 http(s) 地址时原样返回", () => {
+      accountStore.account = {};
+      const external: AuthPrincipal = {
+        id: "https://idp.example.com|u1",
+        provider: "oidc",
+        username: "alice",
+        nickname: "Alice",
+        avatarUrl: "https://idp.example.com/avatar/u1.png",
+        wallpaperUrl: null,
+      };
+
+      const profile = service.getProfile(external);
+
+      expect(profile).toMatchObject({
+        username: "alice",
+        avatarUrl: "https://idp.example.com/avatar/u1.png",
+        provider: "oidc",
+        passwordSet: false,
+      });
     });
   });
 
@@ -182,12 +240,23 @@ describe("UserService", () => {
       expect(accountStore.setPasswordCalls).toHaveLength(0);
     });
 
-    it("旧密码不正确 → 抛错且不改密码", async () => {
+    it("旧密码不正确 → 400 且不改密码", async () => {
       accountStore.account = { passwordHash: "h" };
       accountStore.verifyPasswordImpl = async () => false;
 
-      await expect(service.setPassword("wrong", "newpass123")).rejects.toThrow(/当前密码不正确/);
+      const attempt = service.setPassword("wrong", "newpass123");
+
+      await expect(attempt).rejects.toBeInstanceOf(BadRequestException);
+      await expect(attempt).rejects.toThrow(/当前密码不正确/);
       expect(accountStore.setPasswordCalls).toHaveLength(0);
+    });
+
+    it("已设密码但未提供旧密码 → 400（而不是 500）", async () => {
+      accountStore.account = { passwordHash: "h" };
+
+      await expect(service.setPassword(undefined, "newpass123")).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
     });
 
     it("旧密码正确 → 更新密码", async () => {
@@ -208,6 +277,45 @@ describe("UserService", () => {
 
       await expect(service.clearPassword()).resolves.toEqual({ success: true, passwordSet: false });
       expect(accountStore.clearPasswordCalls).toBe(1);
+    });
+  });
+
+  describe("登录方式能力门禁（密码 / 资料由外部体系托管时）", () => {
+    beforeEach(() => {
+      authProvider.descriptor = { ...authProvider.descriptor, id: "oidc", managesPassword: false, editableProfile: false };
+    });
+
+    it("不能设密码，也不写账户文件", async () => {
+      accountStore.account = {};
+
+      await expect(service.setPassword(undefined, "newpass123")).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(accountStore.setPasswordCalls).toHaveLength(0);
+    });
+
+    it("不能清除密码", async () => {
+      accountStore.account = { passwordHash: "h" };
+
+      await expect(service.clearPassword()).rejects.toBeInstanceOf(BadRequestException);
+      expect(accountStore.clearPasswordCalls).toBe(0);
+    });
+
+    it("不能改资料与头像", async () => {
+      await expect(service.updateProfile({ nickname: "n" })).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      await expect(
+        service.uploadAvatar({ mimetype: "image/jpeg", buffer: Buffer.from("img") }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(accountStore.updateProfileCalls).toHaveLength(0);
+    });
+
+    it("壁纸是本机外观偏好，仍然可改", async () => {
+      const result = await service.uploadWallpaper({ mimetype: "image/png", buffer: Buffer.from("img") });
+
+      expect(result.url).toContain("/uploads/wallpapers/");
+      expect(accountStore.updateProfileCalls[0].wallpaperUrl).toMatch(/^\/uploads\/wallpapers\//);
     });
   });
 

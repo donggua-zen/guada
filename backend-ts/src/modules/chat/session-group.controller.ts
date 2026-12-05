@@ -6,13 +6,10 @@ import {
   Delete,
   Body,
   Param,
-  UseGuards,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { SessionGroupService } from "./session-group.service";
 
 @Controller("session-groups")
-@UseGuards(AuthGuard)
 export class SessionGroupController {
   constructor(private readonly sessionGroupService: SessionGroupService) { }
 

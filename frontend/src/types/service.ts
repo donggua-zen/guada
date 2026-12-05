@@ -193,8 +193,40 @@ export interface User {
     nickname?: string | null
     avatarUrl?: string | null
     wallpaperUrl?: string | null
-    /** 是否已设密码（未设则免登录） */
+    /** 是否已设本地密码（只有托管密码的登录方式才可能为 true） */
     passwordSet?: boolean
+    /** 登录方式（认证 provider）的 id，如 local / oidc */
+    provider?: string
+}
+
+/** 登录方式：账号密码表单，或跳转到外部登录页 */
+export type AuthMethodKind = 'password' | 'redirect'
+
+export interface AuthMethod {
+    id: string
+    kind: AuthMethodKind
+    /** 登录入口的文案 */
+    label: string
+}
+
+/** 当前部署使用的登录方式描述，由后端决定；前端据此裁剪登录页与设置页 */
+export interface AuthProviderInfo {
+    id: string
+    displayName: string
+    methods: AuthMethod[]
+    /** 密码是否由本应用管理（外部体系托管时为 false：安全页不显示密码开关） */
+    managesPassword: boolean
+    /** 用户名 / 昵称 / 头像是否可改 */
+    editableProfile: boolean
+}
+
+/** GET /auth/status */
+export interface AuthStatus {
+    /** 是否设了本地密码 */
+    passwordSet: boolean
+    /** 无凭据访问是否必须先登录 */
+    authRequired: boolean
+    provider: AuthProviderInfo
 }
 
 // ========== 设置管理类型 ==========

@@ -7,11 +7,9 @@ import {
   Body,
   Param,
   Query,
-  UseGuards,
   HttpCode,
   HttpStatus,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { SchedulerService } from "./scheduler.service";
 import { CreateTaskDto } from "./dto/create-task.dto";
 import { UpdateTaskDto } from "./dto/update-task.dto";
@@ -22,7 +20,6 @@ import { UpdateTaskDto } from "./dto/update-task.dto";
  * 提供定时任务的 CRUD 和手动触发接口
  */
 @Controller("scheduler")
-@UseGuards(AuthGuard)
 export class SchedulerController {
   constructor(private schedulerService: SchedulerService) {}
 

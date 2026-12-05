@@ -1,10 +1,10 @@
 <template>
   <div class="flex-1 overflow-hidden">
     <div class="space-y-8">
-      <!-- 登录分组：密码存在与否即免登录开关 -->
+      <!-- 登录分组：本地账户下「密码存在与否即免登录开关」；外部登录方式下登录由那边托管 -->
       <div>
         <h3 class="text-sm font-semibold text-gray-900 dark:text-[#e8e9ed] mb-3">{{ t('settings.userSecurity.login') }}</h3>
-        <div class="rounded-xl border border-gray-200 dark:border-[#2e3035] bg-(--gd-color-surface) overflow-hidden">
+        <div v-if="managesPassword" class="rounded-xl border border-gray-200 dark:border-[#2e3035] bg-(--gd-color-surface) overflow-hidden">
           <div class="px-4 py-3.5 flex items-center justify-between gap-4">
             <div class="flex flex-col gap-1 min-w-0">
               <span class="text-base text-gray-900 dark:text-[#e8e9ed]">{{ t('settings.userSecurity.accessPassword') }}</span>
@@ -13,10 +13,19 @@
             <GdSwitch :model-value="authStore.passwordSet" size="large" @change="handlePasswordToggle" />
           </div>
         </div>
+        <div v-else class="rounded-xl border border-gray-200 dark:border-[#2e3035] bg-(--gd-color-surface) overflow-hidden">
+          <div class="px-4 py-3.5 flex items-center justify-between gap-4">
+            <div class="flex flex-col gap-1 min-w-0">
+              <span class="text-base text-gray-900 dark:text-[#e8e9ed]">{{ t('settings.userSecurity.loginManagedBy', { name: providerName }) }}</span>
+              <span class="text-xs text-gray-500 dark:text-[#8b8d95]">{{ t('settings.userSecurity.loginManagedByDesc') }}</span>
+            </div>
+            <GdButton @click="handleLogout">{{ t('ui.sidebar.logout') }}</GdButton>
+          </div>
+        </div>
       </div>
 
-      <!-- 修改密码分组：免密状态下没有原密码，隐藏表单 -->
-      <div v-if="authStore.passwordSet">
+      <!-- 修改密码分组：免密状态下没有原密码，隐藏表单；密码不由本应用管理时整组隐藏 -->
+      <div v-if="managesPassword && authStore.passwordSet">
         <h3 class="text-sm font-semibold text-gray-900 dark:text-[#e8e9ed] mb-3">{{ t('settings.userSecurity.changePassword') }}</h3>
         <div class="rounded-xl border border-gray-200 dark:border-[#2e3035] bg-(--gd-color-surface) overflow-hidden">
           <div class="px-4 py-4">
@@ -58,6 +67,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { usePopup } from '@/composables/usePopup'
 import { toast, notify } from '@/components/ui/toastService';
 import { apiService } from '@/services/ApiService'
@@ -74,6 +84,16 @@ import GdSwitch from '@/components/ui/GdSwitch.vue';
 const { t } = useI18n()
 const { prompt, confirm } = usePopup()
 const authStore = useAuthStore()
+const router = useRouter()
+
+// 密码是否由本应用管理：外部登录方式（如企业统一登录）下为 false，那一侧显示托管说明与退出按钮
+const managesPassword = computed(() => authStore.managesPassword)
+const providerName = computed(() => authStore.authStatus?.provider.displayName || '')
+
+const handleLogout = () => {
+  authStore.logout()
+  router.replace({ name: 'Login' })
+}
 
 // 原密码表单（el-form → useFormValidation）；错误行内展示 + 控件红描边
 const { errors, validate, validateField, clearValidate } = useFormValidation({
@@ -157,7 +177,8 @@ const handlePasswordToggle = async (enabled) => {
 
     try {
       await apiService.changePassword(undefined, value)
-      authStore.passwordSet = true
+      // 以服务端为准刷新状态（开关显示、侧边栏的退出菜单都读它）
+      await authStore.fetchAuthStatus()
       notify.success(t('common.updateSuccess'), t('settings.userSecurity.passwordSetSuccess'))
     } catch (e) {
       notify.error(t('common.saveFailed'), getErrorMessage(e) || t('settings.userSecurity.passwordOpFailed'))
@@ -174,7 +195,7 @@ const handlePasswordToggle = async (enabled) => {
 
   try {
     await apiService.clearPassword()
-    authStore.passwordSet = false
+    await authStore.fetchAuthStatus()
     notify.success(t('common.updateSuccess'), t('settings.userSecurity.passwordClearedSuccess'))
   } catch (e) {
     notify.error(t('common.saveFailed'), getErrorMessage(e) || t('settings.userSecurity.passwordOpFailed'))
@@ -187,8 +208,8 @@ const handleChangePassword = async () => {
   if (valid) {
     try {
       await apiService.changePassword(passwordForm.value.oldPassword, passwordForm.value.newPassword)
-      // 与访问密码开关保持一致：改密成功后确实已设密码
-      authStore.passwordSet = true
+      // 以服务端为准刷新状态
+      await authStore.fetchAuthStatus()
       // 重置表单并清校验态
       passwordForm.value = {
         oldPassword: '',

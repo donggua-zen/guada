@@ -5,7 +5,6 @@ import {
   Delete,
   Param,
   Query,
-  UseGuards,
   UploadedFile,
   UseInterceptors,
   Body,
@@ -14,7 +13,6 @@ import {
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
 import type { Response } from "express";
-import { AuthGuard } from "../auth/auth.guard";
 import { KbFileService, OnDuplicateMode } from "./kb-file.service";
 import { RenameFileDto } from "./dto/rename-file.dto";
 import { MoveFileDto } from "./dto/move-file.dto";
@@ -28,7 +26,6 @@ import * as fs from "fs";
 import * as path from "path";
 
 @Controller("knowledge-bases/:kb_id/files")
-@UseGuards(AuthGuard)
 export class KbFilesController {
   constructor(private kbFileService: KbFileService) {}
 

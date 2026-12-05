@@ -1,6 +1,10 @@
 <template>
   <div class="max-w-lg">
-    <div class="flex flex-col gap-3">
+    <!-- 外部登录方式（如企业统一登录）：资料来自那边，这里只读 -->
+    <div v-if="!editableProfile" class="text-xs text-gray-500 dark:text-[#8b8d95] leading-5">
+      {{ t('settings.userSecurity.loginManagedBy', { name: providerName }) }}
+    </div>
+    <div v-else class="flex flex-col gap-3">
       <!-- 头像设置 -->
       <GdFormField :label="t('settings.userProfile.avatarSettings')" label-width="80px">
         <AvatarPreview :src="userForm.avatarUrl" :type="'user'" @avatar-changed="handleAvaterChanged" />
@@ -36,6 +40,10 @@ import { useFormValidation } from '@/composables/useFormValidation';
 const { t } = useI18n()
 const router = useRouter()
 const authStore = useAuthStore()
+
+// 用户名 / 昵称 / 头像是否可改：外部登录方式下为 false，资料由那边提供
+const editableProfile = computed(() => authStore.editableProfile)
+const providerName = computed(() => authStore.authStatus?.provider.displayName || '')
 
 let avater_file = shallowRef(null)
 const originalUserForm = ref({})

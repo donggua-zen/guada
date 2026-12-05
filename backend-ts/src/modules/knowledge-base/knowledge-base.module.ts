@@ -17,7 +17,6 @@ import { KBFileRepository } from "./kb-file.repository";
 import { KBChunkRepository } from "./kb-chunk.repository";
 import { PdfToImageService } from "../../common/pdf-render/pdf-to-image.service";
 import { ProviderFileStore } from '../llm-core/provider-file.store';
-import { AuthModule } from "../auth/auth.module";
 import { SettingsModule } from "../settings/settings.module";
 import { ToolsModule } from "../tools/tools.module";
 import { PluginManager } from "../plugins";
@@ -26,7 +25,7 @@ import { KnowledgeBasePlugin } from "./plugins/knowledge-base.plugin";
 import { DocumentPlugin } from "./plugins/document.plugin";
 
 @Module({
-  imports: [HttpModule, AuthModule, SettingsModule, ToolsModule],
+  imports: [HttpModule, SettingsModule, ToolsModule],
   controllers: [KnowledgeBasesController, KbFilesController, KbSearchController],
   providers: [
     // KB 数据层（每库一个 kb.db 的句柄注册表）在本模块自持注册；

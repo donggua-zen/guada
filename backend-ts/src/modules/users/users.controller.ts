@@ -7,20 +7,19 @@ import {
   Post,
   UseInterceptors,
   UploadedFile,
-  UseGuards,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
+import { CurrentUser } from "../auth/current-user.decorator";
+import type { AuthPrincipal } from "../auth/providers/auth-provider.port";
 import { UserService } from "./user.service";
 import { FileInterceptor } from "@nestjs/platform-express";
 
 @Controller()
-@UseGuards(AuthGuard)
 export class UsersController {
   constructor(private readonly userService: UserService) {}
 
   @Get("user/profile")
-  async getProfile() {
-    return this.userService.getProfile();
+  async getProfile(@CurrentUser() user: AuthPrincipal) {
+    return this.userService.getProfile(user);
   }
 
   @Put("user/profile")

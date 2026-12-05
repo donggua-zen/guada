@@ -11,8 +11,8 @@
  *   0. kb-ref-projection  — KB 引用块 → 引用清单文本（结构化块不进协议层；
  *                          存储原样保留，前端按 chips 渲染 kbRefs）
  *   1. image-projection   — 模型不支持图片输入时，image 块 → 含文件路径（请求时桥接的
- *                          绝对物理路径）的英文占位文本（不内联 base64；文案点明可凭路径
- *                          调用 image_view，纯文本模型上该工具返回视觉助手的文字描述）
+ *                          绝对物理路径）的英文占位文本（纯信息占位，不内联 base64、
+ *                          不暗示调用工具；模型可凭路径调用 image_recognize）
  *   2. image-path-annotation — 多模态模型：image 块后追加只读绝对路径注解文本块
  *                          （normalized-copy 文案，模型可用工具二次处理图片）
  *   3. file-path-bridge   — 'workspace' 形态的 file 块引用（会话工作目录相对路径）
@@ -115,8 +115,8 @@ export const kbRefProjectionStep: TransformStep = {
  * 的 content 尾部并从视图副本移除 images（存储层原样保留）。
  * 路径经请求时桥接为模型工具可读的绝对物理路径（存储层只存相对引用，引用不当路径用）；
  * 无法桥接（data: 内联图/未配置上传目录）时明确告知无可用文件路径。
- * 纯信息占位，不内联 base64；文案点明可凭此路径调用 image_view——纯文本模型上该工具
- * 返回视觉助手的文字描述（工具名与多模态路径一致，模型只需认一个名字）。
+ * 纯信息占位，不内联 base64、不暗示调用工具；模型若要识别图片，
+ * 可凭此路径调用 image_recognize 工具（由 image-recognition 插件在纯文本模型上自动加载）。
  * 存储层原样保留 image 块与 tool-result.images，仅在读取视图投影。
  */
 export const imageProjectionStep: TransformStep = {
@@ -178,7 +178,7 @@ function imageOmissionText(
     workspaceDir: ctx.workspaceDir,
   });
   const pathInfo = imagePath
-    ? `Image file path: ${imagePath}. To inspect it, call image_view with this path.`
+    ? `Image file path: ${imagePath}. To inspect it, call image_recognize with this path.`
     : 'No readable file path is available for this image (it was provided inline).';
   return (
     `[Image omitted: the current model accepts text input only and cannot view images. ` +
@@ -189,7 +189,7 @@ function imageOmissionText(
 /**
  * 步骤 1b：多模态路径注解。
  * 支持图片输入的模型：image 块后追加同消息 text 块，附上桥接后的绝对路径（只读语义），
- * 使模型能用工具（image_view / read / run_command）直接处理图片，不必向用户询问路径。
+ * 使模型能用工具（image_recognize / read / run_command）直接处理图片，不必向用户询问路径。
  * data: 内联图（工具产出）无物理路径，跳过。存储层不受影响。
  */
 export const imagePathAnnotationStep: TransformStep = {

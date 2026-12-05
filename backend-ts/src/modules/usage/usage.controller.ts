@@ -1,6 +1,5 @@
-import { Controller, Delete, Get, Query, UseGuards } from "@nestjs/common";
+import { Controller, Delete, Get, Query } from "@nestjs/common";
 
-import { AuthGuard } from "../auth/auth.guard";
 import { ProviderFileStore } from "../llm-core/provider-file.store";
 import { UsageService } from "./usage.service";
 import type { UsageRange } from "./usage.types";
@@ -12,7 +11,6 @@ import type { UsageRange } from "./usage.types";
  * summary 的 token 口径与 provider usage 一致，不使用本地估算。
  */
 @Controller("usage")
-@UseGuards(AuthGuard)
 export class UsageController {
   constructor(
     private readonly usageService: UsageService,

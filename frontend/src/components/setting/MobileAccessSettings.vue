@@ -6,8 +6,8 @@
     </div>
 
     <div v-else class="space-y-8">
-      <!-- 安全提示：密码是移动访问的唯一门禁 -->
-      <div v-if="!config.passwordSet" class="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 px-4 py-3.5 flex items-center justify-between gap-4">
+      <!-- 安全提示：登录保护是移动访问的唯一门禁 -->
+      <div v-if="!config.authRequired" class="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 px-4 py-3.5 flex items-center justify-between gap-4">
         <div class="flex flex-col gap-1 min-w-0 flex-1">
           <span class="text-sm font-medium text-amber-700 dark:text-amber-400">{{ t('settings.mobileAccess.passwordRequired') }}</span>
           <span class="text-xs text-amber-600/80 dark:text-amber-500/80">{{ t('settings.mobileAccess.passwordRequiredDesc') }}</span>
@@ -25,7 +25,7 @@
               <span class="text-xs text-gray-500 dark:text-[#8b8d95]">{{ t('settings.mobileAccess.lanDesc') }}</span>
             </div>
             <div class="shrink-0">
-              <GdSwitch v-model="config.lanEnabled" :disabled="!config.passwordSet || savingLan" :loading="savingLan" @change="handleLanToggle" />
+              <GdSwitch v-model="config.lanEnabled" :disabled="!config.authRequired || savingLan" :loading="savingLan" @change="handleLanToggle" />
             </div>
           </div>
           <div v-if="config.lanEnabled" class="px-4 py-3.5 border-t border-gray-100 dark:border-[#2e3035]">
@@ -63,7 +63,7 @@
                 <span :class="['w-1.5 h-1.5 rounded-full', publicStatusDotClass]"></span>
                 {{ publicStatusLabel }}
               </span>
-              <GdSwitch v-model="config.publicEnabled" :disabled="!config.passwordSet || savingPublic" :loading="savingPublic" @change="handlePublicToggle" />
+              <GdSwitch v-model="config.publicEnabled" :disabled="!config.authRequired || savingPublic" :loading="savingPublic" @change="handlePublicToggle" />
             </div>
           </div>
 
@@ -228,6 +228,7 @@ const config = reactive<MobileAccessConfigView>({
   publicEnabled: false,
   hasPassword: false,
   passwordSet: false,
+  authRequired: false,
   lanActive: false,
   port: null,
   ssh: {
@@ -331,6 +332,7 @@ function applyConfig(view: MobileAccessConfigView) {
     publicEnabled: view.publicEnabled,
     hasPassword: view.hasPassword,
     passwordSet: view.passwordSet,
+    authRequired: view.authRequired,
     lanActive: view.lanActive,
     port: view.port,
     ssh: { ...view.ssh },

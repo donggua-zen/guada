@@ -47,7 +47,10 @@ export interface MobileAccessConfigInput {
 export type TunnelState = "stopped" | "connecting" | "connected" | "error";
 
 export interface MobileAccessStatus {
+  /** 是否设了本地密码（只有托管密码的登录方式才可能为 true） */
   passwordSet: boolean;
+  /** 是否有登录保护——开启任一入口的前提 */
+  authRequired: boolean;
   port: number | null;
   lan: {
     enabled: boolean;

@@ -721,6 +721,8 @@ export default {
 
   userSecurity: {
     login: '登录',
+    loginManagedBy: '登录由「{name}」托管',
+    loginManagedByDesc: '密码与登录方式在该账号体系中管理，不能在这里修改',
     accessPassword: '访问密码',
     accessPasswordDesc: '未设置密码时无需登录（本地使用默认）。设置后，访问本应用需要输入账号密码；开启移动访问时必须设置密码，公网访问还要求高强度密码。',
     setPasswordTitle: '设置访问密码',

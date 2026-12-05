@@ -179,6 +179,7 @@ export default {
     pluginPage: '插件',
     login: '登录',
     password: '密码设置',
+    authCallback: '完成登录',
   },
 
   // ── 主题名称 ──

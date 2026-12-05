@@ -16,16 +16,13 @@ import {
   Param,
   Post,
   Put,
-  UseGuards,
 } from '@nestjs/common';
-import { AuthGuard } from '../auth/auth.guard';
 import { SessionService } from '../chat/session.service';
 import { GoalStateError } from '../../common/persistence/errors';
 import { GoalService } from './goal.service';
 import { GoalMutationDto, SetGoalDto } from './dto/goal.dto';
 
 @Controller()
-@UseGuards(AuthGuard)
 export class GoalController {
   constructor(
     private readonly goalService: GoalService,

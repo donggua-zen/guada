@@ -9,7 +9,6 @@ import {
   Query,
   Res,
   Req,
-  UseGuards,
   Logger,
   BadRequestException,
   NotFoundException,
@@ -18,7 +17,6 @@ import {
 import { Request, Response } from "express";
 import * as fs from "fs";
 import * as path from "path";
-import { AuthGuard } from "../auth/auth.guard";
 import { Public } from "../auth/public.decorator";
 import { PluginManager } from "./plugin.manager";
 import { ExternalPluginLoader } from "./external/external-plugin-loader";
@@ -586,7 +584,6 @@ export class PluginsController {
    * 更新全局插件状态
    * 请求体：{ pluginId: string, enabled: boolean }
    */
-  @UseGuards(AuthGuard)
   @Put("global")
   async updateGlobalPluginStatus(@Body() data: { pluginId: string; enabled: boolean }) {
     const { pluginId, enabled } = data;
@@ -604,7 +601,6 @@ export class PluginsController {
    * 后端启动时发生一次，于是手工拷进 plugins/ 的插件永远看不到。
    * 本接口把磁盘状态同步到运行态：新增加载、指纹变化的卸载重载、目录消失的注销。
    */
-  @UseGuards(AuthGuard)
   @Post("rescan")
   async rescanPlugins() {
     return await this.externalLoader.rescanExternalPlugins();
@@ -614,7 +610,6 @@ export class PluginsController {
    * 重新加载插件（触发 onUnload -> onLoad 重新注册工具）
    * 外部插件优先使用 ExternalPluginLoader 的重载逻辑
    */
-  @UseGuards(AuthGuard)
   @Post("reload/:pluginId")
   async reloadPlugin(@Param("pluginId") pluginId: string) {
     const source = this.pluginManager.getPluginSource(pluginId);
@@ -629,7 +624,6 @@ export class PluginsController {
   /**
    * 卸载外部插件
    */
-  @UseGuards(AuthGuard)
   @Delete(":pluginId")
   async uninstallPlugin(@Param("pluginId") pluginId: string) {
     const source = this.pluginManager.getPluginSource(pluginId);
@@ -644,7 +638,6 @@ export class PluginsController {
    * 从分发源安装外部插件（后台任务，返回 jobId；前端轮询 install-log 显示进度）
    * source: github:owner/repo[#ref] / gitee:owner/repo[#ref] / git:https://...[#ref] / local:path
    */
-  @UseGuards(AuthGuard)
   @Post("install")
   async installPlugin(@Body() body: { source: string }) {
     if (!body?.source) throw new BadRequestException("source is required");
@@ -652,7 +645,6 @@ export class PluginsController {
   }
 
   /** 查询安装任务日志（假终端轮询） */
-  @UseGuards(AuthGuard)
   @Get("install-log/:jobId")
   async getInstallLog(@Param("jobId") jobId: string) {
     const state = await this.externalLoader.getInstallLog(jobId);
@@ -661,7 +653,6 @@ export class PluginsController {
   }
 
   /** 取消安装任务（窗口关闭/组件卸载时调用） */
-  @UseGuards(AuthGuard)
   @Post("install-cancel/:jobId")
   async cancelInstall(@Param("jobId") jobId: string) {
     return await this.externalLoader.cancelInstall(jobId);
@@ -670,7 +661,6 @@ export class PluginsController {
   /**
    * 更新已安装的外部插件（git 分发）
    */
-  @UseGuards(AuthGuard)
   @Post(":pluginId/update")
   async updatePlugin(@Param("pluginId") pluginId: string) {
     const res = await this.externalLoader.updatePlugin(pluginId);
@@ -682,7 +672,6 @@ export class PluginsController {
   /**
    * 获取插件的全部数据
    */
-  @UseGuards(AuthGuard)
   @Get(":pluginId/data")
   async getPluginData(@Param("pluginId") pluginId: string) {
     return this.settingsStorage.getSettings(`plugin:${pluginId}`);
@@ -691,7 +680,6 @@ export class PluginsController {
   /**
    * 写入插件数据的单个 key
    */
-  @UseGuards(AuthGuard)
   @Put(":pluginId/data/:key")
   async setPluginData(
     @Param("pluginId") pluginId: string,
@@ -710,7 +698,6 @@ export class PluginsController {
    * 一次提交整个配置对象，避免逐字段写入导致的半更新。
    * 只写入 manifest.configSchema 声明过的字段（白名单），未知键忽略。
    */
-  @UseGuards(AuthGuard)
   @Put(":pluginId/config")
   async setPluginConfig(
     @Param("pluginId") pluginId: string,
@@ -745,7 +732,6 @@ export class PluginsController {
   /**
    * 删除插件数据的单个 key
    */
-  @UseGuards(AuthGuard)
   @Delete(":pluginId/data/:key")
   async deletePluginData(
     @Param("pluginId") pluginId: string,
@@ -937,7 +923,6 @@ export class PluginsController {
    * 插件 RPC：插件 UI 调用插件后端的业务方法
    * Body: { args?: any, sessionId?, workspaceId? }
    */
-  @UseGuards(AuthGuard)
   @Post(":pluginId/rpc/:method")
   async callPluginRpc(
     @Param("pluginId") pluginId: string,

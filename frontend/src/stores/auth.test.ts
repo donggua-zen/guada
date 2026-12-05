@@ -2,15 +2,19 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
 
 /**
- * authStore 免密入口决策（ensureEntry / fetchPasswordSet）
+ * authStore 入口决策与登录方式
  *
- * 覆盖修复的 bug：免密实例上查询失败曾被误判为"已设密码"而把用户踢到登录页；
- * 现在入口统一由 ensureEntry 决策，查询失败不再等于"需要密码"。
+ * 1. 免密入口决策（ensureEntry / fetchAuthStatus）
+ *    覆盖修复的 bug：免密实例上查询失败曾被误判为"已设密码"而把用户踢到登录页；
+ *    现在入口统一由 ensureEntry 决策，查询失败不再等于"需要登录"。
+ * 2. 登录方式（authStatus.provider）：登录页与设置页据此刻画，
+ *    「需要登录」不再等同于「设了密码」。
+ * 3. 跳转式登录（如 OIDC）：发起时暂存 state，回来后核对再换凭据。
  */
 
 // store 模块初始化即读 localStorage/sessionStorage，window.setInterval 也在其中，
 // 必须在 import 之前把 node 环境缺失的浏览器全局桩就位。
-vi.hoisted(() => {
+const hoisted = vi.hoisted(() => {
   const makeStorage = () => {
     const m = new Map<string, string>();
     return {
@@ -29,7 +33,14 @@ vi.hoisted(() => {
   const g = globalThis as any;
   g.localStorage = makeStorage();
   g.sessionStorage = makeStorage();
-  g.window = { setInterval: () => 0, clearInterval: () => {} };
+  /** 跳转式登录会整页跳走：记下 location.assign 收到的地址 */
+  const assigned: string[] = [];
+  g.window = {
+    setInterval: () => 0,
+    clearInterval: () => {},
+    location: { assign: (url: string) => assigned.push(url) },
+  };
+  return { assigned };
 });
 
 vi.mock("@/locales", () => ({ t: (k: string) => k }));
@@ -51,10 +62,12 @@ vi.mock("@/services/ApiService", () => ({
     autoLogin: vi.fn(),
     getProfile: vi.fn(),
     login: vi.fn(),
+    authorize: vi.fn(),
+    completeLogin: vi.fn(),
   },
 }));
 
-import { useAuthStore } from "./auth";
+import { useAuthStore, isSafeRedirectTarget } from "./auth";
 import { apiService } from "@/services/ApiService";
 
 const api = apiService as any;
@@ -66,12 +79,28 @@ function tokenResponse(user: Record<string, unknown> = {}) {
   };
 }
 
+/** 只有跳转方式的登录 provider（如企业统一登录） */
+const redirectOnlyStatus = () => ({
+  passwordSet: false,
+  authRequired: true,
+  provider: {
+    id: "oidc",
+    displayName: "公司 SSO",
+    methods: [{ id: "oidc", kind: "redirect", label: "使用 公司 SSO 登录" }],
+    managesPassword: false,
+    editableProfile: false,
+  },
+});
+
+const pendingRedirect = () => JSON.parse(sessionStorage.getItem("auth.redirect") ?? "null");
+
 describe("authStore 免密入口决策", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     localStorage.clear();
     sessionStorage.clear();
     vi.clearAllMocks();
+    hoisted.assigned.length = 0;
   });
 
   it("fetchPasswordSet：未设密码返回 false", async () => {
@@ -125,14 +154,30 @@ describe("authStore 免密入口决策", () => {
     await expect(store.ensureEntry()).resolves.toBe("unavailable");
   });
 
-  it("ensureEntry：已有有效 token → 直接进入，不查免密状态", async () => {
+  it("ensureEntry：已有有效 token → 直接进入，不尝试自动进入", async () => {
     sessionStorage.setItem("token", "existing");
     api.getProfile.mockResolvedValue({ username: "guada", passwordSet: true });
     const store = useAuthStore();
 
     await expect(store.ensureEntry()).resolves.toBe("entered");
+
     expect(store.passwordSet).toBe(true);
-    expect(api.getAuthStatus).not.toHaveBeenCalled();
+    expect(api.autoLogin).not.toHaveBeenCalled();
+  });
+
+  it("ensureEntry：已登录进入时补查一次登录方式（刷新后设置页据此裁剪），且不阻塞进入", async () => {
+    sessionStorage.setItem("token", "existing");
+    api.getProfile.mockResolvedValue({ username: "alice", provider: "oidc", passwordSet: false });
+    api.getAuthStatus.mockResolvedValue(redirectOnlyStatus());
+    const store = useAuthStore();
+
+    await expect(store.ensureEntry()).resolves.toBe("entered");
+
+    // 进入时不等待这次查询；稍后状态到达，计算属性随之更新
+    await vi.waitFor(() => expect(store.authStatus?.provider.id).toBe("oidc"));
+    expect(api.getAuthStatus).toHaveBeenCalledTimes(1);
+    expect(store.editableProfile).toBe(false);
+    expect(store.managesPassword).toBe(false);
   });
 
   it("ensureEntry：陈旧 token 失效 → 清 token 后按免密进入（不再卡登录页）", async () => {
@@ -144,5 +189,207 @@ describe("authStore 免密入口决策", () => {
 
     await expect(store.ensureEntry()).resolves.toBe("entered");
     expect(store.isAuthenticated).toBe(true);
+  });
+});
+
+describe("authStore 登录方式（authStatus.provider）", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.clearAllMocks();
+  });
+
+  it("跳转式 provider：需要登录，不托管密码，资料不可改，只有跳转入口", async () => {
+    api.getAuthStatus.mockResolvedValue(redirectOnlyStatus());
+    const store = useAuthStore();
+
+    await store.fetchAuthStatus();
+
+    expect(store.authRequired).toBe(true);
+    expect(store.managesPassword).toBe(false);
+    expect(store.editableProfile).toBe(false);
+    expect(store.passwordMethods).toEqual([]);
+    expect(store.redirectMethods.map((m) => m.id)).toEqual(["oidc"]);
+  });
+
+  it("本地账户：托管密码、资料可改、账号密码入口；设了密码才需要登录", async () => {
+    api.getAuthStatus.mockResolvedValue({
+      passwordSet: false,
+      authRequired: false,
+      provider: {
+        id: "local",
+        displayName: "本地账户",
+        methods: [{ id: "password", kind: "password", label: "账号密码登录" }],
+        managesPassword: true,
+        editableProfile: true,
+      },
+    });
+    const store = useAuthStore();
+
+    await store.fetchAuthStatus();
+
+    expect(store.authRequired).toBe(false);
+    expect(store.managesPassword).toBe(true);
+    expect(store.editableProfile).toBe(true);
+    expect(store.passwordMethods).toHaveLength(1);
+    expect(store.redirectMethods).toEqual([]);
+  });
+
+  it("ensureEntry：跳转式 provider → 走登录页，不尝试自动进入", async () => {
+    api.getAuthStatus.mockResolvedValue(redirectOnlyStatus());
+    const store = useAuthStore();
+
+    await expect(store.ensureEntry()).resolves.toBe("login");
+    expect(api.autoLogin).not.toHaveBeenCalled();
+  });
+
+  it("状态未知时退回旧行为：是否需要登录 = 是否设了密码", async () => {
+    api.getAuthStatus.mockRejectedValue(new Error("down"));
+    const store = useAuthStore();
+
+    await expect(store.fetchAuthStatus()).resolves.toBeNull();
+    expect(store.authStatus).toBeNull();
+    expect(store.authRequired).toBe(false);
+
+    store.passwordSet = true;
+    expect(store.authRequired).toBe(true);
+  });
+
+  it("只返回 { passwordSet } 的旧响应：按「本地账户 + 账号密码」处理", async () => {
+    api.getAuthStatus.mockResolvedValue({ passwordSet: true });
+    const store = useAuthStore();
+
+    const status = await store.fetchAuthStatus();
+
+    expect(status).toMatchObject({
+      authRequired: true,
+      passwordSet: true,
+      provider: { id: "local", managesPassword: true, editableProfile: true },
+    });
+    expect(store.passwordMethods).toHaveLength(1);
+  });
+
+  it("auto-login 回 400：已知登录方式时只标记「需要登录」，不凭空断言设了密码", async () => {
+    // authRequired=false 只是为了让流程走到 auto-login；随后后端用 400 推翻它
+    api.getAuthStatus.mockResolvedValue({ ...redirectOnlyStatus(), authRequired: false });
+    api.autoLogin.mockRejectedValue({ statusCode: 400 });
+    const store = useAuthStore();
+    await store.fetchAuthStatus();
+
+    await expect(store.tryAutoLogin()).resolves.toBe(false);
+
+    expect(store.authRequired).toBe(true);
+    expect(store.passwordSet).toBe(false);
+  });
+
+  it("auto-login 回 400：连登录方式都没取到时沿用旧语义（需要登录 = 设了密码）", async () => {
+    api.autoLogin.mockRejectedValue({ statusCode: 400 });
+    const store = useAuthStore();
+
+    await expect(store.tryAutoLogin()).resolves.toBe(false);
+
+    expect(store.authRequired).toBe(true);
+  });
+});
+
+describe("isSafeRedirectTarget（登录后跳回的目标）", () => {
+  it.each(["/chat/abc", "/setting/security", "/?x=1"])("接受站内路径 %s", (target) => {
+    expect(isSafeRedirectTarget(target)).toBe(true);
+  });
+
+  it.each([
+    ["//evil.example.com/"],
+    ["/\\evil.example.com"],
+    ["https://evil.example.com/"],
+    ["chat/abc"],
+    [""],
+    [null],
+    [undefined],
+  ])("拒绝 %s", (target) => {
+    expect(isSafeRedirectTarget(target)).toBe(false);
+  });
+});
+
+describe("authStore 跳转式登录", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.clearAllMocks();
+    hoisted.assigned.length = 0;
+  });
+
+  it("loginWithRedirect：记下 state 与跳回目标后整页跳转", async () => {
+    api.authorize.mockResolvedValue({
+      authorizeUrl: "https://idp.example.com/authorize?state=st-1",
+      state: "st-1",
+    });
+    const store = useAuthStore();
+
+    await store.loginWithRedirect("oidc", "/chat/abc");
+
+    expect(api.authorize).toHaveBeenCalledWith("oidc");
+    expect(hoisted.assigned).toEqual(["https://idp.example.com/authorize?state=st-1"]);
+    expect(pendingRedirect()).toEqual({ methodId: "oidc", state: "st-1", redirectAfter: "/chat/abc" });
+  });
+
+  it("loginWithRedirect：跳回目标不是站内路径时退回首页", async () => {
+    api.authorize.mockResolvedValue({ authorizeUrl: "https://idp.example.com/a", state: "st-1" });
+    const store = useAuthStore();
+
+    await store.loginWithRedirect("oidc", "//evil.example.com/");
+
+    expect(pendingRedirect().redirectAfter).toBe("/");
+  });
+
+  it("completeRedirectLogin：state 对得上 → 换凭据、清掉暂存、返回跳回目标", async () => {
+    sessionStorage.setItem(
+      "auth.redirect",
+      JSON.stringify({ methodId: "oidc", state: "st-1", redirectAfter: "/chat/abc" }),
+    );
+    api.completeLogin.mockResolvedValue(
+      tokenResponse({ username: "alice", provider: "oidc" }),
+    );
+    const store = useAuthStore();
+
+    await expect(store.completeRedirectLogin("code", "st-1")).resolves.toBe("/chat/abc");
+
+    expect(api.completeLogin).toHaveBeenCalledWith("oidc", "code", "st-1");
+    expect(store.isAuthenticated).toBe(true);
+    expect(sessionStorage.getItem("token")).toBe("tok");
+    // 外部登录不「记住」：不落 localStorage
+    expect(localStorage.getItem("token")).toBeNull();
+    expect(pendingRedirect()).toBeNull();
+  });
+
+  it("completeRedirectLogin：state 对不上 → 拒绝，不换凭据，并清掉暂存", async () => {
+    sessionStorage.setItem(
+      "auth.redirect",
+      JSON.stringify({ methodId: "oidc", state: "st-1", redirectAfter: "/" }),
+    );
+    const store = useAuthStore();
+
+    await expect(store.completeRedirectLogin("code", "forged")).rejects.toThrow("ui.login.redirectStateMismatch");
+
+    expect(api.completeLogin).not.toHaveBeenCalled();
+    expect(store.isAuthenticated).toBe(false);
+    expect(pendingRedirect()).toBeNull();
+  });
+
+  it("completeRedirectLogin：暂存丢失（回调落在了别的标签页）→ 拒绝", async () => {
+    const store = useAuthStore();
+
+    await expect(store.completeRedirectLogin("code", "st-1")).rejects.toThrow();
+    expect(api.completeLogin).not.toHaveBeenCalled();
+  });
+
+  it("logout 清掉跳转暂存", () => {
+    sessionStorage.setItem("auth.redirect", "{}");
+    const store = useAuthStore();
+
+    store.logout();
+
+    expect(pendingRedirect()).toBeNull();
   });
 });

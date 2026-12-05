@@ -245,8 +245,10 @@ export interface User {
     nickname?: string | null
     avatarUrl?: string | null
     wallpaperUrl?: string | null
-    /** 是否已设密码（未设则免登录） */
+    /** 是否已设本地密码（只有托管密码的登录方式才可能为 true） */
     passwordSet?: boolean
+    /** 登录方式（认证 provider）的 id，如 local / oidc */
+    provider?: string
 }
 
 /**

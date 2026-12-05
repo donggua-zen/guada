@@ -179,6 +179,7 @@
     pluginPage: 'Plugin',
     login: 'Login',
     password: 'Password Settings',
+    authCallback: 'Finishing Sign-in',
   },
 
   // ── Theme Names ──

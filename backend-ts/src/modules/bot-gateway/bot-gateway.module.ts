@@ -7,7 +7,6 @@ import { BotAdminService } from './services/bot-admin.service';
 import { PlatformUtilsService } from './services/platform-utils.service';
 import { BotAdminController } from './controllers/bot-admin.controller';
 import { ChatModule } from '../chat/chat.module';
-import { AuthModule } from '../auth/auth.module';
 import { AgentsModule } from '../agents/agents.module';
 import { SharedModule } from '../../common/services/shared.module';
 import { ToolsModule } from '../tools/tools.module';
@@ -19,7 +18,7 @@ import type { SessionStoreFacade } from '../chat/session-store.facade';
 import { BotFileStore } from './bot-file.store';
 
 @Module({
-  imports: [ChatModule, AgentsModule, AuthModule, SharedModule, ToolsModule],
+  imports: [ChatModule, AgentsModule, SharedModule, ToolsModule],
   controllers: [BotAdminController],
   providers: [
     BotInstanceManager, BotAdapterFactory, BotOrchestrator,

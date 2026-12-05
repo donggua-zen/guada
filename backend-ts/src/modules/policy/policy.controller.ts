@@ -1,5 +1,4 @@
-import { Body, Controller, Get, Post, Put, Query, UseGuards } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
+import { Body, Controller, Get, Post, Put, Query } from "@nestjs/common";
 import {
   PolicyRulesService,
   type PolicyUserFile,
@@ -14,7 +13,6 @@ import {
  * - `POST /policy/reset`                 → 清空你的改动（覆盖前备份 .bak）
  */
 @Controller("policy")
-@UseGuards(AuthGuard)
 export class PolicyController {
   constructor(private readonly policyRules: PolicyRulesService) {}
 

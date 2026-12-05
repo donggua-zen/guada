@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from "@nestjs/common";
+import { BadRequestException, Inject, Injectable } from "@nestjs/common";
 import * as fs from "fs";
 import * as path from "path";
 import sharp from "sharp";
@@ -6,6 +6,12 @@ import * as crypto from "crypto";
 import { UploadPathService } from "../../common/services/upload-path.service";
 import { UrlService } from "../../common/services/url.service";
 import { AccountFileStore } from "../auth/account-file.store";
+import { toUserView } from "../auth/auth-user-view";
+import {
+  AUTH_PROVIDER_PORT,
+  type AuthPrincipal,
+  type AuthProviderPort,
+} from "../auth/providers/auth-provider.port";
 import { MobileAccessService } from "../mobile-access/mobile-access.service";
 import {
   PASSWORD_VALIDATION_MESSAGES,
@@ -17,6 +23,9 @@ import {
  *
  * 账户权威来源是 account.json（见 AccountFileStore）。
  * 头像/壁纸仍走既有 uploads 上传管线与静态挂载，只把引用路径写回账户文件。
+ *
+ * 密码与资料能否修改取决于登录方式（provider 描述）：外部体系托管时，
+ * 这两项由那边负责，这里一律拒绝；壁纸是本机外观偏好，始终可改。
  */
 @Injectable()
 export class UserService {
@@ -32,19 +41,23 @@ export class UserService {
     private accountStore: AccountFileStore,
     private urlService: UrlService,
     private mobileAccess: MobileAccessService,
+    @Inject(AUTH_PROVIDER_PORT) private readonly authProvider: AuthProviderPort,
   ) {}
 
-  getProfile() {
-    const view = this.accountStore.getView();
-    return {
-      ...view,
-      avatarUrl: view.avatarUrl
-        ? this.urlService.toResourceAbsoluteUrl(view.avatarUrl)
-        : null,
-      wallpaperUrl: view.wallpaperUrl
-        ? this.urlService.toResourceAbsoluteUrl(view.wallpaperUrl)
-        : null,
-    };
+  /**
+   * 资料视图。用户名 / 昵称 / 头像来自请求主体（外部登录 = 外部体系的资料），
+   * 壁纸始终取本地 account.json。
+   */
+  getProfile(principal: AuthPrincipal) {
+    return toUserView(
+      principal,
+      {
+        passwordSet:
+          this.authProvider.descriptor.managesPassword && this.accountStore.isPasswordSet(),
+        wallpaperUrl: this.accountStore.getView().wallpaperUrl,
+      },
+      this.urlService,
+    );
   }
 
   /** 更新展示性资料（用户名/昵称） */
@@ -54,6 +67,7 @@ export class UserService {
     avatarUrl?: string;
     wallpaperUrl?: string | null;
   }) {
+    this.assertProfileEditable();
     const patch: Record<string, any> = {};
     if (data.username !== undefined) {
       if (!data.username.trim()) throw new Error("用户名不能为空");
@@ -73,8 +87,8 @@ export class UserService {
    * 已设密码时需提供正确的旧密码；未设密码时（免登录模式）可直接设置。
    * 强度要求：基础策略始终生效；公网访问开启时要求高强度密码。
    */
-  /** 设定密码（调用方负责在已设密码时先校验旧密码） */
   async setPassword(oldPassword: string | undefined, newPassword: string) {
+    this.assertPasswordManageable();
     const requireStrong = await this.mobileAccess.isPublicAccessEnabled();
     const username = this.accountStore.get()?.username ?? "guada";
     const errorCode = validatePasswordStrength(newPassword, {
@@ -85,9 +99,9 @@ export class UserService {
       throw new BadRequestException(PASSWORD_VALIDATION_MESSAGES[errorCode]);
     }
     if (this.accountStore.isPasswordSet()) {
-      if (!oldPassword) throw new Error("请输入当前密码");
+      if (!oldPassword) throw new BadRequestException("请输入当前密码");
       const ok = await this.accountStore.verifyPassword(oldPassword);
-      if (!ok) throw new Error("当前密码不正确");
+      if (!ok) throw new BadRequestException("当前密码不正确");
     }
     await this.accountStore.setPassword(newPassword);
     return { success: true, passwordSet: true };
@@ -95,6 +109,7 @@ export class UserService {
 
   /** 清除密码 → 回到免登录模式（移动访问开启时禁止，避免外部入口失去唯一门禁） */
   async clearPassword() {
+    this.assertPasswordManageable();
     if (await this.mobileAccess.isAnyAccessEnabled()) {
       throw new BadRequestException("请先关闭局域网/公网访问，再取消访问密码");
     }
@@ -106,6 +121,7 @@ export class UserService {
    * 上传并处理账户头像
    */
   async uploadAvatar(file: any) {
+    this.assertProfileEditable();
     this.assertImage(file);
 
     const avatarDir = this.uploadPathService.getPhysicalPath("avatars");
@@ -177,6 +193,20 @@ export class UserService {
       throw new Error(
         `不支持的文件类型。允许的类型: ${this.ALLOWED_MIME_TYPES.join(", ")}`,
       );
+    }
+  }
+
+  /** 密码只有本地账户在管；外部登录方式下改这里没有任何效果 */
+  private assertPasswordManageable(): void {
+    if (!this.authProvider.descriptor.managesPassword) {
+      throw new BadRequestException("密码由当前登录方式托管，不能在这里修改");
+    }
+  }
+
+  /** 用户名 / 昵称 / 头像只有本地账户可改；外部登录方式下它们来自外部体系 */
+  private assertProfileEditable(): void {
+    if (!this.authProvider.descriptor.editableProfile) {
+      throw new BadRequestException("资料由当前登录方式托管，不能在这里修改");
     }
   }
 

@@ -9,14 +9,11 @@ import {
   Query,
   UseInterceptors,
   UploadedFile,
-  UseGuards,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { AgentService } from "./agent.service";
 import { FileInterceptor } from "@nestjs/platform-express";
 
 @Controller()
-@UseGuards(AuthGuard)
 export class AgentsController {
   constructor(private readonly agentService: AgentService) {}
 

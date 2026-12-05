@@ -6,9 +6,7 @@ import {
   Get,
   Param,
   Post,
-  UseGuards,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { ChatRunnerService } from "./chat-runner.service";
 import {
   UserInputQueueService,
@@ -23,7 +21,6 @@ import { normalizeDeliveryMode } from "../../common/types/delivery.types";
  * 多窗口/刷新后以服务端为准。
  */
 @Controller("sessions/:sessionId/queue")
-@UseGuards(AuthGuard)
 export class SessionQueueController {
   constructor(
     private readonly userInputQueue: UserInputQueueService,

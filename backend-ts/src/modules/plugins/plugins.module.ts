@@ -1,6 +1,5 @@
-import { Global, Module, OnModuleInit, forwardRef } from "@nestjs/common";
+import { Global, Module, OnModuleInit } from "@nestjs/common";
 import { ModuleRef } from "@nestjs/core";
-import { AuthModule } from "../auth/auth.module";
 import { PluginManager } from "./plugin.manager";
 import { PluginsController } from "./plugins.controller";
 import { ExternalPluginLoader } from "./external/external-plugin-loader";
@@ -35,7 +34,7 @@ import { PluginMarketModule } from "./market/market.module";
 
 @Global()
 @Module({
-  imports: [forwardRef(() => AuthModule), RemoteWorkspaceModule, JobsModule, PluginMarketModule],
+  imports: [RemoteWorkspaceModule, JobsModule, PluginMarketModule],
   controllers: [PluginsController, PluginHttpController],
   providers: [
     PluginManager,

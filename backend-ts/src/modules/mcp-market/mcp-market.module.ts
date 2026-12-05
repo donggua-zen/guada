@@ -1,5 +1,4 @@
 import { Module } from "@nestjs/common";
-import { AuthModule } from "../auth/auth.module";
 import { McpServersModule } from "../mcp-servers/mcp-servers.module";
 import { PluginsModule } from "../plugins/plugins.module";
 import { McpMarketController } from "./mcp-market.controller";
@@ -15,7 +14,7 @@ import { McpMarketImportService } from "./mcp-market-import.service";
  * - `PluginsModule` 提供 `PluginManager`，导入后重载 `mcp` 插件让工具包索引跟上。
  */
 @Module({
-  imports: [AuthModule, McpServersModule, PluginsModule],
+  imports: [McpServersModule, PluginsModule],
   controllers: [McpMarketController],
   providers: [McpMarketService, McpMarketImportService],
   exports: [McpMarketService],

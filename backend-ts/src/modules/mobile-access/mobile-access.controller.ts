@@ -1,10 +1,8 @@
-import { Body, Controller, Get, Post, Put, UseGuards } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
+import { Body, Controller, Get, Post, Put } from "@nestjs/common";
 import { MobileAccessService } from "./mobile-access.service";
 import type { MobileAccessConfigInput } from "./mobile-access.types";
 
 @Controller("mobile-access")
-@UseGuards(AuthGuard)
 export class MobileAccessController {
   constructor(private readonly mobileAccess: MobileAccessService) {}
 

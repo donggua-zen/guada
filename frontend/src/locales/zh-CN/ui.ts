@@ -15,6 +15,13 @@ export default {
     invalidCredentials: '用户名或密码错误，请检查后重试',
     requireBoth: '请输入用户名和密码',
     checkInput: '请检查输入信息',
+    // 跳转式登录（如企业统一登录）
+    redirecting: '正在跳转到登录页...',
+    or: '或',
+    callbackWorking: '正在完成登录...',
+    backToLogin: '返回登录',
+    redirectFailed: '外部登录未完成：{reason}',
+    redirectStateMismatch: '登录请求已失效或不属于本次登录，请重新发起',
   },
 
   // ── 密码设置页 ──

@@ -4,9 +4,7 @@ import {
   Param,
   Headers,
   Body,
-  UseGuards,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { SessionService } from "./session.service";
 import {
   WorkspaceWatcherService,
@@ -18,7 +16,6 @@ import {
  * 工作目录实时事件控制面（数据面走 WebSocket 的 workspace/watch + event）。
  */
 @Controller()
-@UseGuards(AuthGuard)
 export class WorkspaceEventsController {
   constructor(
     private readonly sessionService: SessionService,

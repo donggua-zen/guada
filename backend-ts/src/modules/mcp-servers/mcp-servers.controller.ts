@@ -7,13 +7,10 @@ import {
   Delete,
   Param,
   Body,
-  UseGuards,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { McpServerService } from "./mcp-server.service";
 
 @Controller("mcp-servers")
-@UseGuards(AuthGuard)
 export class McpServersController {
   constructor(private readonly mcpService: McpServerService) {}
 

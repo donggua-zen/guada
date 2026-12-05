@@ -3,7 +3,6 @@ import { MulterModule } from "@nestjs/platform-express";
 import { HttpModule } from "@nestjs/axios";
 import { FilesController } from "./files.controller";
 import { FileService } from "./file.service";
-import { AuthModule } from "../auth/auth.module";
 import { ChatModule } from "../chat/chat.module";
 import { getChatUploadMaxBytes } from "./upload-limits";
 
@@ -11,7 +10,6 @@ import * as multer from "multer";
 
 @Module({
   imports: [
-    AuthModule,
     ChatModule,
     HttpModule,
     MulterModule.register({

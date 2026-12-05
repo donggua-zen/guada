@@ -6,8 +6,6 @@ import sharp from "sharp";
 import { ImageRecognitionPlugin } from "../../src/modules/plugins/builtins/image-recognition.plugin";
 import {
   VIEWABLE_IMAGE_EXTENSIONS,
-  assertDecodableImage,
-  assertViewableImageExtension,
   assertViewableImageFile,
   isViewableImageExtension,
 } from "../../src/modules/plugins/utils/image-viewable.util";
@@ -105,53 +103,18 @@ async function buildSamples(): Promise<Array<[string, Buffer]>> {
   ];
 }
 
-const VISUAL_MODEL = {
-  id: "vision-1",
-  modelName: "vision-1",
-  provider: { id: "p1", type: "custom", protocol: "openai" },
-};
-
-/** 会话上下文替身：acceptsImage 决定模型能否直接收图（与 L1 管线同一判据） */
-function makeSession(tmpDir: string, acceptsImage: boolean) {
-  return {
-    workspacePath: tmpDir,
-    getModelConfig: () => ({
-      config: { inputCapabilities: acceptsImage ? ["text", "image"] : ["text"] },
-    }),
-    // 轨迹写入面：识别路径会留 step 括号，这里给空实现
-    appendEnvelopeIfNeeded: async () => undefined,
-    appendStepStart: async () => 1,
-    appendStepEnd: async () => 2,
-  };
-}
-
-/** 视觉助手依赖替身：completions 产出给定分片，并记录收到的请求参数 */
-function makeVisionDeps(chunks: any[] = [{ type: "finish", finishReason: "stop" }]) {
-  // 显式声明入参类型：否则 TS 把 mock 推断成零参数元组，mock.calls[0][0] 无法取值
-  const completions = jest.fn(
-    async (_params: any) =>
-      (async function* () {
-        for (const chunk of chunks) yield chunk;
-      })(),
-  );
-  return {
-    deps: {
-      llmService: { completions } as any,
-      providerStore: { findModel: () => VISUAL_MODEL } as any,
-      settingsStorage: { getSettingValue: async () => VISUAL_MODEL.id } as any,
+/** 取出插件注册的 image_view 工具 */
+async function getImageViewExecute(tmpDir: string) {
+  let registered: any = null;
+  const toolkit = {
+    registerTool(def: any) {
+      registered = def;
     },
-    completions,
   };
-}
-
-/** 加载插件：取回全部工具包定义与工具（合并后应各只有一个） */
-async function loadPlugin(tmpDir: string, deps: Record<string, any> = {}) {
-  const toolkitDefs: any[] = [];
-  const tools: any[] = [];
   const plugin = new ImageRecognitionPlugin(
-    deps.llmService ?? ({} as any),
-    deps.providerStore ?? ({} as any),
-    deps.settingsStorage ?? ({} as any),
+    {} as any,
+    {} as any,
+    {} as any,
     {
       resolveFilePath: (p: string) => (path.isAbsolute(p) ? p : path.join(tmpDir, p)),
     } as any,
@@ -159,12 +122,19 @@ async function loadPlugin(tmpDir: string, deps: Record<string, any> = {}) {
   await (plugin as any).onLoad({
     registerNls: () => undefined,
     registerToolKit: (def: any) => {
-      toolkitDefs.push(def);
-      def.onLoad({ registerTool: (tool: any) => tools.push(tool) });
+      const mode = def.handler({
+        session: {
+          getModelConfig: () => ({ config: { inputCapabilities: ["image"] } }),
+          supportsFeature: () => false,
+        },
+      });
+      if (mode.loadMode === "eager") def.onLoad(toolkit);
       return {};
     },
   } as any);
-  return { toolkitDefs, tools, tool: tools[0] };
+  expect(registered).not.toBeNull();
+  expect(registered.name).toBe("image_view");
+  return registered as { execute: (args: any, ctx: any) => Promise<any> };
 }
 
 describe("image-viewable.util 白名单", () => {
@@ -202,17 +172,6 @@ describe("image-viewable.util 白名单", () => {
     expect((await assertViewableImageFile("a.avif", avif)).mimeType).toBe("image/heif");
     const tiff = await solid().tiff().toBuffer();
     expect((await assertViewableImageFile("a.tif", tiff)).mimeType).toBe("image/tiff");
-  });
-
-  it("两道关可分开调用：扩展名判定零 IO，字节探测单独可用", async () => {
-    expect(assertViewableImageExtension("a.png")).toBeUndefined();
-    expect(() => assertViewableImageExtension("a.bmp")).toThrow(/不支持的图片格式 \.bmp/);
-
-    const png = await solid().png().toBuffer();
-    expect((await assertDecodableImage("a.png", png)).mimeType).toBe("image/png");
-    await expect(
-      assertDecodableImage("a.png", Buffer.from("junk")),
-    ).rejects.toThrow(/无法被识别为有效的 PNG 图片/);
   });
 
   describe("被拒绝的情况", () => {
@@ -295,52 +254,24 @@ describe("image-viewable.util 白名单", () => {
   });
 });
 
-describe("image_view 工具（唯一看图入口）", () => {
+describe("image_view 工具的前置拦截", () => {
   let tmpDir: string;
-  let tool: {
-    name: string;
-    inputSchema: any;
-    readOnly?: boolean;
-    execute: (args: any, ctx: any) => Promise<any>;
-  };
+  let execute: Awaited<ReturnType<typeof getImageViewExecute>>["execute"];
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "image-view-guard-"));
-    tool = (await loadPlugin(tmpDir)).tool;
+    execute = (await getImageViewExecute(tmpDir)).execute;
   });
 
   afterEach(async () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  /** 视觉助手收到的请求里的图片块 */
-  function sentImageBlock(completions: jest.Mock) {
-    const sent = completions.mock.calls[0][0];
-    return sent.messages[0].content.find((b: any) => b.type === "image");
-  }
-
-  it("只注册一个工具包（id=image_view）与一个工具（name=image_view），恒 eager，prompt 可选", async () => {
-    // 合并前是两个互斥工具包（image_recognize / image_view）按模型能力各加载一个；
-    // 同名工具跨工具包注册会被静默去重，所以必须是一个工具包、一个工具
-    const { toolkitDefs, tools } = await loadPlugin(tmpDir);
-    expect(toolkitDefs).toHaveLength(1);
-    expect(toolkitDefs[0]).toMatchObject({ id: "image_view", loadMode: "eager" });
-    expect(tools).toHaveLength(1);
-    expect(tools[0].name).toBe("image_view");
-    expect(tools[0].readOnly).toBe(true);
-    // prompt 仅识别路径使用，但必须在 schema 里可选：多模态模型带上它也不能被参数校验拒绝
-    expect(tools[0].inputSchema.safeParse({ image_path: "a.png" }).success).toBe(true);
-    expect(
-      tools[0].inputSchema.safeParse({ image_path: "a.png", prompt: "读出文字" }).success,
-    ).toBe(true);
-    expect(tools[0].inputSchema.safeParse({}).success).toBe(false);
-  });
-
   it("合法 PNG → 放行，回传引用且 media_type 取真实格式", async () => {
     const png = await solid().png().toBuffer();
     await fs.writeFile(path.join(tmpDir, "a.png"), png);
 
-    const result = await tool.execute({ image_path: "a.png" }, { session: makeSession(tmpDir, true) });
+    const result = await execute({ image_path: "a.png" }, { session: { workspacePath: tmpDir } });
 
     expect(result.content).toMatch(/^Image loaded successfully\./);
     expect(result.imageRefs).toHaveLength(1);
@@ -356,9 +287,9 @@ describe("image_view 工具（唯一看图入口）", () => {
     const jpg = await solid().jpeg().toBuffer();
     await fs.writeFile(path.join(tmpDir, "actually-jpeg.png"), jpg);
 
-    const result = await tool.execute(
+    const result = await execute(
       { image_path: "actually-jpeg.png" },
-      { session: makeSession(tmpDir, true) },
+      { session: { workspacePath: tmpDir } },
     );
 
     // 拦截前按扩展名猜成 image/png；声明与字节不一致会让下游转码/校验出问题
@@ -371,7 +302,7 @@ describe("image_view 工具（唯一看图入口）", () => {
     const tiff = await solid().tiff().toBuffer();
     await fs.writeFile(path.join(tmpDir, "scan.tiff"), tiff);
 
-    const result = await tool.execute({ image_path: "scan.tiff" }, { session: makeSession(tmpDir, true) });
+    const result = await execute({ image_path: "scan.tiff" }, { session: { workspacePath: tmpDir } });
 
     expect(result.imageRefs[0].media_type).toBe("image/tiff");
   });
@@ -381,7 +312,7 @@ describe("image_view 工具（唯一看图入口）", () => {
 
     let caught: any = null;
     try {
-      await tool.execute({ image_path: "logo.bmp" }, { session: makeSession(tmpDir, true) });
+      await execute({ image_path: "logo.bmp" }, { session: { workspacePath: tmpDir } });
     } catch (error) {
       caught = error;
     }
@@ -399,113 +330,13 @@ describe("image_view 工具（唯一看图入口）", () => {
     await fs.writeFile(path.join(tmpDir, "sneaky.png"), makeRle8Bmp(64, 48));
 
     await expect(
-      tool.execute({ image_path: "sneaky.png" }, { session: makeSession(tmpDir, true) }),
+      execute({ image_path: "sneaky.png" }, { session: { workspacePath: tmpDir } }),
     ).rejects.toThrow(/无法被识别为有效的 PNG 图片/);
   });
 
-  it("文件不存在（白名单扩展名）→ 仍然抛错（存在性校验未被拦截取代）", async () => {
+  it("文件不存在 → 仍然抛错（存在性校验未被拦截取代）", async () => {
     await expect(
-      tool.execute({ image_path: "missing.png" }, { session: makeSession(tmpDir, true) }),
+      execute({ image_path: "missing.png" }, { session: { workspacePath: tmpDir } }),
     ).rejects.toThrow(/ENOENT|no such file/);
-  });
-
-  it("非白名单扩展名：不读文件就拒（文件不存在也报格式不支持，而不是 ENOENT）", async () => {
-    // 第 1 道必须零 IO：否则模型把大视频、压缩包误当图片调用时，
-    // 会先把整个文件读进内存才拒绝
-    await expect(
-      tool.execute({ image_path: "missing.mp4" }, { session: makeSession(tmpDir, true) }),
-    ).rejects.toThrow(/不支持的图片格式 \.mp4/);
-  });
-
-  it("纯文本模型 → 走视觉助手：返回描述文字，发出的是转码后的 JPEG", async () => {
-    const png = await solid().resize(64, 64).png().toBuffer();
-    await fs.writeFile(path.join(tmpDir, "a.png"), png);
-    const { deps, completions } = makeVisionDeps([
-      { type: "text_delta", index: 0, text: "一只" },
-      { type: "text_delta", index: 0, text: "猫" },
-      { type: "finish", finishReason: "stop" },
-    ]);
-    tool = (await loadPlugin(tmpDir, deps)).tool;
-
-    const result = await tool.execute(
-      { image_path: "a.png" },
-      { session: makeSession(tmpDir, false) },
-    );
-
-    expect(result).toBe("一只猫");
-    expect(completions).toHaveBeenCalledTimes(1);
-    // 统一转 JPEG（此前原样发 PNG，MIME 按扩展名猜）：视觉助手网关普遍只收 png/jpeg/gif/webp
-    const block = sentImageBlock(completions);
-    expect(block.attachment.mediaType).toBe("image/jpeg");
-    // base64 的 "/9j/" 即 JPEG 魔数 FF D8 FF：字节确实被重新编码，不是换了个声明
-    expect(block.attachment.url).toMatch(/^data:image\/jpeg;base64,\/9j\//);
-    expect(completions.mock.calls[0][0]).toMatchObject({
-      model: "vision-1",
-      purpose: "image_recognition",
-    });
-  });
-
-  it("纯文本模型 + TIFF（能解码，但视觉助手网关多半不收）→ 转成 JPEG 再发", async () => {
-    const tiff = await solid().tiff().toBuffer();
-    await fs.writeFile(path.join(tmpDir, "scan.tiff"), tiff);
-    const { deps, completions } = makeVisionDeps();
-    tool = (await loadPlugin(tmpDir, deps)).tool;
-
-    await tool.execute({ image_path: "scan.tiff" }, { session: makeSession(tmpDir, false) });
-
-    expect(sentImageBlock(completions).attachment.url).toMatch(
-      /^data:image\/jpeg;base64,\/9j\//,
-    );
-  });
-
-  it("拦截对识别路径同样生效：RLE8 BMP → 抛错，视觉助手未被调用", async () => {
-    await fs.writeFile(path.join(tmpDir, "logo.bmp"), makeRle8Bmp(1920, 1080));
-    const { deps, completions } = makeVisionDeps();
-    tool = (await loadPlugin(tmpDir, deps)).tool;
-
-    await expect(
-      tool.execute({ image_path: "logo.bmp" }, { session: makeSession(tmpDir, false) }),
-    ).rejects.toThrow(/不支持的图片格式 \.bmp/);
-    expect(completions).not.toHaveBeenCalled();
-  });
-
-  it("prompt 透传：自定义 prompt 出现在发给视觉助手的消息里；缺省用内置提示词", async () => {
-    const png = await solid().png().toBuffer();
-    await fs.writeFile(path.join(tmpDir, "a.png"), png);
-    const { deps, completions } = makeVisionDeps();
-    tool = (await loadPlugin(tmpDir, deps)).tool;
-
-    await tool.execute(
-      { image_path: "a.png", prompt: "  图里写了什么字？ " },
-      { session: makeSession(tmpDir, false) },
-    );
-    expect(completions.mock.calls[0][0].messages[0].content[0].text).toBe("图里写了什么字？");
-
-    await tool.execute({ image_path: "a.png" }, { session: makeSession(tmpDir, false) });
-    expect(completions.mock.calls[1][0].messages[0].content[0].text).toMatch(
-      /^Describe the content of this image in detail/,
-    );
-  });
-
-  it("分支判据只认 inputCapabilities：features 里的 vision 标记不再让模型走直传", async () => {
-    // L1 管线按 inputCapabilities 决定图片块是原样送出还是投影成文本；插件若额外认
-    // features.vision，会出现「回图 → 模型其实收不到 → 占位文案再调一次工具」的循环
-    const png = await solid().png().toBuffer();
-    await fs.writeFile(path.join(tmpDir, "a.png"), png);
-    const { deps, completions } = makeVisionDeps([{ type: "text_delta", index: 0, text: "描述" }]);
-    tool = (await loadPlugin(tmpDir, deps)).tool;
-
-    const result = await tool.execute({ image_path: "a.png" }, {
-      session: {
-        ...makeSession(tmpDir, false),
-        getModelConfig: () => ({
-          config: { inputCapabilities: ["text"], features: ["vision"] },
-        }),
-        supportsFeature: () => true,
-      },
-    });
-
-    expect(typeof result).toBe("string");
-    expect(completions).toHaveBeenCalledTimes(1);
   });
 });

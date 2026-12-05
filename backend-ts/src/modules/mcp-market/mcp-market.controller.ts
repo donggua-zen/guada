@@ -5,9 +5,7 @@ import {
   Get,
   Post,
   Query,
-  UseGuards,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { McpMarketService } from "./mcp-market.service";
 import { McpMarketImportService } from "./mcp-market-import.service";
 import { ImportableMcpServer } from "./mcp-config.extract";
@@ -19,7 +17,6 @@ import { ImportableMcpServer } from "./mcp-config.extract";
  * 本轮只做消费端，市场内容由第三方站点提供。
  */
 @Controller("mcp-market")
-@UseGuards(AuthGuard)
 export class McpMarketController {
   constructor(
     private readonly market: McpMarketService,

@@ -4,11 +4,9 @@ import {
   Post,
   Param,
   Query,
-  UseGuards,
   HttpException,
   HttpStatus,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { JobRegistryService } from "./job-registry.service";
 import type { JobId, JobReadOptions } from "./job.types";
 
@@ -19,7 +17,6 @@ import type { JobId, JobReadOptions } from "./job.types";
  * UI 读取终态日志不调用 markReported（看日志不应吞掉模型完成通知）。
  */
 @Controller()
-@UseGuards(AuthGuard)
 export class JobsController {
   constructor(private readonly registry: JobRegistryService) {}
 

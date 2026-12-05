@@ -7,7 +7,6 @@ import {
   Body,
   Param,
   Query,
-  UseGuards,
   Res,
   Req,
   Headers,
@@ -19,9 +18,8 @@ import {
   PayloadTooLargeException,
 } from "@nestjs/common";
 import type { Request, Response } from "express";
-import { JwtService } from "@nestjs/jwt";
-import { AuthGuard } from "../auth/auth.guard";
 import { Public } from "../auth/public.decorator";
+import { AuthenticatorService } from "../auth/authenticator.service";
 import { SessionService } from "./session.service";
 import { WorkspaceService } from "../../common/services/workspace.service";
 import { PlanHistoryService } from "./plan-history.service";
@@ -50,13 +48,12 @@ const MAX_BINARY_FILE_SIZE = 10 * 1024 * 1024;
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp']);
 
 @Controller()
-@UseGuards(AuthGuard)
 export class SessionsController {
   constructor(
     private readonly sessionService: SessionService,
     private readonly workspaceService: WorkspaceService,
     private readonly eventBus: EventBusService,
-    private readonly jwtService: JwtService,
+    private readonly authenticator: AuthenticatorService,
     private readonly planHistoryService: PlanHistoryService,
   ) { }
 
@@ -666,7 +663,7 @@ export class SessionsController {
    *
    * 图片随会话数据目录存储（refType='session'，url 自包含），不再经过 /uploads
    * 静态挂载（那个挂载点也绝不能覆盖 sessions 根——里面是 JSONL 对话记录）。
-   * 本端点受 controller 级 AuthGuard 保护；`<img>` 无法带 Authorization 头，
+   * 本端点受全局 AuthGuard 保护；`<img>` 无法带 Authorization 头，
    * 走 query `?token=` 通道（auth.guard 已支持，workspace raw-file 同款）。
    *
    * 安全：路径解析全部收敛在 resolveSessionAttachmentPath（id 合法性 + 会话目录
@@ -748,14 +745,13 @@ export class SessionsController {
       throw new HttpException("Missing authentication token", HttpStatus.UNAUTHORIZED);
     }
 
-    try {
-      // 不传 secret：复用 JwtModule 的配置（与签发同源）
-      await this.jwtService.verifyAsync(jwtToken);
-    } catch {
+    // 与 HTTP 守卫同一裁决点
+    const principal = await this.authenticator.authenticate(jwtToken);
+    if (!principal) {
       throw new HttpException("Invalid or expired token", HttpStatus.UNAUTHORIZED);
     }
 
-    // 单账户：token 有效即放行，无归属校验
+    // 无归属校验：能访问本服务即能访问该会话
     const session = await this.sessionService.getSessionById(id);
     if (!session) {
       throw new HttpException("Session not found", HttpStatus.NOT_FOUND);

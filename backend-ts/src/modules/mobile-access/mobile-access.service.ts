@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Logger,
   OnModuleInit,
@@ -8,7 +9,11 @@ import {
 import { HttpAdapterHost } from "@nestjs/core";
 import * as os from "os";
 import { SettingsStorage } from "../../common/utils/settings-storage.util";
-import { AccountFileStore } from "../auth/account-file.store";
+import {
+  AUTH_PROVIDER_PORT,
+  isLocalPasswordSet,
+  type AuthProviderPort,
+} from "../auth/providers/auth-provider.port";
 import { BridgeClient } from "../bridge/bridge-client";
 import { encryptSecret } from "../remote-workspace/secret-crypto.util";
 import { SshTunnelService } from "./ssh-tunnel.service";
@@ -26,9 +31,9 @@ import {
  * 移动访问：局域网 + 公网（SSH 反向隧道）两类入口的统一配置与状态中心。
  *
  * 安全约束（产品要求）：
- * - 任一入口开启前必须已设置访问密码；
+ * - 任一入口开启前必须有登录保护（本地账户 = 已设置访问密码；外部登录方式天然满足）；
  * - 取消密码时若仍有入口开启，由 UserService 拦截（必须先关闭移动访问）；
- * - 后端启动时再兜底一次：配置开启但无密码 → 自动关闭（见 onModuleInit）。
+ * - 后端启动时再兜底一次：配置开启但无登录保护 → 自动关闭（见 onModuleInit）。
  */
 @Injectable()
 export class MobileAccessService implements OnModuleInit {
@@ -36,7 +41,7 @@ export class MobileAccessService implements OnModuleInit {
 
   constructor(
     private readonly storage: SettingsStorage,
-    private readonly accountStore: AccountFileStore,
+    @Inject(AUTH_PROVIDER_PORT) private readonly authProvider: AuthProviderPort,
     private readonly tunnel: SshTunnelService,
     private readonly httpAdapterHost: HttpAdapterHost,
     // BridgeModule 是全局模块；Web 部署（无 Electron 宿主）下 bridge 不会连接
@@ -45,12 +50,11 @@ export class MobileAccessService implements OnModuleInit {
 
   async onModuleInit(): Promise<void> {
     try {
-      // 必须先等账户预热完成：gate 释放前读到空账户会把「已设密码」误判为免密，
-      // 导致启动兜底错误地关闭移动访问
-      await this.accountStore.ensureReady();
       const config = await this.getConfig();
-      if ((config.lanEnabled || config.publicEnabled) && !this.accountStore.isPasswordSet()) {
-        this.logger.warn("移动访问配置为开启但未设置访问密码，自动关闭全部入口");
+      // isAuthRequired() 内部会等账户预热完成：gate 释放前读到空账户会把「已设密码」
+      // 误判为免密，导致启动兜底错误地关闭移动访问
+      if ((config.lanEnabled || config.publicEnabled) && !(await this.authProvider.isAuthRequired())) {
+        this.logger.warn("移动访问配置为开启但没有登录保护，自动关闭全部入口");
         await this.storage.updateSettings(MOBILE_ACCESS_SETTINGS_GROUP, {
           ...config,
           lanEnabled: false,
@@ -103,24 +107,25 @@ export class MobileAccessService implements OnModuleInit {
 
   /** 脱敏配置视图：不含 passwordEnc，只给 hasPassword */
   async getConfigView() {
-    await this.accountStore.ensureReady();
+    const authRequired = await this.authProvider.isAuthRequired();
     const config = await this.getConfig();
     return {
       ...this.sanitize(config),
-      passwordSet: this.accountStore.isPasswordSet(),
+      passwordSet: isLocalPasswordSet(this.authProvider, authRequired),
+      authRequired,
       lanActive: this.isLanActive(),
       port: this.getPort(),
     };
   }
 
   async updateConfig(input: MobileAccessConfigInput) {
-    await this.accountStore.ensureReady();
+    const authRequired = await this.authProvider.isAuthRequired();
     const current = await this.getConfig();
     const next = this.mergeConfig(current, input);
 
-    // 唯一的准入判断：必须有密码。强度只在设置/修改密码时用明文校验，
+    // 唯一的准入判断：必须有登录保护。密码强度只在设置/修改密码时用明文校验，
     // 这里不再对存量密码做二次判断（避免状态陈旧导致"改了密码仍然打不开"）。
-    if ((next.lanEnabled || next.publicEnabled) && !this.accountStore.isPasswordSet()) {
+    if ((next.lanEnabled || next.publicEnabled) && !authRequired) {
       throw new BadRequestException("请先在「账户安全」中设置访问密码，再开启移动访问");
     }
     this.validatePublicConfig(next);
@@ -131,7 +136,8 @@ export class MobileAccessService implements OnModuleInit {
     const lanActive = this.isLanActive();
     return {
       ...this.sanitize(next),
-      passwordSet: this.accountStore.isPasswordSet(),
+      passwordSet: isLocalPasswordSet(this.authProvider, authRequired),
+      authRequired,
       lanActive,
       port: this.getPort(),
       // 局域网绑定地址在进程启动期决定；dev+Vite 下 Web 入口是始终监听所有
@@ -141,7 +147,7 @@ export class MobileAccessService implements OnModuleInit {
   }
 
   async getStatus(): Promise<MobileAccessStatus> {
-    await this.accountStore.ensureReady();
+    const authRequired = await this.authProvider.isAuthRequired();
     const config = await this.getConfig();
     const port = this.getPort();
     const lanActive = this.isLanActive();
@@ -154,7 +160,8 @@ export class MobileAccessService implements OnModuleInit {
       }
     }
     return {
-      passwordSet: this.accountStore.isPasswordSet(),
+      passwordSet: isLocalPasswordSet(this.authProvider, authRequired),
+      authRequired,
       port,
       lan: {
         enabled: config.lanEnabled,
@@ -171,12 +178,11 @@ export class MobileAccessService implements OnModuleInit {
   }
 
   async reconnectTunnel(): Promise<{ success: boolean }> {
-    await this.accountStore.ensureReady();
     const config = await this.getConfig();
     if (!config.publicEnabled) {
       throw new BadRequestException("公网访问未开启");
     }
-    if (!this.accountStore.isPasswordSet()) {
+    if (!(await this.authProvider.isAuthRequired())) {
       throw new BadRequestException("请先设置访问密码");
     }
     await this.tunnel.restart(config);

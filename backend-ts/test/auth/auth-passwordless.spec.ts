@@ -1,4 +1,5 @@
 import { BadRequestException, UnauthorizedException } from "@nestjs/common";
+import { LocalAuthProvider } from "../../src/modules/auth/providers/local-auth.provider";
 import { AuthService } from "../../src/modules/auth/auth.service";
 import { AuthController } from "../../src/modules/auth/auth.controller";
 
@@ -9,6 +10,10 @@ import { AuthController } from "../../src/modules/auth/auth.controller";
  * 一旦前端落到登录页用户就被永久锁在门外（见 docs/design/single-account.md
  * "不该有把用户锁在门外自己的数据之外的设计"）。
  * 这里锁定修复后的语义：未设密码时用户名匹配即放行。
+ *
+ * 抽出 AuthProviderPort 之后，这些语义分两层守护：
+ * - LocalAuthProvider：身份校验本身（用户名 / 密码 / 是否需要登录）
+ * - AuthService / AuthController：编排与入口（签发凭据、状态查询、错误码）
  */
 
 function makeAccountStore(overrides: Record<string, unknown> = {}) {
@@ -28,20 +33,29 @@ function makeAccountStore(overrides: Record<string, unknown> = {}) {
   };
 }
 
-describe("AuthService 免密模式", () => {
-  const jwt = { sign: jest.fn(() => "signed-token") } as any;
-  const url = { toResourceAbsoluteUrl: (u: string) => u } as any;
+function makeProvider(store: ReturnType<typeof makeAccountStore>) {
+  return new LocalAuthProvider(store as any);
+}
 
+function makeAuthService(provider: any) {
+  return new AuthService(
+    provider,
+    { sign: jest.fn(() => "signed-token") } as any,
+    makeAccountStore() as any,
+    { toResourceAbsoluteUrl: (u: string) => u } as any,
+  );
+}
+
+describe("LocalAuthProvider 免密模式", () => {
   it("未设密码：用户名匹配即放行（任意密码，不校验密码）", async () => {
     const store = makeAccountStore({
       get: jest.fn(() => ({ username: "guada", passwordHash: null })),
       isPasswordSet: jest.fn(() => false),
     });
-    const svc = new AuthService(jwt, store as any, url);
 
-    await expect(svc.validateCredentials("guada", "whatever")).resolves.toBe(
-      true,
-    );
+    await expect(
+      makeProvider(store).verifyPassword!({ username: "guada", password: "whatever" }),
+    ).resolves.toMatchObject({ username: "guada", provider: "local" });
     // 免密分支不应触碰密码校验
     expect(store.verifyPassword).not.toHaveBeenCalled();
   });
@@ -51,9 +65,21 @@ describe("AuthService 免密模式", () => {
       get: jest.fn(() => ({ username: "guada", passwordHash: null })),
       isPasswordSet: jest.fn(() => false),
     });
-    const svc = new AuthService(jwt, store as any, url);
 
-    await expect(svc.validateCredentials("someone", "x")).resolves.toBe(false);
+    await expect(
+      makeProvider(store).verifyPassword!({ username: "someone", password: "x" }),
+    ).resolves.toBeNull();
+  });
+
+  it("用户名大小写不敏感（沿用既有行为）", async () => {
+    const store = makeAccountStore({
+      get: jest.fn(() => ({ username: "guada", passwordHash: null })),
+      isPasswordSet: jest.fn(() => false),
+    });
+
+    await expect(
+      makeProvider(store).verifyPassword!({ username: "GUADA", password: "" }),
+    ).resolves.toMatchObject({ username: "guada" });
   });
 
   it("已设密码：委托 verifyPassword 校验", async () => {
@@ -62,72 +88,139 @@ describe("AuthService 免密模式", () => {
       isPasswordSet: jest.fn(() => true),
       verifyPassword: jest.fn(async (p: string) => p === "secret"),
     });
-    const svc = new AuthService(jwt, store as any, url);
+    const provider = makeProvider(store);
 
-    await expect(svc.validateCredentials("guada", "secret")).resolves.toBe(true);
-    await expect(svc.validateCredentials("guada", "wrong")).resolves.toBe(false);
+    await expect(
+      provider.verifyPassword!({ username: "guada", password: "secret" }),
+    ).resolves.toMatchObject({ username: "guada" });
+    await expect(
+      provider.verifyPassword!({ username: "guada", password: "wrong" }),
+    ).resolves.toBeNull();
   });
 
-  it("autoLoginIfPasswordless：已设密码返回 null", () => {
+  it("未设密码：不需要登录，匿名可进入；判断前必须先等账户加载", async () => {
+    const store = makeAccountStore({ isPasswordSet: jest.fn(() => false) });
+    const provider = makeProvider(store);
+
+    await expect(provider.isAuthRequired()).resolves.toBe(false);
+    await expect(provider.resolveAnonymous()).resolves.toMatchObject({
+      id: "local",
+      provider: "local",
+      username: "guada",
+    });
+    // 预热前读到空账户会把「已设密码」误判为免密而放行——ensureReady 必须先于判断
+    expect(store.ensureReady).toHaveBeenCalled();
+    expect(store.isPasswordSet.mock.invocationCallOrder[0]).toBeGreaterThan(
+      store.ensureReady.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("已设密码：需要登录，匿名不可进入", async () => {
     const store = makeAccountStore({ isPasswordSet: jest.fn(() => true) });
-    const svc = new AuthService(jwt, store as any, url);
+    const provider = makeProvider(store);
 
-    expect(svc.autoLoginIfPasswordless()).toBeNull();
+    await expect(provider.isAuthRequired()).resolves.toBe(true);
+    await expect(provider.resolveAnonymous()).resolves.toBeNull();
   });
 
-  it("autoLoginIfPasswordless：未设密码签发凭据", () => {
-    const store = makeAccountStore({ isPasswordSet: jest.fn(() => false) });
-    const svc = new AuthService(jwt, store as any, url);
+  it("主体只能由本地会话解析（外部体系的 sub 一律拒绝）", async () => {
+    const provider = makeProvider(makeAccountStore());
 
-    expect(svc.autoLoginIfPasswordless()?.accessToken).toBe("signed-token");
+    await expect(
+      provider.resolvePrincipal({ sub: "local", provider: "local" }),
+    ).resolves.toMatchObject({ id: "local", provider: "local", username: "guada" });
+    await expect(
+      provider.resolvePrincipal({ sub: "https://idp.example.com|u1", provider: "oidc" }),
+    ).resolves.toBeNull();
+    await expect(
+      provider.resolvePrincipal({ sub: "someone-else", provider: "local" }),
+    ).resolves.toBeNull();
   });
 
-  it("getStatus / isPasswordSet 反映账户状态", () => {
-    const store = makeAccountStore({ isPasswordSet: jest.fn(() => false) });
-    const svc = new AuthService(jwt, store as any, url);
+  it("描述：本地账户托管密码、资料可改、唯一登录方式是账号密码", () => {
+    expect(makeProvider(makeAccountStore()).descriptor).toEqual({
+      id: "local",
+      displayName: "本地账户",
+      methods: [{ id: "password", kind: "password", label: "账号密码登录" }],
+      managesPassword: true,
+      editableProfile: true,
+    });
+  });
+});
 
-    expect(svc.getStatus()).toEqual({ passwordSet: false });
-    expect(svc.isPasswordSet()).toBe(false);
+describe("AuthService 免密语义", () => {
+  it("autoLogin：未设密码签发凭据", async () => {
+    const provider = makeProvider(makeAccountStore({ isPasswordSet: jest.fn(() => false) }));
+
+    await expect(makeAuthService(provider).autoLogin()).resolves.toMatchObject({
+      accessToken: "signed-token",
+      user: { username: "guada", passwordSet: false },
+    });
+  });
+
+  it("autoLogin：已设密码返回 null", async () => {
+    const provider = makeProvider(makeAccountStore({ isPasswordSet: jest.fn(() => true) }));
+
+    await expect(makeAuthService(provider).autoLogin()).resolves.toBeNull();
+  });
+
+  it("getStatus：未设密码 → 不需要登录", async () => {
+    const provider = makeProvider(makeAccountStore({ isPasswordSet: jest.fn(() => false) }));
+
+    const status = await makeAuthService(provider).getStatus();
+
+    expect(status).toMatchObject({ authRequired: false, passwordSet: false });
+    expect(status.provider.id).toBe("local");
+  });
+
+  it("getStatus：已设密码 → 需要登录", async () => {
+    const provider = makeProvider(makeAccountStore({ isPasswordSet: jest.fn(() => true) }));
+
+    await expect(makeAuthService(provider).getStatus()).resolves.toMatchObject({
+      authRequired: true,
+      passwordSet: true,
+    });
   });
 });
 
 describe("AuthController.login 免密放行", () => {
-  it("免密模式：不传密码也放行（用户名匹配）", async () => {
-    const auth = {
-      ensureReady: jest.fn(),
-      isPasswordSet: jest.fn(() => false),
-      validateCredentials: jest.fn(async () => true),
-      login: jest.fn(() => ({
+  function makeAuthServiceStub(authRequired: boolean) {
+    return {
+      getStatus: jest.fn(async () => ({
+        authRequired,
+        passwordSet: authRequired,
+        provider: { id: "local", displayName: "本地账户", methods: [{ id: "password", kind: "password" }], managesPassword: true, editableProfile: true },
+      })),
+      loginWithPassword: jest.fn(async () => ({
         accessToken: "t",
         user: { username: "guada", passwordSet: false },
       })),
     };
+  }
+
+  it("免密模式：不传密码也放行（用户名 + 空密码交给 provider）", async () => {
+    const auth = makeAuthServiceStub(false);
     const controller = new AuthController(auth as any);
 
     await expect(controller.login({ username: "guada" })).resolves.toEqual({
       accessToken: "t",
       user: { username: "guada", passwordSet: false },
     });
-    expect(auth.validateCredentials).toHaveBeenCalledWith("guada", "");
+    expect(auth.loginWithPassword).toHaveBeenCalledWith("guada", "");
   });
 
   it("已设密码：缺密码 → 400", async () => {
-    const auth = {
-      ensureReady: jest.fn(),
-      isPasswordSet: jest.fn(() => true),
-      validateCredentials: jest.fn(async () => true),
-      login: jest.fn(),
-    };
+    const auth = makeAuthServiceStub(true);
     const controller = new AuthController(auth as any);
 
     await expect(controller.login({ username: "guada" })).rejects.toBeInstanceOf(
       BadRequestException,
     );
+    expect(auth.loginWithPassword).not.toHaveBeenCalled();
   });
 
   it("缺用户名 → 400", async () => {
-    const auth = { ensureReady: jest.fn(), isPasswordSet: jest.fn(() => false) };
-    const controller = new AuthController(auth as any);
+    const controller = new AuthController(makeAuthServiceStub(false) as any);
 
     await expect(controller.login({ password: "x" })).rejects.toBeInstanceOf(
       BadRequestException,
@@ -135,16 +228,46 @@ describe("AuthController.login 免密放行", () => {
   });
 
   it("校验失败 → 401（不区分用户名或密码错误）", async () => {
-    const auth = {
-      ensureReady: jest.fn(),
-      isPasswordSet: jest.fn(() => true),
-      validateCredentials: jest.fn(async () => false),
-      login: jest.fn(),
-    };
+    const auth = makeAuthServiceStub(true);
+    auth.loginWithPassword = jest.fn(async () => null);
     const controller = new AuthController(auth as any);
 
     await expect(
       controller.login({ username: "guada", password: "wrong" }),
     ).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it("登录方式不含账号密码 → 400，且不去校验凭据", async () => {
+    const auth = makeAuthServiceStub(true);
+    auth.getStatus = jest.fn(async () => ({
+      authRequired: true,
+      passwordSet: false,
+      provider: { id: "oidc", displayName: "SSO", methods: [{ id: "oidc", kind: "redirect" }], managesPassword: false, editableProfile: false },
+    }));
+    const controller = new AuthController(auth as any);
+
+    await expect(
+      controller.login({ username: "guada", password: "x" }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(auth.loginWithPassword).not.toHaveBeenCalled();
+  });
+});
+
+describe("AuthController.autoLogin", () => {
+  it("不需要登录 → 返回凭据", async () => {
+    const controller = new AuthController({
+      autoLogin: jest.fn(async () => ({ accessToken: "t", user: { username: "guada" } })),
+    } as any);
+
+    await expect(controller.autoLogin()).resolves.toEqual({
+      accessToken: "t",
+      user: { username: "guada" },
+    });
+  });
+
+  it("需要登录 → 400（前端据此转到登录页）", async () => {
+    const controller = new AuthController({ autoLogin: jest.fn(async () => null) } as any);
+
+    await expect(controller.autoLogin()).rejects.toBeInstanceOf(BadRequestException);
   });
 });

@@ -7,14 +7,11 @@ import {
   Body,
   Param,
   Query,
-  UseGuards,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { Public } from "../auth/public.decorator";
 import { ModelService } from "./model.service";
 
 @Controller()
-@UseGuards(AuthGuard)
 export class ModelsController {
   constructor(private readonly modelService: ModelService) {}
 

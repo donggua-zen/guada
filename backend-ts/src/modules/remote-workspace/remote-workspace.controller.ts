@@ -7,13 +7,10 @@ import {
   Body,
   Param,
   Query,
-  UseGuards,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 import { RemoteWorkspaceService } from "./remote-workspace.service";
 
 @Controller("remote-workspace")
-@UseGuards(AuthGuard)
 export class RemoteWorkspaceController {
   constructor(private readonly service: RemoteWorkspaceService) {}
 

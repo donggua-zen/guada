@@ -14,13 +14,12 @@ export class AuthController {
   constructor(private authService: AuthService) {}
 
   /**
-   * 认证状态：前端据此决定是否需要强制登录。
-   * 仅暴露 passwordSet，不泄露任何账户细节。
+   * 认证状态：前端据此决定是直接进入、走登录页，还是跳转外部登录。
+   * 只含 provider 的描述信息（有哪些登录方式、是否需要登录），不暴露任何账户细节。
    */
   @Public()
   @Get("status")
   async getStatus() {
-    await this.authService.ensureReady();
     return this.authService.getStatus();
   }
 
@@ -33,38 +32,63 @@ export class AuthController {
       throw new BadRequestException("用户名不能为空");
     }
 
-    await this.authService.ensureReady();
+    const status = await this.authService.getStatus();
+    if (!status.provider.methods.some((m) => m.kind === "password")) {
+      throw new BadRequestException("当前登录方式不支持账号密码登录");
+    }
 
-    // 仅已设密码时才要求密码；免密模式下允许空密码，
+    // 仅要求登录时才要求密码；免密模式下允许空密码，
     // 避免免密实例被卡在登录页（任何密码都失败的死路）。
-    if (this.authService.isPasswordSet() && !password) {
+    if (status.authRequired && !password) {
       throw new BadRequestException("密码不能为空");
     }
 
-    const valid = await this.authService.validateCredentials(
+    const result = await this.authService.loginWithPassword(
       username,
       password ?? "",
     );
-    if (!valid) {
+    if (!result) {
       // 统一 401，不区分用户名不存在或密码错误
       throw new UnauthorizedException("用户名或密码错误");
     }
 
-    return this.authService.login();
+    return result;
   }
 
   /**
-   * 自动登录：仅在**未设密码**时可用（取代原先的免登录开关）。
-   * 已设密码时返回 400 —— 此时必须走 /auth/login。
+   * 自动进入：仅在**不需要登录**时可用（取代原先的免登录开关）。
+   * 需要登录时返回 400 —— 此时必须走显式登录。
    */
   @Public()
   @Post("auto-login")
   async autoLogin() {
-    await this.authService.ensureReady();
-    const result = this.authService.autoLoginIfPasswordless();
+    const result = await this.authService.autoLogin();
     if (!result) {
-      throw new BadRequestException("已设置密码，请使用账号密码登录");
+      throw new BadRequestException("需要登录后才能访问，请先登录");
     }
     return result;
+  }
+
+  /**
+   * 跳转式登录（如 OIDC）：返回授权地址与 state，前端带上 state 跳转过去。
+   * 登录后要回到哪个页面由前端自己记（它清楚当前路由），后端不参与。
+   */
+  @Public()
+  @Post("authorize")
+  async authorize(@Body() body: { methodId?: string }) {
+    return this.authService.beginRedirect(body?.methodId);
+  }
+
+  /**
+   * 跳转式登录回调：IdP 把用户带回前端后，前端把 code + state 交给这里，
+   * 换取与 /auth/login 同形的凭据。
+   */
+  @Public()
+  @Post("callback")
+  async callback(@Body() body: { methodId?: string; code?: string; state?: string }) {
+    return this.authService.completeRedirect(body?.methodId, {
+      code: body?.code,
+      state: body?.state,
+    });
   }
 }

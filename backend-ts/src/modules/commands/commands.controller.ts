@@ -1,11 +1,9 @@
-import { Controller, Get, Query, Logger, UseGuards } from "@nestjs/common";
+import { Controller, Get, Query, Logger } from "@nestjs/common";
 import { CommandProviderRegistry, AggregatedItem } from "./command-provider-registry.service";
 import { CommandContext } from "./interfaces/command-provider.interface";
-import { AuthGuard } from "../auth/auth.guard";
 import { LocalSlashCommandRegistry } from "../chat/commands/local-slash-command.registry";
 
 @Controller("commands")
-@UseGuards(AuthGuard)
 export class CommandsController {
   private readonly logger = new Logger(CommandsController.name);
 

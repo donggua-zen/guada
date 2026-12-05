@@ -6,12 +6,11 @@ import { RemoteAgentManager } from "./remote-workspace-agent-manager";
 import { RemoteTransferService } from "./remote-transfer.service";
 import { RemoteBindingStateService } from "./remote-binding-state.service";
 import { WorkspaceToolRouter } from "./workspace-router";
-import { AuthModule } from "../auth/auth.module";
 import { PluginManager } from "../plugins";
 import { JobsModule } from "../jobs/jobs.module";
 
 @Module({
-  imports: [AuthModule, JobsModule],
+  imports: [JobsModule],
   controllers: [RemoteWorkspaceController],
   providers: [
     RemoteWorkspaceService,

@@ -2,7 +2,6 @@ import {
   Controller,
   Post,
   Body,
-  UseGuards,
   Res,
   Req,
   Get,
@@ -15,7 +14,6 @@ import {
   NotFoundException,
   Query,
 } from "@nestjs/common";
-import { AuthGuard } from "../auth/auth.guard";
 
 import { SessionService } from "./session.service";
 import { FileRef } from "../../common/types/conversation.types";
@@ -35,7 +33,6 @@ import { normalizeTurnSettingsOverride } from "./types/turn-settings-override";
 import { UserInputQueueService } from "./user-input-queue.service";
 
 @Controller("chat")
-@UseGuards(AuthGuard)
 export class ChatController {
   private readonly logger = new Logger(ChatController.name);
 

@@ -5,10 +5,68 @@ import { apiService } from '@/services/ApiService'
 import { t } from '@/locales'
 import { NetworkError } from '@/utils/errors'
 import { getApiErrorStatus, getErrorMessage } from '@/utils/errorMessage'
-import type { User, LoginRequest } from '@/types/api'
+import type { AuthMethod, AuthStatus, LoginRequest, User } from '@/types/service'
+
+/**
+ * 跳转登录期间暂存在 sessionStorage 的信息：回来后核对 state，并跳回原来的页面。
+ * sessionStorage 绑定发起登录的那个标签页，整页跳到外部登录页再回来仍然读得到。
+ */
+const PENDING_REDIRECT_KEY = 'auth.redirect'
+
+interface PendingRedirect {
+    methodId: string
+    state: string
+    redirectAfter: string
+}
+
+/**
+ * 只接受站内相对路径，堵住开放重定向：必须以单个 / 开头。
+ * `//host` 与 `/\host` 浏览器都会当成绝对地址。
+ */
+export function isSafeRedirectTarget(target: unknown): target is string {
+    return (
+        typeof target === 'string' &&
+        target.startsWith('/') &&
+        !target.startsWith('//') &&
+        !target.includes('\\')
+    )
+}
+
+/** 兼容只返回 { passwordSet } 的旧响应：按「本地账户 + 账号密码」处理 */
+function normalizeAuthStatus(raw: Partial<AuthStatus> | null | undefined): AuthStatus {
+    const passwordSet = raw?.passwordSet === true
+    const provider = raw?.provider
+    return {
+        passwordSet,
+        authRequired: typeof raw?.authRequired === 'boolean' ? raw.authRequired : passwordSet,
+        provider: {
+            id: provider?.id ?? 'local',
+            displayName: provider?.displayName ?? '',
+            methods: Array.isArray(provider?.methods)
+                ? provider.methods
+                : [{ id: 'password', kind: 'password' as const, label: '' }],
+            managesPassword: provider?.managesPassword !== false,
+            editableProfile: provider?.editableProfile !== false,
+        },
+    }
+}
+
+function readPendingRedirect(): PendingRedirect | null {
+    const raw = sessionStorage.getItem(PENDING_REDIRECT_KEY)
+    if (!raw) return null
+    try {
+        return JSON.parse(raw) as PendingRedirect
+    } catch {
+        return null
+    }
+}
 
 /**
  * 认证状态 Store
+ *
+ * 登录方式由后端的认证 provider 决定（authStatus.provider）：本地账户是账号密码，
+ * 外部体系是跳转登录。本 store 只区分「要不要登录」和「有哪些登录入口」，
+ * 不关心具体是哪一种。
  */
 export const useAuthStore = defineStore('auth', () => {
     // Token 存储：优先从 localStorage 读取（记住我），否则使用 sessionStorage
@@ -32,51 +90,67 @@ export const useAuthStore = defineStore('auth', () => {
     const user: Ref<User | null> = ref(getStoredUser())
     const token: Ref<string | null> = ref(getStoredToken())
 
-    // 是否已设密码（未设则免登录直通；取代原 autoLoginEnabled 开关）
+    // 是否已设本地密码（安全页的「访问密码」开关；取代原 autoLoginEnabled 开关）
     const passwordSet: Ref<boolean> = ref(false)
+
+    // 当前部署的登录方式描述；null = 尚未取到（后端未就绪，或查询失败）
+    const authStatus: Ref<AuthStatus | null> = ref(null)
 
     // 计算属性
     const isAuthenticated: ComputedRef<boolean> = computed(() => !!token.value)
+
+    /** 是否需要登录。状态未知时退回「是否设了密码」，与引入登录方式之前的行为一致 */
+    const authRequired: ComputedRef<boolean> = computed(() => authStatus.value?.authRequired ?? passwordSet.value)
+    /** 密码是否由本应用管理（外部体系托管时为 false） */
+    const managesPassword: ComputedRef<boolean> = computed(() => authStatus.value?.provider.managesPassword ?? true)
+    /** 用户名 / 昵称 / 头像是否可改 */
+    const editableProfile: ComputedRef<boolean> = computed(() => authStatus.value?.provider.editableProfile ?? true)
+    const passwordMethods: ComputedRef<AuthMethod[]> = computed(
+        () => authStatus.value?.provider.methods.filter((m) => m.kind === 'password') ?? [],
+    )
+    const redirectMethods: ComputedRef<AuthMethod[]> = computed(
+        () => authStatus.value?.provider.methods.filter((m) => m.kind === 'redirect') ?? [],
+    )
 
     // 定时验证定时器引用
     let refreshTimer: number | null = null
     const REFRESH_INTERVAL = 30 * 60 * 1000 // 30分钟
 
+    /** 把登录凭据落到 storage 与状态。账号密码、免密进入、外部登录回调共用 */
+    function applyLogin(credentials: { accessToken: string; user: User }, remember: boolean): void {
+        // 根据 remember 决定存储位置，并清除另一位置的旧数据避免残留
+        if (remember) {
+            localStorage.setItem('token', credentials.accessToken)
+            localStorage.setItem('user', JSON.stringify(credentials.user))
+            sessionStorage.removeItem('token')
+            sessionStorage.removeItem('user')
+        } else {
+            sessionStorage.setItem('token', credentials.accessToken)
+            sessionStorage.setItem('user', JSON.stringify(credentials.user))
+            localStorage.removeItem('token')
+            localStorage.removeItem('user')
+        }
+
+        token.value = credentials.accessToken
+        user.value = credentials.user
+        if (typeof credentials.user?.passwordSet === 'boolean') {
+            passwordSet.value = credentials.user.passwordSet
+        }
+
+        // 启动定时验证
+        startAuthRefreshTimer()
+    }
+
     // Actions
     async function login(credentials: LoginRequest & { rememberMe?: boolean }): Promise<boolean> {
         try {
             const result = await apiService.login(credentials)
-            console.log('登录响应:', result)
 
-            const accessToken = result.accessToken
-            const userData = result.user
-
-            if (!accessToken) {
+            if (!result.accessToken) {
                 throw new Error(t('common.auth.loginFailed'))
             }
 
-            // 根据 rememberMe 决定存储位置，并清除另一位置的旧数据避免残留
-            const shouldRemember = credentials.rememberMe === true
-            if (shouldRemember) {
-                localStorage.setItem('token', accessToken)
-                localStorage.setItem('user', JSON.stringify(userData))
-                sessionStorage.removeItem('token')
-                sessionStorage.removeItem('user')
-            } else {
-                sessionStorage.setItem('token', accessToken)
-                sessionStorage.setItem('user', JSON.stringify(userData))
-                localStorage.removeItem('token')
-                localStorage.removeItem('user')
-            }
-
-            token.value = accessToken
-            user.value = userData
-            if (typeof userData?.passwordSet === 'boolean') {
-                passwordSet.value = userData.passwordSet
-            }
-
-            // 启动定时验证
-            startAuthRefreshTimer()
+            applyLogin(result, credentials.rememberMe === true)
 
             return true
         } catch (error) {
@@ -92,6 +166,7 @@ export const useAuthStore = defineStore('auth', () => {
         localStorage.removeItem('user')
         sessionStorage.removeItem('token')
         sessionStorage.removeItem('user')
+        sessionStorage.removeItem(PENDING_REDIRECT_KEY)
 
         token.value = null
         user.value = null
@@ -203,19 +278,19 @@ export const useAuthStore = defineStore('auth', () => {
     }
 
     /**
-     * 查询认证状态：passwordSet=false 表示免登录模式。
-     * 取代原先独立的免登录开关（密码存在与否即开关）。
+     * 查询认证状态：有哪些登录方式、是否需要登录。
      *
-     * 失败重试后仍失败时返回 null（未知）——**不把"查询失败"误判为"已设密码"**，
+     * 失败重试后仍失败时返回 null（未知）——**不把"查询失败"误判为"需要登录"**，
      * 否则后端未就绪的瞬间会把免密用户踢到登录页。
      */
-    async function fetchPasswordSet(): Promise<boolean | null> {
+    async function fetchAuthStatus(): Promise<AuthStatus | null> {
         const MAX_ATTEMPTS = 3
         for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
             try {
-                const result = await apiService.getAuthStatus()
-                passwordSet.value = result?.passwordSet === true
-                return passwordSet.value
+                const status = normalizeAuthStatus(await apiService.getAuthStatus())
+                authStatus.value = status
+                passwordSet.value = status.passwordSet
+                return status
             } catch (error) {
                 console.error(`获取认证状态失败(第 ${attempt + 1}/${MAX_ATTEMPTS} 次):`, error)
                 if (attempt < MAX_ATTEMPTS - 1) {
@@ -226,15 +301,30 @@ export const useAuthStore = defineStore('auth', () => {
         return null
     }
 
+    /** 是否设了本地密码；查询失败（未知）时为 null */
+    async function fetchPasswordSet(): Promise<boolean | null> {
+        return (await fetchAuthStatus())?.passwordSet ?? null
+    }
+
     /** 兼容旧调用：返回 passwordSet；查询失败（未知）时按"未设密码"返回 false */
     async function checkAuthStatus(): Promise<boolean> {
         return (await fetchPasswordSet()) === true
     }
 
+    /** 后端已明确表示需要登录（例如 /auth/auto-login 回 400）时同步本地状态 */
+    function markAuthRequired(): void {
+        if (authStatus.value) {
+            authStatus.value = { ...authStatus.value, authRequired: true }
+            return
+        }
+        // 连登录方式都没取到：沿用「需要登录 = 设了密码」的旧语义
+        passwordSet.value = true
+    }
+
     /**
-     * 尝试免密进入（由服务端裁决，不会绕过密码）：
-     * - 未设密码 → 签发凭据，写入 sessionStorage
-     * - 已设密码 → 后端返回 400 → 'password-required'
+     * 尝试免密进入（由服务端裁决，不会绕过登录）：
+     * - 不需要登录 → 签发凭据，写入 sessionStorage
+     * - 需要登录 → 后端返回 400 → 'login-required'
      * - 网络/后端不可用 → 'unavailable'
      */
     async function attemptAutoLogin(): Promise<'entered' | 'password-required' | 'unavailable'> {
@@ -246,25 +336,15 @@ export const useAuthStore = defineStore('auth', () => {
                 return 'unavailable'
             }
 
-            // 自动登录使用 sessionStorage，不记住；先清掉可能残留的 localStorage 凭据
-            localStorage.removeItem('token')
-            localStorage.removeItem('user')
-            sessionStorage.setItem('token', result.accessToken)
-            sessionStorage.setItem('user', JSON.stringify(result.user))
-
-            token.value = result.accessToken
-            user.value = result.user
-            passwordSet.value = result.user?.passwordSet === true
-
-            // 启动定时验证
-            startAuthRefreshTimer()
+            // 自动登录使用 sessionStorage，不记住
+            applyLogin(result, false)
 
             console.log('自动登录成功')
             return 'entered'
         } catch (error) {
             if (getApiErrorStatus(error) === 400) {
-                // 后端明确告知：已设密码，必须显式登录
-                passwordSet.value = true
+                // 后端明确告知：需要登录，必须显式登录
+                markAuthRequired()
                 return 'password-required'
             }
             console.error("自动登录失败:", error)
@@ -278,21 +358,62 @@ export const useAuthStore = defineStore('auth', () => {
     }
 
     /**
+     * 发起跳转式登录（如 OIDC）：拿到授权地址后整页跳转。
+     * 跳走之前把 state 与要跳回的页面存进 sessionStorage，回来后在回调页核对。
+     */
+    async function loginWithRedirect(methodId: string, redirectAfter: string): Promise<void> {
+        const { authorizeUrl, state } = await apiService.authorize(methodId)
+        const pending: PendingRedirect = {
+            methodId,
+            state,
+            redirectAfter: isSafeRedirectTarget(redirectAfter) ? redirectAfter : '/',
+        }
+        sessionStorage.setItem(PENDING_REDIRECT_KEY, JSON.stringify(pending))
+        window.location.assign(authorizeUrl)
+    }
+
+    /**
+     * 跳转式登录回调：核对 state（防伪造 / 防重放）后换取凭据。
+     * @returns 登录后应跳回的站内路径
+     */
+    async function completeRedirectLogin(code: string, state: string): Promise<string> {
+        const pending = readPendingRedirect()
+        // state 一次性：无论成败都清掉
+        sessionStorage.removeItem(PENDING_REDIRECT_KEY)
+        if (!pending || !state || pending.state !== state) {
+            throw new Error(t('ui.login.redirectStateMismatch'))
+        }
+
+        const result = await apiService.completeLogin(pending.methodId, code, state)
+        if (!result?.accessToken) {
+            throw new Error(t('common.auth.loginFailed'))
+        }
+        applyLogin(result, false)
+        return pending.redirectAfter
+    }
+
+    /**
      * 统一入口决策（路由守卫唯一入口）：
-     * 1. 已有 token → 服务端校验；通过即进入（401 会 logout 后继续尝试免密）
-     * 2. 无 token（或刚失效）→ 查免密状态：
-     *    - 已设密码 → 'login'
-     *    - 未设密码/状态未知 → 由 /auth/auto-login 裁决
-     *      （服务端权威：已设密码时返回 400，因此不会误放行）
+     * 1. 已有 token → 服务端校验；通过即进入（401 会 logout 后继续走第 2 步）。
+     *    此时顺带补查一次登录方式（设置页据此刻画能否改密码 / 资料）——
+     *    刷新后 store 是新的，不查的话这些开关会一直停在缺省值
+     * 2. 无 token（或刚失效）→ 查认证状态：
+     *    - 需要登录 → 'login'（登录页按登录方式渲染表单或跳转按钮）
+     *    - 不需要登录 / 状态未知 → 由 /auth/auto-login 裁决
+     *      （服务端权威：需要登录时返回 400，因此不会误放行）
      */
     async function ensureEntry(): Promise<'entered' | 'login' | 'unavailable'> {
         if (token.value) {
             const ok = await checkAuth()
-            if (ok) return 'entered'
+            if (ok) {
+                // 不阻塞进入：状态到了，读它的计算属性会自动更新
+                if (!authStatus.value) void fetchAuthStatus()
+                return 'entered'
+            }
         }
 
-        const pwd = await fetchPasswordSet()
-        if (pwd === true) return 'login'
+        const status = await fetchAuthStatus()
+        if (status?.authRequired) return 'login'
 
         const result = await attemptAutoLogin()
         if (result === 'entered') return 'entered'
@@ -305,7 +426,13 @@ export const useAuthStore = defineStore('auth', () => {
         user,
         token,
         passwordSet,
+        authStatus,
         isAuthenticated,
+        authRequired,
+        managesPassword,
+        editableProfile,
+        passwordMethods,
+        redirectMethods,
         // Actions
         login,
         logout,
@@ -314,6 +441,9 @@ export const useAuthStore = defineStore('auth', () => {
         checkAuthStatus,
         tryAutoLogin,
         fetchPasswordSet,
+        fetchAuthStatus,
+        loginWithRedirect,
+        completeRedirectLogin,
         ensureEntry
     }
 })

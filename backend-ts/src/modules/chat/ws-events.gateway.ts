@@ -5,10 +5,8 @@ import {
   OnModuleDestroy,
 } from "@nestjs/common";
 import { HttpAdapterHost } from "@nestjs/core";
-import { JwtService } from "@nestjs/jwt";
 import { WebSocket, WebSocketServer } from "ws";
-import { verifyTokenToAccount } from "../auth/auth.guard";
-import { AccountFileStore } from "../auth/account-file.store";
+import { AuthenticatorService } from "../auth/authenticator.service";
 import { SessionEventsService, type EventConnection } from "./session-events.service";
 import { SessionReplayService } from "./session-replay.service";
 import { SessionService } from "./session.service";
@@ -72,8 +70,7 @@ export class WsEventsGateway implements OnApplicationBootstrap, OnModuleDestroy 
 
   constructor(
     private readonly adapterHost: HttpAdapterHost,
-    private readonly jwtService: JwtService,
-    private readonly accountStore: AccountFileStore,
+    private readonly authenticator: AuthenticatorService,
     private readonly sessionEvents: SessionEventsService,
     private readonly sidebarState: SidebarStateService,
     private readonly replayService: SessionReplayService,
@@ -242,17 +239,8 @@ export class WsEventsGateway implements OnApplicationBootstrap, OnModuleDestroy 
   }
 
   private async authenticate(token?: string): Promise<boolean> {
-    await this.accountStore.ensureReady();
-    if (!token) {
-      // 未设密码 → 免登录直通（与 AuthGuard 同语义）
-      return !this.accountStore.isPasswordSet();
-    }
-    const account = await verifyTokenToAccount(
-      this.jwtService,
-      this.accountStore,
-      token,
-    );
-    return account !== null;
+    // 与 HTTP 守卫同一裁决点：不需要登录时无 token 也放行，否则 token 必须有效
+    return (await this.authenticator.authenticate(token)) !== null;
   }
 
   private heartbeat(state: ConnectionState): void {

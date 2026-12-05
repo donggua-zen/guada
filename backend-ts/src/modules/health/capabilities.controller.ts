@@ -1,5 +1,6 @@
 import { Controller, Get } from "@nestjs/common";
 import { supportedSandboxModes } from "../../common/services/sandbox-policy";
+import { Public } from "../auth/public.decorator";
 import { detectAvailableWindowsShells } from "../shell/windows-shell-detect";
 
 /**
@@ -12,6 +13,7 @@ import { detectAvailableWindowsShells } from "../shell/windows-shell-detect";
  */
 @Controller("capabilities")
 export class CapabilitiesController {
+  @Public()
   @Get()
   get() {
     return {

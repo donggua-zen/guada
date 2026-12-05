@@ -8,7 +8,6 @@
  * 事实源：JSONL 事件日志（goal/change），零 _meta.db 改动。
  */
 import { Logger, Module, OnModuleInit } from '@nestjs/common';
-import { AuthModule } from '../auth/auth.module';
 import { ChatModule } from '../chat/chat.module';
 import { PluginManager } from '../plugins/plugin.manager';
 import { LocalSlashCommandRegistry } from '../chat/commands/local-slash-command.registry';
@@ -19,7 +18,7 @@ import { GoalCommandHandler } from './goal-command.handler';
 import { GoalPlugin } from './goal.plugin';
 
 @Module({
-  imports: [AuthModule, ChatModule],
+  imports: [ChatModule],
   controllers: [GoalController],
   providers: [
     GoalService,
