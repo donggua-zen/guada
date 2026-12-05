@@ -385,6 +385,13 @@ export interface BlockStateEvent {
   toolCallId?: string;
   name?: string;
   arguments?: string;
+  /** 已收到 block_end（权威完整块）为 true；false = 该块仍在输出。
+   *  客户端按"完整块"覆盖时会清掉块级瞬态，需据此复原（如仍在输出的思考态）。 */
+  completed: boolean;
+  /** 未完成块专有：自块开始（block_start）起已输出的时长。
+   *  客户端用它回推本地秒表起点（起点只存在内存里，整页重建后会丢失）；
+   *  发时长而非时间戳，不依赖前后端时钟一致。 */
+  elapsedMs?: number;
 }
 
 export type MessageChunkEvent = StreamChunk & {

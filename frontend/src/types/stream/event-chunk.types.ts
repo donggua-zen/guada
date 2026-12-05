@@ -462,6 +462,12 @@ export interface BlockStateEvent {
   toolCallId?: string;
   name?: string;
   arguments?: string;
+  /** 已收到 block_end 为 true；false = 该块仍在输出。
+   *  缺省（旧后端）按仍在输出处理，由后续 text / tool 帧复位。 */
+  completed?: boolean;
+  /** 未完成块专有：自块开始起已输出的时长（缺省则沿用本地秒表锚点）。
+   *  发时长而非时间戳，不依赖前后端时钟一致。 */
+  elapsedMs?: number;
 }
 
 export interface SubAgentLinkEvent {

@@ -34,8 +34,11 @@ interface BlockStateRecord {
   toolCallId?: string;
   name?: string;
   arguments?: string;
-  /** 已收到 block_end：之后的迟到 delta 一律忽略（block_end 是权威值） */
-  completed?: boolean;
+  /** 已收到 block_end：之后的迟到 delta 一律忽略（block_end 是权威值）；
+   *  随绝对态帧下发，客户端据此区分"仍在输出的块"与"已结束的块"。 */
+  completed: boolean;
+  /** 块首见时间（block_start 打点；首个增量先到时取其到达时间）：未完成帧据此给出已输出时长 */
+  startedAt: number;
 }
 
 /** 块记录键：同一消息内按 blockIndex 唯一 */
@@ -121,6 +124,8 @@ interface ActiveStream {
   eventBuffer: StreamEvent[];
   /** 在飞块的绝对态（key = messageId\0index） */
   blockStates: Map<string, BlockStateRecord>;
+  /** 块首见时间（block_start 打点，key 同 blockStates）：首个增量晚于开块时，已耗时仍从开块起算 */
+  blockStartedAt: Map<string, number>;
   /**
    * 实时增量合并窗口：key = `type\0messageId\0index`，值为已拼接的帧。
    * 窗口到期（或遇到非增量帧 / 超过体积上限）时统一出帧。
@@ -242,6 +247,7 @@ export class SessionStreamManager {
       subscribers: new Map(),
       eventBuffer: [],
       blockStates: new Map(),
+      blockStartedAt: new Map(),
       pendingDeltas: new Map(),
       pendingBytes: 0,
       pendingTimer: null,
@@ -490,6 +496,7 @@ export class SessionStreamManager {
    * 维护"在飞块绝对态"（补发 / 快照尾部的数据源）。
    *
    * - 三类 delta 累积成全文 / 全参数，**返回 true**（不进 eventBuffer）；
+   * - `block_start` 只打首见时间点（不建记录，仍进 buffer）；
    * - `block_end` 用完整块覆盖记录（权威值），仍进 buffer（新订阅者可用它直接建块）；
    * - `finish` 清掉该消息的全部记录（终态已由 assistant/message 收口）。
    */
@@ -497,6 +504,21 @@ export class SessionStreamManager {
     stream: ActiveStream,
     event: StreamEvent,
   ): boolean {
+    if (event.type === "block_start") {
+      const { messageId, index } = event as {
+        messageId?: string;
+        index?: number;
+      };
+      if (!messageId || typeof index !== "number") return false;
+      // 首见即打点（与 BlockAssembler 的 timing.startedAt 同口径）；不在此建块记录：
+      // 开块的类型名与增量不一致，且尚无内容可补发
+      const key = blockStateKey(messageId, index);
+      if (!stream.blockStartedAt.has(key)) {
+        stream.blockStartedAt.set(key, Date.now());
+      }
+      return false;
+    }
+
     if (
       event.type === "text_delta" ||
       event.type === "reasoning_delta" ||
@@ -517,7 +539,14 @@ export class SessionStreamManager {
             : "reasoning";
       let record = stream.blockStates.get(key);
       if (!record) {
-        record = { turnId: turnId ?? "", messageId, index, blockType: kind };
+        record = {
+          turnId: turnId ?? "",
+          messageId,
+          index,
+          blockType: kind,
+          completed: false,
+          startedAt: stream.blockStartedAt.get(key) ?? Date.now(),
+        };
         stream.blockStates.set(key, record);
       }
       // 同一 index 换块类型不应发生：保持首个记录的类型，避免内容串块
@@ -576,6 +605,7 @@ export class SessionStreamManager {
         index,
         blockType: kind,
         completed: true,
+        startedAt: prev?.startedAt ?? stream.blockStartedAt.get(key) ?? Date.now(),
       };
       if (kind === "tool") {
         record.toolCallId = block.toolCallId ?? prev?.toolCallId;
@@ -596,6 +626,10 @@ export class SessionStreamManager {
         for (const [key, record] of [...stream.blockStates]) {
           if (record.messageId === messageId) stream.blockStates.delete(key);
         }
+        const prefix = `${messageId}\u0000`;
+        for (const key of [...stream.blockStartedAt.keys()]) {
+          if (key.startsWith(prefix)) stream.blockStartedAt.delete(key);
+        }
       }
       return false;
     }
@@ -607,6 +641,7 @@ export class SessionStreamManager {
   private blockStateFrames(stream: ActiveStream): StreamEvent[] {
     if (stream.blockStates.size === 0) return [];
     const frames: StreamEvent[] = [];
+    const now = Date.now();
     for (const record of stream.blockStates.values()) {
       const base = {
         type: "block_state" as const,
@@ -614,6 +649,13 @@ export class SessionStreamManager {
         messageId: record.messageId,
         index: record.index,
         blockType: record.blockType,
+        completed: record.completed,
+        // 未完成块带"已输出时长"：客户端的秒表起点只存在内存里，整页重建后会丢，
+        // 只能由服务端告知。发时长而非时间戳，不依赖前后端时钟一致。
+        // 已完成块不带——权威时长由 block_end 的 timing 给出。
+        ...(record.completed
+          ? {}
+          : { elapsedMs: Math.max(0, now - record.startedAt) }),
       };
       if (record.blockType === "tool") {
         frames.push({

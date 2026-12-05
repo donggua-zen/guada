@@ -1500,6 +1500,23 @@ function applyChunkToStore(
     applyCompleteBlock(content, blockStateToBlock(chunk));
     // 绝对态描述的是"仍在输出的块"：保持流式视觉，终态由 block_end / assistant/message 收口
     content.state.isStreaming = true;
+    // 思考态复原：applyCompleteBlock 走的是"完整块"语义，会把思考态清掉，
+    // 但补发的绝对态里同样有尚未收 block_end 的思考块。
+    if (chunk.blockType === "reasoning") {
+      content.state.isThinking = !chunk.completed;
+      if (content.state.isThinking) {
+        // 秒表锚点：帧带已耗时 → 回推到真实起点。整页重建后本地起点已丢，尾部重放的
+        // block_start 记下的也只是重放时刻，所以帧值优先于已有锚点。
+        // 未带（旧后端）→ 沿用缓存树上的锚点，缺失才从当前时间起跳。
+        content.thinkingStartedAt =
+          typeof chunk.elapsedMs === "number"
+            ? Date.now() - Math.max(0, chunk.elapsedMs)
+            : (content.thinkingStartedAt ?? Date.now());
+      }
+    } else {
+      // 与实时路径同规则：正文/工具通道已有产出，即代表思考已让位
+      resetThinkingInBundle(bundle);
+    }
     return;
   }
   if (chunk.type === "tool_call_result") {

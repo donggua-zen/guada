@@ -162,4 +162,96 @@ describe("block_state：增量累积为绝对态", () => {
     expect(list).toHaveLength(1);
     expect(list[0].messageId).toBe("attempt-2");
   });
+
+  it("B10 在飞块 completed=false；收到 block_end 后 completed=true（随帧下发）", () => {
+    const manager = start();
+    manager.publish(SID, {
+      type: "reasoning_delta",
+      messageId: "m1",
+      turnId: TID,
+      index: 0,
+      text: "想一想",
+    } as any);
+    manager.publish(SID, textDelta(1, "m1", 1));
+
+    // 两个块都还在输出：绝对态必须声明"未完成"，客户端据此保留思考态等瞬态
+    expect(states(manager).map((s) => [s.index, s.completed])).toEqual([
+      [0, false],
+      [1, false],
+    ]);
+
+    manager.publish(SID, {
+      type: "block_end",
+      messageId: "m1",
+      turnId: TID,
+      index: 0,
+      block: { type: "reasoning", summary: "想一想" },
+    } as any);
+
+    const byIndex = new Map(states(manager).map((s) => [s.index, s]));
+    expect(byIndex.get(0)?.completed).toBe(true);
+    expect(byIndex.get(1)?.completed).toBe(false);
+
+    // 快照尾部与补发同源：同样带完成度
+    const tailStates = tail(manager).filter((f) => f.type === "block_state");
+    expect(tailStates.map((f) => [f.index, f.completed])).toEqual([
+      [0, true],
+      [1, false],
+    ]);
+  });
+
+  it("B11 未完成块带已输出时长：从 block_start 起算（而非首个增量）；收口后不带", () => {
+    const manager = start();
+    const now = jest.spyOn(Date, "now").mockReturnValue(1000);
+    try {
+      manager.publish(SID, {
+        type: "block_start",
+        messageId: "m1",
+        turnId: TID,
+        index: 0,
+        blockType: "reasoning",
+      } as any);
+      // 首个增量 3.2s 后才到：已耗时仍从开块起算
+      now.mockReturnValue(4200);
+      manager.publish(SID, {
+        type: "reasoning_delta",
+        messageId: "m1",
+        turnId: TID,
+        index: 0,
+        text: "想一想",
+      } as any);
+      // 8s 时补发 → 已输出 7s
+      now.mockReturnValue(8000);
+      expect(states(manager)[0]).toMatchObject({
+        completed: false,
+        elapsedMs: 7000,
+      });
+
+      // 收口后不再带：权威时长由 block_end 的 timing 给出
+      now.mockReturnValue(9000);
+      manager.publish(SID, {
+        type: "block_end",
+        messageId: "m1",
+        turnId: TID,
+        index: 0,
+        block: { type: "reasoning", summary: "想一想" },
+      } as any);
+      expect(states(manager)[0].completed).toBe(true);
+      expect(states(manager)[0].elapsedMs).toBeUndefined();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("B12 未见 block_start、增量先到：已耗时从首个增量到达起算", () => {
+    const manager = start();
+    const now = jest.spyOn(Date, "now").mockReturnValue(5000);
+    try {
+      manager.publish(SID, textDelta(1));
+      now.mockReturnValue(5500);
+      expect(states(manager)[0].elapsedMs).toBe(500);
+    } finally {
+      now.mockRestore();
+    }
+  });
 });
