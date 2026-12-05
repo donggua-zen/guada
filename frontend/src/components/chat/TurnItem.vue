@@ -269,11 +269,22 @@ const coordinatorLabel = computed(() => t('chat.turn.coordinatorGuidance', '主�
 /**
  * 被 Core Stream Recovery 丢弃的 attempt：只进审计/日志，不进展示流。
  * 实时路径由 finish(stream_recovery_discarded) 打标，历史路径读 assistant metadata。
+ *
+ * 参数只声明本函数真正读取的字段，而不是沿用 `metadata?: Record<string, any>`：
+ * 后者会把 any 带进读取处（`?.discarded` 之后失去类型检查），
+ * 而这里三个标记的语义明确就是布尔位。
  */
-const isDiscardedBundle = (m: {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 服务端 metadata 是动态边界，字段随协议演进
-  metadata?: Record<string, any>;
-}): boolean =>
+type DiscardableBundle = {
+  metadata?:
+    | {
+        excludedFromContext?: boolean;
+        streamRecovery?: { discarded?: boolean } | null;
+        streamRecoveryDiscarded?: boolean;
+      }
+    | null;
+};
+
+const isDiscardedBundle = (m: DiscardableBundle): boolean =>
   m.metadata?.excludedFromContext === true ||
   m.metadata?.streamRecovery?.discarded === true ||
   m.metadata?.streamRecoveryDiscarded === true;
