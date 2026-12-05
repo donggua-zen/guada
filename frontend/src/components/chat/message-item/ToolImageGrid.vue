@@ -3,14 +3,12 @@
     <img v-for="(img, index) in images" :key="img.url || img.previewUrl || index"
       :src="thumbSrc[index]" :alt="img.name || 'image'"
       class="tool-image-thumb" decoding="async" @click="open(index)" />
-    <GdImageViewer :visible="showViewer" :urls="viewerList"
-      :initial-index="viewerIndex" @update:visible="showViewer = $event" @close="showViewer = false" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, watch } from 'vue';
-import GdImageViewer from '@/components/ui/GdImageViewer.vue';
+import { useImageViewerStore } from '@/stores/imageViewer';
 import type { FileRef } from '@/types/stream/content-block.types';
 import { resolveMarkdownImageTarget } from '@/utils/markdownImages';
 import {
@@ -36,9 +34,7 @@ const props = defineProps<{
   after?: boolean;
 }>();
 
-const showViewer = ref(false);
-const viewerList = ref<string[]>([]);
-const viewerIndex = ref(0);
+const imageViewer = useImageViewerStore()
 
 /** 每张图的 blob URL（与 images 下标对齐） */
 const thumbSrc = ref<string[]>([]);
@@ -76,13 +72,16 @@ watch(
 );
 
 const open = (index: number): void => {
-  viewerList.value = thumbSrc.value.filter((url) => !!url);
-  if (viewerList.value.length === 0) return;
-  viewerIndex.value = Math.min(
-    Math.max(index, 0),
-    viewerList.value.length - 1,
-  );
-  showViewer.value = true;
+  // 工具产出的一组图片交给全局查看器：本网格被折叠/卸载都不影响预览。
+  // thumbSrc 里可能有空串（取字节失败的图），过滤后下标会前移，需要重算。
+  const usable: string[] = []
+  let start = 0
+  thumbSrc.value.forEach((url, i) => {
+    if (!url) return
+    if (i === index) start = usable.length
+    usable.push(url)
+  })
+  imageViewer.open(usable, start)
 };
 </script>
 

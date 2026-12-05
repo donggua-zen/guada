@@ -9,6 +9,8 @@
         <RouterView></RouterView>
         <GdDialogHost />
         <GdToastHost />
+        <!-- 全局图片查看器：单实例，不随对话容器卸载（否则预览会被折叠/diff 带走） -->
+        <GdImageViewerHost />
     </div>
 
     <!-- 全局右键菜单 (Electron 剪贴板操作) -->
@@ -33,6 +35,7 @@ import MockControlPanel from './components/dev/MockControlPanel.vue'
 import SetupGuide from './components/SetupGuide.vue'
 import GdDialogHost from './components/ui/GdDialogHost.vue'
 import GdToastHost from './components/ui/GdToastHost.vue'
+import GdImageViewerHost from './components/ui/GdImageViewerHost.vue'
 import ContextMenuManager from './utils/ContextMenuManager'
 
 const router = useRouter()

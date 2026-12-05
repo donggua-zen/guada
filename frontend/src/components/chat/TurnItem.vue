@@ -175,9 +175,8 @@
       <span v-if="retryState" class="text-amber-500 dark:text-amber-400">{{ retryState.message }}</span>
       <ThinkingStatus v-else :duration-text="durationText" />
     </div>
-    <!-- 图片预览 -->
-    <GdImageViewer :visible="showImageViewer" :urls="previewList"
-      :initial-index="currentPreViewIndex" @update:visible="showImageViewer = $event" @close="showImageViewer = false" />
+    <!-- 图片预览由全局宿主承担（App.vue 的 GdImageViewerHost）：
+         查看器不再挂在本组件内，回合被折叠/重建也不会把预览带走 -->
   </div>
 </template>
 
@@ -201,6 +200,7 @@ import { useFileChanges, type FileChangeEntry } from '@/composables/useFileChang
 import { useElapsedTicker } from '@/composables/useElapsedTicker';
 import { useTabStore } from '@/stores/tab';
 import { useLayoutStore } from '@/stores/layout';
+import { useImageViewerStore } from '@/stores/imageViewer';
 import { isHiddenBlock, isCoordinatorMessage } from '@/utils/messageUtils';
 import { isJobNoticeSource, isInTurnJobNoticeBundle } from '@/utils/jobNotice';
 import { previewFile } from '@/utils/workspacePreview';
@@ -271,6 +271,7 @@ const coordinatorLabel = computed(() => t('chat.turn.coordinatorGuidance', '主�
  * 实时路径由 finish(stream_recovery_discarded) 打标，历史路径读 assistant metadata。
  */
 const isDiscardedBundle = (m: {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 服务端 metadata 是动态边界，字段随协议演进
   metadata?: Record<string, any>;
 }): boolean =>
   m.metadata?.excludedFromContext === true ||
@@ -294,8 +295,6 @@ const activeBlocks = computed(() => {
 // ============================================
 // 内部状态
 // ============================================
-const showImageViewer = ref(false);
-const currentPreViewIndex = ref(0);
 
 /** 工作段折叠区的稳定键（与分组键同表，前缀区分） */
 const WORK_HISTORY_KEY = 'work-history';
@@ -381,6 +380,8 @@ const { fileChanges } = useFileChanges(activeContents);
 
 const layoutStore = useLayoutStore();
 const tabStore = useTabStore();
+/** 图片预览走全局单例：本组件被折叠/重建也不会把预览带走 */
+const imageViewer = useImageViewerStore();
 
 // 点击 diff：改为在侧边栏以「编辑记录」标签展示（不再弹窗）
 const openDiffDialog = (entry: FileChangeEntry) => {
@@ -718,13 +719,7 @@ const attachmentPreviewList = computed(() => {
 });
 
 /**
- * 查看器当前展示的列表：正文图片与用户附件共用同一个查看器，
- * 两者互斥触发（点正文图只带正文图，点附件只带附件图）。
- */
-const previewList = ref<string[]>([]);
-
-/**
- * 打开大图预览。
+ * 打开大图预览（用户上传附件）。
  * 按附件对象在「图片子集」里的位置取索引——不能直接用列表下标：
  * 同一条消息现在可以同时有图片和普通文件（类型限制已取消），
  * 用外层下标会让预览取错图、甚至越界。
@@ -733,22 +728,17 @@ const handleImageClick = (file: FileAttachment) => {
   const images = (userFiles.value || []).filter((f) => isVisionImageMediaType(f.type));
   const index = images.indexOf(file);
   if (index < 0) return;
-  previewList.value = attachmentPreviewList.value;
-  currentPreViewIndex.value = index;
-  showImageViewer.value = true;
+  imageViewer.open(attachmentPreviewList.value, index);
 };
 
 /**
  * 正文 Markdown 图片的预览。
  *
- * 图片地址是 blob（正文 img.src），生命周期绑会话，查看器直接复用即可——
- * 卡片被 diff 移除也不会 revoke，所以不需要额外的 pin 机制。
+ * 图片地址是 blob（正文 img.src），生命周期绑会话；查看器是全局单例，
+ * 本组件被折叠/重建都不会把预览带走。
  */
 const handleMarkdownImagePreview = (urls: string[], index: number) => {
-  if (!urls.length) return;
-  previewList.value = urls;
-  currentPreViewIndex.value = Math.min(Math.max(index, 0), urls.length - 1);
-  showImageViewer.value = true;
+  imageViewer.open(urls, index);
 };
 
 </script>

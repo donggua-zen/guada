@@ -217,6 +217,7 @@ const { t } = useI18n()
 import { apiService } from "../../services/ApiService";
 import { usePopup } from "@/composables/usePopup";
 import { releaseSessionImageUrls } from '@/utils/markdownImageLoader';
+import { useImageViewerStore } from '@/stores/imageViewer';
 import { toast, notify } from '@/components/ui/toastService';
 import { useSessionStore } from "../../stores/session";
 import { useSessionGroupStore } from "../../stores/sessionGroup";
@@ -433,7 +434,10 @@ const effectiveSessionId = computed(() => {
  * 这样打开大图查看器时，即使卡片被 diff 移除，blob 也不会失效。
  */
 watch(effectiveSessionId, (next, prev) => {
-  if (prev && prev !== next) releaseSessionImageUrls(prev);
+  if (!prev || prev === next) return;
+  // 先关预览：即将 revoke 的 blob 如果还被查看器引用，会裂成「加载失败」
+  useImageViewerStore().close();
+  releaseSessionImageUrls(prev);
 });
 
 /**
