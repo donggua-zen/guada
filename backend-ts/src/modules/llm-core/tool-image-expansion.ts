@@ -19,6 +19,10 @@ import type {
   Message,
   ToolResultBlock,
 } from '../../common/types/conversation.types';
+import {
+  detectInlineImageMime,
+  parseInlineDataImage,
+} from '../../common/utils/inline-image.util';
 import { resolveModelVisiblePath } from './utils/attachment.util';
 
 export interface ToolImageExpansionContext {
@@ -136,6 +140,24 @@ function appendPrunedImagePaths(
   return changed ? { ...message, content } : message;
 }
 
+/**
+ * 已落库的 data: URL 内联图能否原样送出。
+ *
+ * 历史数据里可能残留物化失败降级产出的 data: URL（修复前无格式闸门）：字节是
+ * 网关不收的格式（如 RLE 压缩的 BMP）却被原样内联，随每轮请求重发 → 整个会话
+ * 每轮 400 卡死。这里在出站前按**字节魔数**复核：
+ * - 魔数可识别 → 可送出（返回按魔数纠正后的 MIME，声明错了也不照抄）；
+ * - 魔数认不出 → 不可送出（null），调用方改写为占位文案。
+ *
+ * 非 data: URL 的引用（session/workspace/local 路径）不在此校验：它们的字节都经过
+ * 转码落盘，且读取时可能已被删除/移动，属 adapter 层的降级范围。
+ */
+function resolveInlineImageMime(url: string): string | null {
+  const parsed = parseInlineDataImage(url);
+  if (!parsed) return null;
+  return detectInlineImageMime(parsed.bytes);
+}
+
 /** 一组工具结果 → 一条隐藏 user 消息（标签 + image 块 + 只读路径注解） */
 function buildDerivedImageMessage(
   groups: ImageGroup[],
@@ -149,6 +171,19 @@ function buildDerivedImageMessage(
       text: `[Image returned by ${group.name || 'tool'}]`,
     });
     for (const image of group.images) {
+      const url = image.url ?? '';
+      // 出站闸门：已落库的坏 data: URL（网关不收的格式）不生成 image 块，
+      // 改为占位文案，避免一个历史坏引用让整个会话每轮 400
+      if (url.startsWith('data:') && !resolveInlineImageMime(url)) {
+        content.push({
+          type: 'text',
+          text:
+            `[Image unavailable: inline image is in a format the model ` +
+            `cannot view. Call image_view with the original path if you ` +
+            `need to look at it again.]`,
+        });
+        continue;
+      }
       content.push({ type: 'image', attachment: image });
       const imagePath = resolveModelVisiblePath(image, {
         workspaceDir: ctx.workspaceDir,

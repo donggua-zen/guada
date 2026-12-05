@@ -18,6 +18,7 @@ import {
   normalizeMediaType,
   mimeFromExtension,
 } from "../../common/utils/media-type.util";
+import { detectInlineImageMime } from "../../common/utils/inline-image.util";
 import { logPreview } from "../../common/utils/log-preview.util";
 import { normalizeRefType } from "../llm-core/utils/attachment.util";
 import { FileNamingService } from "../../common/services/file-naming.service";
@@ -106,6 +107,10 @@ import {
 /**
  * data: URL 形态的 FileRef——工具图片物化失败时的 legacy 降级形态（字节在手的兜底）。
  * 正常路径不应产出：持久化契约是快照/事件日志只存路径指针不存 base64。
+ *
+ * `mediaType` 必须是 detectInlineImageMime 的返回值（按魔数判定），不得传入
+ * 插件声明的 media_type：物化失败本身就说明「字节 ≠ 声明」，照抄声明会把
+ * 网关不收的格式原样发出去（见 INLINE_FALLBACK 注释）。
  */
 function inlineDataRef(mediaType: string, base64: string, byteLength: number): FileRef {
   const mime = mediaType || "image/png";
@@ -122,8 +127,35 @@ function inlineDataRef(mediaType: string, base64: string, byteLength: number): F
  * data: URL 兜底的单图字节上限（512KB）。
  * 这条降级路径会把完整 base64 内嵌进 tool-result.images 并落 JSONL、随每次请求重发，
  * 是唯一能绕过单图转码预算的入口；超限时宁可如实告知模型「图不可用」，也不写进去。
+ *
+ * 体积之外还有**格式闸门**（见 inlineImageRefIfAllowed）：只有魔数可识别、且属于
+ * 网关普遍接受的位图格式（png/jpeg/gif/webp）才允许原样内联。物化失败的常见原因
+ * 恰恰是「字节不是声明的格式」（如 RLE 压缩的 BMP），照抄声明原样发出会让网关
+ * 拒收整个请求（400），而坏引用已落库、随每轮重发——会话从此卡死。
  */
 const INLINE_FALLBACK_MAX_BYTES = 512 * 1024;
+
+/**
+ * 物化失败后的 data: URL 降级：原字节通过格式闸门才内联，否则返回 reason 交给调用方
+ * 记入 failures。返回 null ≠ 出错，只表示「这张图不能用原字节形态送出」。
+ *
+ * 注意判定依据是**字节魔数**而非声明的 media_type（理由见 inlineDataRef）。
+ */
+function inlineImageRefIfAllowed(
+  bytes: Buffer,
+  declaredMime: string | undefined,
+): { ref: FileRef } | { reason: string } {
+  if (bytes.byteLength > INLINE_FALLBACK_MAX_BYTES) {
+    return { reason: `file is ${bytes.byteLength} bytes, too large to inline` };
+  }
+  const detected = detectInlineImageMime(bytes);
+  if (!detected) {
+    return {
+      reason: `unsupported image format (declared ${declaredMime ?? "unknown"})`,
+    };
+  }
+  return { ref: inlineDataRef(detected, bytes.toString("base64"), bytes.byteLength) };
+}
 
 /**
  * 单工具结算事件里携带的正文上限（字符）。它只是“先让行转终态并展示一段结果”的
@@ -2310,26 +2342,21 @@ export class AgentEngine {
       } catch (error: any) {
         try {
           const buf = await fs.promises.readFile(ref.url);
-          if (buf.byteLength > INLINE_FALLBACK_MAX_BYTES) {
-            // 体积兜底：data: URL 会原样落进 tool-result.images 并随每次请求重发，
-            // 无上限时这条降级路径能绕过单图转码预算（唯一的体积控制缺口）
+          const fallback = inlineImageRefIfAllowed(buf, ref.media_type);
+          if ("reason" in fallback) {
+            // 体积/格式闸门拦下：data: URL 会原样落进 tool-result.images 并随每次请求重发，
+            // 放行一个网关不收的格式等于让整个会话每轮 400，宁可如实告知模型「图不可用」
             failures.push(
-              `${ref.url} (materialization failed: ${error.message}; file is ${buf.byteLength} bytes, too large to inline)`,
+              `${ref.url} (materialization failed: ${error.message}; ${fallback.reason})`,
             );
             this.logger.warn(
-              `工具图片物化失败且体积超限，跳过内联：${ref.url}：${error.message}`,
+              `工具图片物化失败且不可内联，跳过：${ref.url}：${error.message}；${fallback.reason}`,
             );
           } else {
             this.logger.warn(
               `工具图片物化失败，降级 data: URL：${ref.url}：${error.message}`,
             );
-            refs.push(
-              inlineDataRef(
-                ref.media_type ?? mimeFromExtension(path.extname(ref.url)),
-                buf.toString("base64"),
-                buf.byteLength,
-              ),
-            );
+            refs.push(fallback.ref);
           }
         } catch {
           failures.push(`${ref.url} (${error.message})`);
@@ -2345,18 +2372,19 @@ export class AgentEngine {
         const buf = Buffer.from(img.data, "base64");
         refs.push(await this.materializeImageBuffer(sessionId, buf, "tool-image"));
       } catch (error: any) {
-        const byteLength = Math.floor((img.data.length * 3) / 4);
-        if (byteLength > INLINE_FALLBACK_MAX_BYTES) {
+        const buf = Buffer.from(img.data, "base64");
+        const fallback = inlineImageRefIfAllowed(buf, img.media_type);
+        if ("reason" in fallback) {
           failures.push(
-            `tool-image (materialization failed: ${error.message}; ${byteLength} bytes is too large to inline)`,
+            `tool-image (materialization failed: ${error.message}; ${fallback.reason})`,
           );
           this.logger.warn(
-            `工具图片落盘失败且体积超限，跳过内联：${error.message}`,
+            `工具图片落盘失败且不可内联，跳过：${error.message}；${fallback.reason}`,
           );
           continue;
         }
         this.logger.warn(`工具图片落盘失败，降级 data: URL：${error.message}`);
-        refs.push(inlineDataRef(img.media_type, img.data, byteLength));
+        refs.push(fallback.ref);
       }
     }
 

@@ -18,6 +18,12 @@ import { expandToolResultImages } from "../../src/modules/llm-core/tool-image-ex
 
 const ctx = { supportsImageInput: true, workspaceDir: null };
 
+/** 合法 PNG 头部字节（8 字节魔数 + IHDR chunk 头），足够通过魔数校验 */
+const pngMagic = Buffer.from(
+  "89504e470d0a1a0a0000000d49484452",
+  "hex",
+);
+
 function textMessage(id: string, text: string): Message {
   return {
     id,
@@ -187,11 +193,11 @@ describe("expandToolResultImages", () => {
     expect(expandToolResultImages(messages, ctx)).toBe(messages);
   });
 
-  it("data: 内联图无物理路径：不追加路径注解", () => {
+  it("data: 内联图（合法字节）无物理路径：原样派生 image 块，不追加路径注解", () => {
     const ref: FileRef = {
       mediaType: "image/png",
-      bytes: 3,
-      url: "data:image/png;base64,QUJD",
+      bytes: pngMagic.length,
+      url: `data:image/png;base64,${pngMagic.toString("base64")}`,
       refType: "local",
     };
     const messages = [toolMessage("t1", "call_1", "image_view", [ref])];
@@ -204,6 +210,62 @@ describe("expandToolResultImages", () => {
       text: "[Image returned by image_view]",
     });
     expect(derived.content[1]).toEqual({ type: "image", attachment: ref });
+  });
+
+  it("已落库的坏 data: 内联图（网关不收的格式）：不派生 image 块，改为占位文案", () => {
+    // 事故回归：修复前物化失败会原样内联，RLE 压缩的 BMP 以 image/bmp 落库，
+    // 随每轮请求重发 → 网关 400（仅支持 png/jpeg/gif/webp）→ 会话卡死。
+    // 读取点按字节魔数复核，坏引用在出站前被替换成占位，历史数据无需迁移即可自愈。
+    const badBmp: FileRef = {
+      mediaType: "image/bmp",
+      bytes: 4,
+      url: `data:image/bmp;base64,${Buffer.from([0x42, 0x4d, 0x1a, 0x00]).toString("base64")}`,
+      refType: "local",
+    };
+    // 声明是 png 但字节是垃圾：同样认不出魔数 → 拦下（不信任声明的 MIME）
+    const misdeclared: FileRef = {
+      mediaType: "image/png",
+      bytes: 3,
+      url: "data:image/png;base64,QUJD",
+      refType: "local",
+    };
+    const messages = [toolMessage("t1", "call_1", "image_view", [badBmp, misdeclared])];
+
+    const out = expandToolResultImages(messages, ctx);
+    const derived = out[1];
+    expect(derived.content.filter((b) => b.type === "image")).toHaveLength(0);
+    const placeholders = derived.content
+      .filter((b) => b.type === "text")
+      .map((b: any) => b.text)
+      .filter((text: string) => text.startsWith("[Image unavailable:"));
+    expect(placeholders).toHaveLength(2);
+    // 整条派生消息不含任何 data: URL / bmp 声明
+    expect(JSON.stringify(derived)).not.toMatch(/data:image/);
+    expect(JSON.stringify(derived)).not.toMatch(/image\/bmp/);
+  });
+
+  it("坏 data: 内联图与好图混合：好图照常派生，坏图只留占位", () => {
+    const bad: FileRef = {
+      mediaType: "image/bmp",
+      bytes: 2,
+      url: "data:image/bmp;base64,Qk0=",
+      refType: "local",
+    };
+    const good = imageRef("keep.png");
+    const messages = [toolMessage("t1", "call_1", "image_view", [bad, good])];
+
+    const out = expandToolResultImages(messages, ctx);
+    const derived = out[1];
+    expect(
+      derived.content.some(
+        (b) => b.type === "image" && b.attachment.name === "keep.png",
+      ),
+    ).toBe(true);
+    expect(
+      derived.content.some(
+        (b) => b.type === "text" && b.text.startsWith("[Image unavailable:"),
+      ),
+    ).toBe(true);
   });
 
   it("prunedImages：不生成 image 块，路径文案追加到 tool-result.content", () => {

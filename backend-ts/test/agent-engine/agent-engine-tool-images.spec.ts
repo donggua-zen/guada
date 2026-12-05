@@ -5,6 +5,7 @@ import * as os from "os";
 import * as path from "path";
 import sharp from "sharp";
 import { AgentEngine } from "../../src/modules/chat/agent-engine.service";
+import { SessionImageStore } from "../../src/common/services/session-image.store";
 import type { Message } from "../../src/common/types/conversation.types";
 import type { ToolCallResponse } from "../../src/modules/tools/interfaces/tool-provider.interface";
 import { getSessionDir } from "../../src/common/utils/session-path.util";
@@ -27,6 +28,45 @@ import { createMockSessionContext } from "./helpers/mock-factories";
  */
 
 const SESSION_ID = "test-session-001";
+
+/**
+ * 手工拼一张 8bpp + BI_RLE8 压缩的 BMP。
+ * sharp 0.34.x 的 libvips 构建不支持 RLE 压缩的 BMP（metadata() 即抛
+ * "Input buffer contains unsupported image format"），用于复现事故文件形态。
+ */
+function makeRle8Bmp(width: number, height: number): Buffer {
+  const paletteColors = 256;
+  const dataOffset = 14 + 40 + paletteColors * 4;
+  const body = Buffer.alloc(width * height * 2 + 4, 0);
+  let p = 0;
+  for (let y = 0; y < height; y++) {
+    let x = 0;
+    while (x < width) {
+      const run = Math.min(254, width - x);
+      body[p++] = run;
+      body[p++] = 0; // 调色板索引 0
+      x += run;
+    }
+    body[p++] = 0;
+    body[p++] = 0; // 行结束标记
+  }
+  body[p++] = 0;
+  body[p++] = 1; // RLE EOF
+  const data = body.subarray(0, p);
+
+  const buf = Buffer.alloc(dataOffset + data.length);
+  buf.write("BM");
+  buf.writeUInt32LE(buf.length, 2);
+  buf.writeUInt32LE(dataOffset, 10);
+  buf.writeUInt32LE(40, 14); // BITMAPINFOHEADER
+  buf.writeInt32LE(width, 18);
+  buf.writeInt32LE(height, 22);
+  buf.writeUInt16LE(8, 28); // 8bpp
+  buf.writeUInt32LE(1, 30); // BI_RLE8
+  buf.writeUInt32LE(data.length, 34);
+  data.copy(buf, dataOffset);
+  return buf;
+}
 
 describe("AgentEngine - tool image materialization", () => {
   let tmpRoot: string;
@@ -328,17 +368,107 @@ describe("AgentEngine - tool image materialization", () => {
     expect(JSON.stringify(toolParts)).not.toMatch(/data:image/);
   });
 
-  it("images base64 损坏 → 降级 data: URL（legacy 形态），回合不失败", async () => {
-    // 非法图片字节：transcode 失败，但 base64 在手 → data: URL 降级
+  it("imageRefs 指向 sharp 解不了的 BMP（RLE8）→ 不降级内联，以文本告知模型", async () => {
+    // 事故回归（网关 400：仅支持 png/jpeg/gif/webp）：
+    // 8bpp + RLE8 压缩的 BMP（嵌入式 U-Boot logo 的典型格式）sharp 解不了 → 物化失败。
+    // 文件只有几十 KB，修复前会通过 512KB 体积闸门、以 image/bmp 原样内联发给网关。
+    const bmpDir = path.join(tmpRoot, "bmp");
+    fs.mkdirSync(bmpDir, { recursive: true });
+    const bmpPath = path.join(bmpDir, "logo.bmp");
+    fs.writeFileSync(bmpPath, makeRle8Bmp(1920, 1080));
+
+    const { toolParts } = await runWithResponse({
+      content: "Image loaded successfully.",
+      imageRefs: [
+        {
+          url: bmpPath,
+          refType: "local",
+          // 与 image_view 插件一致：MIME 按扩展名猜，不看字节
+          media_type: "image/bmp",
+          name: "logo.bmp",
+        },
+      ],
+    });
+
+    const block = toolResultBlock(toolParts);
+    // 关键断言：任何情况下都不能出现 bmp 的 data: URL
+    expect(block.images).toBeUndefined();
+    expect(JSON.stringify(toolParts)).not.toMatch(/data:image/);
+    expect(block.content).toContain("[image unavailable:");
+    expect(block.content).toContain("unsupported image format (declared image/bmp)");
+    // 回合不失败：能走到这里说明 tool-result 块照常产出（抛错会让整个用例 reject）
+    expect(block.isError).toBe(false);
+  });
+
+  it("imageRefs 指向合法 JPEG 但物化失败 → 降级 data: URL，MIME 按魔数纠正", async () => {
+    // 字节合法（魔数可识别）只是物化环节出错 → 允许原样内联，但 MIME 不能照抄声明
+    const jpgDir = path.join(tmpRoot, "misdeclared");
+    fs.mkdirSync(jpgDir, { recursive: true });
+    const jpgPath = path.join(jpgDir, "photo.jpg");
+    const jpg = await sharp({
+      create: { width: 20, height: 20, channels: 3, background: { r: 9, g: 8, b: 7 } },
+    })
+      .jpeg()
+      .toBuffer();
+    fs.writeFileSync(jpgPath, jpg);
+    const saveSpy = jest
+      .spyOn(SessionImageStore.prototype, "save")
+      .mockRejectedValue(new Error("disk full"));
+
+    const { toolParts } = await runWithResponse({
+      content: "ok",
+      imageRefs: [
+        // 扩展名是 .jpg 但声明成了 bmp（模拟插件猜错）：内联 MIME 必须按魔数给 jpeg
+        { url: jpgPath, refType: "local", media_type: "image/bmp", name: "photo.jpg" },
+      ],
+    });
+    saveSpy.mockRestore();
+
+    const image = toolImages(toolParts)[0];
+    expect(image.url).toMatch(/^data:image\/jpeg;base64,/);
+    expect(image.mediaType).toBe("image/jpeg");
+    expect(image.bytes).toBe(jpg.byteLength);
+  });
+
+  it("images base64 损坏 → 不内联，以文本告知模型，回合不失败", async () => {
+    // 非法图片字节：transcode 失败，且字节魔数认不出（不是任何可内联格式）→ 不降级内联。
+    // 修复前这里会照抄声明的 image/png 原样内联，把网关不收的字节发出去（400 事故根因）。
     const garbage = Buffer.from("not-an-image-at-all").toString("base64");
     const { toolParts } = await runWithResponse({
       content: "here",
       images: [{ media_type: "image/png", data: garbage }],
     });
 
+    const block = toolResultBlock(toolParts);
+    expect(block.content).toContain("[image unavailable:");
+    expect(block.content).toContain("unsupported image format (declared image/png)");
+    expect(block.images).toBeUndefined();
+    expect(JSON.stringify(toolParts)).not.toMatch(/data:image/);
+  });
+
+  it("images base64 是合法 PNG 但转码失败 → 降级 data: URL，MIME 按魔数判定", async () => {
+    // 字节本身是合法可内联格式、只是转码环节出问题（如落盘失败）→ 允许原样内联。
+    // 用 spyOn 让 SessionImageStore.save 抛错来模拟「转码/落盘失败但字节合法」。
+    const png = await sharp({
+      create: { width: 20, height: 20, channels: 3, background: { r: 1, g: 2, b: 3 } },
+    })
+      .png()
+      .toBuffer();
+    const saveSpy = jest
+      .spyOn(SessionImageStore.prototype, "save")
+      .mockRejectedValue(new Error("disk full"));
+
+    const { toolParts } = await runWithResponse({
+      content: "here",
+      // 故意声明错 MIME：降级 ref 的 mediaType 必须按魔数纠正，不能照抄声明
+      images: [{ media_type: "image/webp", data: png.toString("base64") }],
+    });
+    saveSpy.mockRestore();
+
     const image = toolImages(toolParts)[0];
     expect(image.url).toMatch(/^data:image\/png;base64,/);
-    expect(image.bytes).toBeGreaterThan(0);
+    expect(image.mediaType).toBe("image/png");
+    expect(image.bytes).toBe(png.byteLength);
   });
 
   it("图片内嵌 tool-result，不再生成隐藏 user 消息；SSE 条目同带图片", async () => {
