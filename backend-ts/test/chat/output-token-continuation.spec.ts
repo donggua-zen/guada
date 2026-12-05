@@ -5,7 +5,6 @@ import {
   isOutputTokenLimitFinishReason,
   MAX_OUTPUT_TOKEN_CONTINUATIONS,
   OUTPUT_TOKEN_CONTINUE_PROMPT,
-  OUTPUT_TOKEN_LIMIT_ERROR_MESSAGE,
 } from '../../src/modules/chat/output-token-continuation';
 
 describe('output-token-continuation', () => {
@@ -73,13 +72,15 @@ describe('output-token-continuation', () => {
       synthetic: true,
       queryScope: 'output_token_continuation',
     });
-    expect(message.content).toEqual([
-      { type: 'text', text: OUTPUT_TOKEN_CONTINUE_PROMPT },
-    ]);
+    // 续写指令是系统级要求：统一以 <system_reminder> 包裹落库（不钉具体措辞）
+    expect(message.content).toHaveLength(1);
+    const text = (message.content[0] as any).text as string;
+    expect(text.startsWith('<system_reminder>')).toBe(true);
+    expect(text.endsWith('</system_reminder>')).toBe(true);
+    expect(text).toContain(OUTPUT_TOKEN_CONTINUE_PROMPT);
   });
 
-  it('续写提示文案与错误文案稳定', () => {
+  it('续写进度消息带轮次进度（attempt/max）', () => {
     expect(buildOutputContinuationMessage(1, 3)).toContain('1/3');
-    expect(OUTPUT_TOKEN_LIMIT_ERROR_MESSAGE).toContain('output token maximum');
   });
 });

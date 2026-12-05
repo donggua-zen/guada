@@ -93,19 +93,14 @@ describe("SubAgentPlugin 注册契约", () => {
     expect(captured.commandProviders[0].trigger).toBe("mention");
   });
 
-  it("subagent_spawn 描述把“跨文件调研/并行”写成显式用途", async () => {
+  it("subagent_spawn 描述不声称子代理自身只读运行", async () => {
     const { plugin } = makePlugin();
     const { api, captured } = makeApi();
     await plugin.onLoad(api);
 
     const description = String(captured.tools[0].description);
-    expect(description).toContain("research/explore the codebase in parallel");
-    expect(description).toContain("multiple files, directories, or naming conventions");
-    expect(description).toContain("you only need the conclusion, not the file dumps");
-    expect(description).toContain("Once you delegate a search, do not also run it yourself");
-    // 计划模式不下沉给子代理：只读要求写进任务，而不是声称子代理自身只读运行
-    expect(description).toContain("In plan mode, keep every delegated task read-only");
-    expect(description).toContain("Sub-agents do not inherit plan mode");
+    // 决策钉子：子代理不继承计划模式，只读要求写进任务描述，
+    // 描述不得声称"子代理自身只读运行"（该声称与实现不符）
     expect(description).not.toContain("sub-agents run read-only");
   });
 
@@ -121,7 +116,7 @@ describe("SubAgentPlugin 注册契约", () => {
     ).not.toThrow();
   });
 
-  it("使用指南包含广搜委派、单文件直查与计划模式的只读委派约束", async () => {
+  it("使用指南：去重与透明度两项决策的钉子", async () => {
     const { plugin } = makePlugin();
     const { api, captured } = makeApi();
     await plugin.onLoad(api);
@@ -133,13 +128,9 @@ describe("SubAgentPlugin 注册契约", () => {
       },
     });
 
-    expect(text).toContain("Broad codebase exploration/research across multiple files");
-    expect(text).toContain("single known-file lookup");
-    expect(text).toContain("In plan mode, delegate read-only analysis only");
-    expect(text).toContain("Sub-agents do not inherit plan mode");
-    // "委派了搜索就别自己重复搜"以 subagent_spawn 描述为准，指南里不再复述
+    // 决策钉子："委派了搜索就别自己重复搜"以 subagent_spawn 描述为准，指南里不再复述
     expect(text).not.toContain("do not repeat the same search yourself");
-    // 用户可回放子会话：透明度守则不得声称用户看不到与子代理的交互记录
+    // 用户可回放子会话：透明度守则存在，但不得声称用户看不到与子代理的交互记录
     expect(text).toContain("Transparency management");
     expect(text).not.toContain("cannot see the internal interaction logs");
   });

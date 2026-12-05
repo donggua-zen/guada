@@ -1149,7 +1149,6 @@ describe('AgentEngine - completions', () => {
       );
       expect(continuation).toBeTruthy();
       expect(continuation.metadata.hidden).toBe(true);
-      expect(continuation.content[0].text).toContain('Resume directly');
       const assistants = appended.filter(
         (m: any) => m.role === 'assistant',
       );

@@ -7,6 +7,7 @@
  * - 流失败才走丢弃/重开（stream-recovery），长度截断不丢弃已输出正文。
  */
 import type { Message } from "../../common/types/conversation.types";
+import { wrapSystemReminder } from "../../common/utils/system-reminder.util";
 
 /** 隐藏续写提示（要求模型接着写，不要重述） */
 export const OUTPUT_TOKEN_CONTINUE_PROMPT =
@@ -72,6 +73,10 @@ export function isOutputTokenLimitFinishReason(
  *
  * 由两条续写链共用：输出长度截断（output_token_continuation）与断流续写
  * （stream_failure_continuation）。提示词由调用方给——两条链断因不同，不能共用文案。
+ *
+ * 提示词在此统一以 <system_reminder> 包裹（wrapSystemReminder）：模型 wire 只带
+ * role+content，metadata 不会发给模型，文本标签才是“这是系统指令”的唯一信号——
+ * 裸文本会被模型当成普通用户消息（与 plan-mode / todo / goal 等注入同一约定）。
  */
 export function createContinuationMessage(
   messageId: string,
@@ -88,7 +93,7 @@ export function createContinuationMessage(
       synthetic: true,
       queryScope,
     },
-    content: [{ type: "text", text: prompt }],
+    content: [{ type: "text", text: wrapSystemReminder(prompt) }],
   };
 }
 

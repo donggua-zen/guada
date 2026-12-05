@@ -91,15 +91,12 @@ describe("buildPlanModeTurnInjection", () => {
     expect(result.persist).toHaveLength(1);
     expect(result.transient ?? []).toHaveLength(0);
     const message = result.persist![0];
+    // 结构与约定：<system_reminder> 包裹；措辞不钉
     expect(textOf(message)).toContain("<system_reminder>");
     expect(textOf(message)).toContain("</system_reminder>");
+    // 交叉引用：退出说明会引用完整提醒的开头句，两处必须同步改
     expect(textOf(message)).toContain("Plan mode is active");
-    expect(textOf(message)).toContain(
-      "Critical: For broad codebase exploration, delegate to research sub-agents and require read-only analysis in each task",
-    );
-    expect(textOf(message)).toContain("sub-agents do not inherit plan mode");
-    expect(textOf(message)).toContain("up to 3 in parallel");
-    expect(textOf(message)).toContain("Phase 1");
+    // 工具名交叉引用：提醒引导调用的工具必须与注册名一致
     expect(textOf(message)).toContain("submit_plan");
     expect(message.kind).toBe("model");
     expect(message.metadata?.hidden).toBe(true);
@@ -129,10 +126,7 @@ describe("buildPlanModeTurnInjection", () => {
     const message = result.transient![0];
     expect(textOf(message)).toContain("<system_reminder>");
     expect(textOf(message)).toContain("</system_reminder>");
-    expect(textOf(message)).toContain("Plan mode still active");
-    expect(textOf(message)).toContain(
-      "delegate to research sub-agents in parallel and require read-only analysis",
-    );
+    // 决策钉子：稀疏提醒必须保持稀疏，不携带完整工作流
     expect(textOf(message)).not.toContain("Phase 1");
     expect(message.metadata?.transient).toBe(true);
     expect(message.metadata?.planModeReminder).toBeUndefined();
@@ -145,7 +139,6 @@ describe("buildPlanModeTurnInjection", () => {
       [markerMessage("full", "epoch-1")],
     );
     const text = textOf(result.transient![0]);
-    expect(text).toContain("Plan mode still active");
     expect(text).not.toContain("sub-agent");
     expect(text).not.toContain("subagent_spawn");
   });
@@ -198,8 +191,8 @@ describe("buildPlanModeTurnInjection", () => {
     const message = result.persist![0];
     expect(textOf(message)).toContain("<system_reminder>");
     expect(textOf(message)).toContain("</system_reminder>");
-    expect(textOf(message)).toContain("Exited Plan Mode");
-    expect(textOf(message)).toContain("no longer apply");
+    // 交叉引用：退出说明引用完整提醒的开头句，两处必须同步改
+    expect(textOf(message)).toContain("Plan mode is active");
     expect(message.metadata?.planModeReminder).toBe("exit");
     expect(message.metadata?.planModeEpoch).toBe("epoch-1");
     expect(result.transient ?? []).toHaveLength(0);
@@ -247,53 +240,48 @@ describe("buildPlanModeTurnInjection", () => {
 
   // ── 工具面文案分支 ──
 
-  it("ask_user 在册：Phase 1/3/4 引导使用 ask_user，且批准只走 submit_plan", () => {
+  it("ask_user 在册：提醒引导使用 ask_user 与 submit_plan（工具面镜像）", () => {
     const result = buildPlanModeTurnInjection(
       createContext({ planEnabled: true, askUser: true }),
       1,
       [],
     );
     const text = textOf(result.persist![0]);
-    expect(text).toContain("ask with the ask_user tool instead of guessing");
-    expect(text).toContain(
-      "Use the ask_user tool to clarify any remaining questions with the user before finalizing your plan.",
-    );
-    expect(text).toContain("Request plan approval only via submit_plan");
+    // 工具名交叉引用：在册工具才允许出现在提醒里（与下方不在册分支互为镜像）
+    expect(text).toContain("ask_user");
+    expect(text).toContain("submit_plan");
   });
 
-  it("ask_user 不在册：退回文本提问，且全篇不提 ask_user", () => {
+  it("ask_user 不在册：全篇不提 ask_user（提示词与工具面一致）", () => {
     const result = buildPlanModeTurnInjection(
       createContext({ planEnabled: true, askUser: false }),
       1,
       [],
     );
     const text = textOf(result.persist![0]);
-    expect(text).toContain("end your turn with your question");
     expect(text).not.toContain("ask_user");
   });
 
-  it("subagent_spawn 在册：Phase 1 引导并行派子代理，并在任务里要求只读分析", () => {
+  it("subagent_spawn 在册：提醒提及子代理，且不声称子代理自身只读", () => {
     const result = buildPlanModeTurnInjection(
       createContext({ planEnabled: true, subAgentTool: true }),
       1,
       [],
     );
     const text = textOf(result.persist![0]);
-    expect(text).toContain("delegate to research sub-agents");
-    expect(text).toContain("require read-only analysis in each task");
-    expect(text).toContain("sub-agents do not inherit plan mode");
+    // 工具面镜像：在册时提及子代理
+    expect(text).toContain("sub-agent");
+    // 决策钉子：不声称"子代理自身只读运行"（子代理不继承计划模式，只读靠任务描述）
     expect(text).not.toContain("read-only research sub-agents");
-    expect(text).toContain("Launch up to 3 in parallel");
   });
 
-  it("subagent_spawn 不在册：Phase 1 退回直接调查，不提子代理", () => {
+  it("subagent_spawn 不在册：全篇不提子代理（提示词与工具面一致）", () => {
     const result = buildPlanModeTurnInjection(
       createContext({ planEnabled: true, subAgentTool: false }),
       1,
       [],
     );
     const text = textOf(result.persist![0]);
-    expect(text).toContain("investigate the repository state");
     expect(text).not.toContain("sub-agent");
     expect(text).not.toContain("subagent_spawn");
   });

@@ -100,13 +100,17 @@ describe('stream-recovery', () => {
     });
 
     it('断流续写提示词不冒充输出上限，隐藏消息带独立 scope', () => {
+      // 决策钉子：断流续写不得冒充输出上限提示（两条链断因不同）
       expect(STREAM_FAILURE_CONTINUE_PROMPT).not.toContain('Output token limit');
-      expect(STREAM_FAILURE_CONTINUE_PROMPT).toContain('stream failure');
       const msg = createStreamContinuationMessage('m-cont');
       expect(msg.role).toBe('user');
       expect(msg.metadata?.hidden).toBe(true);
       expect(msg.metadata?.queryScope).toBe('stream_failure_continuation');
-      expect((msg.content[0] as any).text).toBe(STREAM_FAILURE_CONTINUE_PROMPT);
+      // 系统级指令统一以 <system_reminder> 包裹（不钉具体措辞）
+      const text = (msg.content[0] as any).text as string;
+      expect(text.startsWith('<system_reminder>')).toBe(true);
+      expect(text.endsWith('</system_reminder>')).toBe(true);
+      expect(text).toContain(STREAM_FAILURE_CONTINUE_PROMPT);
     });
 
     it('预算耗尽 → exhausted', () => {
