@@ -1,11 +1,14 @@
 ---
 status: current
-verified: 2026-12-03
-verified-at: e2eb0148
-covers: backend-ts/src/modules/users/, backend-ts/src/common/utils/password-strength.util.ts
+verified: 2026-12-05
+verified-at: 20de3d60
+covers: backend-ts/src/modules/users/, backend-ts/src/common/utils/password-strength.util.ts, backend-ts/src/modules/auth/account-file.store.ts, backend-ts/src/modules/auth/providers/local-auth.provider.ts
 ---
 
 # 单账户模型（account.json）
+
+> 本篇讲内置的本地账户（登录方式 `local`）。登录方式如何替换、如何对接外部账号体系，
+> 见 [auth-provider-architecture.md](auth-provider-architecture.md)。
 
 ## 定位：这不是安全边界
 
@@ -46,7 +49,7 @@ covers: backend-ts/src/modules/users/, backend-ts/src/common/utils/password-stre
 
 - `passwordHash` 为 `null` / 缺失 → **未设密码**（免登录）
 - `passwordHash` 有值 → 必须登录（bcrypt，与历史账户同格式）
-- 无 `id` 字段：单账户不需要主键；JWT payload 只用 `username`
+- 无 `id` 字段：单账户不需要主键。会话令牌的载荷是固定的本地主体 id，不依赖可变的用户名
 - 头像/壁纸仍走既有 `uploads/` 上传管线，只把引用路径写回本文件
 
 内存缓存 + 原子写（tmp + rename + Windows EPERM 退避重试）。
@@ -60,19 +63,23 @@ covers: backend-ts/src/modules/users/, backend-ts/src/common/utils/password-stre
 
 | 端点 | 可见性 | 行为 |
 |---|---|---|
-| `GET /auth/status` | 公开 | `{ passwordSet }` —— 前端据此决定是否强制登录 |
+| `GET /auth/status` | 公开 | `{ passwordSet, authRequired, provider }` —— 前端据此决定直接进入、走登录页，还是跳转外部登录 |
 | `POST /auth/login` | 公开 | 校验 username + password（均大小写不敏感）；**未设密码时用户名匹配即放行**（免密实例不该有"任何密码都失败"的死路） |
 | `POST /auth/auto-login` | 公开 | **仅在未设密码时**签发凭据；已设密码返回 400 |
+| `POST /auth/authorize` / `POST /auth/callback` | 公开 | 跳转式登录的发起与回调，本地账户用不到，见 [auth-provider-architecture.md](auth-provider-architecture.md) |
 | `PUT /user/password` | 需鉴权 | 设置/修改密码（已设密码时需旧密码） |
 | `POST /user/password/change` | 需鉴权 | 同上（前端用） |
 | `DELETE /user/password` | 需鉴权 | 清除密码 → 回到免登录 |
 
 **前端入口约定**：路由守卫统一走 `authStore.ensureEntry()`——已有 token 则服务端校验；否则查 `/auth/status`，未设密码（或状态未知）时由 `/auth/auto-login` 裁决（服务端权威，不会绕过密码）。`/login` 另设**反向守卫**：免密则自动进入并重定向，确保免密实例既不显示、也无法停留在登录页（兜住 401 全局跳转与"退出登录"落入 `/login` 的情况）。`/auth/status` 查询失败**不得**被当作"已设密码"。
 
-**鉴权守卫**（`AuthGuard`）：有 token → 校验并放行；无 token → 未设密码则放行，否则 401。
-三条 token 通道（HTTP Guard / WebSocket / html-preview 手写 JWT）统一从账户文件解析，不再查库。
+**鉴权守卫**（`AuthGuard`）：以 `APP_GUARD` 全局注册，控制器默认受保护，`@Public()`
+是唯一的公开白名单。有 token → 校验并放行；无 token → 未设密码则放行，否则 401。
+三条 token 通道（HTTP Guard / WebSocket / html-preview）与四处校验点
+统一经 `AuthenticatorService` 解析，不再各自判断。
 
-> ⚠️ 实现注意：`AuthGuard` **必须** 先 `await accountStore.ensureReady()`。
+> ⚠️ 实现注意：判断「是否设了密码」之前**必须**先等账户加载完成
+> （`LocalAuthProvider.isAuthRequired` 内的 `ensureReady`）。
 > 预热前读到空账户会把"已设密码"误判为免登录而放行——这是安全语义问题，不是性能问题。
 
 ## 保留的边界
@@ -81,7 +88,7 @@ covers: backend-ts/src/modules/users/, backend-ts/src/common/utils/password-stre
 
 - 保留：`AuthGuard` 对全部业务路由的访问控制（未设密码时免登录，设了密码则必须带有效 token）
 - 移除：`session.userId !== userId` 这类比较（单账户下恒真，是死逻辑）
-- `@Public()` 白名单保持不变，仅新增 `/auth/status`
+- 公开路由只有显式标了 `@Public()` 的那些：登录入口（含 `/auth/status`）、健康检查、能力查询等
 
 ## 遗忘密码怎么办
 
@@ -91,21 +98,17 @@ covers: backend-ts/src/modules/users/, backend-ts/src/common/utils/password-stre
 > 历史包袱说明：早期版本用 `password_is_set.txt`（安装目录下的标记文件）记录"是否已设密码"，
 > 该文件在升级时会被覆盖丢失、Electron 下还可能只读，已删除——状态改由账户文件本身承担。
 
-## 从多账户升级
+## 从多账户升级（历史）
 
-进程启动时 `AccountBootstrapService` 执行一次性引导：
+多账户到单账户的迁移早已完成，当前版本**不包含**任何启动期引导逻辑：
 
-1. `account.json` 已存在 → 跳过（幂等）
-2. 不存在且 DB `user` 表有行（老用户升级）→ **导入该行**，
-   `passwordHash` 原样搬运（多行时优先 `role='primary'`，其余忽略并告警）
-3. 都不存在（全新安装）→ 写默认账户：`{ username: 'guada', nickname: '管理员', passwordHash: null }`
-
-**第 2 步是硬要求**：若只做"文件缺失就写默认值"，老用户升级后密码会丢失、
-实例直接变成敞开状态，恰好违背引入账户的目的。
+- `account.json` 不存在时，`AccountFileStore` 在第一次访问时写入默认账户，见其 `ensureReady`
+- 旧 Prisma 主库不再被读取。仅当「旧库存在而 `_meta.db` 不存在」时，启动会告警并提示
+  先装 v1.0.8 启动一次完成迁移（`main.ts` 的 `warnIfLegacyDatabaseUnmigrated`）
 
 ### DB 中的 user 表
 
-`user` / `user_setting` 表**保持原样冻结**，作为回滚快照保留（上线前删除）。
+`user` / `user_setting` 表只存在于旧的 `ai_chat.db` 里，当前代码没有任何读写路径。
 迁移 `0005_drop_user_dimension` 只移除真正阻塞写入的 `userId` 列：
 `mcp_server.user_id`（NOT NULL + FK）与 `file.upload_user_id`（只写不读）。
 
@@ -123,8 +126,8 @@ covers: backend-ts/src/modules/users/, backend-ts/src/common/utils/password-stre
 
 本基础版是单账户的**收敛实现**，多用户应在它之上衍生而非把 userId 重新耦合回来：
 
-- 账户层：`account.json` → `accounts/<id>/account.json`，或引入 `users.json` 索引。
-  认证入口已收敛为「解析到唯一账户」单点（`AccountFileStore`），扩展点集中。
+- 账户层：登录方式已经收敛为可替换的 `AuthProviderPort`（见 [auth-provider-architecture.md](auth-provider-architecture.md)），
+  请求到主体的解析是 `AuthenticatorService` 单点，主体已带稳定 id——这两处是扩展点。
 - 归属层：`userId` 需要重新引入时，建议**只在业务实体上加字段**，
   并把这层做成独立中间件/守卫，而不是散落在每个仓储方法签名里（这正是本次移除的形态）。
 - 会话/角色/KB/机器人已是文件存储，加 `ownerId` 字段即可按用户分区，无需动存储层。
