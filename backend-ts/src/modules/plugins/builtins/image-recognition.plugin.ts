@@ -23,6 +23,7 @@ import {
   supportsMultimodal,
   ensureWithinPixelLimit,
 } from "../utils/vision-utils";
+import { assertViewableImageFile } from "../utils/image-viewable.util";
 import langZh from "./image-recognition.lang.zh.json";
 import langEn from "./image-recognition.lang.en.json";
 
@@ -160,25 +161,28 @@ export class ImageRecognitionPlugin extends PluginBase {
               ctx?.session.workspacePath,
             );
 
-            // 图片已在磁盘上：stat 校验存在性（错误反馈与旧 readFile 一致）后直接回传
-            // 引用，由引擎统一物化进会话 images 目录。不在插件层做 readFile/转 base64——
-            // 那条往返链曾把 base64 内联进快照 jsonl；体积/像素归一化由引擎落盘步骤
-            //（transcode 体积阶梯）负责。
-            const stat = await fs.stat(physicalPath);
-            const ext = path
-              .extname(physicalPath)
-              .toLowerCase()
-              .replace(".", "");
-            const mimeType = MIME_TYPES[ext] ?? `image/${ext}`;
+            // 读字节并判定可查看性（扩展名白名单 + sharp 探测）。
+            // 必须在回传引用之前做：否则解不了的图要到引擎物化时才失败，而模型已经
+            // 收到「Image loaded successfully」——文案自相矛盾，模型得自己推断要转格式。
+            // 这里直接失败，模型立刻知道图不可用以及该怎么办。探测只读头部元数据，
+            // 不解码像素（大图约 1ms），开销可忽略。
+            const bytes = await fs.readFile(physicalPath);
+            const probed = await assertViewableImageFile(physicalPath, bytes);
 
+            // 图片已在磁盘上：直接回传引用，由引擎统一物化进会话 images 目录。
+            // 不在插件层转 base64——那条往返链曾把 base64 内联进快照 jsonl；
+            // 体积/像素归一化由引擎落盘步骤（transcode 体积阶梯）负责。
+            // media_type 取**字节探测出的真实格式**，不按扩展名猜：扩展名会说谎
+            //（.png 里装 JPEG、.jpg 实为 WebP），声明错了下游要么转码失败、
+            // 要么把错的 MIME 发给模型。
             return {
               content: "Image loaded successfully. It will be injected as a subsequent user message in the current conversation for your visual analysis.",
               imageRefs: [
                 {
                   url: physicalPath,
                   refType: "local" as const,
-                  media_type: mimeType,
-                  bytes: stat.size,
+                  media_type: probed.mimeType,
+                  bytes: bytes.byteLength,
                   name: path.basename(physicalPath),
                 },
               ],
