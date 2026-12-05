@@ -13,7 +13,8 @@
         :class="currentActiveTab === item.key
           ? 'nav-item-active bg-(--gd-color-sidebar-bg-active) text-(--gd-color-sidebar-text-active)'
           : 'text-(--gd-color-text) hover:bg-(--gd-color-sidebar-bg-hover) hover:text-(--gd-color-sidebar-text-hover)'">
-        <component :is="item.icon" class="w-4.5 h-4.5 shrink-0" />
+        <SidebarIcon v-if="typeof item.icon === 'string'" :name="item.icon" class="w-4.5 h-4.5 shrink-0" />
+        <component v-else :is="item.icon" class="w-4.5 h-4.5 shrink-0" />
         <span class="text-sm font-medium flex-1 truncate">{{ item.label }}</span>
         <span v-if="item.shortcut"
           class="text-[10px] leading-none font-mono text-gray-400 dark:text-gray-500 select-none">
@@ -271,7 +272,7 @@
             </div>
           </div>
           <DropdownMenuItem command="settings">
-            <Settings16Regular class="w-4 h-4 mr-2" />
+            <SidebarIcon name="settings" class="w-4 h-4 mr-2" />
             {{ t('ui.sidebar.settingsCenter') }}
           </DropdownMenuItem>
           <DropdownMenuItem v-if="authStore.authRequired" command="logout" class="border-t border-(--gd-color-border)">
@@ -284,7 +285,7 @@
       <!-- 移动访问：手机端远程控制入口（仅桌面端） -->
       <div v-if="isElectron" v-tooltip:bottom="t('ui.sidebar.mobileAccess')" @click="mobileAccessDialogVisible = true"
           class="relative flex items-center justify-center px-2.5 py-2 rounded-lg cursor-pointer transition-all duration-200 shrink-0 text-(--gd-color-text-gray) hover:bg-(--gd-color-sidebar-bg-hover) hover:text-(--gd-color-sidebar-text-hover)">
-          <component :is="Phone16Regular" class="w-4 h-4" />
+          <SidebarIcon name="phone" class="w-4 h-4" />
           <span v-if="mobileAccessActive" class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
         </div>
 
@@ -294,7 +295,7 @@
           :class="currentActiveTab === 'setting'
             ? 'bg-(--gd-color-sidebar-bg-active) text-(--gd-color-sidebar-text-active)'
             : 'text-(--gd-color-text-gray) hover:bg-(--gd-color-sidebar-bg-hover) hover:text-(--gd-color-sidebar-text-hover)'">
-          <component :is="Settings16Regular" class="w-4 h-4" />
+          <SidebarIcon name="settings" class="w-4 h-4" />
         </div>
     </div>
   </div>
@@ -388,6 +389,7 @@ import DropdownMenu from './ui/DropdownMenu.vue'
 import DropdownMenuItem from './ui/DropdownMenuItem.vue'
 import GroupEditDialog from './session/GroupEditDialog.vue'
 import GroupIcon from './session/GroupIcon.vue'
+import SidebarIcon from './icons/SidebarIcon.vue'
 import GdDialog from '@/components/ui/GdDialog.vue'
 import GdCheckbox from '@/components/ui/GdCheckbox.vue';
 import GdButton from '@/components/ui/GdButton.vue'
@@ -401,20 +403,13 @@ import type { Session, SessionGroup, ProjectGroup, SidebarSessionsResponse, Side
 import {
   Person16Regular,
   DoorArrowLeft16Regular,
-  Phone16Regular,
 } from '@vicons/fluent'
 
 import {
-  Bot20Regular,
-  BookSearch20Regular,
-  ContactCard20Regular,
-  AddSquare20Regular,
   CommentAdd16Regular,
   FolderAdd16Regular,
   ArrowMaximize16Regular,
   ArrowMinimize16Regular,
-  ClockAlarm20Regular,
-  Apps20Regular,
   PuzzlePiece20Regular,
   Edit16Regular,
   Delete20Regular,
@@ -426,7 +421,6 @@ import {
   WeatherSunny20Regular,
   WeatherMoon20Filled,
   Desktop16Regular,
-  Settings16Regular,
 } from '@vicons/fluent'
 import { MoreHorizontal20Filled, ArrowSync16Regular } from '@vicons/fluent'
 import TitlebarLeftPanel from './TitlebarLeftPanel.vue'
@@ -778,33 +772,33 @@ const navItems = computed(() => [
   {
     key: 'chat',
     label: t('ui.sidebar.navNewTask'),
-    icon: AddSquare20Regular,
+    icon: 'new-task',
     shortcut: isElectron ? 'Ctrl N' : 'Ctrl Alt N'
   },
   {
     key: 'agents',
     label: t('ui.sidebar.navAgents'),
-    icon: ContactCard20Regular
+    icon: 'agent'
   },
   {
     key: 'bots',
     label: t('ui.sidebar.navBots'),
-    icon: Bot20Regular
+    icon: 'bot'
   },
   {
     key: 'knowledge-base',
     label: t('ui.sidebar.navKnowledgeBase'),
-    icon: BookSearch20Regular
+    icon: 'knowledge'
   },
   {
     key: 'plugins',
     label: t('ui.sidebar.navPlugins'),
-    icon: Apps20Regular
+    icon: 'plugins'
   },
   {
     key: 'scheduler',
     label: t('ui.sidebar.navScheduler'),
-    icon: ClockAlarm20Regular
+    icon: 'schedule'
   },
   // v3：插件全页工作台（`main` slot）自动出现在导航里，无需插件改宿主
   ...pluginSlots
