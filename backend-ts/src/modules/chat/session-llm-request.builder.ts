@@ -14,6 +14,7 @@ import type { Message } from "../../common/types/conversation.types";
 import type { ISessionContext } from "./session-context";
 import { ToolExecutor } from "../tools/tool-executor.service";
 import { ensureToolPairing } from "../llm-core/tool-pairing.guard";
+import { acceptsImageInput } from "../llm-core/utils/model-config.helper";
 import { expandToolResultImages } from "../llm-core/tool-image-expansion";
 import {
   getMediaBudgetBytesForSession,
@@ -45,8 +46,7 @@ export function buildSessionLlmParams(
   opts: BuildCompletionParamsOptions,
 ): LLMCompletionParams {
   const modelConfig = ctx.getModelConfig();
-  const supportsImageInput =
-    modelConfig.config.inputCapabilities?.includes('image') ?? false;
+  const supportsImageInput = acceptsImageInput(modelConfig);
   // 出站前统一做工具配对兜底（主请求/摘要/记忆同步共用本组装器）：
   // 历史里残留的「有 tool_calls 无 tool 消息」脏形状不报送上游 400，而是补占位结果。
   const paired = ensureToolPairing(opts.messages, { sessionId: ctx.sessionId });

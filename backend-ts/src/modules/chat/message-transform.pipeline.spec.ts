@@ -241,8 +241,9 @@ describe('image-path-annotation step', () => {
     const note = (blocks[2] as { text: string }).text;
     expect(note).toContain('[Image attachment (read-only):');
     expect(note).toContain(path.join(path.resolve(uploadRoot), 'images/img1.png'));
-    // 注解只附路径、不暗示调用工具（文案设计约定，见 imagePathAnnotationStep）
-    expect(note).not.toContain('image_recognize');
+    // 注解只附路径、不暗示调用工具（文案设计约定，见 imagePathAnnotationStep）。
+    // 守卫的是**当前**的看图工具名：写死旧名 image_recognize 会让这条断言永远通过
+    expect(note).not.toContain('image_view');
   });
 
   it('带 originalPath 时注解用用户原始路径，而不是会话副本路径', () => {

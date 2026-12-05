@@ -9,9 +9,8 @@
  * 所以这条降级路径不能信 `media_type`（它只是按扩展名猜的），必须看字节本身：
  * 魔数认得出的、且属于模型网关普遍接受的格式，才允许原样内联。
  *
- * 与 file-sniff.util 的分工：那边是「读文件头判文本/二进制」(异步 IO，刻意不收 BM 弱签名，
- * 因为无后缀文本才是它的场景)；这里是「内存里已有的字节能不能当图片发出去」(纯函数，
- * 误判代价只是多一次转码失败，可以放宽到 2 字节签名)。
+ * 与 file-sniff.util 的分工：那边是「读文件头判文本/二进制」(异步 IO，为无后缀文本服务，
+ * 刻意不收 BM 这类弱签名)；这里是「内存里已有的字节能不能原样内联」(纯函数，只认强签名)。
  *
  * 本文件不 import sharp：降级路径本身就是 sharp 抛错后才走到的地方。
  */
@@ -36,11 +35,6 @@ const INLINE_MAGIC: ReadonlyArray<readonly [number[], string]> = [
 /** RIFF 容器里 form 类型所在的偏移（RIFF????WEBP） */
 const RIFF_FORM_OFFSET = 8;
 
-/** 原字节可内联 ⇒ 这串字节是魔数可识别的、网关普遍接受的位图格式 */
-export function isInlineableImageBytes(buf: Buffer): boolean {
-  return detectInlineImageMime(buf) !== null;
-}
-
 /** 原字节可内联 ⇒ 返回按魔数判定的 MIME（用于修正被声明错的 mediaType）；否则 null */
 export function detectInlineImageMime(buf: Buffer): string | null {
   if (!buf || buf.length < 3) return null;
@@ -61,24 +55,4 @@ export function detectInlineImageMime(buf: Buffer): string | null {
   }
 
   return null;
-}
-
-/** data URL 解析结果：声明 MIME + 解码后的字节 */
-export interface ParsedInlineDataImage {
-  /** data URL 里声明的 MIME（可能是错的——按扩展名猜的） */
-  declaredMime: string;
-  /** base64 解码后的原字节 */
-  bytes: Buffer;
-}
-
-/**
- * 解析 base64 形态的 data URL 图片（非该形态返回 null）。
- * 供「出站前校验内联图」的调用方使用：拿到字节后交给 detectInlineImageMime 判定。
- */
-export function parseInlineDataImage(
-  dataUrl: string,
-): ParsedInlineDataImage | null {
-  const match = dataUrl.match(/^data:([^;,]+);base64,(.*)$/s);
-  if (!match) return null;
-  return { declaredMime: match[1], bytes: Buffer.from(match[2], 'base64') };
 }

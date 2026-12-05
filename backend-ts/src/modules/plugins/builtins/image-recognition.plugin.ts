@@ -9,9 +9,13 @@ import { SettingsStorage } from "../../../common/utils/settings-storage.util";
 import type { Message } from "../../../common/types/conversation.types";
 import { WorkspaceService } from "../../../common/services/workspace.service";
 import { SK_MOD_VISUAL } from "../../../constants/settings.constants";
-import { resolveThinkingEffort } from "../../llm-core/utils/model-config.helper";
+import {
+  acceptsImageInput,
+  resolveThinkingEffort,
+} from "../../llm-core/utils/model-config.helper";
 import { toRuntimeProviderConfig } from "../../llm-core/utils/provider-runtime.util";
-import { PluginApi, ImageContent } from "../api/plugin-api";
+import { transcodeImage } from "../../../common/utils/image-transcode.util";
+import { PluginApi } from "../api/plugin-api";
 import {
   beginStep,
   toStepErrorInfo,
@@ -20,25 +24,21 @@ import {
 } from "../../chat/step-recorder";
 import { z } from "zod";
 import {
-  supportsMultimodal,
-  ensureWithinPixelLimit,
-} from "../utils/vision-utils";
-import { assertViewableImageFile } from "../utils/image-viewable.util";
+  assertDecodableImage,
+  assertViewableImageExtension,
+} from "../utils/image-viewable.util";
 import langZh from "./image-recognition.lang.zh.json";
 import langEn from "./image-recognition.lang.en.json";
 
 const DEFAULT_PROMPT =
   "Describe the content of this image in detail, including but not limited to: the main subject, people, objects, scenes, text (if any), colors, and composition.";
 
-const MIME_TYPES: Record<string, string> = {
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  png: "image/png",
-  gif: "image/gif",
-  webp: "image/webp",
-  bmp: "image/bmp",
-  tiff: "image/tiff",
-};
+/**
+ * 识别路径（模型不能直接收图 → 交视觉助手描述）送给视觉助手的图片最长边上限（px）。
+ * transcodeImage 是 fit inside，1024 即不超过 1024×1024 ≈ 100 万像素——
+ * 沿用该路径此前对视觉模型的像素上限。
+ */
+const VISION_INPUT_MAX_EDGE = 1024;
 
 @Injectable()
 export class ImageRecognitionPlugin extends PluginBase {
@@ -65,26 +65,25 @@ export class ImageRecognitionPlugin extends PluginBase {
   async onLoad(api: PluginApi) {
     api.registerNls("zh", langZh);
     api.registerNls("en", langEn);
-    // ── Toolkit 1: image_recognize (text-only models) ──
-    // Loads only when the current model does NOT support multimodal input.
-    // Calls a separate vision model to produce a text description.
+    // ── Toolkit: image_view（唯一的看图入口）──
+    // 一个工具名覆盖两类模型，execute 内按「模型能否直接收图」分支：
+    //   能   → 以磁盘引用（imageRefs）回传，引擎物化进会话 images 目录后注入，模型直接看图；
+    //   不能 → 调独立视觉助手，返回文字描述（可选 prompt 引导）。
+    //
+    // 此前是两个互斥的工具包（image_recognize / image_view），按模型能力各加载一个。
+    // 合并的原因：模型与各处提示词只需认一个名字；且同名工具跨工具包注册会被静默去重
+    //（findTool 先注册者胜、tool-displays 后者覆盖），两份定义是脆弱设计。
+    // 工具包恒 eager——对两类模型都有用；分支判定放在 execute，与 L1 管线同一判据。
     api.registerToolKit({
-      id: "image_recognition",
-      name: "%imageRecognition.toolkitName%",
-      description: "%imageRecognition.toolkitDescription%",
+      id: "image_view",
+      name: "%imageRecognition.imageViewName%",
+      description: "%imageRecognition.imageViewDescription%",
       loadMode: "eager",
-      activator:
-        "Use this toolkit when you need to recognize image content from a user-provided image path and return a detailed description.",
-      handler: (ctx) => ({
-        loadMode: supportsMultimodal(ctx)
-          ? ("none" as const)
-          : ("eager" as const),
-      }),
       onLoad: (toolkit) => {
         toolkit.registerTool({
-          name: "image_recognize",
+          name: "image_view",
           description:
-            "Recognize image content and return a detailed text description. Pass image_path for the image file (absolute path, or a path relative to the session workspace).",
+            "View an image file from the file system. If the current model can view images directly, the image is returned for visual analysis; otherwise a separate vision assistant describes it in text (an optional prompt can guide that description).",
           inputSchema: z.object({
             image_path: z
               .string()
@@ -95,98 +94,57 @@ export class ImageRecognitionPlugin extends PluginBase {
               .string()
               .optional()
               .describe(
-                "Custom prompt to guide the image recognition, e.g. 'What text is shown in this image?' or 'Describe the layout of this UI screenshot.' If not provided, a default detailed-description prompt is used.",
+                "Custom prompt to guide the text description, e.g. 'What text is shown in this image?' or 'Describe the layout of this UI screenshot.' Only used when the current model cannot view images directly; ignored otherwise.",
               ),
           }),
           execute: async (args, ctx, abortSignal) => {
-            const { image_path, prompt } = args;
             const physicalPath = await this.resolveImagePath(
-              image_path,
+              args.image_path,
               ctx,
             );
-            return this.recognizeImageViaVisionModel(
-              physicalPath,
-              prompt,
-              abortSignal,
-              // 轨迹：识别调用 step 括号留痕（ctx.session 即会话上下文写入面）
-              ctx?.session,
-            );
-          },
-          display: {
-            actionType: "recognize",
-            text: { executing: "%image_recognize.executing%", completed: "%image_recognize.completed%" },
-            aggregate: { executing: "%image_recognize.aggregate.executing%", completed: "%image_recognize.aggregate.completed%" },
-            argsKey: "image_path",
-            icon: "vision",
-          },
-          readOnly: true,
-        });
-      },
-    });
+            const fileName = path.basename(physicalPath);
 
-    // ── Toolkit 2: image_view (multimodal models) ──
-    // Loads only when the current model supports multimodal input.
-    // Returns the image as a disk reference (imageRefs) via the structured
-    // ToolResult protocol — the engine materializes it into the session images
-    // directory and injects it, letting the LLM see the image directly without
-    // a separate vision model call.
-    api.registerToolKit({
-      id: "image_view",
-      name: "%imageRecognition.imageViewName%",
-      description: "%imageRecognition.imageViewDescription%",
-      loadMode: "eager",
-      activator:
-        "Use this toolkit when you need to view or analyze an image from a image path. The image will be returned to you directly for visual analysis.",
-      handler: (ctx) => ({
-        loadMode: supportsMultimodal(ctx)
-          ? ("eager" as const)
-          : ("none" as const),
-      }),
-      onLoad: (toolkit) => {
-        toolkit.registerTool({
-          name: "image_view",
-          description:
-            'View an image file from the file system and return it for visual analysis.',
-          inputSchema: z.object({
-            image_path: z
-              .string()
-              .describe(
-                "Path to the image file. Can be an absolute path, or a path relative to the session workspace",
-              ),
-          }),
-          execute: async (args, ctx) => {
-            const { image_path } = args;
-            const physicalPath = this.workspaceService.resolveFilePath(
-              image_path,
-              ctx?.session.workspacePath,
-            );
-
-            // 读字节并判定可查看性（扩展名白名单 + sharp 探测）。
-            // 必须在回传引用之前做：否则解不了的图要到引擎物化时才失败，而模型已经
-            // 收到「Image loaded successfully」——文案自相矛盾，模型得自己推断要转格式。
-            // 这里直接失败，模型立刻知道图不可用以及该怎么办。探测只读头部元数据，
-            // 不解码像素（大图约 1ms），开销可忽略。
+            // 可查看性两道关，必须在回传/送模型**之前**过：否则解不了的图要到引擎物化时
+            // 才失败，而模型已经收到「Image loaded successfully」——文案自相矛盾，
+            // 模型得自己推断要转格式。这里直接失败，模型立刻知道图不可用以及该怎么办。
+            // 第 1 道零 IO：不在白名单的连文件都不读——否则模型把大视频、压缩包误当图片
+            // 调用时，会先把整个文件读进内存才拒绝。
+            assertViewableImageExtension(fileName);
             const bytes = await fs.readFile(physicalPath);
-            const probed = await assertViewableImageFile(physicalPath, bytes);
+            // 第 2 道按字节探测（扩展名会说谎）：只读头部元数据、不解码像素，大图约 1ms
+            const probed = await assertDecodableImage(fileName, bytes);
 
-            // 图片已在磁盘上：直接回传引用，由引擎统一物化进会话 images 目录。
-            // 不在插件层转 base64——那条往返链曾把 base64 内联进快照 jsonl；
-            // 体积/像素归一化由引擎落盘步骤（transcode 体积阶梯）负责。
-            // media_type 取**字节探测出的真实格式**，不按扩展名猜：扩展名会说谎
-            //（.png 里装 JPEG、.jpg 实为 WebP），声明错了下游要么转码失败、
-            // 要么把错的 MIME 发给模型。
-            return {
-              content: "Image loaded successfully. It will be injected as a subsequent user message in the current conversation for your visual analysis.",
-              imageRefs: [
-                {
-                  url: physicalPath,
-                  refType: "local" as const,
-                  media_type: probed.mimeType,
-                  bytes: bytes.byteLength,
-                  name: path.basename(physicalPath),
-                },
-              ],
-            };
+            // 分支判据与 L1 管线同源（acceptsImageInput）：管线按它决定图片块是原样送出
+            // 还是投影成文本，这里必须一致——否则会出现「回图 → 模型其实收不到 →
+            // 投影文案又让模型再调一次工具」的循环。
+            if (acceptsImageInput(ctx?.session?.getModelConfig())) {
+              // 图片已在磁盘上：直接回传引用，由引擎统一物化进会话 images 目录。
+              // 不在插件层转 base64——那条往返链曾把 base64 内联进快照 jsonl；
+              // 体积/像素归一化由引擎落盘步骤（transcode 体积阶梯）负责。
+              // media_type 取**字节探测出的真实格式**，不按扩展名猜：声明错了下游要么
+              // 转码失败、要么把错的 MIME 发给模型。
+              return {
+                content: "Image loaded successfully. It will be injected as a subsequent user message in the current conversation for your visual analysis.",
+                imageRefs: [
+                  {
+                    url: physicalPath,
+                    refType: "local" as const,
+                    media_type: probed.mimeType,
+                    bytes: bytes.byteLength,
+                    name: fileName,
+                  },
+                ],
+              };
+            }
+
+            // 轨迹：识别调用 step 括号留痕（ctx.session 即会话上下文写入面）
+            return this.recognizeImageViaVisionModel(
+              bytes,
+              args.prompt,
+              abortSignal,
+              ctx?.session,
+              physicalPath,
+            );
           },
           display: {
             actionType: "view",
@@ -215,13 +173,19 @@ export class ImageRecognitionPlugin extends PluginBase {
     );
   }
 
-  /** Call a separate vision model to recognize the image (text-only model path). */
+  /**
+   * 调独立视觉助手描述图片（模型不能直接收图时的分支）。
+   *
+   * @param bytes 已通过可查看性探测的原始字节（调用方读过盘，这里不再读）
+   * @param sourcePath 来源路径，仅用于轨迹 requestId（排障），不参与读盘
+   */
   private async recognizeImageViaVisionModel(
-    physicalPath: string,
+    bytes: Buffer,
     prompt?: string,
     abortSignal?: AbortSignal,
     /** 轨迹 step 括号写入面（ctx.session；缺省 = 不记录） */
     stepWriter?: StepBracketWriter,
+    sourcePath?: string,
   ): Promise<string> {
     let stepHandle: StepHandle | null = null;
     try {
@@ -245,11 +209,14 @@ export class ImageRecognitionPlugin extends PluginBase {
       const model = visualModelConfig.modelName;
       const thinkingEffort = resolveThinkingEffort(visualModelConfig, "none");
 
-      let imageBuffer: Buffer = await fs.readFile(physicalPath);
-      imageBuffer = await ensureWithinPixelLimit(imageBuffer);
-      const base64Image = imageBuffer.toString("base64");
-      const ext = path.extname(physicalPath).toLowerCase().replace(".", "");
-      const mimeType = MIME_TYPES[ext] ?? `image/${ext}`;
+      // 统一转 JPEG 再发：视觉助手网关普遍只收 png/jpeg/gif/webp，而白名单里的
+      // tiff / heif / svg 原样发会被拒。复用引擎同款 transcodeImage（EXIF 旋转、
+      // 透明拍平、体积阶梯、串行化），两条路径送给模型的字节形态由此一致。
+      const { data } = await transcodeImage(bytes, {
+        maxEdge: VISION_INPUT_MAX_EDGE,
+      });
+      const base64Image = data.toString("base64");
+      const mimeType = "image/jpeg";
 
       const userPrompt = prompt?.trim() || DEFAULT_PROMPT;
 
@@ -266,7 +233,7 @@ export class ImageRecognitionPlugin extends PluginBase {
               type: "image",
               attachment: {
                 mediaType: mimeType,
-                bytes: 0,
+                bytes: data.byteLength,
                 url: `data:${mimeType};base64,${base64Image}`,
               },
             },
@@ -283,7 +250,7 @@ export class ImageRecognitionPlugin extends PluginBase {
           source: "image_recognition",
           model,
           provider: visualModelConfig.provider?.id,
-          requestId: `image_recognize-${physicalPath}`,
+          requestId: `image_view-${sourcePath ?? "inline"}`,
         });
       }
 

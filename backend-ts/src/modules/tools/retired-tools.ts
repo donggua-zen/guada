@@ -12,6 +12,9 @@ const RETIRED_TOOL_REPLACEMENTS: Record<string, string> = {
   // 学习入口已并入 skill_learn（懒加载工具包为动态工具技能）
   tool_learn:
     'The tool_learn tool is retired. Use skill_learn("<toolkit>") instead — it returns the same toolkit definitions. Then invoke tools via tool_use as before.',
+  // 看图入口统一为 image_view（image_recognize 是纯文本模型专用的识别工具，已并入）
+  image_recognize:
+    'Use image_view with the same image_path instead. On text-only models it returns a description from the vision assistant; an optional prompt can guide it.',
   browser_navigate:
     'Use browser_run with `await tab.goto(url)` (optionally `{ newTab, waitUntil }`) instead.',
   browser_tabs:

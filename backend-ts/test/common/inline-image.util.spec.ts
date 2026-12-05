@@ -1,9 +1,5 @@
 /// <reference types="jest" />
-import {
-  detectInlineImageMime,
-  isInlineableImageBytes,
-  parseInlineDataImage,
-} from "../../src/common/utils/inline-image.util";
+import { detectInlineImageMime } from "../../src/common/utils/inline-image.util";
 
 /**
  * 内联图片字节准入：魔数判定「原字节能否不经转码直接送给模型」。
@@ -62,42 +58,11 @@ describe("inline-image.util", () => {
       ).toBeNull();
     });
 
-    it("过短字节（<3）：安全返回 null，不抛错", () => {
+    it("过短字节（<3）或空输入：安全返回 null，不抛错", () => {
       expect(detectInlineImageMime(Buffer.from([0xff, 0xd8]))).toBeNull();
-    });
-  });
-
-  describe("isInlineableImageBytes", () => {
-    it("与 detectInlineImageMime 同口径", () => {
-      expect(
-        isInlineableImageBytes(Buffer.from("89504e470d0a1a0a", "hex")),
-      ).toBe(true);
-      expect(
-        isInlineableImageBytes(Buffer.from("424d", "hex")),
-      ).toBe(false);
-    });
-
-    it("null/undefined 输入不抛错", () => {
-      expect(isInlineableImageBytes(null as any)).toBe(false);
-      expect(isInlineableImageBytes(undefined as any)).toBe(false);
-    });
-  });
-
-  describe("parseInlineDataImage", () => {
-    it("base64 data URL → 声明 MIME + 解码字节", () => {
-      const parsed = parseInlineDataImage(
-        "data:image/png;base64,iVBORw0KGgo=",
-      );
-      expect(parsed!.declaredMime).toBe("image/png");
-      expect(parsed!.bytes).toEqual(
-        Buffer.from("89504e470d0a1a0a", "hex"),
-      );
-    });
-
-    it("非 base64 / 非 data URL → null", () => {
-      expect(parseInlineDataImage("data:image/png,raw")).toBeNull();
-      expect(parseInlineDataImage("https://example.com/a.png")).toBeNull();
-      expect(parseInlineDataImage("")).toBeNull();
+      expect(detectInlineImageMime(Buffer.alloc(0))).toBeNull();
+      expect(detectInlineImageMime(null as any)).toBeNull();
+      expect(detectInlineImageMime(undefined as any)).toBeNull();
     });
   });
 });

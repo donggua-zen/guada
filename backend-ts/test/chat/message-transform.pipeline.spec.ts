@@ -193,6 +193,6 @@ describe('imageProjectionStep', () => {
     expect(block.prunedImages).toBeUndefined();
     expect(block.images).toBeUndefined();
     expect(block.content).toContain('old.png');
-    expect(block.content).toContain('image_recognize');
+    expect(block.content).toContain('image_view');
   });
 });

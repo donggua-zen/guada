@@ -1,7 +1,6 @@
 {
   "imageRecognition.name": "图像识别",
   "imageRecognition.description": "图像内容识别工具",
-  "imageRecognition.toolkitName": "图像识别",
   "imageRecognition.imageViewName": "图片查看",
   "image_recognize.executing": "正在识别图片",
   "image_recognize.completed": "已识别图片",
@@ -11,7 +10,6 @@
   "image_view.completed": "已查看图片",
   "image_view.aggregate.executing": "正在查看{n}张图片",
   "image_view.aggregate.completed": "已查看{n}张图片",
-  "imageRecognition.toolkitDescription": "识别图片内容，提取其中的文字与视觉信息",
-  "imageRecognition.imageViewDescription": "查看会话中图片附件的详细信息"
+  "imageRecognition.imageViewDescription": "查看图片：能直接看图的模型返回图片本身，其余模型由视觉助手返回文字描述"
 
 }
