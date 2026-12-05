@@ -108,7 +108,7 @@ export class SubAgentPlugin extends PluginBase {
       description: `Create a sub-agent to execute an independent task, or to research/explore the codebase in parallel.
 Use it when answering means sweeping multiple files, directories, or naming conventions and you only need the conclusion, not the file dumps; also for independent sub-tasks that can run concurrently.
 The sub-agent has its own independent conversation context and tool capabilities. Once you delegate a search, do not also run it yourself — wait for the result.
-In plan mode, sub-agents run read-only; use them for research, not for edits or state-changing commands.
+In plan mode, keep every delegated task read-only: ask sub-agents to research and report findings, never to edit files or run state-changing commands. Sub-agents do not inherit plan mode, so state this restriction in the task itself.
 Foreground (default) blocks until done and returns the result. Background mode returns a Job ID immediately; track it with job_read / job_stop, continue the conversation with job_send, and you will be notified when it finishes.`,
       inputSchema: z.object({
         name: z
@@ -194,8 +194,9 @@ Foreground (default) blocks until done and returns the result. Background mode r
       },
       // 计划阶段派子代理做调研是正道（本工具包对 sub_agent 返回 loadMode:none，不会递归）。
       // 注意：子代理**不继承** planEnabled——spawn() 只继承 thinkingEffort / sandboxMode /
-      // attachments，所以子代理并不受计划门的只读约束。这是**已知且已接受的风险**（
-      // 见 docs/计划模式实施方案.md §8）。计划模式对子代理的不可见性由另两处保证：
+      // attachments，所以子代理并不受计划门的只读约束。**这是刻意设计，不要给子会话写
+      // planEnabled**（见 docs/计划模式实施方案.md §8）：只读要求由主代理写进任务描述。
+      // 计划模式对子代理的不可见性由另两处保证：
       // plan-mode 工具包对 sub_agent 返回 loadMode:none，以及 plan-mode-reminder.util 的会话类型前置条件。
       allowedInPlanMode: true,
     });
@@ -260,8 +261,7 @@ Foreground (default) blocks until done and returns the result. Background mode r
           "   - The task requires soliciting user input or obtaining real-time feedback during execution → sub-agents cannot directly interact with users; such interactions must remain in the main flow.",
           "",
           "### 2b. Plan Mode",
-          "   - In plan mode, sub-agents are read-only; do not ask them to write or run state-changing commands. Use them for research and report findings.",
-          "   - Once you delegate a search, do not repeat the same search yourself — wait for the sub-agent's conclusion.",
+          "   - In plan mode, delegate read-only analysis only. Sub-agents do not inherit plan mode, so put the restriction in the task itself: tell the sub-agent to research and report findings without editing files or running state-changing commands.",
           "",
           "### 3. Priority for Selecting a Sub-Agent",
           "   When you decide that a sub-task is needed, determine which agent to use strictly in the following priority:",
@@ -276,7 +276,7 @@ Foreground (default) blocks until done and returns the result. Background mode r
           "   - Boundary isolation: When splitting tasks, the boundaries must be absolutely clear. It is strictly forbidden to assign the same file to multiple sub-agents for modification, or to have overlapping responsibilities among different sub-agents.",
           "   - Resource release: nothing to release. A sub-agent's run simply ends once its result is delivered to you — there is no close call and no session to dispose. The session and its files stay available for replay, and job_send resumes it with full context. To interact with a background sub-agent, use job_send on its Job ID: while it is running, the message starts a new visible turn once its current tool batch ends (it does not interrupt the current tool); when it has finished, it resumes automatically with a new turn. The completion notification fires only after all queued follow-ups are processed.",
           "   - Steering timing: job_send to a running sub-agent takes effect at the tool-batch boundary — a message cannot unstick a sub-agent blocked inside one long tool call; use job_stop only if you want to end it.",
-          "   - Transparency management: Users cannot see the internal interaction logs between you and the sub-agents. You must not assume that users are aware of execution details. Ultimately, you must summarize and distill the results of sub-tasks and present them to the user in a clear, structured form.",
+          "   - Transparency management: You must not assume that users are aware of execution details. Ultimately, you must summarize and distill the results of sub-tasks and present them to the user in a clear, structured form.",
         ];
 
         if (agents.length > 0) {

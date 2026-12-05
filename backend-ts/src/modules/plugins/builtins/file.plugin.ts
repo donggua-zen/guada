@@ -174,12 +174,12 @@ export class FilePlugin extends PluginBase {
     fileKit.registerTool({
       name: "read",
       description:
-        "Read the content of a text file at the specified path, supports pagination by line or by character. Automatically truncates at a hard limit (32KB) and appends a plain-text continuation hint when truncated. NOTE: each output line is prefixed with a line number and a tab (N<TAB>); that prefix is NOT part of the original file content. When copying text into `edit.old_text`, strip the prefix.",
+        "Read the content of a text file at the specified path, supports pagination by line or by character. Automatically truncates at a hard limit (32KB) and appends a plain-text continuation hint when truncated. NOTE: each output line is prefixed with a line number and a tab (N<TAB>); that prefix is NOT part of the original file content.",
       inputSchema: z.object({
         file_path: z
           .string()
           .describe(
-            "Path to the file to read, can be an absolute path or a relative path relative to the working directory",
+            "Path to the file to read",
           ),
         encoding: z
           .string()
@@ -399,12 +399,12 @@ export class FilePlugin extends PluginBase {
     fileKit.registerTool({
       name: "write",
       description:
-        "Write content to the specified file in full, automatically creating directories. Overwrites existing content. Use edit for partial changes; use write only for new files or full rewrites.",
+        "Write content to the specified file in full, automatically creating directories. Overwrites existing content. Use only for new files or full rewrites.",
       inputSchema: z.object({
         file_path: z
           .string()
           .describe(
-            "Path to the file to write, can be an absolute path or a relative path relative to the working directory",
+            "Path to the file to write",
           ),
         content: z.string().describe("File content to write"),
         encoding: z
@@ -482,12 +482,13 @@ export class FilePlugin extends PluginBase {
         "- If `old_text` occurs multiple times the edit fails: include more surrounding context, or set `replace_all: true`.",
         "- Prefer this tool for partial edits. Do not use `run_command`, Python, `sed -i`, `node -e`, or heredocs to modify project files.",
         "- If no match is found, re-read the relevant range and retry with more context; do not fall back to a script.",
+        "- After a successful edit, do not re-read the file just to verify; the tool would have errored if the replacement failed.",
       ].join("\n"),
       inputSchema: z.object({
         file_path: z
           .string()
           .describe(
-            "Path to the file to edit, can be an absolute path or a relative path relative to the working directory",
+            "Path to the file to edit",
           ),
         old_text: z
           .string()
@@ -801,17 +802,6 @@ export class FilePlugin extends PluginBase {
           "   Always use relative paths unless the user explicitly specifies an absolute path.",
           "3. .guada is a special directory — only store files specified in prompts here. Project files, scripts, etc. must not be placed under .guada.",
         ];
-        // 附加（远程）工作目录说明：静态文案（不随绑定变化——连接清单由 ssh-tools 提示词/
-        // 注入块提供），避免绑定变更打破提示词前缀缓存
-        lines.push(
-          "4. Additional remote workspaces may be bound to this session. To operate on one, pass workspace=\"<connection name>\" to the file tools; paths then resolve inside that remote workspace. Omit the parameter for the local working directory above.",
-          "",
-          "**File Editing Policy**:",
-          "1. Use `edit` for partial changes; use `write` only for new files or full rewrites.",
-          "2. `old_text` must be copied from `read` output without the line-number prefix (N<TAB>). It must be unique unless `replace_all: true`.",
-          "3. Do not use `run_command`, Python, `sed -i`, `node -e`, or heredocs to modify project files. If `edit` fails, re-read the relevant range and retry with more context.",
-          "4. After a successful `edit`, do not re-read the file just to verify; the tool would have errored if the replacement failed.",
-        );
         return lines.join("\n");
       },
     });

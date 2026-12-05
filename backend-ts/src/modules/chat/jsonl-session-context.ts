@@ -1637,8 +1637,8 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
       narrations.push(
         this.planEnabled
           ? process.platform === 'win32'
-            ? 'The user has enabled plan mode. You are in a read-only planning phase: write/edit and other state-changing tools are blocked, and run_command only allows verified read-only commands. Investigate the codebase, then present your plan with submit_plan for approval. Do not ask for plan approval in plain text.'
-            : 'The user has enabled plan mode. You are in a read-only planning phase: write/edit and other state-changing tools are blocked, and run_command executes in a read-only sandbox. Investigate the codebase, then present your plan with submit_plan for approval. Do not ask for plan approval in plain text.'
+            ? 'The user has enabled plan mode. You are in a read-only planning phase: write/edit and other state-changing tools are blocked, and run_command only allows verified read-only commands. Investigate the codebase, then present your plan with submit_plan for approval.'
+            : 'The user has enabled plan mode. You are in a read-only planning phase: write/edit and other state-changing tools are blocked, and run_command executes in a read-only sandbox. Investigate the codebase, then present your plan with submit_plan for approval.'
           : 'The user has disabled plan mode. The earlier plan-mode instructions no longer apply. You can make edits and run commands again.',
       );
     }

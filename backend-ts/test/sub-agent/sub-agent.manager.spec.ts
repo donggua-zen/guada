@@ -188,7 +188,7 @@ describe("SubAgentManager", () => {
       });
     });
 
-    it("计划模式下 spawn：子会话继承 planEnabled 并强制只读", async () => {
+    it("计划模式下 spawn：子会话不继承 planEnabled，sandboxMode 照常继承父会话", async () => {
       const { manager, sessionStore, chatRunner } = setup();
       completesImmediately(chatRunner);
       const parentContext = createFakeParentContext({
@@ -198,13 +198,14 @@ describe("SubAgentManager", () => {
 
       await manager.spawn({ parentContext, name: "调研", task: "查一下" });
 
-      expect(sessionStore.createCalls[0].settings).toMatchObject({
-        planEnabled: true,
-        sandboxMode: "read-only",
-      });
+      // 计划模式不下沉给子代理：不写 planEnabled，也不把 sandboxMode 强制成 read-only
+      expect(sessionStore.createCalls[0].settings.planEnabled).toBeUndefined();
+      expect(sessionStore.createCalls[0].settings.sandboxMode).toBe(
+        "danger-full-access",
+      );
     });
 
-    it("计划模式下指定 agentId 也应用只读继承", async () => {
+    it("计划模式下指定 agentId 同样不继承计划模式", async () => {
       const { manager, sessionStore, chatRunner, agentStore } = setup();
       completesImmediately(chatRunner);
       agentStore.agents.set("coder", {
@@ -224,10 +225,10 @@ describe("SubAgentManager", () => {
         agentId: "coder",
       });
 
-      expect(sessionStore.createCalls[0].settings).toMatchObject({
-        planEnabled: true,
-        sandboxMode: "read-only",
-      });
+      expect(sessionStore.createCalls[0].settings.planEnabled).toBeUndefined();
+      expect(sessionStore.createCalls[0].settings.sandboxMode).toBe(
+        "workspace-write",
+      );
     });
 
     it("非计划模式：继续继承父 sandboxMode，不写 planEnabled", async () => {

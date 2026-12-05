@@ -95,13 +95,10 @@ describe("buildPlanModeTurnInjection", () => {
     expect(textOf(message)).toContain("</system_reminder>");
     expect(textOf(message)).toContain("Plan mode is active");
     expect(textOf(message)).toContain(
-      "Critical: For broad codebase exploration, delegate to read-only research sub-agents",
+      "Critical: For broad codebase exploration, delegate to research sub-agents and require read-only analysis in each task",
     );
+    expect(textOf(message)).toContain("sub-agents do not inherit plan mode");
     expect(textOf(message)).toContain("up to 3 in parallel");
-    expect(textOf(message)).toContain(
-      "you keep the conclusion, not the file dumps",
-    );
-    expect(textOf(message)).toContain("do not also run it yourself");
     expect(textOf(message)).toContain("Phase 1");
     expect(textOf(message)).toContain("submit_plan");
     expect(message.kind).toBe("model");
@@ -134,9 +131,8 @@ describe("buildPlanModeTurnInjection", () => {
     expect(textOf(message)).toContain("</system_reminder>");
     expect(textOf(message)).toContain("Plan mode still active");
     expect(textOf(message)).toContain(
-      "delegate to read-only research sub-agents in parallel",
+      "delegate to research sub-agents in parallel and require read-only analysis",
     );
-    expect(textOf(message)).toContain("do not repeat their searches");
     expect(textOf(message)).not.toContain("Phase 1");
     expect(message.metadata?.transient).toBe(true);
     expect(message.metadata?.planModeReminder).toBeUndefined();
@@ -262,7 +258,7 @@ describe("buildPlanModeTurnInjection", () => {
     expect(text).toContain(
       "Use the ask_user tool to clarify any remaining questions with the user before finalizing your plan.",
     );
-    expect(text).toContain("Ask for plan approval ONLY via submit_plan");
+    expect(text).toContain("Request plan approval only via submit_plan");
   });
 
   it("ask_user 不在册：退回文本提问，且全篇不提 ask_user", () => {
@@ -276,16 +272,18 @@ describe("buildPlanModeTurnInjection", () => {
     expect(text).not.toContain("ask_user");
   });
 
-  it("subagent_spawn 在册：Phase 1 引导并行派只读子代理", () => {
+  it("subagent_spawn 在册：Phase 1 引导并行派子代理，并在任务里要求只读分析", () => {
     const result = buildPlanModeTurnInjection(
       createContext({ planEnabled: true, subAgentTool: true }),
       1,
       [],
     );
     const text = textOf(result.persist![0]);
-    expect(text).toContain("delegate to read-only research sub-agents");
+    expect(text).toContain("delegate to research sub-agents");
+    expect(text).toContain("require read-only analysis in each task");
+    expect(text).toContain("sub-agents do not inherit plan mode");
+    expect(text).not.toContain("read-only research sub-agents");
     expect(text).toContain("Launch up to 3 in parallel");
-    expect(text).toContain("do not also run it yourself");
   });
 
   it("subagent_spawn 不在册：Phase 1 退回直接调查，不提子代理", () => {

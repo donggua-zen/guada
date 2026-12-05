@@ -148,7 +148,7 @@ describe('attachment.util', () => {
         fileBlockToText({ name: 'a.pdf', url: 'uploads/files/a.pdf', attachmentId: 'f1' }),
       ).toBe(
         `[文件: a.pdf (${path.join(path.resolve(tmpDir), 'files/a.pdf')})]。` +
-          '解析内容请调用 document.doc_parse（file_path 传上面的绝对路径）',
+          '解析内容请调用 doc_parse（file_path 传上面的绝对路径）',
       );
     });
 
@@ -168,7 +168,7 @@ describe('attachment.util', () => {
       // 有上下文 → 工作目录下桥接
       expect(fileBlockToText(ref, { workspaceDir: '/ws' })).toBe(
         `[文件: b.docx (${path.join(path.resolve('/ws'), 'uploads/20260915/b.docx')})]。` +
-          '解析内容请调用 document.doc_parse（file_path 传上面的绝对路径）',
+          '解析内容请调用 doc_parse（file_path 传上面的绝对路径）',
       );
     });
 

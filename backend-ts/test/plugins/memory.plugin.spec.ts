@@ -110,6 +110,23 @@ describe("MemoryPlugin", () => {
       expect(prompt).toContain("Keep the index under");
     });
 
+    it("describes the directory as workspace-shared, not session-private", async () => {
+      // 普通会话的记忆目录是 <workspace>/.guada/memory：同一工作区的所有会话共用，
+      // 提示词不得把它说成"本会话私有"
+      const prompt = await renderPrompt();
+      expect(prompt).toContain("this workspace's memory directory");
+      expect(prompt).toContain("shared by every session in this workspace");
+      expect(prompt).not.toContain("this session's memory directory");
+    });
+
+    it("describes the directory as the sub-agent's own for sub-agent sessions", async () => {
+      const prompt = await renderPrompt(subAgentCtx());
+      expect(prompt).toContain(
+        "this sub-agent session's own memory directory",
+      );
+      expect(prompt).not.toContain("shared by every session in this workspace");
+    });
+
     it(`injects only the first ${MEMORY_INDEX_MAX_LINES} lines and reports the overflow`, async () => {
       const total = MEMORY_INDEX_MAX_LINES + 50;
       await writeIndex(

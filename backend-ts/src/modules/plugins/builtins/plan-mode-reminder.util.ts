@@ -34,7 +34,7 @@ const PLAN_MODE_PLUGIN_ID = "plan-mode";
  * 提醒文案版本。
  * 内容变更时递增：已落库的旧版本完整提醒会被视为过期，下次运行补一份新版本。
  */
-export const PLAN_MODE_REMINDER_VERSION = 3;
+export const PLAN_MODE_REMINDER_VERSION = 4;
 
 export type PlanModeReminderKind = "full" | "exit";
 
@@ -62,7 +62,7 @@ function buildFullReminder(
   const phase1 = hasSubAgentTool
     ? `### Phase 1: Initial Understanding
 ${phase1Goal}
-1. Critical: For broad codebase exploration, delegate to read-only research sub-agents. Launch up to 3 in parallel (a single message with multiple tool calls), one search focus each (the code path, existing patterns worth reusing, tests). Use a single sub-agent when the task is isolated to known files. Once you delegate a search, do not also run it yourself — you keep the conclusion, not the file dumps.
+1. Critical: For broad codebase exploration, delegate to research sub-agents and require read-only analysis in each task — sub-agents do not inherit plan mode, so say in the task that it must not edit files or run state-changing commands. Launch up to 3 in parallel (a single message with multiple tool calls), one search focus each (the code path, existing patterns worth reusing, tests). Use a single sub-agent when the task is isolated to known files.
 2. Read-only commands are available (${READ_ONLY_NOTE}). Read a known file or run a targeted check yourself; for broad or multi-area exploration, let the sub-agents cover it.
 3. Focus on understanding the request and the code it touches. Actively search for existing functions, utilities, and patterns that can be reused — avoid proposing new code when suitable implementations already exist.`
     : `### Phase 1: Initial Understanding
@@ -79,10 +79,8 @@ ${phase1Goal}
     : "";
 
   const important = hasAskTool
-    ? "**Important:** Use ask_user ONLY to clarify requirements or choose between approaches. " +
-      "Ask for plan approval ONLY via submit_plan — never via plain text, and never via ask_user. " +
-      'Phrases like "Is this plan okay?", "Should I proceed?", "How does this plan look?", or similar MUST use submit_plan.'
-    : "**Important:** Do NOT ask for plan approval in plain text. submit_plan is what requests approval.";
+    ? "**Important:** Request plan approval only via submit_plan; use ask_user only to clarify requirements or choose between approaches."
+    : "**Important:** Request plan approval only via submit_plan.";
 
   return `Plan mode is active. The user does not want you to execute yet — you MUST NOT make any edits, run any non-readonly tools, or otherwise make any changes to the system. This supersedes any other instructions you have received.
 
@@ -120,7 +118,7 @@ function buildSparseReminder(
     ? "End your turn with either the ask_user tool (for clarifications) or submit_plan (for plan approval)."
     : "End your turn with submit_plan when the plan is ready.";
   const delegation = hasSubAgentTool
-    ? "For broad exploration, delegate to read-only research sub-agents in parallel; do not repeat their searches. "
+    ? "For broad exploration, delegate to research sub-agents in parallel and require read-only analysis in each task. "
     : "";
   return (
     "Plan mode still active (see the full instructions earlier in the conversation). " +

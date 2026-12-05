@@ -129,7 +129,12 @@ export class MemoryPlugin extends PluginBase {
     }
     parts.push("</memory-index>");
     parts.push("");
-    parts.push(this.buildMaintenanceGuide(memoryDir));
+    parts.push(
+      this.buildMaintenanceGuide(
+        memoryDir,
+        context?.session?.sessionType === "sub_agent",
+      ),
+    );
     return parts.join("\n");
   }
 
@@ -139,12 +144,20 @@ export class MemoryPlugin extends PluginBase {
    * 索引的**格式与排序**只在这里约束（代码不校验）；**体积**由 FilePlugin 的上限守卫
    * 确定性强制（超硬上限且变长的写入会被拒绝），因此这里必须与 memory-path.util.ts
    * 的常量保持同一口径。
+   *
+   * 目录归属按会话类型如实表述：普通/机器人会话共用工作区级目录（同一工作区的所有
+   * 会话共享同一份记忆），子代理才走各自的隔离目录（见 memory-path.util.ts）。
    */
-  private buildMaintenanceGuide(memoryDir: string): string {
+  private buildMaintenanceGuide(
+    memoryDir: string,
+    isSubAgent: boolean,
+  ): string {
     return [
       "# Memory Maintenance",
       "",
-      `Long-term memory lives in this session's memory directory: ${memoryDir}`,
+      isSubAgent
+        ? `Long-term memory lives in this sub-agent session's own memory directory: ${memoryDir}`
+        : `Long-term memory lives in this workspace's memory directory: ${memoryDir} — it is shared by every session in this workspace`,
       `\`${MEMORY_INDEX_FILE}\` is the index and the only file injected into your context (first ${MEMORY_INDEX_MAX_LINES} lines). Detail files hold the full content and are read on demand.`,
       "",
       "## Index format",

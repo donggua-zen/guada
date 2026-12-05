@@ -157,7 +157,7 @@ export class SkillPlugin extends PluginBase {
     skillKit.registerTool({
       name: "skill_learn",
       description:
-        "通过名称获取技能的完整指令内容或工具包的工具定义。技能正文已去除 YAML 元数据头，可直接使用；资源目录用于执行技能自带脚本、读取随附资源。传入懒加载工具包 ID 时返回包内所有工具的定义与用法（工具需经 tool_use 调用）。",
+        "通过名称获取技能的完整指令内容或工具包的工具定义。技能正文已去除 YAML 元数据头，可直接使用；资源目录用于执行技能自带脚本、读取随附资源。传入懒加载工具包 ID 时返回包内所有工具的定义与用法。",
       inputSchema: z.object({
         name: z
           .string()

@@ -470,14 +470,10 @@ export class SubAgentManager implements OnModuleInit {
     // 思考强度：无论是否有智能体，都从父会话继承
     settings.thinkingEffort = parentContext.getSettings("thinkingEffort");
     // 安全模式：从父会话继承，防止子代理权限逃逸（如 workspace-write → danger-full-access）。
-    // 父会话在计划模式时强制只读：sandbox + planEnabled 双保险。
-    // Windows 上 sandboxMode 会被 normalize 成 workspace-write（用户档位已取消），
-    // 但子会话继承 planEnabled 后，ToolExecutor 计划门 + shell 只读仍然生效。
-    const parentPlanMode = parentContext.getPlanEnabled?.() === true;
-    settings.sandboxMode = parentPlanMode
-      ? "read-only"
-      : normalizeSandboxMode(parentContext.getSandboxMode());
-    if (parentPlanMode) settings.planEnabled = true;
+    // 计划模式刻意不下沉给子代理：计划阶段靠委派子代理做调研，而子代理不能再派子代理，
+    // 继承计划门会让它困在一个自己无法完成的流程里。计划模式下的只读要求由主代理写进
+    // 任务描述（subagent_spawn 描述 / # Sub-Agents 2b / 计划模式提醒三处同此口径）。
+    settings.sandboxMode = normalizeSandboxMode(parentContext.getSandboxMode());
     // 附加连接配置：从父会话继承（如 ssh-connection 远程连接），使子代理可复用主代理绑定的连接
     settings.attachments = parentContext.getSettings("attachments") ?? {};
 

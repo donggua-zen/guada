@@ -384,7 +384,7 @@ export interface FileLikeAttachment {
   attachmentId?: string;
 }
 
-/** 需要 document.doc_parse 才能读出内容（read 只会读到二进制乱码）的文档类扩展名 */
+/** 需要 doc_parse 才能读出内容（read 只会读到二进制乱码）的文档类扩展名 */
 const DOC_PARSE_EXTENSIONS = new Set([
   'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
 ]);
@@ -404,7 +404,7 @@ function inferExtension(attachment: FileLikeAttachment): string {
  */
 export function fileToolHint(extension: string): string {
   if (DOC_PARSE_EXTENSIONS.has(extension)) {
-    return '。解析内容请调用 document.doc_parse（file_path 传上面的绝对路径）';
+    return '。解析内容请调用 doc_parse（file_path 传上面的绝对路径）';
   }
   return '。读取内容请调用 read（file_path 传上面的绝对路径）';
 }

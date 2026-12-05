@@ -70,7 +70,7 @@ export class UniversalToolsPlugin extends PluginBase {
     lazyKit.registerTool({
       name: "tool_use",
       description:
-        "Use a specified tool to perform an operation. Pass the tool name and corresponding parameters to invoke any registered tool in the system. For lazy-loaded tools, call skill_learn(\"<toolkit>\") first to get their definitions.",
+        "Use a specified tool to perform an operation. Pass the tool name and corresponding parameters to invoke any registered tool in the system.",
       inputSchema: z.object({
         tool_name: z.string().describe("Name of the tool to be called"),
         arguments: z

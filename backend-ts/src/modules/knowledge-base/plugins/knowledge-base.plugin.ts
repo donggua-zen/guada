@@ -307,48 +307,39 @@ export class KnowledgeBasePlugin extends PluginBase {
 You have the following knowledge base management tools available. You can proactively call them to query and utilize knowledge base content:
 
 ### 1. Knowledge Base Semantic Search (kb_search)
-**Purpose**: Perform vector similarity search in the knowledge base to find the most relevant content
-
 **When to use**:
 - When the user asks questions related to the knowledge base
 - When you need to find information on a specific topic
 - When you want to verify whether relevant information exists in the knowledge base
 
 ### 2. Knowledge Base File List (kb_list_files)
-**Purpose**: Get the metadata list of all uploaded files in the knowledge base
-
 **When to use**:
 - When the user wants to know what files are in the knowledge base
 - When you need to check the processing status of files
 - When you need to obtain a file ID for further operations
 
 ### 3. Knowledge Base File Chunk Details (kb_get_chunks)
-**Purpose**: Get the specific chunk content of a file (supports pagination)
-
 **When to use**:
 - When the user wants to view the specific content of a file
 - When you need to check chunk quality
 - When you want to dive deeper into file details`);
 
+        const usageSuggestions = `**Usage Suggestions**:
+1. **Search first, then view**: Use \`kb_search\` first to find relevant content, then use \`kb_get_chunks\` to view the full chunks if necessary
+2. **Pagination**: Use the \`limit\` and \`skip\` parameters of \`kb_get_chunks\` to page through chunks
+3. **Error Handling**: If an error is returned, check whether the parameters are correct and whether the knowledge base/file exists`;
+
         if (isWebSession) {
           parts.push(`### 4. Add Document to Knowledge Base (kb_add_document)
-**Purpose**: Add a text file at the specified path to the knowledge base
-
 **When to use**:
 - When the user provides a file path and asks to save its content to the knowledge base
 - When you need to add local documents (e.g., .txt, .md files) to the knowledge base
 - When the user says something like "add this file to the knowledge base"
 
-**Usage Suggestions**:
-1. **Search first, then view**: Use \`kb_search\` first to find relevant content, then use \`kb_get_chunks\` to view the full chunks if necessary
-2. **Pagination**: When using \`kb_get_chunks\`, each call returns at most 10 chunks. Use the \`limit\` and \`skip\` parameters for pagination
-3. **Error Handling**: If an error is returned, check whether the parameters are correct and whether the knowledge base/file exists
+${usageSuggestions}
 4. **Path Specification**: target_path should include the full relative path and file name. The system will automatically create the corresponding folder structure`);
         } else {
-          parts.push(`**Usage Suggestions**:
-1. **Search first, then view**: Use \`kb_search\` first to find relevant content, then use \`kb_get_chunks\` to view the full chunks if necessary
-2. **Pagination**: When using \`kb_get_chunks\`, each call returns at most 10 chunks. Use the \`limit\` and \`skip\` parameters for pagination
-3. **Error Handling**: If an error is returned, check whether the parameters are correct and whether the knowledge base/file exists`);
+          parts.push(usageSuggestions);
         }
 
         return parts.join("\n");

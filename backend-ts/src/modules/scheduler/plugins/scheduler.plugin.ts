@@ -292,7 +292,7 @@ export class SchedulerPlugin extends PluginBase {
       content: [
         "# Scheduled Task Tool Instructions",
         "",
-        "These tools manage scheduled tasks for the CURRENT conversation. A task is an \"alarm clock\": at the scheduled time it sends its prompt as a user message into the conversation where it was created. The scheduler does not fetch or summarize execution results.",
+        "These tools manage scheduled tasks for the CURRENT conversation.",
         "",
         "## Rules",
         "",

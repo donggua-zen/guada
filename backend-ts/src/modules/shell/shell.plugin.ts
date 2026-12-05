@@ -146,9 +146,8 @@ export class ShellPlugin extends PluginBase {
 - Foreground commands that exceed **1 minute** will automatically switch to background mode
 - Prefer single-line commands when possible; for multi-line or long commands, write them to a script file first, then execute the script
 - **Electron main-process scripts**: avoid a bare \`electron <script.js>\` when the project provides a wrapper/runner (in this repo: \`node scripts/run-electron.cjs <script.js>\`). When an Electron main process throws, its built-in handler shows a modal error dialog and does **not** exit — the command then blocks until the timeout and no error text reaches you. If you must invoke \`electron\` directly, register \`process.on('uncaughtException')\` at the very top of the script and exit non-zero, and keep the script parse-clean (a syntax error never reaches that handler).
-- **File edits**: use \`edit\`/\`write\` for source files; do not use \`sed -i\`, Python/Node heredocs, or shell redirection to rewrite them. Shell scripts are for builds, tests, and tooling.
-- Background mode (explicit or after the 60s foreground timeout) returns a stable **job id**. Manage everything with the job tools: job_read to read output (pass wait_ms only when genuinely blocked), job_send to write stdin, job_list to list, job_stop to cancel. You will be notified when a background job finishes.
-- **Remote workspaces**: with workspace="<connection name>" the command runs via POSIX sh on that remote server (\`encoding\` decodes raw output bytes agent-side). Foreground timeout (60s) switches to background there too; the background job is managed with the same job tools.`,
+- Background mode (explicit or after the 60s foreground timeout) returns a stable **job id**; manage it with the job tools.
+- **Remote workspaces**: commands with a \`workspace\` parameter run via POSIX sh on that remote server (\`encoding\` decodes raw output bytes agent-side); the 60s foreground timeout switches to background there too.`,
       inputSchema: z.object({
         command: z
           .string()
@@ -336,25 +335,25 @@ export class ShellPlugin extends PluginBase {
     });
 
     // ── Prompt ──
+    // 后台作业的完整语义（完成通知时机 / job 工具用法 / wait_ms / 通知抑制）以
+    // jobs 提示词段与 job_read 描述为准，这里只保留 Shell 侧的独特建议。
     shellKit.registerPrompt({
       frequency: "STATIC",
       description: "Shell tool usage instructions and safety reminders",
       content: (ctx: PluginContext) => {
         const isNotSubAgent = ctx?.session?.sessionType !== "sub_agent";
-        return `# Shell Tool Usage Instructions
-
-## Background Task Best Practices
-- Prefer foreground execution first to check initial output and verify normal startup
-- Use job_stop to terminate a background job that is no longer needed
- ${
-   isNotSubAgent
-     ? `
-- After switching to background, you can work on other tasks in parallel, or end the current turn and wait for system notifications
-- The system will automatically notify you when a background job finishes — no need for continuous polling
-- Background commands return a stable **job id** (job-...). Manage everything through the job tools: job_read reads the log tail or an offset increment without consuming it (pass wait_ms only when genuinely blocked), job_send writes stdin (shell) or continues a sub-agent conversation, job_list lists this session's jobs, job_stop cancels
-- Reading a terminal job (or job_stop) marks the output as observed and suppresses the completion notification; reading a running job is only a snapshot`
-     : ``
- }`;
+        return [
+          "# Shell Tool Usage Instructions",
+          "",
+          "## Background Task Best Practices",
+          "- Prefer foreground execution first to check initial output and verify normal startup",
+          "- Use job_stop to terminate a background job that is no longer needed",
+          ...(isNotSubAgent
+            ? [
+                "- After switching to background, you can work on other tasks in parallel, or end the current turn and wait for system notifications",
+              ]
+            : []),
+        ].join("\n");
       },
     });
 

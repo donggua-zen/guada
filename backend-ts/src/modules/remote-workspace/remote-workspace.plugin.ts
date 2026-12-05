@@ -102,13 +102,9 @@ export class RemoteWorkspacePlugin extends PluginBase {
           ctx.session.sessionId,
           liveIds,
         );
-        if (!list) {
-          return [
-            "# Additional Workspaces (Remote / Container)",
-            "No remote workspaces are currently bound to this session.",
-            'If the user binds one, the connection list will be provided via a follow-up reminder; operate on it with workspace="<connection name>" on the standard file tools.',
-          ].join("\n");
-        }
+        // 未绑定任何远程工作目录时不注入本段：占位说明对绝大多数会话是纯开销。
+        // 绑定发生时由 remote-binding-state 的"绑定变更"注入块带来完整清单与用法。
+        if (!list) return "";
         return [
           "# Remote / Container Connections (Additional Workspaces)",
           "The following connections are bound to this session as additional workspaces:",

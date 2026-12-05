@@ -315,9 +315,8 @@ export class JobsPlugin extends PluginBase {
 
 - Tools that start background work return a stable **job id**. Track it.
 - The system notifies you in-session when a job finishes; do not busy-poll or sleep on it.
-- job_list shows this session's jobs; job_read returns the output since your last read (pass wait_ms only when genuinely blocked); job_send feeds input verbatim — include "\n" yourself for keyboard-style input (shell stdin; a running sub-agent receives the message as a new turn once its current tool batch ends, and a finished one resumes with a new turn); job_stop cancels work that no longer matters. job_read keeps only the newest 64 KB when more is waiting — the note says how much was skipped, and the full log is at the given path.
-- A completion notice that already includes a job's output (subagent / workflow / scheduler) counts as delivered: do NOT call job_read for that job. Only read when the notice says the output was truncated or missing, or when the job produced newer output after the notice.
-- Before giving a final answer, account for every still-relevant job: use the output already included in its completion notice; call job_read only for jobs whose notice said the output was truncated/missing or that produced newer output, and job_stop the ones that are no longer needed.`,
+- job_list lists this session's jobs; job_read returns the output since your last read (pass wait_ms only when genuinely blocked); job_send feeds input verbatim — include "\n" yourself for keyboard-style input; job_stop cancels work that no longer matters.
+- Before giving a final answer, account for every still-relevant job: use the output in its completion notice, and job_stop the ones that are no longer needed.`,
     });
   }
 

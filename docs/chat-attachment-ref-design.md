@@ -19,7 +19,7 @@
 要点：
 
 1. **不再预解析**。PDF/docx/xlsx 上传时不再抽取文本、也不再读文件内容——模型拿到路径，
-   需要内容时自己按扩展名选工具（`document.doc_parse` / `read`）。
+   需要内容时自己按扩展名选工具（`doc_parse` / `read`）。
 2. **普通文件落到工作目录**，因为工作目录是模型工具（`read`/`glob`/`grep`/`doc_parse`）
    的解析基准。放在全局目录里，相对路径对它没有意义。
 3. **Electron 不再把路径拼进消息正文**。旧实现把「本机路径」写进 `content` 文本，
@@ -209,7 +209,7 @@ uploadFile(sessionId, file)
    ↓ file-path-bridge（L1，有 ctx.workspaceDir，纯函数、只改副本）
 请求视图: { type:'file', attachment:{ url:'D:\\...\\uploads\\20260915\\报告.pdf', refType:'local' } }
    ↓ adapter → fileBlockToText
-模型看到: [文件: 报告.pdf (D:\...\报告.pdf)]。解析内容请调用 document.doc_parse（file_path 传上面的绝对路径）
+模型看到: [文件: 报告.pdf (D:\...\报告.pdf)]。解析内容请调用 doc_parse（file_path 传上面的绝对路径）
 ```
 
 为什么不直接让管线追加一个路径文本块（像 `image-path-annotation` 那样）：
@@ -259,7 +259,7 @@ uploadFile(sessionId, file)
 
 | 扩展名 | 指引 |
 |---|---|
-| `pdf doc docx xls xlsx ppt pptx` | `document.doc_parse`（`read` 只会读到二进制乱码） |
+| `pdf doc docx xls xlsx ppt pptx` | `doc_parse`（`read` 只会读到二进制乱码） |
 | 其余 | `read` |
 
 这是对图片侧既有做法的对称补齐：图片有 `image_view` 的明确指引，

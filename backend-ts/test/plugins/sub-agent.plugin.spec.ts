@@ -103,7 +103,10 @@ describe("SubAgentPlugin 注册契约", () => {
     expect(description).toContain("multiple files, directories, or naming conventions");
     expect(description).toContain("you only need the conclusion, not the file dumps");
     expect(description).toContain("Once you delegate a search, do not also run it yourself");
-    expect(description).toContain("In plan mode, sub-agents run read-only");
+    // 计划模式不下沉给子代理：只读要求写进任务，而不是声称子代理自身只读运行
+    expect(description).toContain("In plan mode, keep every delegated task read-only");
+    expect(description).toContain("Sub-agents do not inherit plan mode");
+    expect(description).not.toContain("sub-agents run read-only");
   });
 
   it("agentId 为可选：省略时走 generic，schema 不再拒绝", async () => {
@@ -118,7 +121,7 @@ describe("SubAgentPlugin 注册契约", () => {
     ).not.toThrow();
   });
 
-  it("使用指南包含广搜委派、单文件直查与计划模式只读约束", async () => {
+  it("使用指南包含广搜委派、单文件直查与计划模式的只读委派约束", async () => {
     const { plugin } = makePlugin();
     const { api, captured } = makeApi();
     await plugin.onLoad(api);
@@ -132,8 +135,13 @@ describe("SubAgentPlugin 注册契约", () => {
 
     expect(text).toContain("Broad codebase exploration/research across multiple files");
     expect(text).toContain("single known-file lookup");
-    expect(text).toContain("In plan mode, sub-agents are read-only");
-    expect(text).toContain("do not repeat the same search yourself");
+    expect(text).toContain("In plan mode, delegate read-only analysis only");
+    expect(text).toContain("Sub-agents do not inherit plan mode");
+    // "委派了搜索就别自己重复搜"以 subagent_spawn 描述为准，指南里不再复述
+    expect(text).not.toContain("do not repeat the same search yourself");
+    // 用户可回放子会话：透明度守则不得声称用户看不到与子代理的交互记录
+    expect(text).toContain("Transparency management");
+    expect(text).not.toContain("cannot see the internal interaction logs");
   });
 
   it("toolkit 的自治理标记与递归保护保持不变", async () => {
