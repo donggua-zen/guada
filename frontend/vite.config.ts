@@ -11,8 +11,9 @@ import type { PluginOption } from 'vite'
 
 // https://vite.dev/config/
 export default defineConfig({
-  // Electron 环境使用相对路径，Web 环境使用根路径
-  base: process.env.ELECTRON === 'true' ? './' : '/',
+  // 页面源始终有真实 origin：Web 由 nginx/后端 serve，桌面为 guada-app://app/，
+  // 因此资源一律用根绝对路径（不再为 file:// 生成 ./ 相对路径）。
+  base: '/',
   plugins: [
     vue({
       template: {
@@ -61,6 +62,11 @@ export default defineConfig({
       },
       // 后端上传资源（FileRef.url 相对存储路径展示用）
       '/uploads': {
+        target: 'http://localhost:3000',
+        changeOrigin: true
+      },
+      // 智能体目录资源（头像等）；Web 部署缺这条会让智能体头像 404
+      '/agents': {
         target: 'http://localhost:3000',
         changeOrigin: true
       }

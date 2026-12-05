@@ -3,6 +3,13 @@ import { JwtService } from "@nestjs/jwt";
 import { AuthService } from "../../src/modules/auth/auth.service";
 import { AuthController } from "../../src/modules/auth/auth.controller";
 import { AuthenticatorService } from "../../src/modules/auth/authenticator.service";
+import { CredentialExtractor } from "../../src/modules/auth/credentials/credential-extractor.service";
+import { SessionCookieVerifier } from "../../src/modules/auth/credentials/session-cookie.verifier";
+import {
+  __resetCredentialVerifiersForTest,
+  registerCredentialVerifier,
+} from "../../src/modules/auth/credentials/credential-verifier.registry";
+import { SESSION_COOKIE_NAME } from "../../src/modules/auth/session-cookie.service";
 import { LocalAuthProvider } from "../../src/modules/auth/providers/local-auth.provider";
 import type {
   AuthPrincipal,
@@ -105,7 +112,7 @@ describe("AuthService：只有跳转方式的 provider", () => {
     await expect(makeAuthService(local).beginRedirect()).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it("completeRedirect：换成凭据，签出的令牌能被裁决点解析回同一个主体", async () => {
+  it("completeRedirect：换成凭据，Cookie 里的令牌能被裁决点解析回同一个主体", async () => {
     const provider = makeRedirectProvider();
     const auth = makeAuthService(provider);
 
@@ -120,11 +127,18 @@ describe("AuthService：只有跳转方式的 provider", () => {
       passwordSet: false,
       provider: "oidc",
     });
-    const authenticator = new AuthenticatorService(
-      provider,
-      new SessionTokenService(new JwtService({ secret: "redirect-secret" })),
+    // 控制器把 accessToken 写进会话 Cookie；这里验证裁决点能从 Cookie 认回同一主体
+    const sessionToken = new SessionTokenService(
+      new JwtService({ secret: "redirect-secret" }),
     );
-    await expect(authenticator.authenticate(result.accessToken)).resolves.toEqual(PRINCIPAL);
+    __resetCredentialVerifiersForTest();
+    registerCredentialVerifier(new SessionCookieVerifier(sessionToken, provider));
+    const authenticator = new AuthenticatorService(provider, new CredentialExtractor());
+    await expect(
+      authenticator.authenticate({
+        cookie: `${SESSION_COOKIE_NAME}=${result.accessToken}`,
+      }),
+    ).resolves.toEqual({ status: "authenticated", principal: PRINCIPAL });
   });
 
   it("completeRedirect：provider 拒绝时原样抛出（400）", async () => {
@@ -135,10 +149,19 @@ describe("AuthService：只有跳转方式的 provider", () => {
 });
 
 describe("AuthController：跳转登录入口", () => {
+  /** 控制器只依赖 set/clear 两个动作；Cookie 属性细节见 session-cookie 的测试 */
+  function makeSessionCookie() {
+    return { set: jest.fn(), clear: jest.fn() };
+  }
+  const req = { secure: false } as any;
+  const res = {} as any;
+
   it("POST /auth/authorize → 授权地址与 state", async () => {
     const authService = { beginRedirect: jest.fn(async () => ({ authorizeUrl: "https://idp/x", state: "s" })) };
 
-    await expect(new AuthController(authService as any).authorize({})).resolves.toEqual({
+    await expect(
+      new AuthController(authService as any, makeSessionCookie() as any).authorize({}),
+    ).resolves.toEqual({
       authorizeUrl: "https://idp/x",
       state: "s",
     });
@@ -152,19 +175,25 @@ describe("AuthController：跳转登录入口", () => {
       }),
     };
 
-    await expect(new AuthController(authService as any).authorize({})).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
+    await expect(
+      new AuthController(authService as any, makeSessionCookie() as any).authorize({}),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it("POST /auth/callback → 与 /auth/login 同形的凭据", async () => {
+  it("POST /auth/callback → 写入 Cookie，响应只含 user", async () => {
     const credentials = { accessToken: "t", user: { username: "alice", provider: "oidc", passwordSet: false } };
     const authService = { completeRedirect: jest.fn(async () => credentials) };
+    const sessionCookie = makeSessionCookie();
 
     await expect(
-      new AuthController(authService as any).callback({ code: "c", state: "s" }),
-    ).resolves.toEqual(credentials);
+      new AuthController(authService as any, sessionCookie as any).callback(
+        { code: "c", state: "s" },
+        req,
+        res,
+      ),
+    ).resolves.toEqual({ user: credentials.user });
     expect(authService.completeRedirect).toHaveBeenCalledWith(undefined, { code: "c", state: "s" });
+    expect(sessionCookie.set).toHaveBeenCalledWith(res, "t", { persistent: false, secure: false });
   });
 
   it("POST /auth/callback：缺少 code / state 时原样交给 provider 裁决", async () => {
@@ -174,18 +203,21 @@ describe("AuthController：跳转登录入口", () => {
       }),
     };
 
-    await expect(new AuthController(authService as any).callback({})).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
+    await expect(
+      new AuthController(authService as any, makeSessionCookie() as any).callback({}, req, res),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it("POST /auth/login 与 /auth/auto-login 在跳转式 provider 上都是 400", async () => {
     const provider = makeRedirectProvider();
-    const controller = new AuthController(makeAuthService(provider) as any);
-
-    await expect(controller.login({ username: "alice", password: "pw" })).rejects.toBeInstanceOf(
-      BadRequestException,
+    const controller = new AuthController(
+      makeAuthService(provider) as any,
+      makeSessionCookie() as any,
     );
-    await expect(controller.autoLogin()).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      controller.login({ username: "alice", password: "pw" }, req, res),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(controller.autoLogin(req, res)).rejects.toBeInstanceOf(BadRequestException);
   });
 });

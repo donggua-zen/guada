@@ -60,6 +60,7 @@ beforeEach(() => {
   doc.hidden = false;
   doc.visibilityState = "visible";
   win = new EventTarget();
+  win.location = { protocol: "http:", host: "localhost:3000" };
   vi.stubGlobal("document", doc);
   vi.stubGlobal("window", win);
   vi.stubGlobal("WebSocket", MockWebSocket);
@@ -79,11 +80,11 @@ function lastSocket() {
 }
 
 function createService() {
-  return new SessionEventsService(() => "http://localhost:3000/api/v1");
+  return new SessionEventsService(() => "/api/v1");
 }
 
 describe("SessionEventsService（WebSocket）连接", () => {
-  it("connect：URL 带 clientId，子协议带 bearer token", () => {
+  it("connect：URL 带 clientId，子协议只声明版本（凭据走 Cookie）", () => {
     const service = createService();
     service.connect();
 
@@ -91,10 +92,8 @@ describe("SessionEventsService（WebSocket）连接", () => {
     const socket = lastSocket();
     expect(socket.url).toContain("/api/v1/events/ws");
     expect(socket.url).toContain("clientId=");
-    expect(socket.protocols).toEqual([
-      "guada.events.v1",
-      "bearer.test-token",
-    ]);
+    expect(socket.url).not.toContain("token");
+    expect(socket.protocols).toEqual(["guada.events.v1"]);
     service.disconnect();
   });
 

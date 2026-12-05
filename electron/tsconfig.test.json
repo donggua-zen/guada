@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "./.test-dist",
+    "rootDir": "."
+  },
+  "include": [
+    "desktop-session-store.ts",
+    "desktop-session-jar.ts",
+    "desktop-session-store.test.ts"
+  ],
+  "exclude": []
+}

@@ -5,22 +5,32 @@ import {
   normalizeSessionPayload,
 } from "../../src/modules/auth/session-token.service";
 import { AuthGuard } from "../../src/modules/auth/auth.guard";
-import { AuthenticatorService } from "../../src/modules/auth/authenticator.service";
+import {
+  AuthenticatorService,
+  UNSUPPORTED_CREDENTIAL_MESSAGE,
+} from "../../src/modules/auth/authenticator.service";
+import { CredentialExtractor } from "../../src/modules/auth/credentials/credential-extractor.service";
+import { SessionCookieVerifier } from "../../src/modules/auth/credentials/session-cookie.verifier";
+import {
+  __resetCredentialVerifiersForTest,
+  registerCredentialVerifier,
+} from "../../src/modules/auth/credentials/credential-verifier.registry";
+import { SESSION_COOKIE_NAME } from "../../src/modules/auth/session-cookie.service";
 import type {
   AuthPrincipal,
   AuthProviderPort,
 } from "../../src/modules/auth/providers/auth-provider.port";
 
 /**
- * 鉴权守卫 + 裁决点 + 会话令牌 —— 此前零测试。
+ * 鉴权守卫 + 裁决点 + 会话令牌。
  *
  * 三层各管一件事，这里用真实的 JwtService 把它们串起来验证：
- *   AuthGuard（取 token、@Public、错误码）
- *     → AuthenticatorService（无 token 是否放行的唯一判断）
+ *   AuthGuard（@Public、凭据通道、错误码）
+ *     → AuthenticatorService（凭据链 + 无凭据是否放行的唯一判断）
  *       → SessionTokenService（令牌签发 / 校验 / 旧载荷兼容）
  *
- * 令牌一律走 SessionTokenService.sign 签发，而不是手写 jwtService.sign({ username })：
- * 锁住「守卫接受的令牌 = 登录入口签发的令牌」这条链路本身。
+ * 令牌一律走 SessionTokenService.sign 签发。凭据只有 Cookie 一条通道：
+ * Authorization 头存在时判为「不支持的凭据类型」而不是回退匿名或忽略。
  */
 const SECRET = "guard-test-secret";
 
@@ -56,7 +66,11 @@ interface RequestOptions {
   type?: string;
   headers?: Record<string, string>;
   query?: Record<string, unknown>;
-  cookies?: Record<string, string>;
+}
+
+/** 把会话令牌包成请求头，锁住「Cookie 名 = 登录入口写入的名字」 */
+function sessionCookie(token: string): string {
+  return `${SESSION_COOKIE_NAME}=${token}`;
 }
 
 /**
@@ -67,14 +81,18 @@ function setup(options: RequestOptions = {}, state: { authRequired?: boolean } =
   const authRequired = state.authRequired ?? true;
   const { provider } = makeProvider({ authRequired });
   const sessionToken = new SessionTokenService(new JwtService({ secret: SECRET }));
-  const authenticator = new AuthenticatorService(provider, sessionToken);
+
+  // 注册表是模块级的：每个场景重建，避免跨用例互相影响或重复注册报错
+  __resetCredentialVerifiersForTest();
+  const verifier = new SessionCookieVerifier(sessionToken, provider);
+  const authenticator = new AuthenticatorService(provider, new CredentialExtractor());
+  registerCredentialVerifier(verifier);
 
   const handler = { isPublic: options.isPublic ?? false };
   const request: any = {
     headers: options.headers ?? {},
     query: options.query ?? {},
   };
-  if (options.cookies) request.cookies = options.cookies;
   const context = {
     getType: () => options.type ?? "http",
     getHandler: () => handler,
@@ -84,7 +102,15 @@ function setup(options: RequestOptions = {}, state: { authRequired?: boolean } =
   const reflector = { getAllAndOverride: jest.fn(() => handler.isPublic) };
   const guard = new AuthGuard(reflector as any, authenticator);
 
-  return { guard, context: context as any, request, provider, sessionToken, authenticator };
+  return {
+    guard,
+    context: context as any,
+    request,
+    provider,
+    sessionToken,
+    authenticator,
+    verifier,
+  };
 }
 
 describe("SessionTokenService", () => {
@@ -146,7 +172,7 @@ describe("升级前签发的旧载荷 { username }", () => {
   it("经守卫走通：旧令牌在本地账户下仍然放行", async () => {
     const legacy = new JwtService({ secret: SECRET }).sign({ username: "guada" });
     const { guard, context, request } = setup({
-      headers: { authorization: `Bearer ${legacy}` },
+      headers: { cookie: sessionCookie(legacy) },
     });
 
     await expect(guard.canActivate(context)).resolves.toBe(true);
@@ -154,45 +180,99 @@ describe("升级前签发的旧载荷 { username }", () => {
   });
 });
 
+describe("CredentialExtractor", () => {
+  it("只读会话 Cookie：其他 Cookie 同名片段不会误判", () => {
+    const extractor = new CredentialExtractor();
+
+    expect(extractor.extract({ cookie: sessionCookie("abc") })).toEqual([
+      { kind: "session-cookie", value: "abc" },
+    ]);
+    expect(extractor.extract({ cookie: "other=abc" })).toEqual([]);
+    expect(extractor.extract({ cookie: `${SESSION_COOKIE_NAME}=` })).toEqual([]);
+    expect(extractor.extract({})).toEqual([]);
+  });
+
+  it("Authorization 产出 api-token 候选（本次未注册验证器，故不支持）", () => {
+    const extractor = new CredentialExtractor();
+
+    expect(extractor.extract({ authorization: "Bearer tok" })).toEqual([
+      { kind: "api-token", value: "tok" },
+    ]);
+    expect(extractor.extract({ authorization: "tok" })).toEqual([
+      { kind: "api-token", value: "tok" },
+    ]);
+  });
+
+  it("Cookie 优先于 Authorization", () => {
+    const extractor = new CredentialExtractor();
+
+    expect(
+      extractor.extract({ cookie: sessionCookie("c"), authorization: "Bearer t" }),
+    ).toEqual([
+      { kind: "session-cookie", value: "c" },
+      { kind: "api-token", value: "t" },
+    ]);
+  });
+});
+
 describe("AuthenticatorService（请求 → 主体的唯一裁决点）", () => {
-  it("不需要登录 + 无 token → 匿名主体", async () => {
+  it("不需要登录 + 无凭据 → 匿名主体", async () => {
     const { authenticator } = setup({}, { authRequired: false });
 
-    await expect(authenticator.authenticate(undefined)).resolves.toEqual(PRINCIPAL);
-    await expect(authenticator.authenticate(null)).resolves.toEqual(PRINCIPAL);
+    await expect(authenticator.authenticate({})).resolves.toEqual({
+      status: "authenticated",
+      principal: PRINCIPAL,
+    });
   });
 
-  it("需要登录 + 无 token → null", async () => {
+  it("需要登录 + 无凭据 → missing", async () => {
     const { authenticator } = setup();
 
-    await expect(authenticator.authenticate(undefined)).resolves.toBeNull();
+    await expect(authenticator.authenticate({})).resolves.toEqual({ status: "missing" });
   });
 
-  it("有效 token → 主体", async () => {
+  it("有效会话 Cookie → 主体", async () => {
     const { authenticator, sessionToken } = setup();
     const token = sessionToken.sign({ sub: "local", provider: "local" });
 
-    await expect(authenticator.authenticate(token)).resolves.toEqual(PRINCIPAL);
+    await expect(
+      authenticator.authenticate({ cookie: sessionCookie(token) }),
+    ).resolves.toEqual({ status: "authenticated", principal: PRINCIPAL });
   });
 
-  it("token 有效但主体不可用（外部体系的 sub）→ null", async () => {
+  it("令牌有效但主体不可用（外部体系的 sub）→ invalid", async () => {
     const { authenticator, sessionToken } = setup();
     const token = sessionToken.sign({ sub: "https://idp.example.com|u1", provider: "oidc" });
 
-    await expect(authenticator.authenticate(token)).resolves.toBeNull();
+    await expect(
+      authenticator.authenticate({ cookie: sessionCookie(token) }),
+    ).resolves.toEqual({ status: "invalid" });
   });
 
-  it("token 无效 → null，且不去解析主体", async () => {
+  it("Cookie 无效 → invalid，且不去解析主体", async () => {
     const { authenticator, provider } = setup();
 
-    await expect(authenticator.authenticate("bad-token")).resolves.toBeNull();
+    await expect(
+      authenticator.authenticate({ cookie: sessionCookie("bad-token") }),
+    ).resolves.toEqual({ status: "invalid" });
     expect(provider.resolvePrincipal).not.toHaveBeenCalled();
   });
 
-  it("不需要登录时，带了无效 token 仍然拒绝（不会降级成匿名放行）", async () => {
+  it("不需要登录时，带了无效 Cookie 仍然拒绝（不会降级成匿名放行）", async () => {
     const { authenticator } = setup({}, { authRequired: false });
 
-    await expect(authenticator.authenticate("bad-token")).resolves.toBeNull();
+    await expect(
+      authenticator.authenticate({ cookie: sessionCookie("bad-token") }),
+    ).resolves.toEqual({ status: "invalid" });
+  });
+
+  it("仅 Authorization: Bearer（本次不支持）→ unsupported，不回退匿名", async () => {
+    const { authenticator, provider } = setup({}, { authRequired: false });
+
+    await expect(
+      authenticator.authenticate({ authorization: "Bearer some-token" }),
+    ).resolves.toEqual({ status: "unsupported" });
+    expect(provider.resolveAnonymous).not.toHaveBeenCalled();
   });
 });
 
@@ -212,7 +292,7 @@ describe("AuthGuard", () => {
     expect(provider.resolveAnonymous).not.toHaveBeenCalled();
   });
 
-  it("需要登录 + 无 token → 401 Missing authentication token", async () => {
+  it("需要登录 + 无凭据 → 401 Missing authentication token", async () => {
     const { guard, context } = setup();
 
     await expect(guard.canActivate(context)).rejects.toMatchObject({
@@ -220,81 +300,59 @@ describe("AuthGuard", () => {
     });
   });
 
-  it("需要登录 + 无效 token → 401 Invalid token", async () => {
-    const { guard, context } = setup({ headers: { authorization: "Bearer bad" } });
+  it("需要登录 + 无效 Cookie → 401 Invalid session", async () => {
+    const { guard, context } = setup({ headers: { cookie: sessionCookie("bad") } });
 
     const attempt = guard.canActivate(context);
 
     await expect(attempt).rejects.toBeInstanceOf(UnauthorizedException);
-    await expect(attempt).rejects.toMatchObject({ message: "Invalid token" });
+    await expect(attempt).rejects.toMatchObject({ message: "Invalid session" });
   });
 
-  it("不需要登录 + 无 token → 放行并挂载匿名主体", async () => {
+  it("Authorization 头存在但不受支持 → 401 并说明原因（不当作匿名）", async () => {
+    const { guard, context } = setup({
+      headers: { authorization: "Bearer some-token" },
+    });
+
+    await expect(guard.canActivate(context)).rejects.toMatchObject({
+      message: UNSUPPORTED_CREDENTIAL_MESSAGE,
+    });
+  });
+
+  it("不需要登录 + 无凭据 → 放行并挂载匿名主体", async () => {
     const { guard, context, request } = setup({}, { authRequired: false });
 
     await expect(guard.canActivate(context)).resolves.toBe(true);
     expect(request.user).toEqual(PRINCIPAL);
   });
 
-  it("有效 token → 放行并把主体挂到 request.user", async () => {
+  it("有效 Cookie → 放行并把主体挂到 request.user", async () => {
     const { guard, context, request, sessionToken } = setup();
     const token = sessionToken.sign({ sub: "local", provider: "local" });
-    request.headers.authorization = `Bearer ${token}`;
+    request.headers.cookie = sessionCookie(token);
 
     await expect(guard.canActivate(context)).resolves.toBe(true);
     expect(request.user).toEqual(PRINCIPAL);
   });
 
-  describe("三条 token 通道", () => {
-    it("Authorization: Bearer", async () => {
-      const { guard, context, request, sessionToken } = setup();
-      const token = sessionToken.sign({ sub: "local", provider: "local" });
-      request.headers.authorization = `Bearer ${token}`;
+  it("Cookie 里混有其它键仍能取到会话", async () => {
+    const { guard, context, request, sessionToken } = setup();
+    const token = sessionToken.sign({ sub: "local", provider: "local" });
+    request.headers.cookie = `theme=dark; ${sessionCookie(token)}; tz=UTC`;
 
-      await guard.canActivate(context);
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    expect(request.user).toEqual(PRINCIPAL);
+  });
 
-      expect(request.user).toEqual(PRINCIPAL);
+  it("URL 里的 ?token= 不再被接受（唯一的凭据通道是 Cookie）", async () => {
+    const { guard, context, request, sessionToken } = setup({
+      query: { token: "placeholder" },
     });
+    const token = sessionToken.sign({ sub: "local", provider: "local" });
+    request.query.token = token;
 
-    it("query ?token=（图片等资源请求）", async () => {
-      const { guard, context, request, sessionToken } = setup();
-      const token = sessionToken.sign({ sub: "local", provider: "local" });
-      request.query.token = token;
-
-      await guard.canActivate(context);
-
-      expect(request.user).toEqual(PRINCIPAL);
-    });
-
-    it("cookie ws_token（html-preview 子资源请求）", async () => {
-      const { guard, context, request, sessionToken } = setup();
-      const token = sessionToken.sign({ sub: "local", provider: "local" });
-      request.cookies = { ws_token: token };
-
-      await guard.canActivate(context);
-
-      expect(request.user).toEqual(PRINCIPAL);
-    });
-
-    it("优先级：Bearer 高于 query", async () => {
-      const { guard, context, request, sessionToken } = setup();
-      const good = sessionToken.sign({ sub: "local", provider: "local" });
-      request.headers.authorization = `Bearer ${good}`;
-      request.query.token = "bad-token";
-
-      await guard.canActivate(context);
-
-      expect(request.user).toEqual(PRINCIPAL);
-    });
-
-    it("非 Bearer 的 Authorization 头不当作 token", async () => {
-      const { guard, context, request, sessionToken } = setup();
-      const token = sessionToken.sign({ sub: "local", provider: "local" });
-      request.headers.authorization = `Basic ${token}`;
-
-      await expect(guard.canActivate(context)).rejects.toMatchObject({
-        message: "Missing authentication token",
-      });
+    await expect(guard.canActivate(context)).rejects.toMatchObject({
+      message: "Missing authentication token",
     });
   });
 });

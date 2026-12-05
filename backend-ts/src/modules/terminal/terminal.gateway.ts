@@ -7,6 +7,13 @@ import { TerminalService } from "./terminal.service";
 import { WorkspaceService } from "../../common/services/workspace.service";
 import { SessionService } from "../chat/session.service";
 import { AuthenticatorService } from "../auth/authenticator.service";
+import {
+  allowedOriginsFromEnv,
+  firstHeader,
+  isOriginAllowed,
+  originFromHost,
+  requestSchemeForHeaders,
+} from "../../common/utils/origin.util";
 import { ClientTerminalMessage, ServerTerminalMessage, PtyHandle } from "./types";
 
 function pathnameOf(url: string | undefined): string {
@@ -28,7 +35,8 @@ interface WsSession {
  * 终端 WebSocket 网关
  *
  * 挂载到同一 HTTP server（同端口升级），路径 /api/v1/terminal/ws。
- * 鉴权：query.token 经 AuthenticatorService 校验，与 HTTP 守卫同一裁决点（无归属校验）。
+ * 鉴权：升级请求的会话 Cookie 经 AuthenticatorService 校验（与 HTTP 守卫同一裁决点），
+ * 并校验 Origin 与后端同源；URL 不承载任何凭据。
  *
  * 关键设计：
  *  - WS 断连（页面刷新/会话切换）不调 dispose → PTY 保留为 orphan
@@ -46,6 +54,8 @@ export class TerminalGateway implements OnModuleInit, OnModuleDestroy {
   ) => void;
   /** WS 连接 → 终端映射 */
   private readonly wsSessions = new Map<WebSocket, WsSession>();
+  /** 握手 Origin 白名单（同源之外额外允许的来源，见 ALLOWED_ORIGINS） */
+  private readonly allowedOrigins = allowedOriginsFromEnv();
 
   constructor(
     private httpAdapterHost: HttpAdapterHost,
@@ -87,23 +97,26 @@ export class TerminalGateway implements OnModuleInit, OnModuleDestroy {
   }
 
   private async handleConnection(ws: WebSocket, req: IncomingMessage) {
-    let user: any;
     let sessionId: string;
     let cwd: string;
     let handle: PtyHandle;
 
     try {
       const url = new URL(req.url || "", "http://localhost");
-      const token = url.searchParams.get("token");
       const sessionIdRaw = url.searchParams.get("sessionId");
       const requestedTerminalId = url.searchParams.get("terminalId");
       if (!sessionIdRaw) throw new Error("Missing sessionId");
+      if (!this.isAllowedHandshake(req)) throw new Error("Cross-origin handshake rejected");
 
-      // 与 HTTP 守卫同一裁决点：要求登录时 token 必须有效；
-      // 不要求登录（本地账户未设密码）时无 token 也放行。
-      const principal = await this.authenticator.authenticate(token);
-      if (!principal) throw new Error(token ? "Invalid token" : "Missing token");
-      user = principal;
+      // 与 HTTP 守卫同一裁决点：要求登录时会话 Cookie 必须有效；
+      // 不要求登录（本地账户未设密码）时无凭据也放行。
+      const result = await this.authenticator.authenticate({
+        cookie: firstHeader(req.headers.cookie),
+        authorization: firstHeader(req.headers.authorization),
+      });
+      if (result.status !== "authenticated") {
+        throw new Error(result.status === "missing" ? "Missing credentials" : "Invalid credentials");
+      }
 
       sessionId = sessionIdRaw;
       const session = await this.sessionService.getSessionById(sessionId);
@@ -194,6 +207,20 @@ export class TerminalGateway implements OnModuleInit, OnModuleDestroy {
       this.wsSessions.delete(ws);
       this.terminalService.markDisconnected(handle.id);
     });
+  }
+
+  /**
+   * 握手来源校验：浏览器握手必带 Origin；没有 Origin 的非浏览器客户端本次版本不支持。
+   */
+  private isAllowedHandshake(req: IncomingMessage): boolean {
+    const headers = (req.headers ?? {}) as Record<string, string | string[] | undefined>;
+    const origin = firstHeader(headers.origin);
+    if (!origin) return false;
+    const expected = originFromHost(
+      firstHeader(headers.host),
+      requestSchemeForHeaders(headers, !!(req.socket as { encrypted?: boolean })?.encrypted),
+    );
+    return isOriginAllowed(origin, expected, this.allowedOrigins);
   }
 
   /** 查找同 session 的 orphan PTY */

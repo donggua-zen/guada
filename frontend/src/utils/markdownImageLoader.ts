@@ -1,12 +1,11 @@
 /**
  * 会话图片字节加载器（blob URL）
  *
- * 为什么需要：此前正文 Markdown 图片的地址里带 `?token=<JWT>`，浏览器 `<img>`
- * 带不上 Authorization 头，只能把登录凭证塞进 URL。这会让 JWT 出现在
- * 消息文本、浏览器历史、日志与截图里——泄漏一张图的地址等于泄漏登录态。
+ * 为什么需要：图片地址不能把凭据塞进 URL（会进消息文本、浏览器历史、日志与截图，
+ * 泄漏一张图的地址等于泄漏登录态）。
  *
  * 改为「运行时取字节 → blob URL」后：
- * - JWT 只走 Authorization 头，永不进 URL
+ * - 凭据只存在于 HttpOnly 会话 Cookie，浏览器自动携带，页面脚本和 URL 都看不到
  * - 刷新页面会重新取一次字节（blob 随生命周期），不会失效
  * - 代价：blob URL 只在本进程有效，不能复制地址分享（已与产品确认接受）
  *
@@ -34,7 +33,7 @@ export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 /** 一次下载的目标：由 markdownImages.resolveMarkdownImageTarget 产出 */
 export interface ImageFetchTarget {
-  /** 取字节的接口地址（不含 token，鉴权走请求头） */
+  /** 取字节的接口地址（同源请求，浏览器自动携带会话 Cookie） */
   url: string
   /** 缓存键组成部分：会话 + 路径，避免不同会话同路径串图 */
   sessionId: string

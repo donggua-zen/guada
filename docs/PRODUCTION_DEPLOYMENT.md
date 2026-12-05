@@ -66,8 +66,9 @@ NODE_ENV=production
 UPLOAD_ROOT_DIR=/opt/guada-ai/backend-ts/data/uploads
 UPLOAD_URL_PREFIX=/uploads
 
-# 基础 URL（设置为实际域名或 IP）
-BASE_URL=https://api.yourdomain.com
+# 基础 URL：保持留空（相对路径）。
+# 会话 Cookie 要求页面与 /api 同源；显式填绝对地址会生成跨源资源 URL，资源请求不带 Cookie。
+BASE_URL=
 ```
 
 ### 3. 首次启动
@@ -152,12 +153,9 @@ cd frontend
 # 安装依赖
 pnpm install
 
-# 配置 API 地址（可选）
-# 方法一：修改 vite.config.ts 中的 base 选项
-# 方法二：设置环境变量 VITE_API_BASE_URL
-export VITE_API_BASE_URL=https://api.yourdomain.com
-
 # 构建
+# 前端不需要配置 API 地址：请求一律走同源相对路径 `/api/v1`。
+# 页面与 API 必须由同一个站点提供（Cookie 会话的要求），下面的 Nginx 配置即按此组织。
 pnpm run build
 ```
 
@@ -270,6 +268,7 @@ server {
         proxy_pass http://localhost:3000/uploads/;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
         
         # 大文件支持
         client_max_body_size 50M;
@@ -279,9 +278,21 @@ server {
     location /static/ {
         proxy_pass http://localhost:3000/static/;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # 智能体资源（头像等）
+    location /agents/ {
+        proxy_pass http://localhost:3000/agents/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
 ```
+
+> 后端需要 `TRUST_PROXY=1`（或代理跳数）：HTTPS 部署下会话 Cookie 的 `Secure`
+> 依赖 `X-Forwarded-Proto`。页面与 `/api` 必须同源；不要为前端配置独立的 API 域名。
 
 ### Nginx 超时配置说明
 

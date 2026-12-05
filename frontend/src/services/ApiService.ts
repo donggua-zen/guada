@@ -12,7 +12,6 @@ import axios, {
   type AxiosRequestConfig,
   type AxiosResponse,
 } from "axios";
-import { useStorage } from "@vueuse/core";
 import { getClientId } from "@/utils/clientId";
 import { NetworkError, AuthError, ApiError } from "@/utils/errors";
 import { t } from "@/locales";
@@ -119,60 +118,18 @@ interface ApiService
     MobileAccessApi,
     ClaudeImportApi {}
 
-/**
- * 把数据里的 http://localhost:<port>/ 前缀资源 URL 改写为相对路径。
- * 仅用于 Web（局域网访问）模式：后端 auto BASE_URL 下发的绝对资源 URL 指向
- * 后端本机的 localhost，手机等局域网客户端无法解析。改写为相对路径后由浏览器
- * 按当前页面 origin 解析（局域网模式下前端就由后端 serve，同源即后端）。
- * 浅递归遍历字符串字段，只命中 http://localhost: 开头的值，其余原样保留。
- */
-function rewriteLocalhostUrls(data: unknown, depth = 0): void {
-  if (!data || depth > 4) return;
-  if (Array.isArray(data)) {
-    for (const item of data) rewriteLocalhostUrls(item, depth + 1);
-    return;
-  }
-  if (typeof data !== "object") return;
-  for (const key of Object.keys(data as Record<string, unknown>)) {
-    const value = (data as Record<string, unknown>)[key];
-    if (typeof value === "string" && value.startsWith("http://localhost:")) {
-      try {
-        const url = new URL(value);
-        (data as Record<string, unknown>)[key] = url.pathname + url.search + url.hash;
-      } catch {
-        // 非法 URL 原样保留
-      }
-    } else if (value && typeof value === "object") {
-      rewriteLocalhostUrls(value, depth + 1);
-    }
-  }
-}
-
 class ApiService {
   baseURL: string;
-  /** useStorage('token') 的引用（读写 .value） */
-  tokenStore: { value: string };
   axiosInstance: AxiosInstance;
   chatStreamService: ChatStreamService;
   workspaceWatcherService: WorkspaceWatcherService;
   sessionEventsService: SessionEventsService;
-  /** Electron 环境下后端地址是否已初始化（幂等标记） */
-  private backendUrlInitialized = false;
 
   constructor(baseURL?: string) {
-    // Electron 环境使用动态获取的后端地址，Web 环境使用相对路径
-    const isElectron =
-      typeof window !== "undefined" && window.electronAPI !== undefined;
-
-    if (baseURL) {
-      this.baseURL = baseURL;
-    } else if (isElectron) {
-      this.baseURL = "http://localhost:3000/api/v1";
-    } else {
-      this.baseURL = "/api/v1";
-    }
-
-    this.tokenStore = useStorage("token", "");
+    // 页面与 API 恒为同源：Web 由 nginx/后端 serve 前端，桌面由主进程协议代理
+    // （guada-app://app → 127.0.0.1:<动态端口>）。凭据只存在于 HttpOnly Cookie，
+    // 因此这里不拼后端 origin，也不持有任何 token。
+    this.baseURL = baseURL ?? "/api/v1";
 
     // 创建 Axios 实例
     this.axiosInstance = axios.create({
@@ -186,6 +143,9 @@ class ApiService {
       // 解析结果用（曾致“加载消息失败 Se.events is not iterable”）。这里显式标记
       // 解析失败，由响应拦截器统一 reject；空 body 归一为 null。
       transformResponse: [parseJsonBody],
+      // 跨源部署不再支持（Cookie 会话要求同源）；同源请求无需 withCredentials，
+      // 但显式打开便于经代理转发时携带 Cookie。
+      withCredentials: true,
     });
 
     // 添加响应拦截器处理通用错误
@@ -202,16 +162,6 @@ class ApiService {
             `${t("session.api.invalidJsonBody")}: ${body.snippet}`,
             response.status,
           );
-        }
-        // Web（局域网访问）模式：后端 auto BASE_URL 把资源 URL 定格成
-        // http://localhost:<port>/uploads/...，手机浏览器解析不了 localhost，
-        // 改写为相对路径
-        if (
-          typeof window !== "undefined" &&
-          window.electronAPI === undefined &&
-          response.data
-        ) {
-          rewriteLocalhostUrls(response.data);
         }
         // 空 body（204/空串）归一为 null：原来 `data ? data : response` 会把整个
         // AxiosResponse 对象当业务结果返回（无业务字段 → 调用方解构报错）
@@ -265,14 +215,10 @@ class ApiService {
       },
     );
 
-    // 添加请求拦截器动态设置 token 和 clientId
+    // 请求拦截器：只补客户端标识。凭据由浏览器自动携带（HttpOnly 会话 Cookie），
+    // 页面脚本拿不到，也不应该往 Authorization 里塞任何东西。
     this.axiosInstance.interceptors.request.use(
       (config) => {
-        const token =
-          sessionStorage.getItem("token") || localStorage.getItem("token");
-        if (token) {
-          config.headers.Authorization = `Bearer ${token}`;
-        }
         config.headers["X-Client-Id"] = getClientId();
         return config;
       },
@@ -289,51 +235,6 @@ class ApiService {
   }
 
   /**
-   * 初始化后端地址（针对 Electron 环境）
-   * @param knownPort 已同步获取到的后端端口；传入时直接同步设置 baseURL，避免异步 IPC 竞态
-   */
-  async initBackendUrl(knownPort?: number | null): Promise<void> {
-    const isElectron =
-      typeof window !== "undefined" && window.electronAPI !== undefined;
-    if (isElectron && !this.baseURL.includes("localhost:3000")) {
-      return;
-    }
-
-    // 刷新场景：端口已通过同步 IPC 拿到，直接设置，无需再走异步 getAppInfo()
-    if (knownPort) {
-      this.baseURL = `http://localhost:${knownPort}/api/v1`;
-      this.axiosInstance.defaults.baseURL = this.baseURL;
-      this.backendUrlInitialized = true;
-      console.log(`🔗 API 服务已连接到后端端口: ${knownPort}`);
-      return;
-    }
-
-    try {
-      const info = await window.electronAPI!.getAppInfo();
-      if (info.backendPort) {
-        this.baseURL = `http://localhost:${info.backendPort}/api/v1`;
-        this.axiosInstance.defaults.baseURL = this.baseURL;
-        this.backendUrlInitialized = true;
-        console.log(`🔗 API 服务已连接到后端端口: ${info.backendPort}`);
-      }
-    } catch (error) {
-      console.error("❌ 获取后端端口失败:", error);
-    }
-  }
-
-  /**
-   * 确保后端地址已初始化（幂等）。
-   * Electron 环境下任何请求发出前等待端口确定，避免抢在默认 localhost:3000 上
-   */
-  async ensureBackendUrlReady(): Promise<void> {
-    if (this.backendUrlInitialized) return;
-    const isElectron =
-      typeof window !== "undefined" && window.electronAPI !== undefined;
-    if (!isElectron) return;
-    await this.initBackendUrl();
-  }
-
-  /**
    * 通用请求方法
    * 泛型默认保持 any：这是 API 层唯一的动态逃逸口 —— 16 个领域模块与个别组件
    * （如 LocalTools）存在 80+ 处不带泛型实参的裸调用，依赖默认 any 落到各自的
@@ -344,8 +245,6 @@ class ApiService {
     endpoint: string,
     options?: AxiosRequestConfig,
   ): Promise<T> {
-    // Electron 环境下确保后端地址已初始化，避免请求抢在端口就绪前发出
-    await this.ensureBackendUrlReady();
     try {
       const response = await this.axiosInstance({
         url: endpoint,
@@ -484,6 +383,7 @@ class ApiService {
     this.sessionEventsService.setWorkspaceWatch(sessionId, scopes, enabled);
   }
 
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 负载来自 WebSocket 动态 JSON，由 SessionEventsService 收窄
   onWorkspaceEvent(callback: (event: any) => void): () => void {
     return this.sessionEventsService.onWorkspaceEvent(callback);
   }

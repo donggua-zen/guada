@@ -313,8 +313,8 @@ api.registerRoute({
 ```
 
 - 对外 URL：`/api/v1/plugins/<id>/http/<path>`
-- **控制器级 `AuthGuard`**：需要登录态。`<img>` 等无法带 Authorization 的请求要改用
-  `?token=`（`AuthGuard` 支持 query token 与 `ws_token` cookie）
+- **全局 `AuthGuard`**：需要登录态。`<img>`/`<iframe>` 等标签的请求由浏览器自动携带
+  HttpOnly 会话 Cookie（同源），**不要**再往 URL 里拼 `?token=`（已不支持）
 - 插件禁用后立即 404；卸载清空
 
 ---

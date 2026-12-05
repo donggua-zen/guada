@@ -62,23 +62,15 @@ document.documentElement.classList.add(...platformClasses);
 // 设备像素网格变量：挂载前写入，首帧即是吸附后的几何（避免首屏一次重排）
 initDevicePixelGrid();
 
-// 页面刷新标志：首次导航时强制服务端验证 token，后续路由切换不再重复验证
+// 页面刷新标志：首次导航向服务端确认会话（凭 HttpOnly Cookie），后续路由切换用内存标记
 let isInitialPageLoad = true;
 
-// Electron 环境下：同步查询后端状态，在 Vue 挂载前确定初始值（防刷新闪烁）
+// Electron 环境下：同步查询后端是否就绪，在 Vue 挂载前确定初始值（防刷新闪烁）。
+// API 与资源都走同源相对路径（打包版由 guada-app:// 协议代理注入 Cookie），
+// 前端不再需要知道后端动态端口，也不再设置 baseURL。
 if (isElectron && window.electronAPI?.getBackendStatusSync) {
   const status = window.electronAPI.getBackendStatusSync();
   backendReady.value = status.ready;
-  // 刷新场景：后端已在运行，同步 IPC 已携带真实端口。
-  // 立即设置 baseURL，确保首屏请求（checkAuth / loadAppearanceSettings）
-  // 不会抢在异步获取端口前打到默认的 localhost:3000
-  if (status.ready && status.port) {
-    apiService.initBackendUrl(status.port);
-  }
-}
-// 刷新场景兜底：后端已就绪但端口未知时，再走异步获取
-if (isElectron && backendReady.value) {
-  apiService.initBackendUrl();
 }
 
 // 配置 NProgress
@@ -259,7 +251,7 @@ router.beforeEach(async (to, from, next) => {
 
   // 3. 正常的鉴权逻辑
   if (to.meta.requiresAuth) {
-    // 首次导航：统一入口决策（已有 token 则服务端校验；否则按免密状态自动进入或转登录页）
+    // 首次导航：统一入口决策（向服务端确认 Cookie 会话，或按免密状态自动进入 / 转登录页）
     if (isInitialPageLoad) {
       isInitialPageLoad = false;
       const entry = await authStore.ensureEntry();
@@ -271,8 +263,8 @@ router.beforeEach(async (to, from, next) => {
       return next();
     }
 
-    // 后续路由切换：只检查本地是否有 token，不重复调用 API
-    // token 过期由页面内具体 API 请求自行验证（401 会统一触发跳转）
+    // 后续路由切换：只读内存里的进入标记，不重复调用 API
+    // 会话过期由页面内具体 API 请求自行验证（401 会统一触发跳转）
     if (!authStore.isAuthenticated) {
       return next("/login");
     }
@@ -413,26 +405,20 @@ if (isElectron && !backendReady.value && window.electronAPI?.waitBackendReady) {
     }
   }, 60000);
 
-  window.electronAPI.waitBackendReady().then((data) => {
+  window.electronAPI.waitBackendReady().then(async (data) => {
     clearTimeout(timeoutId);
     if (backendError.value) return; // 已显示超时错误，不再覆盖
     if (data.port) {
       console.log(` 后端已就绪，端口: ${data.port}`);
-      apiService.initBackendUrl().then(async () => {
-        // 关键时序：先让主题就绪（插件清单 + 主题 CSS 应用完成），再放行守卫
-        // 并跳回主页面——此刻用户仍停留在品牌加载页（/empty），切换后主页面
-        // 首帧即为用户所选主题，全程无闪烁。
-        // backendReady 置位必须放在 await 之后：否则路由守卫（main.js:186-193）
-        // 会在加载页状态时提前放行导航，主题尚未就绪导致闪变。
-        await ensureThemeReady();
-        backendReady.value = true;
-        loadBrowserSettingsWhenReady();
-        // 如果当前在加载页，跳回原始目标
-        if (router.currentRoute.value.path === "/empty") {
-          const redirect = router.currentRoute.value.query.redirect || "/";
-          router.replace(typeof redirect === "string" ? redirect : "/");
-        }
-      });
+      // API 走同源相对路径（桌面由 guada-app:// 协议代理），无需设置 baseURL
+      await ensureThemeReady();
+      backendReady.value = true;
+      loadBrowserSettingsWhenReady();
+      // 如果当前在加载页，跳回原始目标
+      if (router.currentRoute.value.path === "/empty") {
+        const redirect = router.currentRoute.value.query.redirect || "/";
+        router.replace(typeof redirect === "string" ? redirect : "/");
+      }
     } else {
       console.error("❌ 后端启动失败:", data.error);
       backendError.value = data.error || "后端启动失败";

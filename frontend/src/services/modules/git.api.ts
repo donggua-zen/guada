@@ -215,17 +215,16 @@ export const gitApi: GitApi = {
     onText: (text: string) => void,
     signal?: AbortSignal,
   ) {
-    const accessToken =
-      sessionStorage.getItem("token") || localStorage.getItem("token");
     const response = await fetch(
       `${this.baseURL}/sessions/${sessionId}/git/generate-commit-message`,
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
           "X-Client-Id": getClientId(),
         },
+        // 凭据由浏览器自动携带的会话 Cookie 提供
+        credentials: "same-origin",
         body: JSON.stringify({ includeUnstaged }),
         signal,
       },

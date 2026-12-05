@@ -37,13 +37,17 @@ AuthenticatorService ─── 「请求 → 主体」的唯一裁决点
 
 ## 二、关键设计决定
 
-### 1. 外部登录成功后仍签发本应用的令牌
+### 1. 外部登录成功后仍签发本应用的会话令牌
 
-令牌是自包含 JWT，要经三条通道传输：`Authorization: Bearer`、URL 里的 `?token=`
-（图片与文件请求）、WebSocket 子协议。如果让 provider 自己决定令牌形态，
-每换一种登录方式，这三条通道和四处校验点（HTTP 守卫、两个 WebSocket 网关、
-html-preview）都要重做。所以无论怎么登录，
+令牌是自包含 JWT，但只经一条通道传输：**同源 HttpOnly 会话 Cookie**（`guada_session`）。
+如果让 provider 自己决定令牌形态，每换一种登录方式，凭据提取、四处校验点
+（HTTP 守卫、两个 WebSocket 网关、html-preview）都要重做。所以无论怎么登录，
 最后都由 `SessionTokenService` 签发同一种令牌，provider 只负责「认出这个人」。
+
+URL 里不再出现任何登录令牌，响应体也不再返回令牌：
+- 浏览器侧没有可被 XSS 窃取的凭据（HttpOnly + SameSite=Strict）；
+- 附件/预览/WS 都靠浏览器自动携带 Cookie；
+- 桌面生产形态由主进程代理注入 Cookie（见「传输模型」）。
 
 代价是令牌仍然无法吊销（见「已知限制」）。
 
@@ -84,6 +88,56 @@ html-preview）都要重做。所以无论怎么登录，
 
 升级前签发的令牌载荷只有用户名，没有主体 id。`SessionTokenService` 仍把它
 解析为本地账户主体，升级后已登录的用户不会被登出。
+
+## 二·五、传输模型（Cookie 会话）
+
+```
+Web / 局域网：页面与 API 同源（nginx 或后端 serve SPA）
+    浏览器 ──相对路径 + Cookie──▶ 后端
+    事件/终端 WS ──握手头 Cookie + Origin 同源──▶ 后端
+
+桌面生产：页面 guada-app://app
+    渲染进程 ──相对路径──▶ 主进程 protocol.handle ──注入 Cookie──▶ 127.0.0.1:<动态端口>
+    渲染进程 ──ws://127.0.0.1:<port>──▶ 主进程 webRequest 注入 Cookie / 改写 Origin
+
+桌面开发：页面 http://localhost:5173，/api 经 Vite 代理（ws:true），Cookie 天然同站
+```
+
+桌面主进程的 Cookie 罐会把「记住我」的持久 Cookie 用 `safeStorage` 加密写入
+`<userData>/desktop-session.v1`（Windows DPAPI / macOS Keychain / Linux libsecret），
+启动时在创建窗口前恢复；会话 Cookie 仍只留内存。无系统加密后端时自动不落盘。
+详见 `docs/ELECTRON_DEPLOYMENT.md` 的「桌面页面源与鉴权」。
+
+### 凭据链
+
+```
+AuthGuard ─▶ CredentialExtractor ─▶ AuthenticatorService ─▶ 验证器注册表
+             {kind:'session-cookie', value}      │ 无凭据 → provider.resolveAnonymous()
+             {kind:'api-token', value}           │ invalid → 401
+                                                 ▼
+                                             AuthPrincipal
+```
+
+- 本次只注册 `session-cookie`。`Authorization` 头存在但类型不受支持时返回 401
+  并说明原因，**不降级为匿名**——带了凭据却被当成没带，比明确拒绝更危险。
+- 未来客户端（CLI / 原生 App / 第三方）：新增不透明 API Token，签/吊销放在设置页，
+  只需实现并注册一个 `kind: "api-token"` 的验证器；提取器、守卫、两个 WS 网关、
+  CSRF 都不需要改。届时 Cookie 会话继续只服务浏览器。
+- CSRF：写请求且带会话 Cookie 时校验 `Sec-Fetch-Site` / `Origin`；
+  `Authorization` 天然免疫。`SameSite=Strict` 是主防线，中间件是纵深。
+
+### 预览 iframe
+
+预览内容不可信，不能拿会话 Cookie。HTML/Markdown 渲染前由受保护的
+`POST /sessions/:id/workspace/preview-ticket` 换一张 HMAC 票据（绑定会话、30 分钟、
+进程级随机密钥），拼在路径里；iframe `sandbox` 去掉 `allow-same-origin`，
+响应带 `CSP: sandbox allow-scripts` 与 `nosniff`。票据泄露只影响该会话的预览文件且很快过期。
+
+### 部署要求
+
+- **必须同源部署**：页面与 `/api` 由同一源提供。跨源部署不再支持 Cookie 会话。
+- 反代需设置 `TRUST_PROXY` 并转发 `X-Forwarded-Proto`，否则 HTTPS 下不会设置 Secure Cookie。
+- `BASE_URL` 保持留空（相对路径）；显式设置会生成跨源绝对地址，资源请求将不带 Cookie。
 
 ## 三、换登录方式怎么做
 
@@ -180,7 +234,7 @@ runAuthProviderContract('ldap', { make, login });
   整页加载时路由要等目标页组件加载完才完成首次导航，在那之前路由的当前地址
   一直是初始值。此时若因 401 跳转，回调页地址里的一次性授权码就丢了，
   用户会陷入「点登录 → 被送回 → 再点」的循环。
-- **已登录进入时也要取登录方式**。入口决策发现有有效令牌就直接放行，
+- **已登录进入时也要取登录方式**。入口决策确认会话有效就直接放行，
   但刷新后 store 是新的；不补查一次，设置页的开关会停在缺省值（显示成可改）。
 
 ## 五、已知限制
@@ -188,15 +242,15 @@ runAuthProviderContract('ldap', { make, login });
 | 限制 | 说明 |
 |---|---|
 | 单用户，数据不隔离 | 登录只回答「能不能进」。按用户隔离数据需要给业务实体加归属，见 [single-account.md](single-account.md) 的「后续多用户如何衍生」 |
-| 令牌无法吊销 | 改密码、退出登录都不会让已签发的令牌失效，7 天后自然过期 |
-| 桌面版没有 OIDC 回调 | 桌面版前端跑在 `file://`、后端端口动态分配，外部体系跳不回来；需要补自定义协议与深度链接。桌面版请用 `local` |
+| 令牌无法吊销 | 改密码、退出登录都不会让已签发的令牌失效，7 天后自然过期（登出只清浏览器/主进程的 Cookie） |
+| 桌面版没有 OIDC 回调 | 桌面页面是 `guada-app://app`、后端端口动态分配，外部体系跳不回来；需要补深度链接。桌面版请用 `local` |
 | 不支持 EdDSA 签名 | 依赖的 jsonwebtoken 9.0.3 不认 Ed25519 密钥；只用 EdDSA 的外部体系会被明确拒绝。主流服务缺省是 RS256 或 ES256 |
 | 待处理的跳转请求在内存里 | 后端重启后，重启前发起的登录需要重新发起（10 分钟内有效） |
 | 外部资料的镜像不在容器卷里 | 落在设置目录（Docker 容器内缺省 `/app/.config`，不在持久化卷里），容器重建后需要重新登录一次 |
 
 安全方面另有几项既有的问题不在这次范围内，列在这里免得被这次改动掩盖：
-`GET /settings` 公开且未脱敏；JWT 密钥在未配置时落到代码里的兜底值；
-令牌会出现在 URL 里。
+`GET /settings` 公开且未脱敏；JWT 密钥在未配置时落到代码里的兜底值。
+（登录令牌已不再出现在 URL、响应体或浏览器可读的存储里。）
 
 ## 六、代码地图
 
@@ -210,6 +264,11 @@ runAuthProviderContract('ldap', { make, login });
 | OIDC 资料镜像 | `backend-ts/src/modules/auth/oidc-account.store.ts` |
 | 请求 → 主体 的裁决点 | `backend-ts/src/modules/auth/authenticator.service.ts` |
 | 会话令牌 | `backend-ts/src/modules/auth/session-token.service.ts` |
+| 会话 Cookie 写入/清除 | `backend-ts/src/modules/auth/session-cookie.service.ts` |
+| 凭据提取 + 验证器注册表 | `backend-ts/src/modules/auth/credentials/` |
+| CSRF 中间件 | `backend-ts/src/common/middleware/csrf.middleware.ts` |
+| 预览票据（iframe） | `backend-ts/src/modules/chat/preview-ticket.service.ts` |
+| 桌面协议代理与 Cookie 罐 | `electron/main.ts`（`guada-app` 段）、`electron/desktop-session-jar.ts`、`electron/desktop-session-store.ts` |
 | 守卫（全局） | `backend-ts/src/modules/auth/auth.guard.ts` |
 | 登录入口 | `backend-ts/src/modules/auth/auth.controller.ts` |
 | 装配 | `backend-ts/src/modules/auth/auth.module.ts` |
@@ -219,7 +278,11 @@ runAuthProviderContract('ldap', { make, login });
 | 覆盖 | 路径 |
 |---|---|
 | 注册表选择机制 | `backend-ts/test/auth/auth-provider-registry.spec.ts` |
-| 守卫 / 裁决点 / 会话令牌 | `backend-ts/test/auth/auth.guard.spec.ts` |
+| 守卫 / 裁决点 / 会话令牌 / Cookie | `backend-ts/test/auth/auth.guard.spec.ts`、`backend-ts/test/auth/session-cookie.spec.ts` |
+| 凭据验证器链可扩展性 | `backend-ts/test/auth/credential-verifier-chain.spec.ts` |
+| HTTP 级登录 → 会话 → 登出流程 | `backend-ts/test/auth/auth.http-flow.spec.ts` |
+| CSRF 负例 | `backend-ts/test/common/csrf.middleware.spec.ts` |
+| 预览票据 | `backend-ts/test/chat/preview-ticket.spec.ts` |
 | 容器装配（外部注册的 provider 真的被解析到） | `backend-ts/test/auth/auth.module.wiring.spec.ts` |
 | 端口契约 | `backend-ts/test/auth/contracts/` |
 | OIDC 协议与必须失败的用例 | `backend-ts/test/auth/oidc/oidc-client.spec.ts` |

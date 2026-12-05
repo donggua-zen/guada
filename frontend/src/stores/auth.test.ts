@@ -62,6 +62,7 @@ vi.mock("@/services/ApiService", () => ({
     autoLogin: vi.fn(),
     getProfile: vi.fn(),
     login: vi.fn(),
+    logout: vi.fn(),
     authorize: vi.fn(),
     completeLogin: vi.fn(),
   },
@@ -72,9 +73,9 @@ import { apiService } from "@/services/ApiService";
 
 const api = apiService as any;
 
-function tokenResponse(user: Record<string, unknown> = {}) {
+/** 登录类端点只返回用户视图（凭据在 HttpOnly Cookie 里） */
+function loginResult(user: Record<string, unknown> = {}) {
   return {
-    accessToken: "tok",
     user: { username: "guada", passwordSet: false, ...user },
   };
 }
@@ -99,7 +100,8 @@ describe("authStore 免密入口决策", () => {
     setActivePinia(createPinia());
     localStorage.clear();
     sessionStorage.clear();
-    vi.clearAllMocks();
+    // resetAllMocks：clearAllMocks 只清调用记录，mockResolvedValue 会跨用例泄漏
+    vi.resetAllMocks();
     hoisted.assigned.length = 0;
   });
 
@@ -120,9 +122,9 @@ describe("authStore 免密入口决策", () => {
     expect(api.getAuthStatus).toHaveBeenCalledTimes(3);
   });
 
-  it("ensureEntry：免密 → 自动进入并持有 token", async () => {
+  it("ensureEntry：免密 → 自动进入（服务端下发会话 Cookie）", async () => {
     api.getAuthStatus.mockResolvedValue({ passwordSet: false });
-    api.autoLogin.mockResolvedValue(tokenResponse());
+    api.autoLogin.mockResolvedValue(loginResult());
     const store = useAuthStore();
 
     await expect(store.ensureEntry()).resolves.toBe("entered");
@@ -154,8 +156,8 @@ describe("authStore 免密入口决策", () => {
     await expect(store.ensureEntry()).resolves.toBe("unavailable");
   });
 
-  it("ensureEntry：已有有效 token → 直接进入，不尝试自动进入", async () => {
-    sessionStorage.setItem("token", "existing");
+  it("ensureEntry：需要登录且 Cookie 仍有效 → 直接进入，不尝试自动进入", async () => {
+    api.getAuthStatus.mockResolvedValue({ passwordSet: true, authRequired: true });
     api.getProfile.mockResolvedValue({ username: "guada", passwordSet: true });
     const store = useAuthStore();
 
@@ -165,30 +167,48 @@ describe("authStore 免密入口决策", () => {
     expect(api.autoLogin).not.toHaveBeenCalled();
   });
 
+  it("ensureEntry：需要登录且没有有效会话 → 登录页", async () => {
+    api.getAuthStatus.mockResolvedValue({ passwordSet: true, authRequired: true });
+    api.getProfile.mockRejectedValue({ statusCode: 401 });
+    const store = useAuthStore();
+
+    await expect(store.ensureEntry()).resolves.toBe("login");
+    expect(store.isAuthenticated).toBe(false);
+    expect(api.autoLogin).not.toHaveBeenCalled();
+  });
+
   it("ensureEntry：已登录进入时补查一次登录方式（刷新后设置页据此裁剪），且不阻塞进入", async () => {
-    sessionStorage.setItem("token", "existing");
+    api.getAuthStatus.mockResolvedValueOnce(redirectOnlyStatus());
     api.getProfile.mockResolvedValue({ username: "alice", provider: "oidc", passwordSet: false });
-    api.getAuthStatus.mockResolvedValue(redirectOnlyStatus());
     const store = useAuthStore();
 
     await expect(store.ensureEntry()).resolves.toBe("entered");
 
     // 进入时不等待这次查询；稍后状态到达，计算属性随之更新
     await vi.waitFor(() => expect(store.authStatus?.provider.id).toBe("oidc"));
-    expect(api.getAuthStatus).toHaveBeenCalledTimes(1);
     expect(store.editableProfile).toBe(false);
     expect(store.managesPassword).toBe(false);
   });
 
-  it("ensureEntry：陈旧 token 失效 → 清 token 后按免密进入（不再卡登录页）", async () => {
-    sessionStorage.setItem("token", "stale");
-    api.getProfile.mockRejectedValue({ statusCode: 401 });
+  it("ensureEntry：会话已过期 → 按免密状态重新进入（不再卡登录页）", async () => {
     api.getAuthStatus.mockResolvedValue({ passwordSet: false });
-    api.autoLogin.mockResolvedValue(tokenResponse());
+    api.autoLogin.mockResolvedValue(loginResult());
     const store = useAuthStore();
 
     await expect(store.ensureEntry()).resolves.toBe("entered");
     expect(store.isAuthenticated).toBe(true);
+  });
+
+  it("启动时清理旧版本遗留的 token / user（凭据只在 Cookie 里）", () => {
+    localStorage.setItem("token", "legacy");
+    sessionStorage.setItem("token", "legacy");
+    localStorage.setItem("user", "{}");
+
+    useAuthStore();
+
+    expect(localStorage.getItem("token")).toBeNull();
+    expect(sessionStorage.getItem("token")).toBeNull();
+    expect(localStorage.getItem("user")).toBeNull();
   });
 });
 
@@ -197,7 +217,7 @@ describe("authStore 登录方式（authStatus.provider）", () => {
     setActivePinia(createPinia());
     localStorage.clear();
     sessionStorage.clear();
-    vi.clearAllMocks();
+    vi.resetAllMocks();
   });
 
   it("跳转式 provider：需要登录，不托管密码，资料不可改，只有跳转入口", async () => {
@@ -316,7 +336,8 @@ describe("authStore 跳转式登录", () => {
     setActivePinia(createPinia());
     localStorage.clear();
     sessionStorage.clear();
-    vi.clearAllMocks();
+    // resetAllMocks：clearAllMocks 只清调用记录，mockResolvedValue 会跨用例泄漏
+    vi.resetAllMocks();
     hoisted.assigned.length = 0;
   });
 
@@ -343,13 +364,13 @@ describe("authStore 跳转式登录", () => {
     expect(pendingRedirect().redirectAfter).toBe("/");
   });
 
-  it("completeRedirectLogin：state 对得上 → 换凭据、清掉暂存、返回跳回目标", async () => {
+  it("completeRedirectLogin：state 对得上 → 换会话、清掉暂存、返回跳回目标", async () => {
     sessionStorage.setItem(
       "auth.redirect",
       JSON.stringify({ methodId: "oidc", state: "st-1", redirectAfter: "/chat/abc" }),
     );
     api.completeLogin.mockResolvedValue(
-      tokenResponse({ username: "alice", provider: "oidc" }),
+      loginResult({ username: "alice", provider: "oidc" }),
     );
     const store = useAuthStore();
 
@@ -357,8 +378,8 @@ describe("authStore 跳转式登录", () => {
 
     expect(api.completeLogin).toHaveBeenCalledWith("oidc", "code", "st-1");
     expect(store.isAuthenticated).toBe(true);
-    expect(sessionStorage.getItem("token")).toBe("tok");
-    // 外部登录不「记住」：不落 localStorage
+    // 浏览器侧不保存任何凭据
+    expect(sessionStorage.getItem("token")).toBeNull();
     expect(localStorage.getItem("token")).toBeNull();
     expect(pendingRedirect()).toBeNull();
   });
@@ -384,12 +405,15 @@ describe("authStore 跳转式登录", () => {
     expect(api.completeLogin).not.toHaveBeenCalled();
   });
 
-  it("logout 清掉跳转暂存", () => {
+  it("logout 清掉跳转暂存并调用服务端清除 Cookie", async () => {
     sessionStorage.setItem("auth.redirect", "{}");
+    api.logout.mockResolvedValue({ success: true });
     const store = useAuthStore();
 
-    store.logout();
+    await store.logout();
 
+    expect(api.logout).toHaveBeenCalledTimes(1);
     expect(pendingRedirect()).toBeNull();
+    expect(store.isAuthenticated).toBe(false);
   });
 });

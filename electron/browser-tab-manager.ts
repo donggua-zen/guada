@@ -289,7 +289,9 @@ export class BrowserWebviewManager {
     // 仅在真正离开应用页面时才清理（刷新/导航到非 app URL）
     mainWindow.webContents.on("did-start-navigation", (_e, url, _isInPlace, isMainFrame) => {
       if (!isMainFrame) return;
+      // 应用页面：Vite 开发源、特权协议（生产）与旧 file://（兼容）
       const isAppUrl = url.startsWith("http://localhost:5173") ||
+                       url.startsWith("guada-app://app/") ||
                        url.startsWith("file://") ||
                        url === "about:blank";
       if (!isAppUrl) {

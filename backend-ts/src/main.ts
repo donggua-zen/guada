@@ -4,11 +4,13 @@ import { WinstonModule } from 'nest-winston';
 import { AppModule } from "./app.module";
 import { JobRegistryService } from "./modules/jobs/job-registry.service";
 import { AllExceptionsFilter } from "./common/filters/all-exceptions.filter";
-import { UrlService } from "./common/services/url.service";
 import { resolveAttachmentResponseHeaders } from "./common/utils/attachment-serving.util";
 import { createWinstonConfig } from './common/logger/winston.config';
 import { RequestTimingInterceptor } from "./common/interceptors/request-timing.interceptor";
 import { createHttpCompression } from "./common/middleware/http-compression.middleware";
+import { createCsrfMiddleware } from "./common/middleware/csrf.middleware";
+import { allowedOriginsFromEnv } from "./common/utils/origin.util";
+import { SESSION_COOKIE_NAME } from "./modules/auth/session-cookie.service";
 import { resolveSessionsBasePath } from "./common/utils/session-path.util";
 import * as express from "express";
 import * as path from "path";
@@ -171,6 +173,27 @@ async function bootstrap() {
   // 设置全局 API 前缀
   app.setGlobalPrefix("api/v1");
 
+  // 反向代理后还原协议与来源：nginx 会传 X-Forwarded-Proto；会话 Cookie 的 Secure
+  // 属性与 CSRF 的同源判断都依赖它。由 TRUST_PROXY 显式开启（Docker 默认开）。
+  const trustProxy = process.env.TRUST_PROXY;
+  if (trustProxy && trustProxy !== "0" && trustProxy !== "false") {
+    const instance = app.getHttpAdapter().getInstance() as unknown as {
+      set: (key: string, value: unknown) => void;
+    };
+    instance.set(
+      "trust proxy",
+      trustProxy === "true"
+        ? true
+        : /^\d+$/.test(trustProxy)
+          ? Number(trustProxy)
+          : trustProxy,
+    );
+  }
+
+  // 允许的来源：同源请求（无 Origin）始终放行；跨源的显式白名单由 ALLOWED_ORIGINS
+  // 配置（非生产环境自动补 Vite 开发源）。CORS 与 CSRF 共用这一份列表。
+  const allowedOrigins = allowedOriginsFromEnv();
+
   // JSON API 一律禁止浏览器/中间层缓存：移动端浏览器会对无 Cache-Control 的 GET 做
   // 启发式缓存，坏响应（中间层注入/截断）被缓存后用户刷新也无法自愈（曾致
   // "加载消息失败 Se.events is not iterable" 刷新无效）。controller 内后执行的
@@ -189,6 +212,15 @@ async function bootstrap() {
   // express.static 之前才能覆盖静态资源与 SPA 兜底路由。
   // HTTP_COMPRESSION=off 可整条旁路（出问题时的 kill switch）。
   app.use(createHttpCompression());
+
+  // CSRF 纵深：会话 Cookie 已用 SameSite=Strict（跨站请求不带 Cookie），这里再校验
+  // Origin / Sec-Fetch-Site，覆盖登录类端点与老浏览器的场景。
+  app.use(
+    createCsrfMiddleware({
+      allowedOrigins,
+      sessionCookieName: SESSION_COOKIE_NAME,
+    }),
+  );
 
   // 基础静态文件目录（程序自带资源，如图片、模型等）
   const staticPath = process.env.STATIC_DIR || path.join(__dirname, "..", "static");
@@ -270,9 +302,19 @@ async function bootstrap() {
     }),
   );
 
+  // Cookie 会话要求来源边界收紧：同源请求（浏览器不发 Origin 或发自身 origin）放行；
+  // 跨源只认显式白名单。原来的 `origin: true` 会把任意站点反射成允许来源，配合
+  // credentials 等于对会话 Cookie 门户洞开。
   app.enableCors({
-    origin: true,          // 反射请求的 Origin（不用通配符 *，否则浏览器拒收 credentials）
-    credentials: true,     // 允许跨域请求携带 cookie（Markdown 预览图片走 html-preview 鉴权）
+    origin: (
+      origin: string | undefined,
+      callback: (err: Error | null, allow?: boolean) => void,
+    ) => {
+      if (!origin) return callback(null, true);
+      return callback(null, allowedOrigins.includes(origin));
+    },
+    credentials: true,
+    maxAge: 600,
   });
 
   // 局域网访问（可选）：把打包的前端 SPA 也交给后端 serve，手机等局域网设备
@@ -324,13 +366,9 @@ async function bootstrap() {
   const address = app.getHttpServer().address();
   const actualPort = typeof address === 'string' ? address.split(':').pop() : address.port;
 
-  // 如果是自动模式，动态设置 BASE_URL
-  const urlService = app.get(UrlService);
-  if (urlService.isAutoMode()) {
-    const baseUrl = `http://localhost:${actualPort}`;
-    urlService.setBaseUrl(baseUrl);
-    console.log(`BASE_URL 已动态设置为: ${baseUrl}`);
-  }
+  // BASE_URL=__auto__ 时保持相对路径：资源地址由前端按同源解析（Web 与桌面协议代理
+  // 都是同源），不再把 http://localhost:<动态端口> 写进响应体。显式配置 BASE_URL 的
+  // 部署仍返回绝对地址。见 UrlService.toResourceAbsoluteUrl。
 
   console.log(`Application is running on: http://localhost:${actualPort} (host: ${listenHost})`);
   if (listenHost === "0.0.0.0") {

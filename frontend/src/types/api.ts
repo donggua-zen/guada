@@ -252,7 +252,8 @@ export interface User {
 }
 
 /**
- * 认证令牌
+ * 认证令牌（已废弃：凭据只走 HttpOnly 会话 Cookie，响应体不含令牌）
+ * @deprecated
  */
 export interface AuthToken {
     accessToken: string
@@ -295,7 +296,7 @@ export interface ApiResponses {
     deleteTurn: { success: boolean }
 
     // 认证相关
-    login: { accessToken: string; user: User }
+    login: { user: User }
     getProfile: User
     updateProfile: User
 

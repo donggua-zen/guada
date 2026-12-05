@@ -26,9 +26,8 @@ export interface AuthorizeResult {
   state: string;
 }
 
-/** 登录凭据（与 LoginResponse 同形，后端不返回 tokenType） */
-export interface AuthCredentials {
-  accessToken: string;
+/** 登录/跳转回调结果：凭据在 HttpOnly Cookie 里，响应体只有用户视图 */
+export interface AuthResult {
   user: User;
 }
 
@@ -36,16 +35,20 @@ export interface AuthCredentials {
  * 认证与账户 API（单账户）
  *
  * 登录方式由后端的认证 provider 决定（见 GET /auth/status）：
- * - 不需要登录时 `/auth/auto-login` 直接签发凭据；
+ * - 不需要登录时 `/auth/auto-login` 直接下发会话 Cookie；
  * - 账号密码走 `/auth/login`；
- * - 跳转式登录（如 OIDC）先 `/auth/authorize` 拿授权地址，回来后 `/auth/callback` 换凭据。
+ * - 跳转式登录（如 OIDC）先 `/auth/authorize` 拿授权地址，回来后 `/auth/callback` 换 Cookie。
+ *
+ * 浏览器侧不持有任何令牌：请求自动携带会话 Cookie，登出由服务端清除 Cookie。
  */
 export interface AuthApi {
   getAuthStatus(): Promise<AuthStatus>;
   login(credentials: LoginRequest): Promise<LoginResponse>;
-  autoLogin(): Promise<AuthCredentials>;
+  autoLogin(): Promise<AuthResult>;
+  /** 退出登录：服务端清除会话 Cookie（无状态 JWT，不做吊销） */
+  logout(): Promise<{ success: boolean }>;
   authorize(methodId?: string): Promise<AuthorizeResult>;
-  completeLogin(methodId: string, code: string, state: string): Promise<AuthCredentials>;
+  completeLogin(methodId: string, code: string, state: string): Promise<AuthResult>;
   getProfile(): Promise<User>;
   updateProfile(data: UpdateProfilePayload): Promise<User>;
   changePassword(
@@ -68,7 +71,13 @@ export const authApi: AuthApi = {
   },
 
   async autoLogin(this: ApiContext) {
-    return await this._request<AuthCredentials>("/auth/auto-login", {
+    return await this._request<AuthResult>("/auth/auto-login", {
+      method: "POST",
+    });
+  },
+
+  async logout(this: ApiContext) {
+    return await this._request<{ success: boolean }>("/auth/logout", {
       method: "POST",
     });
   },
@@ -81,7 +90,7 @@ export const authApi: AuthApi = {
   },
 
   async completeLogin(this: ApiContext, methodId: string, code: string, state: string) {
-    return await this._request<AuthCredentials>("/auth/callback", {
+    return await this._request<AuthResult>("/auth/callback", {
       method: "POST",
       data: { methodId, code, state },
     });

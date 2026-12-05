@@ -8,7 +8,10 @@
  * 连接监督与旧 SSE 版一致：可见性/网络恢复触发重连、30s watchdog、150s 无活动判死、
  * 指数退避 2s→30s；重连成功后重放 watch 集合。
  */
+/* eslint-disable @typescript-eslint/no-explicit-any -- 服务端帧是动态 JSON（ready/snapshot/ack/event/workspace 多形态），
+   入口按宽类型接收后逐字段收窄；逐处 narrow 只会增加噪音，不提升运行时安全性 */
 import { getClientId } from "@/utils/clientId";
+import { backendWsOrigin } from "@/utils/url";
 import { streamEventHub } from "./StreamEventHub";
 import { SessionWatchRegistry } from "./sessionWatchRegistry";
 
@@ -69,9 +72,8 @@ function sidebarStateKey(state: SidebarStateSnapshot): string {
   return `${state.bootId}:${state.revision}`;
 }
 
-/** 服务端握手子协议（与 backend ws-events.types.ts 对齐） */
+/** 服务端握手子协议（与 backend ws-events.types.ts 对齐）；只做版本协商，不承载凭据 */
 const WS_EVENTS_PROTOCOL = "guada.events.v1";
-const WS_BEARER_PREFIX = "bearer.";
 
 const RESUME_RECONNECT_AFTER_HIDDEN_MS = 15_000;
 const STALE_ACTIVITY_MS = 150_000;
@@ -93,8 +95,6 @@ export const SNAPSHOT_TIMEOUT_MS = 60_000;
 export class SessionEventsService {
   private ws: WebSocket | null = null;
   private active = false;
-  /** 子协议被代理剥离后的兜底：token 改走 query（只尝试一次） */
-  private useQueryToken = false;
   /** 握手完成（收到 ready）后才算可接收快照 */
   private ready = false;
   private clientId: string;
@@ -265,15 +265,10 @@ export class SessionEventsService {
   private startConnection(): void {
     if (!this.active) return;
 
-    const token =
-      localStorage.getItem("token") || sessionStorage.getItem("token") || "";
     const url = this.buildSocketUrl();
-    const protocols =
-      token && !this.useQueryToken
-        ? [WS_EVENTS_PROTOCOL, `${WS_BEARER_PREFIX}${token}`]
-        : [WS_EVENTS_PROTOCOL];
-
-    const ws = new WebSocket(url, protocols);
+    // 凭据由浏览器自动携带的会话 Cookie 提供（打包桌面由主进程注入）；
+    // 子协议只声明协议版本，不携带任何令牌。
+    const ws = new WebSocket(url, [WS_EVENTS_PROTOCOL]);
     this.ws = ws;
 
     ws.onopen = () => {
@@ -303,41 +298,22 @@ export class SessionEventsService {
       if (this.ws !== ws) return;
       this.ws = null;
       this.ready = false;
-      // 4401 = 未授权：交由鉴权流程处理，同时按退避重试（token 可能刷新）
+      // 4401 = 未授权：交由鉴权流程处理，同时按退避重试（会话可能已续期）
       if (event.code === 4401) this.notifyFatal();
-
-      // 子协议握手失败（400/1006）→ 一次性回退到 query token 重试
-      const token =
-        localStorage.getItem("token") || sessionStorage.getItem("token") || "";
-      if (!this.ready && !this.useQueryToken && token) {
-        this.useQueryToken = true;
-        setTimeout(() => {
-          if (this.active && !this.ws) this.startConnection();
-        }, 0);
-        return;
-      }
       this.scheduleReconnect();
     };
   }
 
   private buildSocketUrl(): string {
     const rawBase = this.getBaseURL() || "/api/v1";
-    const origin =
-      typeof window !== "undefined" && window.location?.origin
-        ? window.location.origin
-        : "http://localhost";
+    // 打包桌面（guada-app://app）按主进程同步 IPC 的后端端口建连；其余形态同源
     const url = new URL(
       rawBase.endsWith("/") ? rawBase : `${rawBase}/`,
-      origin,
+      `${backendWsOrigin()}/`,
     );
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.pathname = `${url.pathname.replace(/\/$/, "")}/events/ws`;
     url.searchParams.set("clientId", this.clientId);
-    if (this.useQueryToken) {
-      const token =
-        localStorage.getItem("token") || sessionStorage.getItem("token") || "";
-      if (token) url.searchParams.set("token", token);
-    }
     return url.toString();
   }
 

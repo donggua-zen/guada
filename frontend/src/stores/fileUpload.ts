@@ -190,11 +190,6 @@ export const useFileUploadStore = defineStore('fileUpload', () => {
             formData.append('file', file)
             formData.append('relativePath', relativePath) // 附加相对路径
 
-            // 从 auth store 获取 token
-            const { useAuthStore } = await import('@/stores/auth')
-            const authStore = useAuthStore()
-            const token = authStore.token
-
             try {
                 // 使用 apiService 的 baseURL 构造完整 URL
                 const { apiService } = await import('@/services/ApiService')
@@ -206,8 +201,9 @@ export const useFileUploadStore = defineStore('fileUpload', () => {
                     {
                         headers: {
                             'Content-Type': 'multipart/form-data',
-                            'Authorization': `Bearer ${token}`
                         },
+                        // 会话 Cookie 由浏览器自动携带（HttpOnly，页面拿不到）
+                        withCredentials: true,
                         onUploadProgress: (progressEvent) => {
                             if (!progressEvent.total) return
 
@@ -429,11 +425,6 @@ export const useFileUploadStore = defineStore('fileUpload', () => {
             const formData = new FormData()
             formData.append('file', file, file.name)
 
-            // 从 auth store 获取 token
-            const { useAuthStore } = await import('@/stores/auth')
-            const authStore = useAuthStore()
-            const token = authStore.token
-
             // 使用 apiService 的 baseURL 构造完整 URL
             const { apiService } = await import('@/services/ApiService')
             const uploadUrl = `${apiService.baseURL}/sessions/${task.knowledgeBaseId}/files`
@@ -444,8 +435,9 @@ export const useFileUploadStore = defineStore('fileUpload', () => {
                 {
                     headers: {
                         'Content-Type': 'multipart/form-data',
-                        'Authorization': `Bearer ${token}`
                     },
+                    // 会话 Cookie 由浏览器自动携带（HttpOnly，页面拿不到）
+                    withCredentials: true,
                     onUploadProgress: (progressEvent) => {
                         if (!progressEvent.total) return
 

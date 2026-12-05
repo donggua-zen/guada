@@ -2,7 +2,7 @@ import type {
   ClientTerminalMessage,
   ServerTerminalMessage,
 } from "@/types/terminal.types";
-import { apiService } from "@/services/ApiService";
+import { backendWsUrl } from "@/utils/url";
 
 /** 终端事件监听器 */
 export type TerminalEventListener = (msg: ServerTerminalMessage) => void;
@@ -37,60 +37,33 @@ export class TerminalSocketService {
   private shouldReconnect = true;
   private terminalId: string | undefined;
   private onTerminalId: ((terminalId: string) => void) | undefined;
-  /** connect() 的固定参数（token/会话/初始几何）；URL 在每次 open 前按当前 terminalId 重建 */
+  /** connect() 的固定参数（会话/初始几何）；URL 在每次 open 前按当前 terminalId 重建 */
   private connectParams: {
-    token: string;
     sessionId: string;
     cols?: number;
     rows?: number;
   } | null = null;
 
   /**
-   * 获取终端 WS URL（不含 query），区分 Electron(file:) 与 Web(http/https)
+   * 获取终端 WS URL（不含 query）。
    *
-   * Electron 下后端端口是**动态**的（打包版随机分配，只有 dev 恰好固定 3000），
-   * 必须复用 ApiService 已解析的后端地址 —— 写死 localhost:3000 会让打包版终端连不上
-   * （WS 打到空端口，后端日志里连一条终端连接都看不到）。
+   * 凭据走握手请求的 Cookie（浏览器自动携带；打包桌面由主进程注入），
+   * URL 里不再有任何 token 参数。
    */
   private getWsUrl(): string {
-    if (typeof window === "undefined") return "";
-
-    // Electron：从 ApiService 的 baseURL 推导（http://localhost:<动态端口>/api/v1）
-    if (window.electronAPI !== undefined && apiService?.baseURL) {
-      try {
-        const base = new URL(apiService.baseURL, window.location.href);
-        const proto = base.protocol === "https:" ? "wss" : "ws";
-        return `${proto}://${base.host}/api/v1/terminal/ws`;
-      } catch {
-        /* baseURL 异常：退回下面的默认分支 */
-      }
-    }
-
-    if (window.location.protocol === "file:") {
-      // Electron 但 baseURL 尚未就绪：保持默认端口，靠 connect() 的端口等待 + 自动重连兜底
-      return "ws://localhost:3000/api/v1/terminal/ws";
-    }
-    const proto = window.location.protocol === "https:" ? "wss" : "ws";
-    return `${proto}://${window.location.host}/api/v1/terminal/ws`;
+    return backendWsUrl("/terminal/ws");
   }
 
-  connect(token: string, sessionId: string, options: TerminalSocketOptions = {}): void {
+  connect(sessionId: string, options: TerminalSocketOptions = {}): void {
     this.shouldReconnect = true;
     this.terminalId = options.terminalId;
     this.onTerminalId = options.onTerminalId;
     this.connectParams = {
-      token,
       sessionId,
       cols: options.cols,
       rows: options.rows,
     };
-    // Electron 下端口解析是异步的：先确保 baseURL 就绪再建连，避免抢在默认 3000 上
-    void apiService
-      .ensureBackendUrlReady()
-      .catch(() => {})
-      .finally(() => {
-        if (this.shouldReconnect) this.open();
-      });
+    this.open();
   }
 
   /**
@@ -105,7 +78,7 @@ export class TerminalSocketService {
       this.url = null;
       return;
     }
-    const params = new URLSearchParams({ token: p.token, sessionId: p.sessionId });
+    const params = new URLSearchParams({ sessionId: p.sessionId });
     if (this.terminalId) params.set("terminalId", this.terminalId);
     // 初始几何：后端 spawn 时按此尺寸创建 PTY（仅新建时生效，恢复 orphan 时由 resize 消息同步）
     if (p.cols && p.cols > 0) params.set("cols", String(Math.floor(p.cols)));

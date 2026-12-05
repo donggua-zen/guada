@@ -1,116 +1,85 @@
 /**
  * URL 工具函数
+ *
+ * 页面与 API/资源恒为同源：
+ * - Web：前端由 nginx 或后端同源 serve；
+ * - 桌面：页面 `guada-app://app/`，主进程协议把 `/api`、`/uploads`、`/static`、
+ *   `/agents` 代理到 127.0.0.1:<动态端口> 并注入会话 Cookie。
+ *
+ * 因此资源地址一律用相对路径：不拼后端 origin，也不把任何令牌塞进 URL。
  */
 
 /**
- * 修正前端资源 URL（自适应 Web 和 Electron 环境）
- * - Electron 环境：使用相对路径（如 images/models/xxx.svg）
- * - Web 环境：使用绝对路径（如 /images/models/xxx.svg）
- * 
- * @param url 原始 URL（如 /images/models/xxx.svg）
- * @returns 适配后的 URL
+ * 修正前端资源 URL。
+ *
+ * 相对路径在 Web 与桌面协议下都能按页面源解析，无需再区分环境；
+ * 绝对 URL（http/https/data/blob）原样返回。
  */
 export function fixFrontendAssetUrl(url: string): string {
-  if (!url) return url
-  
-  // 检查是否是 Electron 环境
-  const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
-  
-  // 如果是绝对 URL（http:// 或 https://），直接返回
-  if (url.startsWith('http://') || url.startsWith('https://')) {
-    return url
-  }
-  // Electron 环境：去除开头的 /
-  if (isElectron && url.startsWith('/')) {
-    return url.substring(1)
-  }
-  
-  // Web 环境：保持原样（带 / 的绝对路径）
   return url
 }
 
 /**
- * 修正静态资源 URL
- * - Web 环境：保持原样（使用相对路径，由 Vite dev server 代理）
- * - Electron 环境：转换为完整的 HTTP URL
+ * 修正静态资源 URL。
  *
- * @param url 原始 URL（如 /static/images/xxx.svg）
- * @returns 修正后的 URL
+ * `/static/...` 由页面同源解析（桌面由主进程代理到后端），保持相对路径即可。
  */
 export function fixStaticUrl(url: string): string {
-  if (!url) return url
-
-  // 检查是否是 Electron 环境
-  const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
-
-  // 如果是绝对 URL（http:// 或 https://），直接返回
-  if (url.startsWith('http://') || url.startsWith('https://')) {
-    return url
-  }
-
-  // Electron 环境：将相对路径转换为完整的 HTTP URL
-  if (isElectron && url.startsWith('/')) {
-    return `http://localhost:3000${url}`
-  }
-
-  // Web 环境：保持原样
   return url
 }
 
 /**
- * 后端上传资源绝对化（FileRef.url / previewUrl 展示用）。
- *
- * 存储引用为相对路径（uploads/... 或自包含的 sessions/<id>/...），展示时按运行环境还原：
- * - Electron：用后端动态端口拼完整 URL（端口随启动变化，不能硬编码；进程内缓存）
- * - Web：同源相对路径（dev 由 Vite 代理，生产同源部署天然可达）
- * - 已是 http(s)/data:/blob: 的引用原样返回
- *
- * 会话附件（refType='session'，随会话数据目录存储、不再经 /uploads 静态挂载）
- * 走鉴权取图端点：`<apiBase>/sessions/<id>/attachments/raw-file?path=..&token=..`。
+ * 会话附件（refType='session'，随会话数据目录存储、不经 /uploads 静态挂载）
+ * 走鉴权取图端点：`/api/v1/sessions/<id>/attachments/raw-file?path=..`。
+ * 浏览器自动携带 HttpOnly 会话 Cookie，URL 里没有令牌。
  * url 自包含（内嵌 sessionId），此处无需调用方传会话上下文。
  */
-let cachedBackendOrigin: string | null = null;
-
-/** Electron 下取后端源（进程内缓存动态端口）；Web 返回空串（同源相对路径） */
-function resolveBackendOrigin(): string {
-  const electronAPI = typeof window !== 'undefined' ? window.electronAPI : undefined
-  if (!electronAPI) return ''
-  if (cachedBackendOrigin === null) {
-    const status = electronAPI.getBackendStatusSync?.()
-    cachedBackendOrigin = status?.port ? `http://localhost:${status.port}` : ''
-  }
-  return cachedBackendOrigin
-}
-
-/** 会话附件取图 URL；非 sessions/<id>/... 形态返回 null */
-function buildSessionAttachmentUrl(
-  storagePath: string,
-  origin: string,
-): string | null {
+function buildSessionAttachmentUrl(storagePath: string): string | null {
   const match = storagePath.match(/^sessions\/([^/]+)\/(.+)$/)
   if (!match) return null
   const [, id, rel] = match
-  // <img> 带不上 Authorization 头，走 ?token= 查询通道（与 workspace raw-file 同款）
-  const token =
-    typeof window !== 'undefined'
-      ? sessionStorage.getItem('token') || localStorage.getItem('token') || ''
-      : ''
-  const apiPath =
+  return (
     `/api/v1/sessions/${encodeURIComponent(id)}/attachments/raw-file` +
-    `?path=${encodeURIComponent(rel)}&token=${encodeURIComponent(token)}`
-  return origin ? `${origin}${apiPath}` : apiPath
+    `?path=${encodeURIComponent(rel)}`
+  )
 }
 
 export function toResourceUrl(storagePath?: string | null): string {
   if (!storagePath) return ''
   if (/^(https?:\/\/|data:|blob:)/i.test(storagePath)) return storagePath
 
-  const origin = resolveBackendOrigin()
-
-  // 会话附件自包含引用 → 鉴权取图端点
-  const sessionUrl = buildSessionAttachmentUrl(storagePath, origin)
+  // 会话附件自包含引用 → 鉴权取图端点（Cookie 通道）
+  const sessionUrl = buildSessionAttachmentUrl(storagePath)
   if (sessionUrl) return sessionUrl
 
-  const path = storagePath.startsWith('/') ? storagePath : `/${storagePath}`
-  return origin ? `${origin}${path}` : path
+  return storagePath.startsWith('/') ? storagePath : `/${storagePath}`
+}
+
+/**
+ * WebSocket 连接用的后端源。
+ *
+ * - 打包桌面（页面协议 `guada-app:`）：后端端口是动态的，页面源不可用作 WS 目标，
+ *   从主进程同步 IPC 取端口，连 `ws://127.0.0.1:<port>`（主进程负责注入 Cookie
+ *   并改写 Origin）。
+ * - 其它形态（Web 同源、桌面开发走 Vite 代理、USE_STATIC_FRONTEND 同源静态）：
+ *   直接用页面源；开发时 Vite 的 `/api` WS 代理与页面同源，Cookie 天然携带。
+ */
+export function backendWsOrigin(): string {
+  if (typeof window === 'undefined') return 'ws://localhost'
+  const secure = window.location.protocol === 'https:'
+  if (window.location.protocol === 'guada-app:') {
+    try {
+      const port = window.electronAPI?.getBackendStatusSync?.().port
+      if (port) return `ws://127.0.0.1:${port}`
+    } catch {
+      /* 主进程尚未就绪：退回页面源（会失败并走重连，不静默降级到空端口） */
+    }
+  }
+  return `${secure ? 'wss:' : 'ws:'}//${window.location.host}`
+}
+
+/** 后端 WS 绝对地址：`<backendWsOrigin>/api/v1<path>` */
+export function backendWsUrl(path: string): string {
+  const normalized = path.startsWith('/') ? path : `/${path}`
+  return `${backendWsOrigin()}/api/v1${normalized}`
 }

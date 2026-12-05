@@ -44,6 +44,7 @@ import { CompactionService } from "./compaction/compaction.service";
 import { ToolImagePruneService } from "./compaction/tool-image-prune.service";
 import { SessionReplayService } from "./session-replay.service";
 import { PlanHistoryService } from "./plan-history.service";
+import { PreviewTicketService } from "./preview-ticket.service";
 import { SessionModelBackfillService } from "./session-model-backfill.service";
 import { ClaudeImportController } from "./claude-import/claude-import.controller";
 import { ClaudeImportService } from "./claude-import/claude-import.service";
@@ -89,6 +90,8 @@ import { TagParserPipeline } from "./parsers/tag-parser-pipeline.service";
     ClaudeImportService,
     // 计划历史（转录扫描：计划身份 = submit_plan 的 toolCallId，列表含状态）
     PlanHistoryService,
+    // HTML 预览票据（iframe 用，见 preview-ticket.service）
+    PreviewTicketService,
 
     // 标签解析器管道
     TagParserPipeline,

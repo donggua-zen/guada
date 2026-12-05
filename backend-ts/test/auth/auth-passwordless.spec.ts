@@ -198,31 +198,60 @@ describe("AuthController.login 免密放行", () => {
     };
   }
 
-  it("免密模式：不传密码也放行（用户名 + 空密码交给 provider）", async () => {
-    const auth = makeAuthServiceStub(false);
-    const controller = new AuthController(auth as any);
+  /** 会话 Cookie 由控制器写入：测试只观察调用参数（属性细节见 session-cookie spec） */
+  function makeController(auth: any) {
+    const sessionCookie = { set: jest.fn(), clear: jest.fn() };
+    return {
+      controller: new AuthController(auth, sessionCookie as any),
+      sessionCookie,
+    };
+  }
 
-    await expect(controller.login({ username: "guada" })).resolves.toEqual({
-      accessToken: "t",
+  const req = { secure: false } as any;
+  const res = {} as any;
+
+  it("免密模式：不传密码也放行（用户名 + 空密码交给 provider），响应只含 user", async () => {
+    const auth = makeAuthServiceStub(false);
+    const { controller, sessionCookie } = makeController(auth);
+
+    await expect(controller.login({ username: "guada" }, req, res)).resolves.toEqual({
       user: { username: "guada", passwordSet: false },
     });
     expect(auth.loginWithPassword).toHaveBeenCalledWith("guada", "");
+    // 凭据只进 Cookie，不进响应体
+    expect(sessionCookie.set).toHaveBeenCalledWith(res, "t", { persistent: false, secure: false });
+  });
+
+  it("记住我 → 持久 Cookie", async () => {
+    const { controller, sessionCookie } = makeController(makeAuthServiceStub(false));
+
+    await controller.login({ username: "guada", rememberMe: true }, req, res);
+
+    expect(sessionCookie.set).toHaveBeenCalledWith(res, "t", { persistent: true, secure: false });
+  });
+
+  it("HTTPS 请求 → Secure Cookie", async () => {
+    const { controller, sessionCookie } = makeController(makeAuthServiceStub(false));
+
+    await controller.login({ username: "guada" }, { secure: true } as any, res);
+
+    expect(sessionCookie.set).toHaveBeenCalledWith(res, "t", { persistent: false, secure: true });
   });
 
   it("已设密码：缺密码 → 400", async () => {
     const auth = makeAuthServiceStub(true);
-    const controller = new AuthController(auth as any);
+    const { controller } = makeController(auth);
 
-    await expect(controller.login({ username: "guada" })).rejects.toBeInstanceOf(
+    await expect(controller.login({ username: "guada" }, req, res)).rejects.toBeInstanceOf(
       BadRequestException,
     );
     expect(auth.loginWithPassword).not.toHaveBeenCalled();
   });
 
   it("缺用户名 → 400", async () => {
-    const controller = new AuthController(makeAuthServiceStub(false) as any);
+    const { controller } = makeController(makeAuthServiceStub(false));
 
-    await expect(controller.login({ password: "x" })).rejects.toBeInstanceOf(
+    await expect(controller.login({ password: "x" }, req, res)).rejects.toBeInstanceOf(
       BadRequestException,
     );
   });
@@ -230,10 +259,10 @@ describe("AuthController.login 免密放行", () => {
   it("校验失败 → 401（不区分用户名或密码错误）", async () => {
     const auth = makeAuthServiceStub(true);
     auth.loginWithPassword = jest.fn(async () => null);
-    const controller = new AuthController(auth as any);
+    const { controller } = makeController(auth);
 
     await expect(
-      controller.login({ username: "guada", password: "wrong" }),
+      controller.login({ username: "guada", password: "wrong" }, req, res),
     ).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
@@ -244,30 +273,52 @@ describe("AuthController.login 免密放行", () => {
       passwordSet: false,
       provider: { id: "oidc", displayName: "SSO", methods: [{ id: "oidc", kind: "redirect" }], managesPassword: false, editableProfile: false },
     }));
-    const controller = new AuthController(auth as any);
+    const { controller } = makeController(auth);
 
     await expect(
-      controller.login({ username: "guada", password: "x" }),
+      controller.login({ username: "guada", password: "x" }, req, res),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(auth.loginWithPassword).not.toHaveBeenCalled();
   });
 });
 
 describe("AuthController.autoLogin", () => {
-  it("不需要登录 → 返回凭据", async () => {
-    const controller = new AuthController({
-      autoLogin: jest.fn(async () => ({ accessToken: "t", user: { username: "guada" } })),
-    } as any);
+  const req = { secure: false } as any;
+  const res = {} as any;
 
-    await expect(controller.autoLogin()).resolves.toEqual({
-      accessToken: "t",
+  it("不需要登录 → 写入 Cookie，响应只含 user", async () => {
+    const sessionCookie = { set: jest.fn(), clear: jest.fn() };
+    const controller = new AuthController(
+      { autoLogin: jest.fn(async () => ({ accessToken: "t", user: { username: "guada" } })) } as any,
+      sessionCookie as any,
+    );
+
+    await expect(controller.autoLogin(req, res)).resolves.toEqual({
       user: { username: "guada" },
     });
+    expect(sessionCookie.set).toHaveBeenCalledWith(res, "t", { persistent: false, secure: false });
   });
 
   it("需要登录 → 400（前端据此转到登录页）", async () => {
-    const controller = new AuthController({ autoLogin: jest.fn(async () => null) } as any);
+    const controller = new AuthController(
+      { autoLogin: jest.fn(async () => null) } as any,
+      { set: jest.fn(), clear: jest.fn() } as any,
+    );
 
-    await expect(controller.autoLogin()).rejects.toBeInstanceOf(BadRequestException);
+    await expect(controller.autoLogin(req, res)).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe("AuthController.logout", () => {
+  const res = {} as any;
+
+  it("清除 Cookie；服务端不吊销（无状态会话）", async () => {
+    const sessionCookie = { set: jest.fn(), clear: jest.fn() };
+    const controller = new AuthController({} as any, sessionCookie as any);
+
+    await expect(controller.logout({ secure: false } as any, res)).resolves.toEqual({
+      success: true,
+    });
+    expect(sessionCookie.clear).toHaveBeenCalledWith(res, { secure: false });
   });
 });

@@ -21,7 +21,7 @@ covers: backend-ts/src/modules/users/, backend-ts/src/common/utils/password-stre
 |---|---|
 | ~~密码复杂度策略~~ → **基础强度已做**（见下） | 早期判断是"数据都裸奔了，装锁没意义"；引入移动访问/公网隧道后，密码成为**唯一**外部门禁，故补了基础策略 |
 | 登录失败限流 / 锁定 | 同上；暴力破解者拿到的也只是明文本来就在磁盘上的数据 |
-| Token 吊销 / 会话管理 | 无多用户，token 只证明"你知道密码" |
+| Token 吊销 / 会话管理 | 无多用户，会话只证明"你知道密码"；登出只清浏览器 Cookie，不吊销已签发令牌 |
 | 密码找回流程 | 见下「遗忘密码」 |
 | 二次验证 / 硬件密钥 | 超出"挡路人"的定位 |
 
@@ -71,12 +71,12 @@ covers: backend-ts/src/modules/users/, backend-ts/src/common/utils/password-stre
 | `POST /user/password/change` | 需鉴权 | 同上（前端用） |
 | `DELETE /user/password` | 需鉴权 | 清除密码 → 回到免登录 |
 
-**前端入口约定**：路由守卫统一走 `authStore.ensureEntry()`——已有 token 则服务端校验；否则查 `/auth/status`，未设密码（或状态未知）时由 `/auth/auto-login` 裁决（服务端权威，不会绕过密码）。`/login` 另设**反向守卫**：免密则自动进入并重定向，确保免密实例既不显示、也无法停留在登录页（兜住 401 全局跳转与"退出登录"落入 `/login` 的情况）。`/auth/status` 查询失败**不得**被当作"已设密码"。
+**前端入口约定**：路由守卫统一走 `authStore.ensureEntry()`——浏览器凭据只存在 HttpOnly 会话 Cookie（页面脚本不可读），因此入口决策由服务端确认：查 `/auth/status`，需要登录时用受保护接口探测 Cookie 是否仍有效；未设密码（或状态未知）时由 `/auth/auto-login` 裁决（服务端权威，不会绕过密码）。`/login` 另设**反向守卫**：免密则自动进入并重定向，确保免密实例既不显示、也无法停留在登录页（兜住 401 全局跳转与"退出登录"落入 `/login` 的情况）。`/auth/status` 查询失败**不得**被当作"已设密码"。
 
 **鉴权守卫**（`AuthGuard`）：以 `APP_GUARD` 全局注册，控制器默认受保护，`@Public()`
-是唯一的公开白名单。有 token → 校验并放行；无 token → 未设密码则放行，否则 401。
-三条 token 通道（HTTP Guard / WebSocket / html-preview）与四处校验点
-统一经 `AuthenticatorService` 解析，不再各自判断。
+是唯一的公开白名单。请求带会话 Cookie → 校验并放行；无凭据 → 未设密码则放行，否则 401。
+HTTP 守卫、两个 WebSocket 网关的手写校验统一经 `AuthenticatorService` 与凭据验证器链解析，
+不再各自判断；URL 里不再携带任何令牌。
 
 > ⚠️ 实现注意：判断「是否设了密码」之前**必须**先等账户加载完成
 > （`LocalAuthProvider.isAuthRequired` 内的 `ensureReady`）。
@@ -86,7 +86,7 @@ covers: backend-ts/src/modules/users/, backend-ts/src/common/utils/password-stre
 
 单账户移除的是**归属校验**（"这条数据是不是你的"），**不是鉴权**：
 
-- 保留：`AuthGuard` 对全部业务路由的访问控制（未设密码时免登录，设了密码则必须带有效 token）
+- 保留：`AuthGuard` 对全部业务路由的访问控制（未设密码时免登录，设了密码则必须带有效会话 Cookie）
 - 移除：`session.userId !== userId` 这类比较（单账户下恒真，是死逻辑）
 - 公开路由只有显式标了 `@Public()` 的那些：登录入口（含 `/auth/status`）、健康检查、能力查询等
 

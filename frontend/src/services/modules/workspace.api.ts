@@ -25,7 +25,7 @@ export interface WorkspaceApi {
     options?: { sniff?: boolean },
   ): Promise<WorkspaceFileResponse>;
   getWorkspaceRawFileUrl(sessionId: string, filePath: string): string;
-  getWorkspaceHtmlPreviewUrl(sessionId: string, filePath: string): string;
+  getWorkspaceHtmlPreviewUrl(sessionId: string, filePath: string): Promise<string>;
   deleteWorkspaceFile(sessionId: string, filePath: string): Promise<{ success: boolean; isDirectory?: boolean }>;
   saveWorkspaceFile(sessionId: string, filePath: string, content: string): Promise<{ success: boolean; path: string }>;
   disposeTerminal(terminalId: string): Promise<{ success: boolean; terminalId: string }>;
@@ -51,29 +51,33 @@ export const workspaceApi: WorkspaceApi = {
     filePath: string,
     options?: { sniff?: boolean },
   ) {
-    // 非 file:// 页面（Web / Electron Dev）覆盖为相对路径，走 Vite proxy（同源），
-    // 使 Set-Cookie 作用在页面源上，后续 img 请求才能携带 cookie
-    const isFileProto = typeof window !== 'undefined' && window.location.protocol === 'file:';
+    // 相对路径 + 会话 Cookie：Web 与桌面协议（guada-app://app）都是同源
     // sniff=1：后缀不可信时让后端读文件头判定文本/二进制与真实格式（见 file-sniff.util）
     const sniffQuery = options?.sniff ? '&sniff=1' : '';
     return await this._request<WorkspaceFileResponse>(
       `/sessions/${sessionId}/workspace/file?path=${encodeURIComponent(filePath)}${sniffQuery}`,
-      isFileProto ? undefined : { baseURL: '/api/v1' },
     );
   },
 
   getWorkspaceRawFileUrl(this: ApiContext, sessionId: string, filePath: string) {
+    // 浏览器自动携带 HttpOnly 会话 Cookie；URL 里没有凭据
     const baseUrl = this.baseURL.replace(/\/$/, '');
-    const token = sessionStorage.getItem("token") || localStorage.getItem("token") || '';
-    return `${baseUrl}/sessions/${sessionId}/workspace/raw-file?path=${encodeURIComponent(filePath)}&token=${encodeURIComponent(token)}`;
+    return `${baseUrl}/sessions/${sessionId}/workspace/raw-file?path=${encodeURIComponent(filePath)}`;
   },
 
-  getWorkspaceHtmlPreviewUrl(this: ApiContext, sessionId: string, filePath: string) {
+  /**
+   * HTML 预览的 iframe 地址：iframe 拿不到会话 Cookie（也不该拿到），
+   * 因此先用受保护的 preview-ticket 端点换一张短时效票据，再拼进路径。
+   */
+  async getWorkspaceHtmlPreviewUrl(this: ApiContext, sessionId: string, filePath: string) {
     const baseUrl = this.baseURL.replace(/\/$/, '');
-    const token = sessionStorage.getItem("token") || localStorage.getItem("token") || '';
+    const { ticket } = await this._request<{ ticket: string; expiresAt: number }>(
+      `/sessions/${sessionId}/workspace/preview-ticket`,
+      { method: 'POST' },
+    );
     // 按路径段编码，保留 / 作为路径分隔符，使浏览器能正确解析相对资源（CSS/JS 等）
     const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
-    return `${baseUrl}/sessions/${sessionId}/workspace/html-preview/${encodedPath}?token=${encodeURIComponent(token)}`;
+    return `${baseUrl}/sessions/${sessionId}/workspace/html-preview/${encodeURIComponent(ticket)}/${encodedPath}`;
   },
 
   async deleteWorkspaceFile(this: ApiContext, sessionId: string, filePath: string) {

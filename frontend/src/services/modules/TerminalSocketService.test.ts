@@ -1,21 +1,15 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 
 /**
  * 终端 WS 地址解析测试。
  *
- * 背景：Electron 打包版渲染进程由 file:// 加载，后端端口是**动态**的（随机分配；
- * 只有 dev 恰好固定 3000）。终端 WS 曾写死 ws://localhost:3000 —— dev 正常、打包版
- * 连不上（后端日志里连一条终端连接都没有）。这里钉住「必须复用 ApiService 已解析的
- * 动态端口，并且要等端口就绪再建连」。
+ * 凭据只走握手请求的 Cookie：URL 里不允许出现 token。
+ * - 打包桌面：页面源是 `guada-app://app`，后端端口动态且只经主进程 HTTP 代理可达；
+ *   WS 需要真实端口，从主进程同步 IPC 取（主进程负责注入 Cookie 并改写 Origin）。
+ * - Web / 桌面开发：用页面源（Vite 代理 `ws: true`），Cookie 天然同源。
  */
 
-const apiServiceMock = vi.hoisted(() => ({
-  baseURL: "http://localhost:3000/api/v1",
-  ensureBackendUrlReady: vi.fn(async () => {}),
-}));
-
-vi.mock("@/services/ApiService", () => ({ apiService: apiServiceMock }));
-
+/** 清掉模块级缓存：backendWsUrl 每次调用都重新解析，这里只需重建 window */
 import { TerminalSocketService } from "./TerminalSocketService";
 
 class MockWebSocket {
@@ -39,8 +33,8 @@ class MockWebSocket {
 }
 
 interface WindowEnv {
-  location: { protocol: string; href: string; host: string };
-  electronAPI?: unknown;
+  location: { protocol: string; host: string };
+  electronAPI?: { getBackendStatusSync?: () => { ready: boolean; port: number | null } };
 }
 
 const globalRef = globalThis as unknown as {
@@ -48,16 +42,17 @@ const globalRef = globalThis as unknown as {
   WebSocket?: unknown;
 };
 
-/** 模拟渲染进程环境：file: = Electron（打包版）；http: = Web/dev */
 function setWindowEnv(opts: {
   protocol: string;
-  href: string;
-  host?: string;
-  electron?: boolean;
+  host: string;
+  port?: number | null;
 }): void {
   globalRef.window = {
-    location: { protocol: opts.protocol, href: opts.href, host: opts.host ?? "" },
-    electronAPI: opts.electron ? {} : undefined,
+    location: { protocol: opts.protocol, host: opts.host },
+    electronAPI:
+      opts.port === undefined
+        ? undefined
+        : { getBackendStatusSync: () => ({ ready: true, port: opts.port ?? null }) },
   };
 }
 
@@ -67,9 +62,6 @@ describe("TerminalSocketService WS 地址解析", () => {
   beforeEach(() => {
     MockWebSocket.instances = [];
     globalRef.WebSocket = MockWebSocket;
-    apiServiceMock.baseURL = "http://localhost:3000/api/v1";
-    apiServiceMock.ensureBackendUrlReady.mockClear();
-    apiServiceMock.ensureBackendUrlReady.mockImplementation(async () => {});
   });
 
   afterEach(() => {
@@ -77,70 +69,68 @@ describe("TerminalSocketService WS 地址解析", () => {
     delete globalRef.WebSocket;
   });
 
-  it("Electron（file:）用 ApiService 的动态端口，而不是写死的 3000", async () => {
-    setWindowEnv({
-      protocol: "file:",
-      href: "file:///Applications/GuaDa.app/Contents/Resources/frontend/dist/index.html",
-      electron: true,
-    });
-    apiServiceMock.baseURL = "http://localhost:53211/api/v1";
+  it("打包桌面：用主进程同步 IPC 的动态端口", async () => {
+    setWindowEnv({ protocol: "guada-app:", host: "app", port: 53211 });
 
     const svc = new TerminalSocketService();
-    svc.connect("tok", "session-1", { cols: 80, rows: 24 });
+    svc.connect("session-1", { cols: 80, rows: 24 });
     await flush();
 
-    expect(apiServiceMock.ensureBackendUrlReady).toHaveBeenCalled();
     expect(MockWebSocket.instances).toHaveLength(1);
     expect(MockWebSocket.instances[0].url).toBe(
-      "ws://localhost:53211/api/v1/terminal/ws?token=tok&sessionId=session-1&cols=80&rows=24",
+      "ws://127.0.0.1:53211/api/v1/terminal/ws?sessionId=session-1&cols=80&rows=24",
+    );
+    expect(MockWebSocket.instances[0].url).not.toContain("token");
+    svc.disconnect();
+  });
+
+  it("Web / 桌面开发：用页面源（Vite 代理）", async () => {
+    setWindowEnv({ protocol: "http:", host: "localhost:5173" });
+
+    const svc = new TerminalSocketService();
+    svc.connect("session-1");
+    await flush();
+
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(MockWebSocket.instances[0].url).toBe(
+      "ws://localhost:5173/api/v1/terminal/ws?sessionId=session-1",
     );
     svc.disconnect();
   });
 
-  it("Electron 端口未就绪时退回默认 3000（由自动重连兜底）", async () => {
-    setWindowEnv({ protocol: "file:", href: "file:///app/index.html", electron: true });
+  it("HTTPS 部署 → wss", async () => {
+    setWindowEnv({ protocol: "https:", host: "chat.example.com" });
 
     const svc = new TerminalSocketService();
-    svc.connect("tok", "session-1");
+    svc.connect("session-1");
     await flush();
 
-    expect(MockWebSocket.instances).toHaveLength(1);
-    expect(MockWebSocket.instances[0].url.startsWith("ws://localhost:3000/api/v1/terminal/ws")).toBe(
+    expect(MockWebSocket.instances[0].url.startsWith("wss://chat.example.com/api/v1/terminal/ws")).toBe(
       true,
     );
     svc.disconnect();
   });
 
-  it("Web/dev 用同源 window.location.host（走 Vite 代理）", async () => {
-    setWindowEnv({ protocol: "http:", href: "http://localhost:5173/chat", host: "localhost:5173" });
+  it("桌面端口未就绪时不拼空端口（重连期再解析）", async () => {
+    setWindowEnv({ protocol: "guada-app:", host: "app", port: null });
 
     const svc = new TerminalSocketService();
-    svc.connect("tok", "session-1");
+    svc.connect("session-1");
     await flush();
 
     expect(MockWebSocket.instances).toHaveLength(1);
-    expect(MockWebSocket.instances[0].url.startsWith("ws://localhost:5173/api/v1/terminal/ws")).toBe(
-      true,
-    );
+    expect(MockWebSocket.instances[0].url).toBe("ws://app/api/v1/terminal/ws?sessionId=session-1");
     svc.disconnect();
   });
 
-  it("端口就绪前 disconnect 则不再建连", async () => {
-    setWindowEnv({ protocol: "file:", href: "file:///app/index.html", electron: true });
-    let resolveReady: () => void = () => {};
-    apiServiceMock.ensureBackendUrlReady.mockImplementationOnce(
-      () =>
-        new Promise<void>((r) => {
-          resolveReady = () => r();
-        }),
-    );
+  it("disconnect 后不再建立新连接", async () => {
+    setWindowEnv({ protocol: "http:", host: "localhost:5173" });
 
     const svc = new TerminalSocketService();
-    svc.connect("tok", "session-1");
+    svc.connect("session-1");
     svc.disconnect();
-    resolveReady();
     await flush();
 
-    expect(MockWebSocket.instances).toHaveLength(0);
+    expect(MockWebSocket.instances).toHaveLength(1);
   });
 });

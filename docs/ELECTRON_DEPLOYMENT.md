@@ -79,7 +79,7 @@ env: {
   NODE_ENV: 'production',
   ELECTRON_RUN_AS_NODE: '1',
   PORT: backendPort.toString(),
-  BASE_URL: '__auto__',  // 自动检测端口
+  BASE_URL: '',  // 相对路径：页面源固定为 guada-app://app，主进程代理后端
   STATIC_DIR: staticDir,
   UPLOAD_ROOT_DIR: uploadDir,
   UPLOAD_URL_PREFIX: '/uploads',
@@ -93,6 +93,30 @@ env: {
 ```
 
 **如需修改配置**，编辑上述文件中的对应值。
+
+### 桌面页面源与鉴权（guada-app://）
+
+生产形态**不再使用 `file://`**。主进程在 ready 前注册特权协议 `guada-app`，页面源固定为
+`guada-app://app/`：
+
+- `/`、`/index.html`、`/assets/*` 等静态文件从 `frontend/dist` 返回；
+- `/api`、`/uploads`、`/static`、`/agents` 由 `protocol.handle` 代理到
+  `127.0.0.1:<动态端口>`，并注入主进程内存中的会话 Cookie（`guada-app` 页面永远读不到它，
+  后端 `Set-Cookie` 也不会透传给渲染进程）；
+- 事件 / 终端 WebSocket 走 `ws://127.0.0.1:<port>`，`webRequest.onBeforeSendHeaders`
+  只对主窗口发往本应用后端的握手注入 Cookie、把 `Origin` 改写为后端源；
+- 开发模式（`USE_STATIC_FRONTEND!=true`）仍加载 `http://localhost:5173`，`/api` 由 Vite
+  代理（含 WS），Cookie 同站。
+
+**登录状态跨重启保持**：勾选「记住我」后，后端下发带 `Max-Age` 的持久 Cookie，
+主进程用 `safeStorage` 加密写入 `<userData>/desktop-session.v1`
+（Windows DPAPI / macOS Keychain / Linux libsecret），下次启动在创建窗口前恢复；
+登出或 Cookie 过期会删除文件。没有加密后端（Linux 无 keyring / `basic_text`）时
+自动退化为「只保留到本次退出」，不会明文落盘。桌面登录页默认勾选「记住我」，
+会话 Cookie（不勾选、免密自动登录）仍只存在内存。
+
+因此 Electron 侧不需要也不应该设置 `BASE_URL` 为绝对地址；渲染进程不需要知道后端端口
+（只有 WS 地址构造会从主进程同步 IPC 取端口）。
 
 ### 2. 构建应用
 

@@ -83,22 +83,6 @@ export class ChatStreamService {
   }
 
   /**
-   * 获取访问令牌
-   */
-  private getAccessToken(): string | null {
-    return localStorage.getItem("token") || sessionStorage.getItem("token");
-  }
-
-  /**
-   * 流式对话生成器
-   *
-   * 支持两种模式：
-   * - 发起模式（默认）：regenerationMode 不为 'subscribe'，如果会话已有活跃流则报错
-   * - 订阅模式：regenerationMode === 'subscribe'，订阅已有流（用于刷新重连/多窗口观察）
-   *
-   * 通过 regenerationMode 参数区分，避免竞态条件（不先 check 再请求，而是直接带 regenerationMode 请求）。
-   */
-  /**
    * 发起/续传流式对话(合并后为 RPC,不再持有 SSE 长连接)
    *
    * 合并后:POST /chat/stream 立即返回 200,流式事件经全局 SSE(UnifiedEvent)
@@ -127,15 +111,14 @@ export class ChatStreamService {
       const controller = new AbortController();
       this.abortControllerMap.set(sessionId, controller);
 
-      const accessToken = this.getAccessToken();
-
       const response = await fetch(`${this.getBaseURL()}/chat/stream`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
           "X-Client-Id": getClientId(),
         },
+        // 凭据由浏览器自动携带的会话 Cookie 提供（打包桌面由主进程注入）
+        credentials: "same-origin",
         body: JSON.stringify({
           sessionId,
           assistantMessageId,
@@ -185,13 +168,12 @@ export class ChatStreamService {
    */
   async cancelResponse(sessionId: string): Promise<void> {
     try {
-      const accessToken = this.getAccessToken();
       await fetch(`${this.getBaseURL()}/chat/stream/${sessionId}/stop`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${accessToken}`,
           "X-Client-Id": getClientId(),
         },
+        credentials: "same-origin",
       });
     } catch (error) {
       console.error("Failed to stop stream:", error);

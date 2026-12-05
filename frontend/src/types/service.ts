@@ -174,14 +174,16 @@ export interface TokenUsage {
 export interface LoginRequest {
     username: string
     password: string
+    /** 记住我：服务端据此签发持久 Cookie（否则为会话 Cookie） */
+    rememberMe?: boolean
 }
 
 /**
  * 登录响应
+ *
+ * 凭据只通过 HttpOnly 会话 Cookie 下发，响应体里没有任何令牌。
  */
 export interface LoginResponse {
-    accessToken: string
-    tokenType: string
     user: User
 }
 

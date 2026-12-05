@@ -1,58 +1,47 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
-import { toResourceUrl } from './url'
+import { backendWsUrl, toResourceUrl } from './url'
 
 /**
- * toResourceUrl：附件引用 → 展示 URL。
+ * 资源与 WS 地址：一律同源相对路径 / 页面源，URL 里不再出现任何凭据。
  *
- * 2026-09 新增 session 形态（sessions/<id>/images|previews/...，自包含引用）：
- * 不再经 /uploads 静态服务，改走鉴权取图端点 `api/v1/sessions/<id>/attachments/raw-file?path=..&token=..`。
- * <img> 带不上 Authorization 头，token 走 query（workspace raw-file 同款）。
+ * - Web：前端由 nginx 或后端同源 serve；
+ * - 桌面：页面 `guada-app://app/`，主进程协议代理到后端并注入会话 Cookie；
+ *   WS 需要真实端口（协议只代理 HTTP），从主进程同步 IPC 取。
  */
 
 function mockElectron(port: number) {
-  const storage = new Map<string, string>()
   ;(globalThis as any).window = {
     electronAPI: {
       getBackendStatusSync: () => ({ port }),
     },
   }
-  ;(globalThis as any).sessionStorage = {
-    getItem: (k: string) => storage.get(k) ?? null,
-  }
-  ;(globalThis as any).localStorage = {
-    getItem: (k: string) => storage.get(k) ?? null,
-  }
-  return {
-    setToken: (t: string) => storage.set('token', t),
-  }
+  return { port }
 }
 
-function mockWeb() {
+function mockWeb(location: { protocol: string; host: string } = { protocol: 'http:', host: 'chat.example.com' }) {
   delete (globalThis as any).window
-  delete (globalThis as any).sessionStorage
-  delete (globalThis as any).localStorage
+  ;(globalThis as any).window = { location }
 }
 
 afterEach(() => {
-  mockWeb()
-  vi.restoreAllMocks()
+  delete (globalThis as any).window
+  delete (globalThis as any).sessionStorage
+  delete (globalThis as any).localStorage
 })
 
 describe('session 形态（sessions/<id>/...）', () => {
-  it('Web：拼成同源鉴权取图端点，token 进 query', () => {
+  it('Web：同源鉴权端点，URL 里没有 token', () => {
     mockWeb()
     const url = toResourceUrl('sessions/s1/images/20260915/a.jpg')
-    expect(url).toBe('/api/v1/sessions/s1/attachments/raw-file?path=images%2F20260915%2Fa.jpg&token=')
+    expect(url).toBe('/api/v1/sessions/s1/attachments/raw-file?path=images%2F20260915%2Fa.jpg')
+    expect(url).not.toContain('token')
   })
 
-  it('Electron：拼成带动态端口的完整 URL', () => {
-    const env = mockElectron(4321)
-    env.setToken('tok-123')
+  it('桌面：仍是相对路径（主进程协议会代理并注入 Cookie），不拼端口', () => {
+    mockElectron(4321)
     const url = toResourceUrl('sessions/s1/previews/20260915/a.jpg')
-    expect(url).toBe(
-      'http://localhost:4321/api/v1/sessions/s1/attachments/raw-file?path=previews%2F20260915%2Fa.jpg&token=tok-123',
-    )
+    expect(url).toBe('/api/v1/sessions/s1/attachments/raw-file?path=previews%2F20260915%2Fa.jpg')
   })
 
   it('sessionId 与路径各自编码（不把分隔符吃进别的段）', () => {
@@ -69,18 +58,12 @@ describe('session 形态（sessions/<id>/...）', () => {
   })
 })
 
-describe('旧形态（uploads/...）回归', () => {
-  it('Web：原样同源相对路径', () => {
+describe('uploads 形态回归', () => {
+  it('Web / 桌面：原样同源相对路径', () => {
     mockWeb()
     expect(toResourceUrl('uploads/images/20260915/a.jpg')).toBe('/uploads/images/20260915/a.jpg')
-  })
-
-  it('Electron：拼动态端口（端口进程内缓存，与首个 Electron 用例一致）', () => {
-    // cachedBackendOrigin 是模块级缓存（端口在进程生命周期内固定，这正是设计意图）
     mockElectron(9999)
-    expect(toResourceUrl('uploads/previews/x.jpg')).toBe(
-      'http://localhost:4321/uploads/previews/x.jpg',
-    )
+    expect(toResourceUrl('uploads/previews/x.jpg')).toBe('/uploads/previews/x.jpg')
   })
 
   it('已带 / 前缀与绝对 URL 原样透传', () => {
@@ -89,5 +72,28 @@ describe('旧形态（uploads/...）回归', () => {
     expect(toResourceUrl('https://cdn.example.com/a.jpg')).toBe('https://cdn.example.com/a.jpg')
     expect(toResourceUrl('data:image/png;base64,QUJD')).toBe('data:image/png;base64,QUJD')
     expect(toResourceUrl('blob:http://x/abc')).toBe('blob:http://x/abc')
+  })
+})
+
+describe('backendWsUrl', () => {
+  it('Web：用页面源（开发时由 Vite 代理，同源 Cookie 天然携带）', () => {
+    mockWeb({ protocol: 'https:', host: 'chat.example.com' })
+    expect(backendWsUrl('/events/ws')).toBe('wss://chat.example.com/api/v1/events/ws')
+  })
+
+  it('桌面打包：页面源是 guada-app://app，改用主进程同步 IPC 的后端端口', () => {
+    ;(globalThis as any).window = {
+      location: { protocol: 'guada-app:', host: 'app' },
+      electronAPI: { getBackendStatusSync: () => ({ port: 4321 }) },
+    }
+    expect(backendWsUrl('/terminal/ws')).toBe('ws://127.0.0.1:4321/api/v1/terminal/ws')
+  })
+
+  it('桌面端口尚未就绪：不静默拼出空端口，退回页面源让重连兜底', () => {
+    ;(globalThis as any).window = {
+      location: { protocol: 'guada-app:', host: 'app' },
+      electronAPI: { getBackendStatusSync: () => ({ port: null }) },
+    }
+    expect(backendWsUrl('/events/ws')).toBe('ws://app/api/v1/events/ws')
   })
 })

@@ -12,6 +12,8 @@ import { AuthModule } from "../../src/modules/auth/auth.module";
 import { AuthService } from "../../src/modules/auth/auth.service";
 import { AuthGuard } from "../../src/modules/auth/auth.guard";
 import { AuthenticatorService } from "../../src/modules/auth/authenticator.service";
+import { SESSION_COOKIE_NAME } from "../../src/modules/auth/session-cookie.service";
+import { __resetCredentialVerifiersForTest } from "../../src/modules/auth/credentials/credential-verifier.registry";
 import {
   AUTH_PROVIDER_PORT,
   type AuthPrincipal,
@@ -85,13 +87,16 @@ describe("AuthModule 的 Nest DI 装配", () => {
   const managedEnvKeys = ["GUADA_AUTH_PROVIDER", "SETTINGS_DIR", ...OIDC_ENV_KEYS];
 
   async function compile(): Promise<TestingModule> {
-    return Test.createTestingModule({
+    const moduleRef = await Test.createTestingModule({
       imports: [
         ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }),
         UrlServiceStubModule,
         AuthModule,
       ],
     }).compile();
+    // onModuleInit 里注册会话 Cookie 验证器；真实启动时由 Nest 触发，测试要显式 init
+    await moduleRef.init();
+    return moduleRef;
   }
 
   beforeEach(() => {
@@ -104,6 +109,7 @@ describe("AuthModule 的 Nest DI 装配", () => {
     tmpSettingsDir = fs.mkdtempSync(path.join(os.tmpdir(), "auth-module-"));
     process.env.SETTINGS_DIR = tmpSettingsDir;
     __resetAuthProvidersForTest();
+    __resetCredentialVerifiersForTest();
   });
 
   afterEach(() => {
@@ -133,7 +139,7 @@ describe("AuthModule 的 Nest DI 装配", () => {
     expect(moduleRef.get(AuthService)).toBeInstanceOf(AuthService);
   });
 
-  it("内置链路走通：免密自动进入 → 令牌 → 裁决出主体", async () => {
+  it("内置链路走通：免密自动进入 → 会话 Cookie → 裁决出主体", async () => {
     const moduleRef = await compile();
     const auth = moduleRef.get(AuthService);
     const authenticator = moduleRef.get(AuthenticatorService);
@@ -146,9 +152,13 @@ describe("AuthModule 的 Nest DI 装配", () => {
       passwordSet: false,
       provider: "local",
     });
-    await expect(authenticator.authenticate(credentials!.accessToken)).resolves.toMatchObject({
-      id: "local",
-      username: "guada",
+    await expect(
+      authenticator.authenticate({
+        cookie: `${SESSION_COOKIE_NAME}=${credentials!.accessToken}`,
+      }),
+    ).resolves.toMatchObject({
+      status: "authenticated",
+      principal: { id: "local", username: "guada" },
     });
     await expect(auth.getStatus()).resolves.toMatchObject({ authRequired: false, passwordSet: false });
   });
@@ -163,7 +173,7 @@ describe("AuthModule 的 Nest DI 装配", () => {
     expect(moduleRef.get<AuthProviderPort>(AUTH_PROVIDER_PORT)).toBe(external);
     // 行为级：需要登录时无凭据进不来；状态接口报出的是外部 provider 的描述
     const authenticator = moduleRef.get(AuthenticatorService);
-    await expect(authenticator.authenticate(undefined)).resolves.toBeNull();
+    await expect(authenticator.authenticate({})).resolves.toEqual({ status: "missing" });
     await expect(moduleRef.get(AuthService).getStatus()).resolves.toMatchObject({
       authRequired: true,
       passwordSet: false,

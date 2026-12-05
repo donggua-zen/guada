@@ -29,7 +29,6 @@ const emit = defineEmits<{
     "terminal-id": [terminalId: string];
 }>();
 
-const token = ref(localStorage.getItem("token") || sessionStorage.getItem("token") || "");
 const terminalSocket = new TerminalSocketService();
 const { isDark } = useTheme();
 const terminalRef = ref<HTMLDivElement | null>(null);
@@ -120,7 +119,8 @@ async function initTerminal() {
     // 连接 WS：必须在首次 fit 之后调用（URL 携带真实 cols/rows，
     // 后端 spawn PTY 才能按正确几何创建，而不是 80×24 默认值）
     const connectSocket = () => {
-        terminalSocket.connect(token.value, props.sessionId, {
+        // 凭据走握手请求的 Cookie（浏览器自动携带；打包桌面由主进程注入）
+        terminalSocket.connect(props.sessionId, {
             terminalId: props.terminalId,
             cols: t.cols,
             rows: t.rows,

@@ -4,10 +4,10 @@
  * 两层：
  *  1. stripDaHandshake：transcript 回放前的纯文本清理（DA 握手序列会把 xterm 逼出二次应答）
  *  2. 真正的 WS 集成：在临时端口上起 http server + WebSocketServer，用真实 ws 客户端
- *     验证鉴权闸门（缺 token / 缺 sessionId / JWT 失败 / 会话不存在）与消息分派。
+ *     验证鉴权闸门（同源 / 缺凭据 / 缺 sessionId / 会话 Cookie 失败 / 会话不存在）
+ *     与消息分派。
  *
- * 用真实的 TerminalService 替身（而非 mock 掉整个模块），是为了让「归属校验 + orphan 复用」
- * 这类跨层行为也一并被覆盖。
+ * 凭据只走握手请求的 Cookie；URL 里的 token 参数不再被读取。
  */
 import * as http from "node:http";
 import { Logger } from "@nestjs/common";
@@ -89,7 +89,7 @@ describe("TerminalGateway（WS 集成）", () => {
   let handles: Map<string, FakeHandle>;
   const openSockets: WebSocket[] = [];
 
-  // 鉴权替身的状态：默认 = 需要登录 + token 合法（对应「已设密码 + 有效 JWT」）
+  // 鉴权替身的状态：默认 = 需要登录 + Cookie 合法（对应「已设密码 + 有效会话」）
   let authRequired: boolean;
   let tokenValid: boolean;
   let sessionResult: any;
@@ -129,10 +129,16 @@ describe("TerminalGateway（WS 集成）", () => {
       workspaceService: { resolveSessionWorkspaceDir: async () => "D:/ws" },
       sessionService: { getSessionById: async () => sessionResult },
       authenticator: {
-        // 与 AuthenticatorService 同语义：不需要登录时无 token 也放行；否则 token 必须有效
-        authenticate: jest.fn(async (token?: string) => {
-          if (!token) return authRequired ? null : principal;
-          return tokenValid ? principal : null;
+        // 与 AuthenticatorService 同语义：无凭据时由「是否需要登录」决定；有凭据则必须有效
+        authenticate: jest.fn(async (materials: { cookie?: string; authorization?: string }) => {
+          if (!materials.cookie && !materials.authorization) {
+            return authRequired
+              ? { status: "missing" }
+              : { status: "authenticated", principal };
+          }
+          return tokenValid
+            ? { status: "authenticated", principal }
+            : { status: "invalid" };
         }),
       },
     };
@@ -150,8 +156,25 @@ describe("TerminalGateway（WS 集成）", () => {
     );
   }
 
-  function openClient(path = "/api/v1/terminal/ws?token=t&sessionId=s1") {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+  interface ClientOptions {
+    /** null = 不发送 Cookie 头 */
+    cookie?: string | null;
+    /** null = 不发送 Origin 头（非浏览器客户端） */
+    origin?: string | null;
+  }
+
+  function openClient(
+    path = "/api/v1/terminal/ws?sessionId=s1",
+    options: ClientOptions = {},
+  ) {
+    const cookie = options.cookie === undefined ? "guada_session=t" : options.cookie;
+    const origin =
+      options.origin === undefined ? `http://127.0.0.1:${port}` : options.origin;
+    const headers: Record<string, string> = {};
+    if (cookie) headers.cookie = cookie;
+    if (origin) headers.origin = origin;
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, { headers });
     openSockets.push(ws);
     const messages: any[] = [];
     ws.on("message", (raw) => messages.push(JSON.parse(raw.toString())));
@@ -210,33 +233,69 @@ describe("TerminalGateway（WS 集成）", () => {
   });
 
   describe("鉴权闸门", () => {
-    it("需要登录时缺 token → 下发 error 并以 1011 关闭", async () => {
-      const { messages, closed } = openClient("/api/v1/terminal/ws?sessionId=s1");
+    it("需要登录时缺凭据 → 下发 error 并以 1011 关闭", async () => {
+      const { messages, closed } = openClient("/api/v1/terminal/ws?sessionId=s1", {
+        cookie: null,
+      });
 
       expect(await closed).toBe(1011);
-      expect(messages[0]).toMatchObject({ type: "error", message: "Missing token" });
+      expect(messages[0]).toMatchObject({ type: "error", message: "Missing credentials" });
+    });
+
+    it("URL 里的 ?token= 不再被当作凭据", async () => {
+      const { messages, closed } = openClient(
+        "/api/v1/terminal/ws?sessionId=s1&token=legacy",
+        { cookie: null },
+      );
+
+      expect(await closed).toBe(1011);
+      expect(messages[0]).toMatchObject({ type: "error", message: "Missing credentials" });
+    });
+
+    it("跨站 Origin → 拒绝握手（不进入鉴权）", async () => {
+      const { messages, closed } = openClient("/api/v1/terminal/ws?sessionId=s1", {
+        origin: "https://evil.example",
+      });
+
+      expect(await closed).toBe(1011);
+      expect(messages[0]).toMatchObject({
+        type: "error",
+        message: "Cross-origin handshake rejected",
+      });
+    });
+
+    it("没有 Origin 的非浏览器客户端 → 拒绝（本次版本不支持）", async () => {
+      const { messages, closed } = openClient("/api/v1/terminal/ws?sessionId=s1", {
+        origin: null,
+      });
+
+      expect(await closed).toBe(1011);
+      expect(messages[0]).toMatchObject({
+        type: "error",
+        message: "Cross-origin handshake rejected",
+      });
     });
 
     it("缺 sessionId → 下发 error 并以 1011 关闭", async () => {
-      const { messages, closed } = openClient("/api/v1/terminal/ws?token=t");
+      const { messages, closed } = openClient("/api/v1/terminal/ws");
 
       expect(await closed).toBe(1011);
       expect(messages[0]).toMatchObject({ type: "error", message: "Missing sessionId" });
     });
 
-    it("token 校验失败 → 下发 error 并关闭（不泄露校验内部报错）", async () => {
+    it("Cookie 校验失败 → 下发 error 并关闭（不泄露校验内部报错）", async () => {
       tokenValid = false;
 
       const { messages, closed } = openClient();
 
       expect(await closed).toBe(1011);
-      expect(messages[0]).toMatchObject({ type: "error", message: "Invalid token" });
+      expect(messages[0]).toMatchObject({ type: "error", message: "Invalid credentials" });
     });
 
-    it("不需要登录（本地账户未设密码）时，无 token 也能连接", async () => {
+    it("不需要登录（本地账户未设密码）时，无凭据也能连接", async () => {
       authRequired = false;
 
-      const { messages } = openClient("/api/v1/terminal/ws?sessionId=s1");
+      const { messages } = openClient("/api/v1/terminal/ws?sessionId=s1", { cookie: null });
       await waitFor(() => messages.length > 0);
 
       expect(messages[0]).toMatchObject({ type: "ready", terminalId: "created-1" });
@@ -252,7 +311,7 @@ describe("TerminalGateway（WS 集成）", () => {
     });
 
     it("鉴权失败时不创建任何 PTY", async () => {
-      const { closed } = openClient("/api/v1/terminal/ws?sessionId=s1");
+      const { closed } = openClient("/api/v1/terminal/ws?sessionId=s1", { cookie: null });
 
       await closed;
 
@@ -273,7 +332,7 @@ describe("TerminalGateway（WS 集成）", () => {
       orphan.disconnectedAt = Date.now(); // 复用 orphan 才会回放 transcript
       handles.set("t-1", orphan);
 
-      const { messages } = openClient("/api/v1/terminal/ws?token=t&sessionId=s1&terminalId=t-1");
+      const { messages } = openClient("/api/v1/terminal/ws?sessionId=s1&terminalId=t-1");
       await waitFor(() => messages.some((m) => m.type === "transcript"));
 
       const transcript = messages.find((m) => m.type === "transcript");
@@ -285,7 +344,7 @@ describe("TerminalGateway（WS 集成）", () => {
       orphan.disconnectedAt = Date.now();
       handles.set("orphan-1", orphan);
 
-      const { messages } = openClient("/api/v1/terminal/ws?token=t&sessionId=s1&terminalId=orphan-1");
+      const { messages } = openClient("/api/v1/terminal/ws?sessionId=s1&terminalId=orphan-1");
       await waitFor(() => messages.length > 0);
 
       expect(messages[0]).toMatchObject({ type: "ready", terminalId: "orphan-1" });
@@ -298,7 +357,7 @@ describe("TerminalGateway（WS 集成）", () => {
       foreign.disconnectedAt = Date.now();
       handles.set("foreign-1", foreign);
 
-      const { messages } = openClient("/api/v1/terminal/ws?token=t&sessionId=s1&terminalId=foreign-1");
+      const { messages } = openClient("/api/v1/terminal/ws?sessionId=s1&terminalId=foreign-1");
       await waitFor(() => messages.length > 0);
 
       expect(messages[0].terminalId).toBe("created-2");
@@ -312,7 +371,7 @@ describe("TerminalGateway（WS 集成）", () => {
       // 设为 orphan：前端重连复用已有终端的真实场景（复用要求 disconnectedAt 为真值）
       handle.disconnectedAt = Date.now();
       handles.set(id, handle);
-      const client = openClient(`/api/v1/terminal/ws?token=t&sessionId=s1&terminalId=${id}`);
+      const client = openClient(`/api/v1/terminal/ws?sessionId=s1&terminalId=${id}`);
       await waitFor(() => client.messages.length > 0); // ready 已下发
       return { handle, ...client };
     }

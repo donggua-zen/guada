@@ -18,12 +18,18 @@ import {
   type FileChangeEvent,
 } from "../../common/services/workspace-watcher.service";
 import {
-  WS_BEARER_PROTOCOL_PREFIX,
   WS_EVENTS_PATH,
   WS_EVENTS_PROTOCOL,
   type WsClientMessage,
   type WsServerMessage,
 } from "./ws-events.types";
+import {
+  allowedOriginsFromEnv,
+  firstHeader,
+  isOriginAllowed,
+  originFromHost,
+  requestSchemeForHeaders,
+} from "../../common/utils/origin.util";
 
 /** 服务端 ping 间隔；连续两个周期没有 pong 即判定半开并断开 */
 const WS_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -53,9 +59,9 @@ interface ConnectionState {
  * 实时事件网关：一条 WebSocket 承载会话流 + workspace 流。
  *
  * 用 raw `ws` 挂在现有 HTTP server 上（与 TerminalGateway 同模式），不引入
- * Nest WS adapter——避免改变现有全局 HTTP 管线。鉴权在握手阶段完成：
- * `Sec-WebSocket-Protocol: guada.events.v1, bearer.<token>`；代理剥离子协议时
- * 回退 `?token=`。
+ * Nest WS adapter——避免改变现有全局 HTTP 管线。鉴权在握手阶段完成：读升级请求
+ * 的会话 Cookie（经验证器链），并校验 `Origin` 与 Host 同源；子协议只用于版本
+ * 协商（`guada.events.v1`），不承载凭据。
  */
 @Injectable()
 export class WsEventsGateway implements OnApplicationBootstrap, OnModuleDestroy {
@@ -67,6 +73,8 @@ export class WsEventsGateway implements OnApplicationBootstrap, OnModuleDestroy 
     head: Buffer,
   ) => void;
   private readonly states = new Map<WebSocket, ConnectionState>();
+  /** 握手 Origin 白名单（同源之外额外允许的来源，见 ALLOWED_ORIGINS） */
+  private readonly allowedOrigins = allowedOriginsFromEnv();
 
   constructor(
     private readonly adapterHost: HttpAdapterHost,
@@ -161,8 +169,12 @@ export class WsEventsGateway implements OnApplicationBootstrap, OnModuleDestroy 
 
   private async handleConnection(ws: WebSocket, req: any): Promise<void> {
     const clientId = this.parseClientId(req);
-    const token = this.parseToken(req);
-    const account = await this.authenticate(token);
+    if (!this.isAllowedHandshake(req)) {
+      this.logger.warn(`[ws-events] rejected handshake from a disallowed origin: ${clientId}`);
+      ws.close(4401, "unauthorized");
+      return;
+    }
+    const account = await this.authenticate(req);
     if (!account) {
       this.logger.warn(`[ws-events] unauthorized connection from ${clientId}`);
       ws.close(4401, "unauthorized");
@@ -210,25 +222,6 @@ export class WsEventsGateway implements OnApplicationBootstrap, OnModuleDestroy 
     });
   }
 
-  private parseToken(req: any): string | undefined {
-    const protocols = String(req?.headers?.["sec-websocket-protocol"] ?? "")
-      .split(",")
-      .map((p: string) => p.trim());
-    const bearer = protocols.find((p: string) =>
-      p.startsWith(WS_BEARER_PROTOCOL_PREFIX),
-    );
-    if (bearer) {
-      return bearer.slice(WS_BEARER_PROTOCOL_PREFIX.length) || undefined;
-    }
-    // 代理剥离子协议时的回退：query token（与 AuthGuard 的 ?token= 同语义）
-    try {
-      const url = new URL(req?.url ?? "", "http://localhost");
-      return url.searchParams.get("token") || undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
   private parseClientId(req: any): string {
     try {
       const url = new URL(req?.url ?? "", "http://localhost");
@@ -238,9 +231,32 @@ export class WsEventsGateway implements OnApplicationBootstrap, OnModuleDestroy 
     }
   }
 
-  private async authenticate(token?: string): Promise<boolean> {
-    // 与 HTTP 守卫同一裁决点：不需要登录时无 token 也放行，否则 token 必须有效
-    return (await this.authenticator.authenticate(token)) !== null;
+  /**
+   * 握手来源校验：浏览器握手必带 Origin；没有 Origin 的非浏览器客户端本次版本不支持。
+   * 跨站 WebSocket 劫持靠这一条挡住（SameSite 对升级请求的保护并不完整）。
+   */
+  private isAllowedHandshake(req: any): boolean {
+    const headers: Record<string, string | string[] | undefined> = req?.headers ?? {};
+    const origin = firstHeader(headers.origin);
+    if (!origin) return false;
+    const expected = originFromHost(
+      firstHeader(headers.host),
+      requestSchemeForHeaders(headers, !!req?.socket?.encrypted),
+    );
+    return isOriginAllowed(origin, expected, this.allowedOrigins);
+  }
+
+  /**
+   * 与 HTTP 守卫同一裁决点：凭据只认会话 Cookie（无凭据时由 provider 决定能否匿名）。
+   * 未来接入 API Token 时这里不需要改——提取器与验证器链已经覆盖。
+   */
+  private async authenticate(req: any): Promise<boolean> {
+    const headers: Record<string, string | string[] | undefined> = req?.headers ?? {};
+    const result = await this.authenticator.authenticate({
+      cookie: firstHeader(headers.cookie),
+      authorization: firstHeader(headers.authorization),
+    });
+    return result.status === "authenticated";
   }
 
   private heartbeat(state: ConnectionState): void {

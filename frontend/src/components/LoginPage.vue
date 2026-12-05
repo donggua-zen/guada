@@ -92,8 +92,10 @@ const form = reactive<LoginForm>({
   password: ''
 })
 
-// 记住我 - 类型化
-const rememberMe = ref(false)
+// 记住我：桌面端默认勾选 —— 主进程会把持久 Cookie 加密落盘，
+// 关闭应用后下次启动仍保持登录（桌面是主要使用形态）。
+// Web 端保持默认不勾选，会话 Cookie 随浏览器关闭失效。
+const rememberMe = ref(typeof window !== 'undefined' && !!window.electronAPI)
 
 // 加载状态 - 类型化
 const loading = ref(false)

@@ -269,12 +269,11 @@ async function loadOriginal() {
     try {
         if (kind === 'pdf' || kind === 'image') {
             rawUrl.value = apiService.getKBFileRawUrl(store.activeKnowledgeBaseId, file.id)
-            // 加载失败由 iframe/img 的 error 事件兜底（onImageError）；iframe 的
-            // 加载失败在 file: 页面下拿不到状态码，不做主动探测
+            // 加载失败由 iframe/img 的 error 事件兜底（onImageError）；不主动探测状态码
         } else if (kind === 'markdown' || kind === 'text') {
-            // 原文文本：fetch raw 端点（带 token 的 URL 同样可 fetch）
+            // 原文文本：fetch raw 端点（同源请求自动携带会话 Cookie）
             const url = apiService.getKBFileRawUrl(store.activeKnowledgeBaseId, file.id)
-            const resp = await fetch(url)
+            const resp = await fetch(url, { credentials: 'same-origin' })
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
             originalText.value = await resp.text()
         } else {

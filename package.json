@@ -74,6 +74,7 @@
     "pet:export": "node scripts/export-codex-pet.mjs",
     "test:webview-navigation-crash": "node --test --test-concurrency=1 scripts/test-webview-navigation-crash.js",
     "test:electron-bootstrap": "node --test scripts/test-electron-bootstrap.js",
+    "test:desktop-session": "cd electron && tsc -p tsconfig.test.json && node --test .test-dist/desktop-session-store.test.js",
     "test:epipe-log-loop": "node scripts/test-epipe-log-loop.js",
     "test:computer-sidecar": "node --test scripts/test-computer-sidecar.js",
     "test:computer-sidecar:electron": "pnpm run build:electron-ts && node scripts/run-electron.cjs scripts/test-computer-sidecar-electron.js",

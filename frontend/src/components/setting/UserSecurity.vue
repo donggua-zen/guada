@@ -90,8 +90,8 @@ const router = useRouter()
 const managesPassword = computed(() => authStore.managesPassword)
 const providerName = computed(() => authStore.authStatus?.provider.displayName || '')
 
-const handleLogout = () => {
-  authStore.logout()
+const handleLogout = async () => {
+  await authStore.logout()
   router.replace({ name: 'Login' })
 }
 

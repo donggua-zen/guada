@@ -124,9 +124,9 @@ export function resolveMarkdownImage(src: string, sessionId: string): MarkdownIm
 /**
  * 解析图片地址 → 加载计划（含加载方式、文件名、可选尺寸）。
  *
- * 与 {@link resolveMarkdownImage} 的差别：这里**不产出带 token 的成品 URL**，
- * 而是说明"该用哪种方式加载"。自家端点走 `blob`（取字节时用 Authorization 头），
- * 外部图保持 `direct`，这样登录凭证不会出现在消息文本里。
+ * 与 {@link resolveMarkdownImage} 的差别：这里**不产出成品 URL**，
+ * 而是说明"该用哪种方式加载"。自家端点走 `blob`（取字节时自动携带会话 Cookie），
+ * 外部图保持 `direct`。
  *
  * @param src Markdown 里的原始地址
  * @param sessionId 该消息所属会话（不是当前激活会话）
@@ -162,7 +162,7 @@ export function resolveMarkdownImageTarget(
     }
   }
 
-  // sessions/<id>/... 自包含引用：直接拼附件端点（不带 token）
+  // sessions/<id>/... 自包含引用：直接拼附件端点（同源 Cookie）
   if (raw.startsWith('sessions/')) {
     const match = raw.match(/^sessions\/([^/]+)\/(.+)$/)
     if (!match) {

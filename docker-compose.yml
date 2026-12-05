@@ -33,7 +33,11 @@ services:
       - GUADA_AUTH_OIDC_DISPLAY_NAME=${GUADA_AUTH_OIDC_DISPLAY_NAME:-}
       - BASE_URL=
       # 前端通过 Nginx 反向代理访问后端，BASE_URL 留空表示使用相对路径
-      # 如需外部访问，可设置为 http://localhost:3000 或实际域名
+      # 会话 Cookie 要求同源部署：页面与 /api 必须由同一 Nginx 源提供
+      # 信任 Nginx 转发协议（HTTPS 部署时 Secure Cookie 依赖 X-Forwarded-Proto）
+      - TRUST_PROXY=${TRUST_PROXY:-1}
+      # 页面源与 API 源相同的部署无需设置；跨源部署（不再支持 Cookie 会话）才需要白名单
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
       - STATIC_DIR=/app/static
       - STATIC_URL=/static
       - UPLOAD_ROOT_DIR=/app/data/uploads

@@ -6,12 +6,30 @@ import { t } from '@/locales'
 import { NetworkError } from '@/utils/errors'
 import { getApiErrorStatus, getErrorMessage } from '@/utils/errorMessage'
 import type { AuthMethod, AuthStatus, LoginRequest, User } from '@/types/service'
+import type { AuthResult } from '@/services/modules/auth.api'
 
 /**
  * 跳转登录期间暂存在 sessionStorage 的信息：回来后核对 state，并跳回原来的页面。
  * sessionStorage 绑定发起登录的那个标签页，整页跳到外部登录页再回来仍然读得到。
  */
 const PENDING_REDIRECT_KEY = 'auth.redirect'
+
+/**
+ * 旧版本在浏览器里保存过登录令牌。凭据现在只在 HttpOnly 会话 Cookie 里，
+ * 启动时把这些遗留键清掉（清不掉的旧令牌也不再有意义，后端已不接受 Bearer）。
+ */
+const LEGACY_STORAGE_KEYS = ['token', 'user'] as const
+
+function clearLegacyStorage(): void {
+    for (const key of LEGACY_STORAGE_KEYS) {
+        try {
+            localStorage.removeItem(key)
+            sessionStorage.removeItem(key)
+        } catch {
+            /* 隐私模式等场景下 storage 不可写：忽略 */
+        }
+    }
+}
 
 interface PendingRedirect {
     methodId: string
@@ -67,28 +85,19 @@ function readPendingRedirect(): PendingRedirect | null {
  * 登录方式由后端的认证 provider 决定（authStatus.provider）：本地账户是账号密码，
  * 外部体系是跳转登录。本 store 只区分「要不要登录」和「有哪些登录入口」，
  * 不关心具体是哪一种。
+ *
+ * **浏览器侧不持有任何凭据**：会话在 HttpOnly Cookie 里，页面脚本读不到。
+ * 因此 `authenticated` 只是「服务端刚确认过这个浏览器已进入」的内存标记，
+ * 刷新后由 `ensureEntry` 向服务端重新确认（凭 Cookie 自动恢复）。
  */
 export const useAuthStore = defineStore('auth', () => {
-    // Token 存储：优先从 localStorage 读取（记住我），否则使用 sessionStorage
-    const getStoredToken = (): string | null => {
-        return localStorage.getItem('token') || sessionStorage.getItem('token')
-    }
+    // 启动即清理旧版本遗留的令牌（用户最多重新登录一次）
+    clearLegacyStorage()
 
-    const getStoredUser = (): User | null => {
-        const storedUser = localStorage.getItem('user') || sessionStorage.getItem('user')
-        if (storedUser) {
-            try {
-                return JSON.parse(storedUser)
-            } catch {
-                return null
-            }
-        }
-        return null
-    }
-
-    // 状态：store 创建时立即从 storage 恢复，确保刷新后数据不丢失
-    const user: Ref<User | null> = ref(getStoredUser())
-    const token: Ref<string | null> = ref(getStoredToken())
+    // 状态：user 只用于展示；刷新后由服务端重新拉取
+    const user: Ref<User | null> = ref(null)
+    /** 服务端确认过当前浏览器处于已进入状态（内存标记，不落盘） */
+    const authenticated: Ref<boolean> = ref(false)
 
     // 是否已设本地密码（安全页的「访问密码」开关；取代原 autoLoginEnabled 开关）
     const passwordSet: Ref<boolean> = ref(false)
@@ -97,7 +106,7 @@ export const useAuthStore = defineStore('auth', () => {
     const authStatus: Ref<AuthStatus | null> = ref(null)
 
     // 计算属性
-    const isAuthenticated: ComputedRef<boolean> = computed(() => !!token.value)
+    const isAuthenticated: ComputedRef<boolean> = computed(() => authenticated.value)
 
     /** 是否需要登录。状态未知时退回「是否设了密码」，与引入登录方式之前的行为一致 */
     const authRequired: ComputedRef<boolean> = computed(() => authStatus.value?.authRequired ?? passwordSet.value)
@@ -116,42 +125,34 @@ export const useAuthStore = defineStore('auth', () => {
     let refreshTimer: number | null = null
     const REFRESH_INTERVAL = 30 * 60 * 1000 // 30分钟
 
-    /** 把登录凭据落到 storage 与状态。账号密码、免密进入、外部登录回调共用 */
-    function applyLogin(credentials: { accessToken: string; user: User }, remember: boolean): void {
-        // 根据 remember 决定存储位置，并清除另一位置的旧数据避免残留
-        if (remember) {
-            localStorage.setItem('token', credentials.accessToken)
-            localStorage.setItem('user', JSON.stringify(credentials.user))
-            sessionStorage.removeItem('token')
-            sessionStorage.removeItem('user')
-        } else {
-            sessionStorage.setItem('token', credentials.accessToken)
-            sessionStorage.setItem('user', JSON.stringify(credentials.user))
-            localStorage.removeItem('token')
-            localStorage.removeItem('user')
+    /** 服务端确认进入后的内存落地。账号密码、免密进入、外部登录回调共用 */
+    function applyLogin(result: AuthResult): void {
+        user.value = result.user
+        authenticated.value = true
+        if (typeof result.user?.passwordSet === 'boolean') {
+            passwordSet.value = result.user.passwordSet
         }
-
-        token.value = credentials.accessToken
-        user.value = credentials.user
-        if (typeof credentials.user?.passwordSet === 'boolean') {
-            passwordSet.value = credentials.user.passwordSet
-        }
-
-        // 启动定时验证
         startAuthRefreshTimer()
     }
 
+    /** 清掉本地登录态（不触碰服务端） */
+    function clearLocalAuth(): void {
+        user.value = null
+        authenticated.value = false
+        stopAuthRefreshTimer()
+    }
+
     // Actions
-    async function login(credentials: LoginRequest & { rememberMe?: boolean }): Promise<boolean> {
+    async function login(credentials: LoginRequest): Promise<boolean> {
         try {
             const result = await apiService.login(credentials)
 
-            if (!result.accessToken) {
+            if (!result?.user) {
                 throw new Error(t('common.auth.loginFailed'))
             }
 
-            applyLogin(result, credentials.rememberMe === true)
-
+            // rememberMe 由服务端译为持久/会话 Cookie；前端不保存任何东西
+            applyLogin(result)
             return true
         } catch (error) {
             console.error("登录失败:", error)
@@ -160,45 +161,21 @@ export const useAuthStore = defineStore('auth', () => {
         }
     }
 
-    function logout(): void {
-        // 清除所有存储中的认证信息
-        localStorage.removeItem('token')
-        localStorage.removeItem('user')
-        sessionStorage.removeItem('token')
-        sessionStorage.removeItem('user')
+    async function logout(): Promise<void> {
+        // 先清本地标记：即使服务端不可达，界面也立即退出
+        clearLocalAuth()
         sessionStorage.removeItem(PENDING_REDIRECT_KEY)
-
-        token.value = null
-        user.value = null
-
-        // 停止定时验证
-        stopAuthRefreshTimer()
+        try {
+            await apiService.logout()
+        } catch (error) {
+            console.warn('登出请求失败（本地状态已清除）:', error)
+        }
     }
 
     /**
-     * 页面刷新时初始化认证状态
-     * 优先从 storage 恢复 token，然后异步验证 token 有效性并刷新用户信息
+     * 页面刷新时初始化认证状态：向服务端确认 Cookie 是否仍然有效。
      */
     async function initializeAuth(): Promise<boolean> {
-        const storedToken = getStoredToken()
-        if (!storedToken) {
-            return false
-        }
-
-        // 先恢复 token，让 isAuthenticated 立即为 true，避免路由守卫拦截
-        token.value = storedToken
-
-        // 尝试从 storage 恢复用户信息（作为临时展示，后续会被验证结果覆盖）
-        const storedUser = localStorage.getItem('user') || sessionStorage.getItem('user')
-        if (storedUser) {
-            try {
-                user.value = JSON.parse(storedUser)
-            } catch {
-                user.value = null
-            }
-        }
-
-        // 同步验证 token 并刷新用户信息
         const isValid = await checkAuth()
         if (isValid) {
             startAuthRefreshTimer()
@@ -206,44 +183,42 @@ export const useAuthStore = defineStore('auth', () => {
         return isValid
     }
 
+    /**
+     * 用受保护接口确认当前浏览器是否已登录（凭据由浏览器自动携带）。
+     * 401 → 本地登出并返回 false；网络错误 → 保留现状（后端未就绪不等于未登录）。
+     */
     async function checkAuth(): Promise<boolean> {
-        const storedToken = getStoredToken()
-        if (!storedToken) return false
-
         try {
             const userData = await apiService.getProfile()
+            // 契约：/user/profile 必须返回用户视图。拿不到就当作未登录，
+            // 不能把 undefined 当成"验证通过"（否则守卫会误放行）。
+            if (!userData || typeof userData !== 'object' || !userData.username) {
+                clearLocalAuth()
+                return false
+            }
             user.value = userData
-            token.value = storedToken
+            authenticated.value = true
             if (typeof userData?.passwordSet === 'boolean') {
                 passwordSet.value = userData.passwordSet
             }
-
-            // 同步用户信息到存储，保持与 token 相同的位置
-            const tokenInLocalStorage = !!localStorage.getItem('token')
-            if (tokenInLocalStorage) {
-                localStorage.setItem('user', JSON.stringify(userData))
-            } else {
-                sessionStorage.setItem('user', JSON.stringify(userData))
-            }
-
             return true
         } catch (error) {
             console.error('认证检查失败:', error)
 
-            // 如果是连接错误，不要清除token，保留登录状态
+            // 如果是连接错误，不要清除登录状态
             if (error instanceof NetworkError ||
                 getErrorMessage(error).includes('无法连接到后端服务') ||
                 getErrorMessage(error).includes('API服务初始化中')) {
                 console.warn('后端服务未就绪，保留登录状态')
-                // 保留token和用户信息，等待后端就绪
                 return true
             }
 
             // 兼容 ApiService 拦截器转换后的 401 错误
             if (getApiErrorStatus(error) === 401 ||
-                getErrorMessage(error).includes('Invalid token') ||
+                getErrorMessage(error).includes('Invalid session') ||
+                getErrorMessage(error).includes('Missing authentication token') ||
                 getErrorMessage(error).includes('Authentication required')) {
-                logout()
+                clearLocalAuth()
                 return false
             }
 
@@ -253,7 +228,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
 
     /**
-     * 启动定时验证定时器，每30分钟验证一次token有效性
+     * 启动定时验证定时器，每30分钟向服务端确认一次会话是否仍有效
      */
     function startAuthRefreshTimer(): void {
         stopAuthRefreshTimer()
@@ -323,21 +298,20 @@ export const useAuthStore = defineStore('auth', () => {
 
     /**
      * 尝试免密进入（由服务端裁决，不会绕过登录）：
-     * - 不需要登录 → 签发凭据，写入 sessionStorage
-     * - 需要登录 → 后端返回 400 → 'login-required'
+     * - 不需要登录 → 服务端下发会话 Cookie → 'entered'
+     * - 需要登录 → 后端返回 400 → 'password-required'
      * - 网络/后端不可用 → 'unavailable'
      */
     async function attemptAutoLogin(): Promise<'entered' | 'password-required' | 'unavailable'> {
         try {
             const result = await apiService.autoLogin()
 
-            if (!result || !result.accessToken) {
-                console.warn('自动登录失败：未获取到 token')
+            if (!result?.user) {
+                console.warn('自动登录失败：未获取到用户信息')
                 return 'unavailable'
             }
 
-            // 自动登录使用 sessionStorage，不记住
-            applyLogin(result, false)
+            applyLogin(result)
 
             console.log('自动登录成功')
             return 'entered'
@@ -373,7 +347,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
 
     /**
-     * 跳转式登录回调：核对 state（防伪造 / 防重放）后换取凭据。
+     * 跳转式登录回调：核对 state（防伪造 / 防重放）后换取会话 Cookie。
      * @returns 登录后应跳回的站内路径
      */
     async function completeRedirectLogin(code: string, state: string): Promise<string> {
@@ -385,25 +359,23 @@ export const useAuthStore = defineStore('auth', () => {
         }
 
         const result = await apiService.completeLogin(pending.methodId, code, state)
-        if (!result?.accessToken) {
+        if (!result?.user) {
             throw new Error(t('common.auth.loginFailed'))
         }
-        applyLogin(result, false)
+        applyLogin(result)
         return pending.redirectAfter
     }
 
     /**
      * 统一入口决策（路由守卫唯一入口）：
-     * 1. 已有 token → 服务端校验；通过即进入（401 会 logout 后继续走第 2 步）。
-     *    此时顺带补查一次登录方式（设置页据此刻画能否改密码 / 资料）——
-     *    刷新后 store 是新的，不查的话这些开关会一直停在缺省值
-     * 2. 无 token（或刚失效）→ 查认证状态：
-     *    - 需要登录 → 'login'（登录页按登录方式渲染表单或跳转按钮）
+     * 1. 本页面上次已确认进入 → 再向服务端校验一次（Cookie 可能已过期）
+     * 2. 查认证状态：
+     *    - 需要登录 → 用受保护接口探测 Cookie；有效即进入，无效去登录页
      *    - 不需要登录 / 状态未知 → 由 /auth/auto-login 裁决
      *      （服务端权威：需要登录时返回 400，因此不会误放行）
      */
     async function ensureEntry(): Promise<'entered' | 'login' | 'unavailable'> {
-        if (token.value) {
+        if (authenticated.value) {
             const ok = await checkAuth()
             if (ok) {
                 // 不阻塞进入：状态到了，读它的计算属性会自动更新
@@ -413,7 +385,10 @@ export const useAuthStore = defineStore('auth', () => {
         }
 
         const status = await fetchAuthStatus()
-        if (status?.authRequired) return 'login'
+        if (status?.authRequired) {
+            // 需要登录：刷新后 Cookie 可能仍然有效，探测一次决定进页面还是去登录页
+            return (await checkAuth()) ? 'entered' : 'login'
+        }
 
         const result = await attemptAutoLogin()
         if (result === 'entered') return 'entered'
@@ -424,7 +399,7 @@ export const useAuthStore = defineStore('auth', () => {
     return {
         // 状态
         user,
-        token,
+        authenticated,
         passwordSet,
         authStatus,
         isAuthenticated,

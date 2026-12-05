@@ -147,15 +147,15 @@
                         :src="currentAssetUrl" @error="onImageError"
                         class="image-preview w-full h-full object-contain p-2" :alt="t('chat.workspace.imageAlt')" />
 
-                    <!-- HTML 预览模式（通过 src 直接加载，后端 Set-Cookie 鉴权） -->
+                    <!-- HTML 预览模式（票据在路径里，iframe 处于不透明源：拿不到会话 Cookie） -->
                     <iframe v-else-if="isHtmlFile && renderMode === 'rendered'" :src="htmlPreviewSrc" class="w-full border-0"
-                        style="height: 100%;" sandbox="allow-same-origin allow-scripts" />
+                        style="height: 100%;" sandbox="allow-scripts" />
 
                     <!-- Markdown 渲染模式（iframe srcdoc + <base> 让浏览器原生解析相对路径） -->
                     <iframe v-else-if="isMarkdownFile && renderMode === 'rendered'" :srcdoc="markdownSrcDoc"
                         ref="markdownIframeRef" @load="onMarkdownIframeLoad"
                         class="w-full border-0" style="height: 100%;background-color: transparent !important;
-    color-scheme: light; /* 强制使用浅色模式以确保透明生效 */" allowtransparency="true" sandbox="allow-same-origin allow-scripts" />
+    color-scheme: light; /* 强制使用浅色模式以确保透明生效 */" allowtransparency="true" sandbox="allow-scripts" />
 
                     <!-- 编辑模式：md/html/svg 切到源码时，以及所有无渲染形态的文本文件
                          （.ts/.js/.json/.txt/.log…）都落到这里，统一以可编辑的 CodeMirror 打开（Ctrl+S 保存） -->
@@ -280,15 +280,17 @@ const assetPreviewUrl = ref('')
 /**
  * 图片专用的 blob URL。
  *
- * 图片不走 `assetPreviewUrl` 的原因：那条链路把 `?token=<JWT>` 拼进了 URL
- * （见 resolveAssetUrl → getWorkspaceRawFileUrl / toResourceUrl），等于把登录凭证
- * 暴露在地址里。图片体积可控，改为「取字节 → blob」后 token 只走请求头。
+ * 图片走「取字节 → blob」而不是把地址交给 <img>：请求由 axios 发出，
+ * 浏览器自动携带 HttpOnly 会话 Cookie（iframe/img 直连也一样能带 Cookie，
+ * 但 blob 便于复用正文图片的缓存与失败校验）。
  *
- * 音视频/PDF 保持原样：它们依赖 raw-file 的 Range/206 边下边播，
+ * 音视频/PDF 用 raw-file 直出：它们依赖 Range/206 边下边播，
  * blob 必须把整个文件读进内存，大文件会直接卡死页面。
  */
 const imageBlobUrl = ref('')
 const htmlPreviewUrl = ref('')
+/** Markdown 渲染时 <base> 指向的目录地址（含预览票据） */
+const markdownBaseUrl = ref('')
 const htmlPreviewVersion = ref(0)
 const fileContentHash = ref('')
 /** 手动刷新计数：并入直出 URL 的版本参数，使元素真正重新请求（缓存击穿） */
@@ -387,18 +389,10 @@ const { isDark: isDarkMode } = useTheme()
 const markdownSrcDoc = computed(() => {
     if (!markdownHtml.value || !props.sessionId) return ''
 
-    const mdFilePath = (selectedFile.value?.path || '').replace(/\\/g, '/')
-    const lastSlashIndex = mdFilePath.lastIndexOf('/')
-    const mdFileDir = lastSlashIndex > 0 ? mdFilePath.substring(0, lastSlashIndex) : ''
-
-    let baseUrl: string
-    if (isElectron && window.location.protocol === 'file:' && cachedWorkspacePath.value) {
-        baseUrl = toLocalFileUrl(joinWorkspacePath(cachedWorkspacePath.value, mdFileDir)) + '/'
-    } else {
-        baseUrl = `/api/v1/sessions/${props.sessionId}/workspace/html-preview/${mdFileDir ? mdFileDir + '/' : ''}`
-    }
-
-    return buildMarkdownSrcDoc(markdownHtml.value, baseUrl, isDarkMode.value)
+    // <base> 必须是带预览票据的目录地址：iframe 处于不透明源（无 allow-same-origin），
+    // 拿不到会话 Cookie，相对子资源只能靠票据路径鉴权。
+    if (!markdownBaseUrl.value) return ''
+    return buildMarkdownSrcDoc(markdownHtml.value, markdownBaseUrl.value, isDarkMode.value)
 })
 
 // ── 工具方法 ──
@@ -415,20 +409,7 @@ function hashString(str: string): string {
 
 // ── 直出资源 URL（图片 / 音视频 / pdf / SVG 渲染态共用） ──
 
-/** 工作区绝对路径 → file:// URL（仅 Electron 生产形态用：页面本身就是 file:） */
-function toLocalFileUrl(absolutePath: string): string {
-    const normalized = absolutePath.replace(/\\/g, '/')
-    const encodedPath = encodeURI(normalized)
-    return encodedPath.startsWith('/') ? `file://${encodedPath}` : `file:///${encodedPath}`
-}
-
-/** 拼接工作区绝对路径与相对路径（统一分隔符，处理 Windows 反斜杠） */
-function joinWorkspacePath(workspacePath: string, relativePath: string): string {
-    const separator = workspacePath.endsWith('/') || workspacePath.endsWith('\\') ? '' : '/'
-    return (workspacePath + separator + relativePath).replace(/\\/g, '/')
-}
-
-/** 确保已缓存工作目录绝对路径（Electron 生产形态拼 file:// 需要）
+/** 确保已缓存工作目录绝对路径（绝对路径 → 工作区相对路径需要）
  *  兜底走 store 的会话级缓存：正常路径由父层 :workspace-path 传入，本函数只在为空时触发 */
 async function ensureWorkspacePath(): Promise<string | null> {
     if (cachedWorkspacePath.value) return cachedWorkspacePath.value
@@ -438,9 +419,9 @@ async function ensureWorkspacePath(): Promise<string | null> {
 }
 
 /**
- * 直出资源 URL：绝对路径按「本会话附件 / Electron 本地文件」解析；相对路径走
- * 工作区接口——Electron 生产（file:）拼本地路径，其余走带 token 的 raw-file 端点。
- * 端点侧用 sendFile 提供 Range/206，故音视频可拖进度条、大文件按块加载；
+ * 直出资源 URL：绝对路径按「工作区相对路径 / 会话附件」解析；相对路径走
+ * 工作区 raw-file 端点。端点侧用 sendFile 提供 Range/206，故音视频可拖进度条、
+ * 大文件按块加载；请求自动携带会话 Cookie，URL 里没有凭据。
  * `_v=` 版本参数用于外部变更/手动刷新后真正重新请求（URL 不变则元素不会重新加载）。
  */
 function withVersion(url: string): string {
@@ -451,16 +432,10 @@ function withVersion(url: string): string {
 /**
  * 图片预览：取字节 → blob URL。
  *
- * 与 resolveAssetUrl 的差别只在于「不把 token 拼进 URL」。路径判定复用同一套规则
- * （绝对路径→工作区相对 / 会话附件；相对路径→工作区），只是产出换成 loader target。
- *
- * Electron 生产态（file: 协议）直接给本地路径：同源读取无需鉴权，也省一次字节往返。
+ * 路径判定与非图片资源一致（绝对路径→工作区相对 / 会话附件；相对路径→工作区），
+ * 只是产出换成 loader target，由 axios 携带会话 Cookie 取字节。
  */
 async function resolveImageBlobUrl(filePath: string): Promise<string | null> {
-    if (isElectron && window.location.protocol === 'file:') {
-        return resolveAssetUrl(filePath)
-    }
-
     const plan = resolveMarkdownImageTarget(
         await toImageTargetPath(filePath),
         props.sessionId,
@@ -530,34 +505,22 @@ async function applyAssetUrl(filePath: string, kind: FilePreviewKind | null): Pr
 /**
  * 直出资源 URL（音视频 / PDF / SVG 使用）。
  *
- * 注意：这条链路会把 `?token=<JWT>` 拼进 URL。图片已改走 {@link resolveImageBlobUrl}
- * 不再经过这里；音视频/PDF 保留是因为它们依赖 raw-file 的 Range/206 边下边播。
+ * 请求自动携带会话 Cookie；这条链路不再向 URL 里拼任何凭据。
+ * 音视频/PDF 保留 raw-file 直出，是因为它们依赖 Range/206 边下边播。
  */
 async function resolveAssetUrl(filePath: string): Promise<string | null> {
     if (isAbsoluteLocalPath(filePath)) {
         // 绝对路径的前提是「已经拼好的本机路径」，再交给工作区接口只会拼出
-        // `工作区/C:/...` 并被路径牢笼 403；直接按文件来源取字节。
-        if (isElectron && window.location.protocol === 'file:') {
-            return withVersion(toLocalFileUrl(filePath))
-        }
-        // 工作区内的绝对路径（预览入口未能转相对的兜底）：先还原成相对路径
+        // `工作区/C:/...` 并被路径牢笼 403；先还原成相对路径。
         const wsPath = await ensureWorkspacePath()
         const workspaceRelative = wsPath ? toWorkspaceRelative(filePath, wsPath) : null
         if (workspaceRelative) {
             return withVersion(apiService.getWorkspaceRawFileUrl(props.sessionId, workspaceRelative))
         }
         // 会话附件（sessions/<id>/images|previews/...）走鉴权取图端点；
-        // 其余本机路径在 Web/开发态下浏览器无权访问，返回 null 落回提示。
+        // 其余本机路径在 Web 下浏览器无权访问，返回 null 落回提示。
         const storagePath = toSessionAttachmentStoragePath(filePath, props.sessionId)
         return storagePath ? withVersion(toResourceUrl(storagePath)) : null
-    }
-    if (isElectron && window.location.protocol === 'file:') {
-        const wsPath = await ensureWorkspacePath()
-        if (!wsPath) {
-            previewError.value = t('chat.workspace.workspacePathError')
-            return null
-        }
-        return withVersion(toLocalFileUrl(joinWorkspacePath(wsPath, filePath)))
     }
     return withVersion(apiService.getWorkspaceRawFileUrl(props.sessionId, filePath))
 }
@@ -629,6 +592,7 @@ async function loadFilePreview(): Promise<void> {
     fileContentHash.value = ''
     assetPreviewUrl.value = ''
     binaryNotPreviewable.value = false
+    markdownBaseUrl.value = ''
 
     const kind = getPreviewKind(tab.extension ?? '')
     previewType.value = kind
@@ -653,21 +617,31 @@ async function loadFilePreview(): Promise<void> {
 }
 
 /**
- * 文本类渲染前的额外准备：HTML 走 iframe（后端 Set-Cookie 鉴权，相对资源可用）、
- * SVG 渲染态走直出图片、Markdown 渲染态在 Electron 下需要工作目录绝对路径。
+ * 文本类渲染前的额外准备：
+ * - HTML 走 iframe：先换取短时效预览票据拼进路径（iframe 拿不到会话 Cookie）；
+ * - SVG 渲染态按图片取字节；
+ * - Markdown 渲染态的 <base> 指向带票据的目录地址。
  */
 async function prepareTextExtras(filePath: string): Promise<void> {
     if (isHtmlFile.value) {
-        if (isElectron && window.location.protocol === 'file:') {
-            await loadHtmlPreviewLocal(filePath)
-        } else {
-            htmlPreviewUrl.value = apiService.getWorkspaceHtmlPreviewUrl(props.sessionId!, filePath)
+        try {
+            htmlPreviewUrl.value = await apiService.getWorkspaceHtmlPreviewUrl(props.sessionId!, filePath)
+        } catch (error) {
+            console.error('Failed to mint html preview ticket:', error)
+            previewError.value = t('chat.workspace.loadFileFailed')
         }
     } else if (isSvgFile.value) {
-        // SVG 按图片处理（同样不把 token 拼进 URL）
+        // SVG 按图片处理（取字节 → blob）
         await applyAssetUrl(filePath, 'image')
-    } else if (isMarkdownFile.value && isElectron && window.location.protocol === 'file:') {
-        await ensureWorkspacePath()
+    } else if (isMarkdownFile.value) {
+        try {
+            const fileUrl = await apiService.getWorkspaceHtmlPreviewUrl(props.sessionId!, filePath)
+            // base 指向 md 所在目录（去掉最后一段文件名）；相对图片/链接都带上票据
+            markdownBaseUrl.value = fileUrl.replace(/[^/]+$/, '')
+        } catch (error) {
+            console.error('Failed to mint markdown preview ticket:', error)
+            previewError.value = t('chat.workspace.loadFileFailed')
+        }
     }
 }
 
@@ -799,15 +773,6 @@ async function loadFileContent(filePath: string, force = false, skipLoading = fa
         // 会话已切走但还没发起新加载时也应收起 spinner
         if (generation === loadGeneration) previewLoading.value = false
     }
-}
-
-async function loadHtmlPreviewLocal(filePath: string): Promise<void> {
-    const wsPath = await ensureWorkspacePath()
-    if (!wsPath) {
-        previewError.value = t('chat.workspace.workspacePathError')
-        return
-    }
-    htmlPreviewUrl.value = toLocalFileUrl(joinWorkspacePath(wsPath, filePath))
 }
 
 // ── 操作方法 ──

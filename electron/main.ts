@@ -14,14 +14,21 @@ import {
   powerMonitor,
   Notification,
   screen,
+  protocol,
+  net,
+  session,
+  webContents,
+  safeStorage,
 } from "electron";
 import * as path from "path";
 import * as os from "os";
+import { pathToFileURL } from "node:url";
 import { ChildProcess, exec, spawn } from "child_process";
 import * as fs from "fs";
 // import { autoUpdater } from "electron-updater";
 import log from "electron-log";
 import { BrowserWebviewManager } from "./browser-tab-manager";
+import { DesktopSessionJar } from "./desktop-session-jar";
 import {
   BridgeServer,
   generatePipePath,
@@ -1259,7 +1266,7 @@ async function startBackend(): Promise<void> {
           ...backendCrtPathEnv(),
           NODE_ENV: "development",
           PORT: String(backendPort),
-          BASE_URL: "__auto__", // 与生产一致：动态设置 BASE_URL，后端返回的资源 URL 指向实际端口
+          BASE_URL: "__auto__", // 相对路径模式：页面源 guada-app://app，资源与 API 由主进程代理
           // 致命错误诊断报告：原生崩溃/内存耗尽时生成完整现场（native 栈、模块列表）。
           // 外部强杀（TerminateProcess）与 process.exit() 都不产生报告：报告缺失不能证明是他杀，
           // 定性以 [BackendExit] 记录的退出码为准（Node 不会自建 --report-dir，故需先 mkdir）
@@ -1383,7 +1390,7 @@ async function startBackend(): Promise<void> {
           // 后端依赖在 app.asar 内（见 getBackendNodeModulesPath），真实目录里没有 node_modules
           NODE_PATH: getBackendNodeModulesPath(),
           PORT: backendPort.toString(),
-          BASE_URL: "__auto__", // Electron 生产环境使用自动模式，动态设置 BASE_URL
+          BASE_URL: "__auto__", // 相对路径模式（桌面页面源固定为 guada-app://app）
           STATIC_DIR: staticDir,
           UPLOAD_ROOT_DIR: paths.uploadDir,
           UPLOAD_URL_PREFIX: "/uploads",
@@ -1725,10 +1732,239 @@ function applyPetSettings() {
   petWindow.setOpacity(petSettings.opacity);
 }
 
+// ── guada-app:// 特权协议（桌面生产形态的页面源） ──
+//
+// 为什么要换掉 file://：file: 页面没有可用的源，既不能让 Cookie 成为同源凭据，
+// 也无法安全地代理 API。改为注册一个标准安全协议，页面源固定为
+// `guada-app://app/`：
+// - 页面与静态资源从 frontend/dist 返回；
+// - /api、/uploads、/static、/agents 由主进程代理到 127.0.0.1:<动态端口>，
+//   并注入主进程内存里的会话 Cookie（渲染进程永远读不到它）；
+// - 后端 Set-Cookie 被捕获后不再回传给页面（HttpOnly 语义由代理层兜住）。
+// 必须在 app ready 之前注册，否则协议不生效。
+const GUADA_APP_SCHEME = "guada-app";
+const GUADA_APP_ORIGIN = `${GUADA_APP_SCHEME}://app`;
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: GUADA_APP_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      codeCache: true,
+    },
+  },
+]);
+
+/** 需要转发到后端的路径前缀（其余路径都从 dist 读取） */
+const PROXIED_PREFIXES = ["/api/", "/uploads/", "/static/", "/agents/"];
+
+/**
+ * 主进程会话 Cookie 罐（实现见 desktop-session-jar.ts）。
+ *
+ * 加密落盘：勾选「记住我」的登录会在应用重启后自动恢复；会话 Cookie 只留内存。
+ * 必须在 app ready 后创建并 await restore()，早于主窗口加载。
+ */
+let desktopSessionJar: DesktopSessionJar | null = null;
+
+function resolveFrontendDistDir(): string {
+  // dev: electron/dist → repo/frontend/dist；packaged: app.asar/frontend/dist
+  return path.resolve(path.join(__dirname, "..", "..", "frontend", "dist"));
+}
+
+function guadaAppNotFound(): Response {
+  return new Response("Not Found", { status: 404 });
+}
+
+function serveDistFile(filePath: string): Promise<Response> {
+  // net.fetch 支持 file:，并自动带 Content-Type
+  return net.fetch(pathToFileURL(filePath).toString());
+}
+
+/**
+ * 把页面内的后端请求转发到 127.0.0.1:<动态端口>。
+ *
+ * - 剥离渲染进程带来的 host/cookie/origin 等头，换成主进程持有的会话 Cookie；
+ * - 不添加 Origin（后端 CSRF 对「无 Origin 的同源代理」放行，凭据由 Cookie 证明）；
+ * - 请求体以流透传（上传大文件不落内存），响应体流式返回（Range/206 可边下边播）；
+ * - 响应剔除 set-cookie（凭据不得进入渲染进程）与逐跳头。
+ */
+async function proxyToBackend(request: Request, url: URL): Promise<Response> {
+  if (!backendPort) {
+    return new Response("Backend not ready", { status: 503 });
+  }
+
+  const targetUrl = `http://127.0.0.1:${backendPort}${url.pathname}${url.search}`;
+  const headers = new Headers(request.headers);
+  // 只有应用页面自身的同源请求才带会话 Cookie。沙箱预览 iframe（HTML/Markdown）
+  // 是不透明源，其请求在 Chromium 里标记为 cross-site：不能给它注入凭据，
+  // 并把 Origin 固定为 null，让后端 CSRF 拒掉任何写操作。
+  // （预览子资源靠路径里的票据鉴权，不需要 Cookie。）
+  const fetchSite = (request.headers.get("sec-fetch-site") ?? "").toLowerCase();
+  const fromAppPage = fetchSite === "" || fetchSite === "same-origin";
+  for (const name of [
+    "host",
+    "cookie",
+    "origin",
+    "referer",
+    "accept-encoding",
+    "sec-fetch-site",
+    "sec-fetch-mode",
+    "sec-fetch-dest",
+    "connection",
+  ]) {
+    headers.delete(name);
+  }
+  if (fromAppPage) {
+    const cookie = desktopSessionJar?.header() ?? "";
+    if (cookie) headers.set("cookie", cookie);
+  } else {
+    headers.set("origin", "null");
+  }
+
+  const init: RequestInit & { duplex?: "half" } = {
+    method: request.method,
+    headers,
+    redirect: "manual",
+  };
+  if (request.method !== "GET" && request.method !== "HEAD" && request.body) {
+    init.body = request.body;
+    init.duplex = "half";
+  }
+
+  const upstream = await fetch(targetUrl, init);
+
+  // 捕获后端下发的会话 Cookie，但不透传给页面
+  const setCookie =
+    typeof (upstream.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie ===
+    "function"
+      ? (upstream.headers as unknown as { getSetCookie: () => string[] }).getSetCookie()
+      : [];
+  desktopSessionJar?.capture(setCookie);
+
+  const responseHeaders = new Headers(upstream.headers);
+  for (const name of [
+    "set-cookie",
+    "content-encoding",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+  ]) {
+    responseHeaders.delete(name);
+  }
+
+  return new Response(upstream.body, {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: responseHeaders,
+  });
+}
+
+/** 注册 guada-app:// 处理器（必须在 app ready 之后调用一次） */
+function registerGuadaAppProtocol(): void {
+  const distDir = resolveFrontendDistDir();
+
+  protocol.handle(GUADA_APP_SCHEME, async (request) => {
+    const url = new URL(request.url);
+    if (url.host !== "app") return guadaAppNotFound();
+
+    let pathname: string;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch {
+      return guadaAppNotFound();
+    }
+
+    if (pathname === "/" || pathname === "/index.html") {
+      return serveDistFile(path.join(distDir, "index.html"));
+    }
+
+    // 先看 dist 里是否真有这个文件（/assets、/images、/favicon.ico…）
+    const candidate = path.resolve(distDir, `.${pathname}`);
+    if (
+      candidate.startsWith(distDir + path.sep) &&
+      fs.existsSync(candidate) &&
+      fs.statSync(candidate).isFile()
+    ) {
+      return serveDistFile(candidate);
+    }
+
+    if (PROXIED_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
+      try {
+        return await proxyToBackend(request, url);
+      } catch (error) {
+        log.error("[guada-app] 代理请求失败:", error);
+        return new Response("Bad Gateway", { status: 502 });
+      }
+    }
+
+    return guadaAppNotFound();
+  });
+
+  log.info(`[guada-app] protocol ready (dist: ${distDir})`);
+}
+
+/**
+ * WebSocket 握手头注入。
+ *
+ * 打包桌面里页面源是 guada-app://app，而事件/终端 WS 必须连到后端的真实端口
+ * （协议处理器只代理 HTTP）。Chromium 不会把主进程 Cookie 罐里的会话带到 WS
+ * 握手上，Origin 也是 guada-app://app；这里只对「主窗口发往本应用后端」的升级
+ * 请求注入 Cookie 并把 Origin 改写为后端源。其它 127.0.0.1 的 WS（浏览器自动化
+ * 打开的本机网站）原样放行。
+ */
+function installDesktopWsCookieInjection(): void {
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ["ws://127.0.0.1/*", "wss://127.0.0.1/*"] },
+    (details, callback) => {
+      let target: URL;
+      try {
+        target = new URL(details.url);
+      } catch {
+        return callback({});
+      }
+      // 只接管发往本应用后端的连接
+      if (!backendPort || target.port !== String(backendPort)) {
+        return callback({});
+      }
+
+      const sender =
+        typeof details.webContentsId === "number"
+          ? webContents.fromId(details.webContentsId)
+          : null;
+      const fromMainWindow =
+        !!mainWindow &&
+        !!sender &&
+        !mainWindow.isDestroyed() &&
+        sender.id === mainWindow.webContents.id &&
+        sender.getURL().startsWith(`${GUADA_APP_ORIGIN}/`);
+
+      if (!fromMainWindow) {
+        // 其它渲染上下文（浏览器自动化 webview 等）不得携带本应用的会话
+        return callback({ cancel: true });
+      }
+
+      const requestHeaders = details.requestHeaders ?? {};
+      // 头名大小写不敏感：先删掉渲染进程带来的同名头，避免重复/旧值残留
+      for (const key of Object.keys(requestHeaders)) {
+        const lower = key.toLowerCase();
+        if (lower === "cookie" || lower === "origin") delete requestHeaders[key];
+      }
+      const cookie = desktopSessionJar?.header() ?? "";
+      if (cookie) requestHeaders["Cookie"] = cookie;
+      requestHeaders["Origin"] = `http://127.0.0.1:${backendPort}`;
+      return callback({ requestHeaders });
+    },
+  );
+}
+
 // 判断是否为本地地址（允许在主窗口内导航）
 function isLocalUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
+    if (parsed.protocol === GUADA_APP_SCHEME + ":") return true;
     if (parsed.protocol === "file:") return true;
     if (
       parsed.hostname === "localhost" ||
@@ -1958,19 +2194,10 @@ function createWindow() {
   if (isDev) {
     // 开发环境：根据 USE_STATIC_FRONTEND 决定加载方式
     if (process.env.USE_STATIC_FRONTEND === "true") {
-      // 使用编译后的静态前端文件
-      const frontendPath = path.join(
-        __dirname,
-        "..",
-        "..",
-        "frontend",
-        "dist",
-        "index.html",
-      );
-      console.log("~ file: main.ts ~ line 438 ~ frontendPath", frontendPath);
-      mainWindow.loadFile(frontendPath);
+      // 使用编译后的静态前端文件：同样走特权协议，保持与生产一致的源与 Cookie 行为
+      mainWindow.loadURL(`${GUADA_APP_ORIGIN}/`);
     } else {
-      // 使用 Vite 开发服务器（热重载）
+      // 使用 Vite 开发服务器（热重载）；页面与 /api 同源，Cookie 天然携带
       mainWindow.loadURL("http://localhost:5173");
     }
 
@@ -1979,18 +2206,9 @@ function createWindow() {
     //   mainWindow?.webContents.openDevTools({ mode: 'right' })
     // }, 1000)
   } else {
-    // 生产环境加载打包后的前端文件
-    // __dirname 指向 app.asar/electron/dist，需要向上两级到 app.asar，然后进入 frontend/dist
-    const frontendPath = path.join(
-      __dirname,
-      "..",
-      "..",
-      "frontend",
-      "dist",
-      "index.html",
-    );
-
-    mainWindow.loadFile(frontendPath);
+    // 生产环境：页面源固定为 guada-app://app；静态资源与 /api 都由主进程协议处理，
+    // 渲染进程不接触后端动态端口，也不持有任何凭据。
+    mainWindow.loadURL(`${GUADA_APP_ORIGIN}/`);
 
     // 生产环境也不自动打开开发者工具
     // if (process.env.DEBUG_MODE === 'true') {
@@ -3535,6 +3753,20 @@ app.whenReady().then(async () => {
     log.info("Application starting...");
     setupIpcHandlers();
 
+    // 会话 Cookie 罐：先恢复加密的持久会话，再注册协议/创建窗口。
+    // 「记住我」登录后关闭应用再启动，主窗口的首个 /user/profile 就能认回用户。
+    desktopSessionJar = new DesktopSessionJar({
+      filePath: path.join(app.getPath("userData"), "desktop-session.v1"),
+      cipher: safeStorage,
+      log: (message) => log.warn(`[desktop-session] ${message}`),
+    });
+    await desktopSessionJar.restore();
+
+    // 桌面页面源：guada-app://app（静态资源 + 后端代理）。
+    // 必须先于 createWindow 注册，否则首帧 loadURL 会失败。
+    registerGuadaAppProtocol();
+    installDesktopWsCookieInjection();
+
     // 防休眠：启动即按设置持有 blocker，不等设置页打开或任何前端请求
     keepAwakeMode = readKeepAwakeModeFromSettings();
     reconcileKeepAwakeBlocker();
@@ -3743,6 +3975,9 @@ async function performShutdown(): Promise<void> {
 
   // 下载中的更新包直接中断，避免半包残留
   updateManager.abortSilently();
+
+  // 会话 Cookie 可能有 200ms 防抖窗口未落盘（登录后立刻退出）：退出前强制刷盘
+  await desktopSessionJar?.flush();
 
   // 停掉健康看门狗，避免退出流程中误报
   if (backendWatchdogTimer) {

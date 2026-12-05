@@ -1891,7 +1891,9 @@ const handleUserMenuCommand = async (command: string) => {
       cancelText: t('common.cancel')
     })
     if (confirmed) {
-      authStore.logout()
+      // 等 Cookie 真正被服务端清掉再走：否则 /login 的反向守卫探到旧 Cookie
+      // 会把用户又送进应用（免密模式本来就会自动进入，这里只修有密码场景的竞态）
+      await authStore.logout()
       router.replace({ name: 'Login' })
     }
   }

@@ -19,7 +19,7 @@ import {
 } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { Public } from "../auth/public.decorator";
-import { AuthenticatorService } from "../auth/authenticator.service";
+import { PreviewTicketService } from "./preview-ticket.service";
 import { SessionService } from "./session.service";
 import { WorkspaceService } from "../../common/services/workspace.service";
 import { PlanHistoryService } from "./plan-history.service";
@@ -42,6 +42,11 @@ const MAX_PREVIEW_ASSET_SIZE = 2 * 1024 * 1024 * 1024;
 /** 其余二进制（.zip/.exe 之类不可预览的文件）上限，沿用原 10MB 策略 */
 const MAX_BINARY_FILE_SIZE = 10 * 1024 * 1024;
 /**
+ * HTML 预览注入 <base> 的体积上限：超过则按原样 sendFile（相对子资源将失效）。
+ * 读取整份 HTML 到内存只为插入一行 <base>，必须限制，避免大文件拖垮进程。
+ */
+const HTML_BASE_INJECT_LIMIT = 5 * 1024 * 1024;
+/**
  * 可长期缓存的位图扩展名。
  * 会话 images|previews 是物化产物：文件名带随机短哈希且永不覆写，可安全 immutable。
  */
@@ -53,7 +58,7 @@ export class SessionsController {
     private readonly sessionService: SessionService,
     private readonly workspaceService: WorkspaceService,
     private readonly eventBus: EventBusService,
-    private readonly authenticator: AuthenticatorService,
+    private readonly previewTicket: PreviewTicketService,
     private readonly planHistoryService: PlanHistoryService,
   ) { }
 
@@ -474,14 +479,7 @@ export class SessionsController {
       throw error;
     }
 
-    // 设置预览 Cookie：让后续 html-preview 图片请求自动携带鉴权（URL 无需 token）
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith("Bearer ") ? authHeader.substring(7) : null;
-    if (token) {
-      const cookiePath = `/api/v1/sessions/${id}/workspace`;
-      res.setHeader('Set-Cookie', `ws_token=${token}; Path=${cookiePath}; HttpOnly; SameSite=Lax; Max-Age=300`);
-    }
-
+    // 预览通过票据自鉴权（见 html-preview），这里不再向浏览器种任何 Cookie
     return res.json({
       path: filePath,
       name: path.basename(filePath),
@@ -714,53 +712,43 @@ export class SessionsController {
 
   /**
    * HTML 预览端点 — 专为 iframe 预览设计
-   * 标记为 @Public() 自行鉴权，通过 Set-Cookie 让子资源请求自动携带凭据
+   *
+   * 鉴权用 URL 路径里的预览票据（PreviewTicketService），既不是会话 Cookie，
+   * 也不是登录令牌：
+   * - 票据由受保护的 POST .../workspace/preview-ticket 签发，绑定会话、30 分钟过期；
+   * - iframe 以 sandbox="allow-scripts"（不含 allow-same-origin）加载，预览内容
+   *   处于不透明源，拿不到会话 Cookie，也无法借用同源身份调用 API；
+   * - 相对子资源（css/js/图片）通过注入的 <base> 携带票据。
    */
-  @Get("sessions/:id/workspace/html-preview/*filePath")
+  @Get("sessions/:id/workspace/html-preview/:ticket/*filePath")
   @Public()
   async htmlPreview(
     @Param("id") id: string,
+    @Param("ticket") ticket: string,
     @Req() req: Request,
     @Res() res: Response,
   ) {
     // Express 5 通配符 *filePath 在多段路径下仅捕获最后一段，
     // 从原始 URL 提取完整路径以确保 pvz/index.html 等多段路径正确解析
-    const prefix = `/workspace/html-preview/`;
+    const marker = `/workspace/html-preview/${ticket}/`;
     const urlPath = (req.originalUrl || req.url || '').split('?')[0];
-    const prefixIdx = urlPath.indexOf(prefix);
-    const filePath = prefixIdx !== -1
-      ? decodeURIComponent(urlPath.substring(prefixIdx + prefix.length))
+    const markerIdx = urlPath.indexOf(marker);
+    const filePath = markerIdx !== -1
+      ? decodeURIComponent(urlPath.substring(markerIdx + marker.length))
       : '';
 
     if (!filePath) {
       throw new HttpException("File path is required", HttpStatus.BAD_REQUEST);
     }
 
-    // 从 query 参数或 Cookie 获取 token（项目未使用 cookie-parser，手动解析 Cookie 头）
-    const queryToken = req.query?.token as string | undefined;
-    const cookieHeader = req.headers?.cookie as string | undefined;
-    const cookies = parseCookieHeader(cookieHeader);
-    const jwtToken = queryToken || cookies.ws_token;
-    if (!jwtToken) {
-      throw new HttpException("Missing authentication token", HttpStatus.UNAUTHORIZED);
+    if (!this.previewTicket.verify(ticket, id)) {
+      throw new HttpException("Invalid or expired preview ticket", HttpStatus.UNAUTHORIZED);
     }
 
-    // 与 HTTP 守卫同一裁决点
-    const principal = await this.authenticator.authenticate(jwtToken);
-    if (!principal) {
-      throw new HttpException("Invalid or expired token", HttpStatus.UNAUTHORIZED);
-    }
-
-    // 无归属校验：能访问本服务即能访问该会话
     const session = await this.sessionService.getSessionById(id);
     if (!session) {
       throw new HttpException("Session not found", HttpStatus.NOT_FOUND);
     }
-
-    // 设置 Cookie（仅首次请求需要，后续子资源请求自动携带）
-    // 作用域限制在 html-preview 路径下，5分钟过期
-    const cookiePath = `/api/v1/sessions/${id}/workspace/html-preview`;
-    res.setHeader('Set-Cookie', `ws_token=${jwtToken}; Path=${cookiePath}; HttpOnly; SameSite=Lax; Max-Age=300`);
 
     // 确定工作目录路径
     const workspaceDir = await this.workspaceService.resolveSessionWorkspaceDir(session);
@@ -785,6 +773,30 @@ export class SessionsController {
     const mimeType = this.getMimeType(ext);
     this.assertServableSize(mimeType, stat.size);
 
+    // 禁止嗅探；HTML 再叠一层 sandbox CSP——即使 iframe 的 sandbox 属性被改动，
+    // 文档仍以不透明源运行，预览内容因此拿不到会话 Cookie。
+    // Referrer-Policy：票据在路径里，禁止预览内容把完整 URL 带到外部资源请求上。
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    if (mimeType === 'text/html') {
+      res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+    }
+
+    // HTML 限 5MB 时注入 <base>：相对子资源因此带上票据（无需 Cookie）
+    if (mimeType === 'text/html' && stat.size <= HTML_BASE_INJECT_LIMIT) {
+      const html = fs.readFileSync(resolvedPath, 'utf8');
+      const baseHref = `/api/v1/sessions/${id}/workspace/html-preview/${ticket}/`;
+      const withBase = /<base\s/i.test(html)
+        ? html
+        : /<head(\s[^>]*)?>/i.test(html)
+          ? html.replace(/<head(\s[^>]*)?>/i, (match) => `${match}<base href="${baseHref}">`)
+          : `<base href="${baseHref}">${html}`;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(withBase);
+      return;
+    }
+
     // 根据扩展名设置 Content-Type
     res.setHeader('Content-Type', mimeType);
 
@@ -800,6 +812,19 @@ export class SessionsController {
         res.status(500).end();
       }
     });
+  }
+
+  /**
+   * 签发 HTML 预览票据（受全局守卫保护：只有已登录的会话能拿到）。
+   * 票据绑定会话 id，只对该会话的工作区预览有效。
+   */
+  @Post("sessions/:id/workspace/preview-ticket")
+  async createPreviewTicket(@Param("id") id: string) {
+    const session = await this.sessionService.getSessionById(id);
+    if (!session) {
+      throw new HttpException("Session not found", HttpStatus.NOT_FOUND);
+    }
+    return this.previewTicket.mint(id);
   }
 
   @Delete("sessions/:id/workspace/file")
@@ -927,20 +952,3 @@ export class SessionsController {
   }
 }
 
-/**
- * 手动解析 Cookie 请求头
- * 项目未使用 cookie-parser 中间件，故手动解析
- */
-function parseCookieHeader(header: string | undefined): Record<string, string> {
-  const cookies: Record<string, string> = {};
-  if (!header) return cookies;
-  header.split(';').forEach(pair => {
-    const idx = pair.indexOf('=');
-    if (idx > 0) {
-      const key = pair.substring(0, idx).trim();
-      const value = pair.substring(idx + 1).trim();
-      if (key) cookies[key] = value;
-    }
-  });
-  return cookies;
-}

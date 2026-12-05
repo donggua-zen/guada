@@ -34,6 +34,7 @@ vc-runtime/
 release/
 release-test/
 electron/dist/
+electron/.test-dist/
 build/
 backend-ts/static/knowledge-base/**
 backend-ts/static/previews/**

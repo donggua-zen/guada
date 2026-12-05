@@ -30,7 +30,7 @@ export interface KnowledgeBaseApi {
   batchGetFileProcessingStatus(kbId: string, fileIds: string[]): Promise<KBFile[]>;
   retryKBFile(kbId: string, fileId: string): Promise<{ success: boolean; message: string }>;
   getKBFileChunks(kbId: string, fileId: string, skip?: number, limit?: number): Promise<KBChunk[]>;
-  /** 原件直出 URL（原文预览 Tab 的 iframe/<img>/fetch 数据源；img/iframe 无法带鉴权头，走 ?token= 通道） */
+  /** 原件直出 URL（原文预览 Tab 的 iframe/<img>/fetch 数据源；浏览器自动带会话 Cookie） */
   getKBFileRawUrl(kbId: string, fileId: string): string;
   /** 去重叠解析全文（docx/xlsx/OCR 图片等无原版面格式的回退预览数据源） */
   getKBFilePreviewText(kbId: string, fileId: string): Promise<KBPreviewText>;
@@ -241,8 +241,8 @@ export const knowledgeBaseApi: KnowledgeBaseApi = {
 
   getKBFileRawUrl(this: ApiContext, kbId: string, fileId: string) {
     const baseUrl = this.baseURL.replace(/\/$/, '');
-    const token = sessionStorage.getItem("token") || localStorage.getItem("token") || '';
-    return `${baseUrl}/knowledge-bases/${kbId}/files/${fileId}/raw?token=${encodeURIComponent(token)}`;
+    // 浏览器自动携带 HttpOnly 会话 Cookie；URL 里没有凭据
+    return `${baseUrl}/knowledge-bases/${kbId}/files/${fileId}/raw`;
   },
 
   async getKBFilePreviewText(this: ApiContext, kbId: string, fileId: string) {

@@ -11,9 +11,8 @@ import type { FileChangeEvent } from "../../common/services/workspace-watcher.se
 
 /** WS 端点（挂在 HTTP server 上，路径含全局前缀） */
 export const WS_EVENTS_PATH = "/api/v1/events/ws";
-/** 握手子协议：客户端在 Sec-WebSocket-Protocol 里同时给出协议名与 bearer token */
+/** 握手子协议：仅做版本协商，凭据走握手请求的 Cookie */
 export const WS_EVENTS_PROTOCOL = "guada.events.v1";
-export const WS_BEARER_PROTOCOL_PREFIX = "bearer.";
 
 export type WsWatchScope = "file" | "git";
 

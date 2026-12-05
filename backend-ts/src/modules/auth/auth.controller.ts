@@ -5,13 +5,31 @@ import {
   Post,
   BadRequestException,
   UnauthorizedException,
+  Req,
+  Res,
 } from "@nestjs/common";
+import type { Request, Response } from "express";
 import { AuthService } from "./auth.service";
 import { Public } from "./public.decorator";
+import { SessionCookieService } from "./session-cookie.service";
 
+/**
+ * 认证入口
+ *
+ * 凭据只通过 HttpOnly 会话 Cookie 下发（`guada_session`），响应体不再包含任何令牌。
+ * 登录类端点（login / auto-login / callback）是公开的，其余端点受全局守卫保护。
+ */
 @Controller("auth")
 export class AuthController {
-  constructor(private authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly sessionCookie: SessionCookieService,
+  ) {}
+
+  private isSecure(req: Request): boolean {
+    // req.secure 已经过 trust proxy；显式 COOKIE_SECURE=1 用于反代未传协议的部署
+    return req.secure || process.env.COOKIE_SECURE === "1";
+  }
 
   /**
    * 认证状态：前端据此决定是直接进入、走登录页，还是跳转外部登录。
@@ -25,7 +43,12 @@ export class AuthController {
 
   @Public()
   @Post("login")
-  async login(@Body() body: { username?: string; password?: string }) {
+  async login(
+    @Body()
+    body: { username?: string; password?: string; rememberMe?: boolean },
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
     const { username, password } = body;
 
     if (!username) {
@@ -52,7 +75,11 @@ export class AuthController {
       throw new UnauthorizedException("用户名或密码错误");
     }
 
-    return result;
+    this.sessionCookie.set(res, result.accessToken, {
+      persistent: body?.rememberMe === true,
+      secure: this.isSecure(req),
+    });
+    return { user: result.user };
   }
 
   /**
@@ -61,12 +88,16 @@ export class AuthController {
    */
   @Public()
   @Post("auto-login")
-  async autoLogin() {
+  async autoLogin(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const result = await this.authService.autoLogin();
     if (!result) {
       throw new BadRequestException("需要登录后才能访问，请先登录");
     }
-    return result;
+    this.sessionCookie.set(res, result.accessToken, {
+      persistent: false,
+      secure: this.isSecure(req),
+    });
+    return { user: result.user };
   }
 
   /**
@@ -80,15 +111,35 @@ export class AuthController {
   }
 
   /**
-   * 跳转式登录回调：IdP 把用户带回前端后，前端把 code + state 交给这里，
-   * 换取与 /auth/login 同形的凭据。
+   * 跳转式登录回调：IdP 把用户带回前端后，前端把 code + state 交给这里。
+   * 与 /auth/login 一样，成功后只通过 Set-Cookie 下发会话。
    */
   @Public()
   @Post("callback")
-  async callback(@Body() body: { methodId?: string; code?: string; state?: string }) {
-    return this.authService.completeRedirect(body?.methodId, {
+  async callback(
+    @Body() body: { methodId?: string; code?: string; state?: string },
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const result = await this.authService.completeRedirect(body?.methodId, {
       code: body?.code,
       state: body?.state,
     });
+    this.sessionCookie.set(res, result.accessToken, {
+      persistent: false,
+      secure: this.isSecure(req),
+    });
+    return { user: result.user };
+  }
+
+  /**
+   * 退出登录：清除会话 Cookie。
+   * 会话是无状态 JWT（见 single-account.md 的定位），服务端不做吊销；
+   * 该端点只负责让浏览器立即丢弃凭据。
+   */
+  @Post("logout")
+  async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    this.sessionCookie.clear(res, { secure: this.isSecure(req) });
+    return { success: true };
   }
 }
