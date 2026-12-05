@@ -1,0 +1,2 @@
+# 提交信息格式校验，规则见 CONTRIBUTING.md 的「提交规范」。
+node scripts/check-commit-msg.mjs "$1"
