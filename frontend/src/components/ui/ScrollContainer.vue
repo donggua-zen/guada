@@ -214,22 +214,25 @@ function scrollToBottom(options: { immediate?: boolean } = {}): void {
     scrollbar-gutter: stable both-edges;
 }
 
-/* 滚动条基础样式 */
+/* 滚动条基础样式：与工具分组内滚动条的几何/配色一致
+   （8px 槽、2px 轨道边距、1px 透明边内缩、4px 圆角、--gd-md-scrollbar-thumb 颜色），
+   默认透明，悬停容器/滚动中/悬停滑块时显色。 */
 .scroll-container::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: 8px;
+    height: 8px;
 }
 
 .scroll-container::-webkit-scrollbar-track {
-    background: transparent;
-    margin: 2px 0;
+    background-color: transparent;
+    margin: 2px;
 }
 
-/* 默认状态：滚动条透明（隐藏），隐藏无延迟，保证 hover 结束立即隐藏 */
+/* 默认状态：滚动条透明（隐藏），隐藏无延迟，保证 hover 结束立即隐藏。
+   min-height 只约束滑块长度（超长会话不至于细如发丝），不影响宽度。 */
 .scroll-container::-webkit-scrollbar-thumb {
     min-height: 80px;
     background-color: transparent;
-    border-radius: 8px;
+    border-radius: 4px;
     background-clip: content-box;
     transition: background-color 0.2s linear;
     transition-delay: 0s;
@@ -239,25 +242,16 @@ function scrollToBottom(options: { immediate?: boolean } = {}): void {
 /* 滚动中或悬停时：显示滚动条（显隐完全由 class 控制，避免 :hover 残留） */
 .scroll-container.is-scrolling::-webkit-scrollbar-thumb,
 .scroll-container.is-hovering::-webkit-scrollbar-thumb {
-    background-color: rgba(0, 0, 0, 0.10);
+    background-color: var(--gd-md-scrollbar-thumb);
     transition-delay: 0s;
 }
 
-/* 滚动中或悬停时的 hover 状态 */
+/* 悬停滑块：保持同一颜色（与组内一致，不再加深） */
 .scroll-container.is-scrolling::-webkit-scrollbar-thumb:hover,
 .scroll-container.is-hovering::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(0, 0, 0, 0.25);
+    background-color: var(--gd-md-scrollbar-thumb);
     cursor: pointer;
 }
 
-/* 暗色模式下的滚动条样式 */
-html.dark .scroll-container.is-scrolling::-webkit-scrollbar-thumb,
-html.dark .scroll-container.is-hovering::-webkit-scrollbar-thumb {
-    background-color: rgba(255, 255, 255, 0.15);
-}
-
-html.dark .scroll-container.is-scrolling::-webkit-scrollbar-thumb:hover,
-html.dark .scroll-container.is-hovering::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(255, 255, 255, 0.25);
-}
+/* 暗色模式由 --gd-md-scrollbar-thumb 主题变量承载，无需单独覆盖 */
 </style>

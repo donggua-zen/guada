@@ -488,10 +488,10 @@ let scrollRestoreApplied = false;
 let applyingScrollRestore = false;
 
 // ── 右侧 aside（工作区概览）自适应 ──
-// 滚动条恒定 10px（ScrollContainer ::-webkit-scrollbar + scrollbar-gutter），
+// 滚动条恒定 8px（ScrollContainer ::-webkit-scrollbar + scrollbar-gutter），
 // 概览 absolute 定位在滚动条左侧；aside 可见即实占空间（避让占位列恒占位）：
 // 消息(≤ --gd-chat-column-width)自动在剩余区内居中。
-const SCROLLBAR_W = 10;
+const SCROLLBAR_W = 8;
 const ASIDE_GAP = 8;
 /** aside 定位：right = 滚动条宽 + 间距（位于滚动条左侧） */
 const asideRight = SCROLLBAR_W + ASIDE_GAP;

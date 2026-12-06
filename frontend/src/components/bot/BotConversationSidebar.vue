@@ -540,9 +540,9 @@ async function togglePin(conv: BotChatConversation) {
 <style scoped>
 /* 局部视觉原语：hover / 选中直接复用全局侧边栏 token，保持跨模块一致 */
 .bot-chat-sidebar {
-  /* ScrollContainer 的 scrollbar-gutter: stable both-edges 已在两侧各留 10px，
-     这里只补 2px 才凑成与搜索框一致的 12px 内缩 */
-  --bot-gutter: 2px;
+  /* ScrollContainer 的 scrollbar-gutter: stable both-edges 已在两侧各留 8px，
+     这里补 4px 凑成与搜索框一致的 12px 内缩 */
+  --bot-gutter: 4px;
   --bot-radius: 9px;
   --bot-duration: 0.16s;
   --bot-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
