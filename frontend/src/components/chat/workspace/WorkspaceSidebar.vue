@@ -69,6 +69,13 @@
                         <span v-else-if="tab.type === 'trajectory'" class="tab-favicon tab-git">
                             <DataUsage20Regular class="w-3.5 h-3.5"  />
                         </span>
+                        <!-- 辅助对话图标（运行中带状态点） -->
+                        <template v-else-if="tab.type === 'sidechat'">
+                            <span class="tab-favicon tab-git">
+                                <ChatMultiple20Regular class="w-3.5 h-3.5"  />
+                            </span>
+                            <span v-if="isSideChatRunning(tab.key)" class="tab-run-dot" v-tooltip="t('chat.workspace.subagentRunning')"></span>
+                        </template>
                         <!-- 差异/编辑记录图标 -->
                         <span v-else-if="tab.type === 'diff'" class="tab-favicon tab-git">
                             <Code20Regular class="w-3.5 h-3.5"  />
@@ -118,7 +125,7 @@
                 <WorkspaceStartPage v-if="showStartPage" @open-file="onNewTabOpenFile" @open-terminal="onNewTabOpenTerminal"
                     @open-browser="onNewTabOpenBrowser" @open-git="onNewTabOpenGit" @open-subagents="onNewTabOpenSubagents"
                     @open-workflow="onNewTabOpenWorkflow" @open-plan="onNewTabOpenPlan"
-                    @open-trajectory="onNewTabOpenTrajectory" />
+                    @open-trajectory="onNewTabOpenTrajectory" @open-side-chat="onNewTabOpenSideChat" />
 
                 <!-- Git 审阅标签 -->
                 <GitChangesPanel v-show="activeTab?.type === 'git' && !!props.sessionId" ref="gitPanelRef"
@@ -145,6 +152,9 @@
                 <SubagentChatTab v-if="activeTab?.type === 'subagent'" class="h-full"
                     :sub-session-id="subSessionIdOf(activeTab.key)"
                     :session="resolveSubSession(subSessionIdOf(activeTab.key))" />
+                <!-- 辅助对话标签（可写子会话；继承历史只在模型侧可见，时间线从空白开始） -->
+                <SideChatTab v-if="activeTab?.type === 'sidechat'" class="h-full"
+                    :side-session-id="sideChatSessionIdOf(activeTab.key)" />
                 <!-- 子代理列表标签（活跃 + 已结束回放；已结束回放的唯一入口） -->
                 <SubagentListPanel v-if="activeTab?.type === 'subagentlist' && sessionId" class="h-full"
                     :session-id="sessionId" :sub-sessions="props.subSessions" />
@@ -186,10 +196,11 @@
 import { ref, reactive, computed, watch, onUnmounted, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { apiService, type FileChangeEvent } from '@/services/ApiService';
-import { Branch20Regular, Pulse20Regular, Bot20Regular, PeopleTeam20Regular, Flowchart20Regular, ArrowMinimize16Regular, FullScreenMaximize16Regular, Chat16Regular, Code20Regular, Notepad20Regular, Add16Regular, Dismiss12Regular, DataUsage20Regular } from '@vicons/fluent';
+import { Branch20Regular, Pulse20Regular, Bot20Regular, PeopleTeam20Regular, Flowchart20Regular, ArrowMinimize16Regular, FullScreenMaximize16Regular, Chat16Regular, Code20Regular, Notepad20Regular, Add16Regular, Dismiss12Regular, DataUsage20Regular, ChatMultiple20Regular } from '@vicons/fluent';
 import { getFileIcon } from '@/composables/useFileIcon';
 import FilePreviewPanel from './FilePreviewPanel.vue';
 import SubagentChatTab from './SubagentChatTab.vue';
+import SideChatTab from './SideChatTab.vue';
 import SubagentListPanel from './SubagentListPanel.vue';
 import WorkflowHistoryPanel from './WorkflowHistoryPanel.vue';
 import PlanPanel from './PlanPanel.vue';
@@ -206,7 +217,12 @@ import { useLayoutStore } from '@/stores/layout';
 import { useSessionStore } from '@/stores/session';
 import { useTabStore } from '@/stores/tab';
 import { useWorkspaceTreeStore } from '@/stores/workspaceTree';
-import { usePreviewTabCache, resolveOutgoingSessionId, type UnifiedTab } from '@/composables/usePreviewTabCache';
+import { usePreviewTabCache, resolveOutgoingSessionId, prunePreviewTabCache, type UnifiedTab } from '@/composables/usePreviewTabCache';
+import { useSideChat } from '@/composables/useSideChat';
+import { usePopup } from '@/composables/usePopup';
+import { notify } from '@/components/ui/toastService';
+import { getApiErrorStatus, getErrorMessage } from '@/utils/errorMessage';
+import { streamEventHub } from '@/services/modules/StreamEventHub';
 import { openSessionPlanPanel } from '@/utils/sessionPlan';
 
 const props = defineProps<{
@@ -239,11 +255,61 @@ function tabTitle(tab: UnifiedTab): string {
     if (tab.type === 'workflow') return t('chat.workspace.workflowTab');
     if (tab.type === 'plan') return t('chat.workspace.planTab');
     if (tab.type === 'trajectory') return t('chat.workspace.trajectoryTab');
+    if (tab.type === 'sidechat') return `${t('chat.workspace.sideChat')} ${tab.ordinal ?? ''}`.trim();
     if (tab.type === 'diff') return tab.name || tab.path || tab.key;
     return tab.title || t('chat.workspace.unnamedWindow');
 }
 
 // ── 子代理标签（与主会话同屏并存：中央恒显主会话，子代理在侧边栏查看） ──
+
+/** 从标签 key（`sidechat:<id>`）提取辅助对话子会话 ID */
+function sideChatSessionIdOf(key: string): string {
+    return key.slice('sidechat:'.length);
+}
+
+/** 辅助对话是否正在流式运行（纯读，避免 getSessionState 写缓存） */
+function isSideChatRunning(tabKey: string): boolean {
+    return sessionStore.peekStreamStatus(sideChatSessionIdOf(tabKey)) === 'running';
+}
+
+/** 子会话是否仍有未完成工作（运行中/等待启动） */
+function isChildSessionBusy(childSessionId: string): boolean {
+    const status = sessionStore.peekStreamStatus(childSessionId);
+    return status === 'running' || status === 'pending';
+}
+
+/**
+ * 内存标签快照超限时的"可丢弃"判断：
+ * - 文件/只读面板/已结束子会话：可丢（数据在磁盘或后端，tab 只是入口）；
+ * - 浏览器/终端：持有 webview/PTY，不能丢；
+ * - 运行中/排队/待答的子会话：不能丢。
+ */
+function isDiscardableCachedTab(tab: UnifiedTab): boolean {
+    switch (tab.type) {
+        case 'file':
+        case 'processlog':
+        case 'git':
+        case 'plan':
+        case 'trajectory':
+        case 'workflow':
+        case 'subagentlist':
+        case 'newtab':
+            return true;
+        case 'subagent':
+            return !isChildSessionBusy(subSessionIdOf(tab.key));
+        case 'sidechat': {
+            const childSessionId = sideChatSessionIdOf(tab.key);
+            return !isChildSessionBusy(childSessionId)
+                && sessionStore.peekQueueLength(childSessionId) === 0
+                && sessionStore.peekSessionPendingAskQueue(childSessionId).length === 0;
+        }
+        case 'browser':
+        case 'terminal':
+        case 'diff':
+        default:
+            return false;
+    }
+}
 
 /** 从标签 key（`subagent:<id>`）提取子代理会话 ID */
 function subSessionIdOf(key: string): string {
@@ -271,6 +337,10 @@ const browserStore = useBrowserWebviewStore();
 const layoutStore = useLayoutStore();
 const tabStore = useTabStore();
 const sessionStore = useSessionStore();
+const { createSideChat } = useSideChat();
+const { confirm } = usePopup();
+/** 正在关闭的辅助对话子会话（防重复点击/重复请求） */
+const closingSideChatIds = new Set<string>();
 const treeStore = useWorkspaceTreeStore();
 const gitStore = useGitStore();
 const previewTabCache = usePreviewTabCache();
@@ -418,6 +488,12 @@ function onNewTabOpenSubagents(): void {
     tabStore.openSubagentListTab(props.sessionId);
 }
 
+/** 起始页「辅助对话」：每次点击都创建并激活一个新的子会话标签 */
+async function onNewTabOpenSideChat(): Promise<void> {
+    if (!props.sessionId) return;
+    await createSideChat(props.sessionId);
+}
+
 function onNewTabOpenBrowser(): void {
     createBrowserTab();
 }
@@ -460,6 +536,11 @@ function buildTabCacheSnapshot(): { activeTabKey: string | null; tabs: UnifiedTa
 function savePreviewCache(): void {
     if (!props.sessionId) return;
     previewTabCache.saveSession(props.sessionId, buildTabCacheSnapshot());
+    // 外层上限 100 个主会话；超出时先裁可丢弃标签，浏览器/终端/运行中子会话不淘汰。
+    prunePreviewTabCache({
+        keepSessionId: props.sessionId,
+        isDiscardableTab: isDiscardableCachedTab,
+    });
 }
 
 // 自动保存：当标签列表、激活标签变化时（排除会话切换期间的自动保存）
@@ -633,6 +714,49 @@ function onTerminalIdReady(tab: UnifiedTab, terminalId: string): void {
 
 /** 关闭标签（统一入口） */
 async function closeTab(tab: UnifiedTab): Promise<void> {
+    // 辅助对话：关闭即终止本次运行（历史保留），不是单纯隐藏面板
+    if (tab.type === 'sidechat') {
+        const childSessionId = sideChatSessionIdOf(tab.key);
+        if (closingSideChatIds.has(childSessionId)) return;
+
+        const status = sessionStore.peekStreamStatus(childSessionId);
+        const busy =
+            status === 'running' ||
+            status === 'pending' ||
+            sessionStore.peekQueueLength(childSessionId) > 0 ||
+            sessionStore.peekSessionPendingAskQueue(childSessionId).length > 0;
+        if (busy) {
+            const ok = await confirm(
+                t('chat.workspace.sideChatCloseTitle'),
+                t('chat.workspace.sideChatCloseRunning'),
+                { type: 'warning', danger: true },
+            );
+            if (!ok) return;
+        }
+
+        closingSideChatIds.add(childSessionId);
+        try {
+            await apiService.closeSideChatSession(childSessionId);
+        } catch (error) {
+            // 会话已不存在（其它窗口删除/父会话级联）时按关闭成功处理
+            if (getApiErrorStatus(error) !== 404) {
+                notify.error(
+                    t('chat.workspace.sideChatCloseFailed'),
+                    getErrorMessage(error),
+                );
+                return;
+            }
+        } finally {
+            closingSideChatIds.delete(childSessionId);
+        }
+
+        tabStore.removeTab(tab.key);
+        // 后端保留会话历史；本地清掉会话缓存/草稿与流游标，避免隐藏状态残留
+        sessionStore.removeSession(childSessionId);
+        streamEventHub.cleanup(childSessionId);
+        return;
+    }
+
     if (tab.type === 'terminal' && tab.terminalId) {
         try {
             await apiService.disposeTerminal(tab.terminalId);

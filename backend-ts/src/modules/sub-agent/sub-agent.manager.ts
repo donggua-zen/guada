@@ -1421,8 +1421,11 @@ export class SubAgentManager implements OnModuleInit {
   async getSubAgents(
     parentSessionId: string,
   ): Promise<{ subSessionId: string; name: string; status: string }[]> {
-    // 从数据库查询所有子 Agent 会话
-    const dbSessions = await this.sessionStore.childrenOf(parentSessionId);
+    // 从数据库查询子 Agent 会话（辅助对话 side_chat 也是子会话，但不属于子代理列表：
+    // 它有独立的右侧标签与可写面板；只排除 side_chat，保留既有其他子会话类型）
+    const dbSessions = (await this.sessionStore.childrenOf(
+      parentSessionId,
+    )).filter((session) => session.sessionType !== "side_chat");
 
     // 从内存状态获取已完成的子 Agent
     const state = this.states.get(parentSessionId);

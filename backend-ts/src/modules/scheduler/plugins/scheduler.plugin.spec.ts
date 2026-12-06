@@ -144,4 +144,27 @@ describe('SchedulerPlugin 定时任务工具', () => {
     ).rejects.toThrow(/至少需要提供一个要修改的字段/);
     expect(updateTask).not.toHaveBeenCalled();
   });
+
+  it('side_chat 会话整包不注入定时任务工具（loadMode → none）', async () => {
+    const plugin = new SchedulerPlugin({} as any);
+    let kitDef: any;
+    const api: any = {
+      registerNls: jest.fn(),
+      registerToolKit: (def: any) => {
+        kitDef = def;
+        return { registerTool: jest.fn(), registerPrompt: jest.fn() };
+      },
+    };
+    await plugin.onLoad(api);
+
+    expect(kitDef.loadMode).toBe('lazy');
+    // 辅助对话：整包等价于从未注册（工具/懒加载目录/activator/prompt 全部不可见）
+    await expect(
+      kitDef.handler({ session: { sessionType: 'side_chat' } }),
+    ).resolves.toEqual({ loadMode: 'none' });
+    // 其它会话保持原 lazy 行为
+    await expect(
+      kitDef.handler({ session: { sessionType: 'web' } }),
+    ).resolves.toEqual({});
+  });
 });

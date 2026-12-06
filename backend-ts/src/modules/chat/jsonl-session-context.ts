@@ -171,7 +171,7 @@ export interface ContextSnapshot {
 
 export class JsonlSessionContext implements ISessionContext, CompactionDataSource {
   readonly sessionId: string;
-  readonly sessionType: 'web' | 'bot' | 'sub_agent';
+  readonly sessionType: 'web' | 'bot' | 'sub_agent' | 'side_chat';
   readonly parentSessionId?: string | null;
   readonly agentId?: string | null;
   readonly botId?: string | null;

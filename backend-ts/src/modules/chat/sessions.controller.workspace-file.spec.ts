@@ -46,6 +46,7 @@ describe("SessionsController.getWorkspaceFile 错误语义", () => {
       {} as any,
       {} as any,
       {} as any,
+      {} as any,
     );
   });
 

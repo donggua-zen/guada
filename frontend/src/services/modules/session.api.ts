@@ -31,6 +31,12 @@ export interface SessionApi {
   createSession(data: CreateSessionRequest): Promise<SessionCreatedResponse>;
   /** 分支会话：以指定回合（助手消息所在回合）为节点完整复制源会话 */
   branchSession(sessionId: string, data: { turnId: string; title?: string }): Promise<SessionCreatedResponse>;
+  /** 辅助对话：从主会话派生继承历史（模型可见、UI 隐藏）的可写子会话 */
+  createSideChatSession(sessionId: string): Promise<SessionCreatedResponse>;
+  /** 关闭辅助对话：终止运行、清队列/后台作业，保留会话历史 */
+  closeSideChatSession(sessionId: string): Promise<{ success: boolean; stopped: boolean }>;
+  /** 页面卸载时 best-effort 终止辅助对话（sendBeacon/keepalive，不等待响应） */
+  closeSideChatSessionKeepalive(sessionId: string): void;
   deleteSession(sessionId: string, deleteWorkspace?: boolean): Promise<{ success: boolean }>;
   fetchSession(sessionId: string): Promise<Session>;
   /** 计划历史（转录构建：身份 = submit_plan toolCallId，含状态与正文；「计划」面板用） */
@@ -460,6 +466,34 @@ export const sessionApi: SessionApi = {
 
   async branchSession(this: ApiContext, sessionId: string, data: { turnId: string; title?: string }) {
     return await this._request<SessionCreatedResponse>(`/sessions/${sessionId}/branch`, { method: "POST", data });
+  },
+
+  async createSideChatSession(this: ApiContext, sessionId: string) {
+    return await this._request<SessionCreatedResponse>(`/sessions/${sessionId}/side-chat`, { method: "POST", data: {} });
+  },
+
+  async closeSideChatSession(this: ApiContext, sessionId: string) {
+    return await this._request<{ success: boolean; stopped: boolean }>(`/sessions/${sessionId}/side-chat/close`, { method: "POST", data: {} });
+  },
+
+  closeSideChatSessionKeepalive(this: ApiContext, sessionId: string) {
+    const base = this.baseURL.replace(/\/$/, "");
+    const url = `${base}/sessions/${encodeURIComponent(sessionId)}/side-chat/close`;
+    try {
+      const body = new Blob(["{}"], { type: "application/json" });
+      if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+        navigator.sendBeacon(url, body);
+        return;
+      }
+      void fetch(url, {
+        method: "POST",
+        keepalive: true,
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+    } catch {
+      // 页面卸载路径：best-effort，失败不阻断
+    }
   },
 
   async deleteSession(this: ApiContext, sessionId: string, deleteWorkspace: boolean = false) {

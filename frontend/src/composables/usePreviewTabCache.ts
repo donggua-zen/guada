@@ -1,15 +1,13 @@
-import { useStorage } from '@vueuse/core'
-
 /**
- * 统一标签（文件 / 浏览器 / Git 审阅 / 终端 / 进程日志）
+ * 统一标签（文件 / 浏览器 / Git 审阅 / 终端 / 进程日志 / 子会话/辅助对话面板）
  */
 export interface UnifiedTab {
     /**
      * 'newtab' 仅作遗留兼容：起始页不占用标签栏（openNewTab 只清空 activeTabKey），
      * 此处保留类型以便缓存恢复时过滤旧数据。
      */
-    type: 'file' | 'browser' | 'git' | 'terminal' | 'processlog' | 'subagent' | 'subagentlist' | 'workflow' | 'diff' | 'plan' | 'trajectory' | 'newtab';
-    key: string;       // 'file:<path>' / 'browser:<windowId>' / 'git' / 'terminal:<sessionId>:<id>' / 'processlog:<sessionId>:<jobId>' / 'subagent:<subSessionId>' / 'subagentlist:<sessionId>' / 'workflow:<sessionId>' / 'diff:<turnId>:<path>' / 'plan:<sessionId>' / 'trajectory:<sessionId>' / 'newtab:<id>'
+    type: 'file' | 'browser' | 'git' | 'terminal' | 'processlog' | 'subagent' | 'subagentlist' | 'workflow' | 'diff' | 'plan' | 'trajectory' | 'sidechat' | 'newtab';
+    key: string;       // 'file:<path>' / 'browser:<windowId>' / 'git' / 'terminal:<sessionId>:<id>' / 'processlog:<sessionId>:<jobId>' / 'subagent:<subSessionId>' / 'subagentlist:<sessionId>' / 'workflow:<sessionId>' / 'diff:<turnId>:<path>' / 'plan:<sessionId>' / 'trajectory:<sessionId>' / 'sidechat:<childSessionId>' / 'newtab:<id>'
     // file
     path?: string;
     name?: string;
@@ -44,10 +42,13 @@ export interface UnifiedTab {
     targetSessionId?: string;
     // diff（编辑记录标签：仅存骨架，FileChangeEntry 由 tabStore 运行时 Map 持有，不持久化）
     turnId?: string;      // 所属回合 ID（标签 key 的一部分）
+    // sidechat（辅助对话标签：子会话可写面板）
+    parentSessionId?: string; // 派生该辅助对话的主会话
+    ordinal?: number;         // 同一主会话下的显示序号（辅助对话 N）
 }
 
 /**
- * 单个会话的预览标签缓存（显示完全由激活标签驱动，无面板模式字段）
+ * 单个主会话的工作区标签快照。
  */
 export interface SessionPreviewCache {
     /** 当前激活的标签统一标识（如 'file:src/index.ts' 或 'browser:win_123'），无则为 null */
@@ -61,7 +62,44 @@ export interface SessionPreviewCache {
     gitMode?: boolean
 }
 
-const MAX_SESSIONS = 10
+/**
+ * 内存态标签快照的外层上限：最多保留 100 个主会话。
+ *
+ * 注意：这是"主会话条目数"，不是"每个会话的 tab 数"。单个会话的 tabs 没有数量上限；
+ * 超出时由 prunePreviewTabCache 先修剪可丢弃 tab（文件/只读面板/已结束子会话），
+ * 浏览器与终端等持有真实资源的标签不淘汰。
+ */
+export const WORKSPACE_TAB_MEMORY_MAX_SESSIONS = 100;
+
+/**
+ * 内存态标签快照。
+ *
+ * 刻意不写 localStorage：标签只是元数据，页面内容/浏览器 webview/终端 PTY 都不在这里；
+ * 写盘反而要处理配额、跨刷新恢复与 LRU 静默淘汰。刷新后丢失布局是可接受的取舍。
+ */
+const sessionMemory = new Map<string, SessionPreviewCache>();
+/** 主会话使用顺序（LRU），index 0 = 最近使用 */
+const lruOrder: string[] = [];
+
+// 旧版本把标签快照持久化在 localStorage；新版本改为内存态后清掉历史键，释放配额。
+try {
+    if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('previewTabsCache');
+        localStorage.removeItem('previewTabsLRU');
+    }
+} catch {
+    // 隐私模式/受限环境：忽略
+}
+
+function removeFromLru(sessionId: string): void {
+    const idx = lruOrder.indexOf(sessionId);
+    if (idx !== -1) lruOrder.splice(idx, 1);
+}
+
+function touchSession(sessionId: string): void {
+    removeFromLru(sessionId);
+    lruOrder.unshift(sessionId);
+}
 
 /**
  * 解析会话切换时的「迁出会话」。
@@ -83,76 +121,127 @@ export function resolveOutgoingSessionId(
     return candidate !== null && candidate !== newSessionId ? candidate : null
 }
 
+export interface PrunePreviewTabCacheOptions {
+    /** 外层主会话上限；缺省 100 */
+    maxSessions?: number;
+    /** 当前正在使用的主会话：不修剪它的标签 */
+    keepSessionId?: string | null;
+    /** 判断某个 tab 是否可丢弃（文件/只读面板/已结束子会话等）；browser/terminal 应返回 false */
+    isDiscardableTab: (tab: UnifiedTab, sessionId: string) => boolean;
+}
+
+export interface PrunePreviewTabCacheResult {
+    /** 被整条删除的会话快照 */
+    removedSessions: string[];
+    /** 被裁掉的 tab 数量 */
+    droppedTabs: number;
+}
+
 /**
- * 预览标签缓存 composable
+ * 按 LRU 修剪内存态标签快照。
  *
- * 使用 localStorage 持久化每个会话的完整预览状态（标签列表 + 预览模式开关 + 激活标签）。
- * 采用 LRU 策略，最多保留最近 MAX_SESSIONS 个会话。
- * 浏览器标签的元数据（title/favicon/url）也一并持久化，webview 生命周期由 browserStore 管理。
+ * 策略（与产品约定一致）：
+ * 1. 先修剪可丢弃 tab（文件/只读面板/已结束子会话），不删除浏览器/终端等真实资源；
+ * 2. 某个快照被裁空后才删除该主会话条目；
+ * 3. 若所有条目都只剩受保护 tab，停止修剪并允许软超限（不为了凑数杀浏览器）。
+ *
+ * 只对"非当前主会话"生效；当前会话的标签不受影响。
  */
-export function usePreviewTabCache() {
-    /** 所有会话的缓存，按最近使用排序（index 0 = 最近） */
-    const cache = useStorage<Record<string, SessionPreviewCache>>('previewTabsCache', {})
-    /** 会话使用顺序（LRU），index 0 = 最近使用 */
-    const lruOrder = useStorage<string[]>('previewTabsLRU', [])
+export function prunePreviewTabCache(
+    options: PrunePreviewTabCacheOptions,
+): PrunePreviewTabCacheResult {
+    const max = Math.max(1, options.maxSessions ?? WORKSPACE_TAB_MEMORY_MAX_SESSIONS);
+    const removedSessions: string[] = [];
+    let droppedTabs = 0;
 
-    /** 保存会话的预览状态 */
-    function saveSession(sessionId: string, state: SessionPreviewCache): void {
-        cache.value[sessionId] = state
+    if (lruOrder.length <= max) {
+        return { removedSessions, droppedTabs };
+    }
 
-        // LRU: 移到最前
-        const idx = lruOrder.value.indexOf(sessionId)
-        if (idx !== -1) {
-            lruOrder.value.splice(idx, 1)
+    // 从最久未使用的一端（数组尾部）向前修剪；keepSessionId 跳过。
+    for (let i = lruOrder.length - 1; i >= 0 && lruOrder.length > max; i -= 1) {
+        const sessionId = lruOrder[i];
+        if (!sessionId || sessionId === options.keepSessionId) continue;
+
+        const state = sessionMemory.get(sessionId);
+        if (!state) {
+            lruOrder.splice(i, 1);
+            continue;
         }
-        lruOrder.value.unshift(sessionId)
 
-        // 超出上限，淘汰最旧的
-        if (lruOrder.value.length > MAX_SESSIONS) {
-            const evicted = lruOrder.value.splice(MAX_SESSIONS)
-            for (const sid of evicted) {
-                delete cache.value[sid]
+        const kept = state.tabs.filter(
+            (tab) => !options.isDiscardableTab(tab, sessionId),
+        );
+        if (kept.length !== state.tabs.length) {
+            droppedTabs += state.tabs.length - kept.length;
+            state.tabs = kept;
+            // 激活的是被裁掉的 tab → 回退到第一个保留 tab（否则起始页）
+            if (
+                state.activeTabKey &&
+                !kept.some((tab) => tab.key === state.activeTabKey)
+            ) {
+                state.activeTabKey = kept[0]?.key ?? null;
             }
         }
+
+        if (kept.length === 0) {
+            sessionMemory.delete(sessionId);
+            lruOrder.splice(i, 1);
+            removedSessions.push(sessionId);
+        }
     }
 
-    /** 读取会话的预览状态，不存在返回 null */
-    function getSession(sessionId: string): SessionPreviewCache | null {
-        const state = cache.value[sessionId]
-        if (!state) return null
+    return { removedSessions, droppedTabs };
+}
 
-        // LRU: 移到最前
-        const idx = lruOrder.value.indexOf(sessionId)
-        if (idx > 0) {
-            lruOrder.value.splice(idx, 1)
-            lruOrder.value.unshift(sessionId)
-        }
+/** 仅供测试：清空模块级内存状态 */
+export function resetPreviewTabCacheForTests(): void {
+    sessionMemory.clear();
+    lruOrder.length = 0;
+}
+
+/**
+ * 工作区标签内存缓存（per renderer window，刷新即失）。
+ *
+ * 只保存标签骨架与少量元数据（路径/标题/URL/id），不保存文件正文、消息、diff 文本、
+ * 终端输出或 webview 状态；因此内存占用很小，不需要按数量做激进淘汰。
+ */
+export function usePreviewTabCache() {
+    /** 保存某个主会话的标签状态 */
+    function saveSession(sessionId: string, state: SessionPreviewCache): void {
+        sessionMemory.set(sessionId, state);
+        touchSession(sessionId);
+    }
+
+    /** 读取某个主会话的标签状态（读取会刷新 LRU 顺序） */
+    function getSession(sessionId: string): SessionPreviewCache | null {
+        const state = sessionMemory.get(sessionId);
+        if (!state) return null;
+
+        touchSession(sessionId);
 
         // 旧版 processlog 标签以 OS PID 为 key，新版本统一用稳定 jobId。
-    // 前后端一起发布，不迁移旧标签：直接丢弃，避免打开一个永远 404 的面板。
-    const migrated = state.tabs.filter(
-      (tab) => tab.type !== "processlog" || !!(tab as any).jobId,
-    );
-    if (migrated.length !== state.tabs.length) {
-      state.tabs = migrated;
-      if (
-        state.activeTabKey?.startsWith("processlog:") &&
-        !migrated.some((tab) => tab.key === state.activeTabKey)
-      ) {
-        state.activeTabKey = null;
-      }
-    }
-
-    return cache.value[sessionId]
-    }
-
-    /** 删除会话的缓存 */
-    function removeSession(sessionId: string): void {
-        delete cache.value[sessionId]
-        const idx = lruOrder.value.indexOf(sessionId)
-        if (idx !== -1) {
-            lruOrder.value.splice(idx, 1)
+        // 前后端一起发布，不迁移旧标签：直接丢弃，避免打开一个永远 404 的面板。
+        const migrated = state.tabs.filter(
+            (tab) => tab.type !== 'processlog' || !!tab.jobId,
+        );
+        if (migrated.length !== state.tabs.length) {
+            state.tabs = migrated;
+            if (
+                state.activeTabKey?.startsWith('processlog:') &&
+                !migrated.some((tab) => tab.key === state.activeTabKey)
+            ) {
+                state.activeTabKey = null;
+            }
         }
+
+        return state;
+    }
+
+    /** 删除某个主会话的标签状态 */
+    function removeSession(sessionId: string): void {
+        sessionMemory.delete(sessionId);
+        removeFromLru(sessionId);
     }
 
     return {

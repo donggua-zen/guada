@@ -32,6 +32,13 @@ export class SchedulerPlugin extends PluginBase {
       name: "%scheduler.toolkitName%",
       description: "%scheduler.toolkitDescription%",
       loadMode: "lazy",
+      // 辅助对话是即用即弃的工作面：整包不注入定时任务工具（等价于从未注册）。
+      // 否则关闭 tab 后，任务仍会在未来唤醒这个隐藏会话。
+      // 这是插件既有的 per-session 运行时开关（同 ask-user / plan-mode 对 sub_agent 的处理）。
+      handler: async (ctx) =>
+        ctx.session.sessionType === "side_chat"
+          ? { loadMode: "none" as const }
+          : {},
       activator:
         "Scheduled task management tool for creating, viewing, updating, and deleting scheduled tasks. Use this tool when you need to automatically execute a task at a specified time.",
     });

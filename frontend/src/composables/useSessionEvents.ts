@@ -335,7 +335,8 @@ export function useSessionEvents() {
         const { payload } = event;
         if (
           payload?.session?.sessionType === "sub_agent" ||
-          payload?.session?.sessionType === "bot"
+          payload?.session?.sessionType === "bot" ||
+          payload?.session?.sessionType === "side_chat"
         )
           return;
         if (payload?.session) {
@@ -404,7 +405,8 @@ export function useSessionEvents() {
         const { sessionId, payload } = event;
         if (
           payload?.session?.sessionType === "sub_agent" ||
-          payload?.session?.sessionType === "bot"
+          payload?.session?.sessionType === "bot" ||
+          payload?.session?.sessionType === "side_chat"
         )
           return;
 
@@ -476,7 +478,12 @@ export function useSessionEvents() {
         const { sessionId, payload } = event;
         const status = payload?.status;
         const sessionType = payload?.sessionType ?? payload?.session?.sessionType;
-        const isSubOrBot = sessionType === "sub_agent" || sessionType === "bot";
+        // 辅助对话（side_chat）与子代理/Bot 同属"旁支会话"：
+        // 写流状态（标签/面板据此派生运行态），但不驱动主侧栏 working/unread/托盘。
+        const isSubOrBot =
+          sessionType === "sub_agent" ||
+          sessionType === "bot" ||
+          sessionType === "side_chat";
 
         // 统一写流状态(子 Agent 也写——概览"子代理"区/侧边栏标签据此派生运行状态)
         sessionStore.setStreamStatus(

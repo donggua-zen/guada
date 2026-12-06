@@ -245,6 +245,29 @@ export const useTabStore = defineStore('tab', () => {
     }
 
     /**
+     * 打开辅助对话标签（同一子会话复用同一标签，已存在则直接激活）。
+     * 每次固定入口都会创建新的 child session，因此按 childSessionId 建标签；
+     * 序号取当前标签集中最小的未用正整数（关闭后允许复用）。
+     */
+    function openSideChatTab(sessionId: string, parentSessionId: string): void {
+        const id = `sidechat:${sessionId}`
+        const existing = tabs.value.find(t => t.key === id)
+        if (existing) {
+            selectTab(id)
+            return
+        }
+        const used = new Set(
+            tabs.value
+                .filter(t => t.type === 'sidechat' && typeof t.ordinal === 'number')
+                .map(t => t.ordinal as number),
+        )
+        let ordinal = 1
+        while (used.has(ordinal)) ordinal += 1
+        tabs.value.push({ type: 'sidechat', key: id, parentSessionId, ordinal })
+        selectTab(id)
+    }
+
+    /**
      * 打开子代理列表面板标签（每会话唯一）：列出该会话全部子代理
      * （活跃 + 已结束回放），对标工作流审阅标签的入口模式。
      */
@@ -472,6 +495,7 @@ export const useTabStore = defineStore('tab', () => {
         openTerminalTab,
         openProcessLogTab,
         openSubAgentTab,
+        openSideChatTab,
         openSubagentListTab,
         openWorkflowTab,
         openPlanTab,

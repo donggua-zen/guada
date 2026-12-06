@@ -299,7 +299,9 @@ export class KnowledgeBasePlugin extends PluginBase {
       description: "知识库工具使用说明",
       content: (context: PluginContext) => {
         const sessionType = context?.session.sessionType;
-        const isWebSession = !sessionType || sessionType === "web";
+        // 辅助对话（side_chat）与主会话一样是可交互会话：保留知识库管理提示
+        const isWebSession =
+          !sessionType || sessionType === "web" || sessionType === "side_chat";
         const parts: string[] = [];
 
         parts.push(`# Knowledge Base Tool Instructions

@@ -3,8 +3,9 @@ import * as fs from "fs";
 import * as path from "path";
 import { randomUUID } from "crypto";
 import { getSessionDir } from "../../common/utils/session-path.util";
+import { mintOrderedId } from "../../common/utils/id.util";
 import { qualifiesForProjectGroup } from "../../common/utils/workspace-key.util";
-import type { BaseEvent } from "../../common/persistence/types";
+import type { BaseEvent, EventType } from "../../common/persistence/types";
 import { GENERAL_PROJECT_GROUP_ID, toRow } from "./session-meta.store";
 import { SESSION_STORE_TOKEN } from "./session-store.facade";
 import type { SessionStoreFacade } from "./session-store.facade";
@@ -66,6 +67,35 @@ import {
 import { resolveThinkingEffort } from "../llm-core";
 import { RequestContext } from "../../common/context/request-context";
 import { SidebarStateService } from "./sidebar-state.service";
+
+/**
+ * 辅助对话继承的事件白名单。
+ *
+ * 只复制影响模型折叠的事件：回合括号、三类消息、删除/裁剪与压缩摘要。
+ * session/init、session/rotate、envelope、step/command/ask/context 等 UI/审计事件
+ * 不继承——尤其 envelope 携带父会话的模型/会话标识，复制会污染子会话状态。
+ */
+const SIDE_CHAT_INHERITED_EVENT_TYPES: ReadonlySet<EventType> = new Set<EventType>([
+  "turn/start",
+  "turn/resume",
+  "turn/finish",
+  "user/message",
+  "assistant/message",
+  "tool/result",
+  "turn/delete",
+  "message/prune",
+  "tool_image/prune",
+  "compaction/summary",
+]);
+
+/**
+ * 继承历史之后的模型侧边界提醒：每次创建只写一条，前端读路径整体过滤，UI 不可见。
+ */
+const SIDE_CHAT_BOUNDARY_TEXT = [
+  "以下对话历史继承自父会话，仅作为理解上下文的参考。",
+  "不要继续父会话中未完成的任务，只回答当前辅助对话中的新问题。",
+  "除非用户在本对话中明确要求，否则不要修改工作区文件。",
+].join("\n");
 
 @Injectable()
 export class SessionService {
@@ -604,10 +634,14 @@ export class SessionService {
               : null,
           }
         : null,
-      subSessions: (session.children || []).map((child) => ({
-        ...child,
-        isStreaming: this.streamManager.hasActiveStream(child.id),
-      })),
+      subSessions: (session.children || [])
+        // 辅助对话（side_chat）也是子会话，但不属于「子代理」列表：
+        // 它有自己的右侧标签与可写面板。只排除 side_chat，保留既有其他子会话类型。
+        .filter((child) => child.sessionType !== "side_chat")
+        .map((child) => ({
+          ...child,
+          isStreaming: this.streamManager.hasActiveStream(child.id),
+        })),
     };
   }
 
@@ -909,6 +943,160 @@ export class SessionService {
 
 
   /**
+   * 创建辅助对话（side chat）：以父会话最后一个已完成回合为边界，把父会话历史
+   * 复制成子会话的「继承信封」事件（`side_chat/inherit`）。
+   *
+   * - 模型侧：replayer 递归折叠信封内层事件 → 父历史对模型可见；
+   *   末尾追加一条边界提醒（同样包在信封里），只出现一次。
+   * - UI 侧：SessionReplayService 读页/增量整体过滤该类型 → 子会话时间线从空白开始。
+   * - 父会话流式中的开放回合没有 turn/finish，天然被排除在边界之外；复制的是
+   *   事件前缀（append-only）在完成回落后不可变，因此流式中创建是安全的。
+   * - 不复制 TODO、goal、队列、后台任务、子代理会话；附件经 copyAssets 物理拷入
+   *   子会话目录，引用由 rewriteSessionFileRefs 改写。
+   */
+  async createSideChatSession(parentSessionId: string) {
+    const source = await this.hydrateSession(parentSessionId);
+    if (!source) {
+      throw new Error("Session not found");
+    }
+    // 第一版只允许主会话派生辅助对话（不允许辅助对话再开辅助对话）。
+    if (source.sessionType !== "web") {
+      throw new HttpException(
+        "仅支持从主会话创建辅助对话",
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+
+    const events = await this.contextManager.getAllEvents(parentSessionId);
+    // 稳定边界：最后一个已完成回合。父会话正在生成时，开放回合不在复制范围。
+    let boundarySeq = -1;
+    for (const event of events) {
+      if (event.type === "turn/finish" && event.seq > boundarySeq) {
+        boundarySeq = event.seq;
+      }
+    }
+    const inherited = events.filter(
+      (e) =>
+        e.seq <= boundarySeq &&
+        SIDE_CHAT_INHERITED_EVENT_TYPES.has(e.type),
+    );
+
+    const created: any = await this.sessionStore.create({
+      agentId: source.agentId,
+      title: `${source.title || "新对话"} · 辅助对话`,
+      avatarUrl: source.avatarUrl,
+      description: source.description,
+      // 老会话未绑定模型时继承智能体模型；全局默认已移除
+      modelId: source.modelId || source.agent?.modelId || null,
+      settings: (() => {
+        if (!source.settings) return null;
+        const copied = JSON.parse(JSON.stringify(source.settings));
+        copied.sandboxMode = normalizeSandboxMode(
+          copied.sandboxMode ?? "workspace-write",
+        );
+        return copied;
+      })(),
+      groupId: source.groupId,
+      workspacePath: source.workspacePath,
+      parentId: parentSessionId,
+      sessionType: "side_chat",
+    });
+    const newSessionId = created.id as string;
+
+    // 附件引用改写（就地改传入事件对象，纯计算）；物理拷贝在下方 try 内
+    const migrated = this.rewriteSessionFileRefs(
+      inherited,
+      parentSessionId,
+      newSessionId,
+    );
+    // 继承历史与边界提醒统一包成信封：模型可见、前端读路径过滤
+    const imported: BaseEvent[] = [
+      ...migrated.map((event) => ({
+        type: "side_chat/inherit" as const,
+        seq: event.seq,
+        time: event.time,
+        data: { event },
+      })),
+      ...this.buildSideChatBoundaryEvents().map((event) => ({
+        type: "side_chat/inherit" as const,
+        seq: event.seq,
+        time: event.time,
+        data: { event },
+      })),
+    ];
+
+    try {
+      await this.contextManager.ensureSession(newSessionId, {
+        title: created.title,
+      });
+      // 会话目录内附件物理拷贝（与分支同口径：只拷资产子目录，不拷事件日志）
+      await this.sessionStore.copyAssets(parentSessionId, newSessionId);
+      await this.contextManager.importEvents(newSessionId, imported);
+    } catch (err: any) {
+      this.logger.error(
+        `Failed to create side chat ${parentSessionId} -> ${newSessionId}: ${err?.message ?? err}`,
+      );
+      // 回滚半成品（meta + JSONL 事件目录一起删），避免残留空会话
+      await this.sessionStore.deleteSession(newSessionId).catch(() => {});
+      await this.contextManager.clearSessionTurns(newSessionId).catch(() => {});
+      throw err;
+    }
+
+    // 与分支一致：同一工作目录的分组已存在，ensure 幂等
+    const projectGroup = await this.registerProjectGroupForWorkspace(
+      source.workspacePath,
+    );
+
+    this.logger.log(
+      `Created side chat ${parentSessionId} -> ${newSessionId} (inherited ${inherited.length} events)`,
+    );
+
+    return {
+      ...created,
+      avatarUrl: created.avatarUrl
+        ? this.urlService.toResourceAbsoluteUrl(created.avatarUrl)
+        : null,
+      projectGroup: projectGroup ? this.toProjectGroupView(projectGroup) : null,
+    };
+  }
+
+  /**
+   * 继承历史之后的模型侧边界提醒事件（turn 括号 + 隐藏 user message）。
+   * 由调用方统一包进 `side_chat/inherit`，因此前端不会看到这个回合。
+   */
+  private buildSideChatBoundaryEvents(): BaseEvent[] {
+    const turnId = `side-chat-boundary-${randomUUID()}`;
+    // 消息 id 用消息域有序 id：压缩遮蔽区间按字典序比较，边界提醒也可能成为
+    // shadowedEndId；继承的父消息同样是 m_<ULID>，时间序可直接比较。
+    const messageId = mintOrderedId("m");
+    const now = Date.now();
+    return [
+      { type: "turn/start", seq: 0, time: now, data: { turnId } },
+      {
+        type: "user/message",
+        seq: 0,
+        time: now,
+        data: {
+          messageId,
+          blocks: [
+            { type: "text", text: SIDE_CHAT_BOUNDARY_TEXT, origin: "system" },
+          ],
+          kind: "model",
+          source: { kind: "plugin", plugin: "side_chat" },
+          metadata: { hidden: true, sideChatBoundary: true },
+        },
+      },
+      {
+        type: "turn/finish",
+        seq: 0,
+        time: now,
+        data: { turnId, finishReason: "stop", totalDurationMs: 0 },
+      },
+    ];
+  }
+
+
+  /**
    * 改写事件前缀中的会话内附件引用（refType='session'，url 内嵌 sessionId）：
    * sessions/<srcId>/... → sessions/<newId>/...（url 与 previewUrl 同步改写）。
    * 覆盖：user/message.blocks、assistant/message.content 的 attachment，
@@ -1073,7 +1261,8 @@ export class SessionService {
       throw new Error("Session not found");
     }
 
-    // 运行中禁止删除（对齐 archiveSession 的护栏）：主会话或任一子会话有活跃流即拒绝。
+    // 运行中禁止删除（对齐 archiveSession 的护栏）：主会话或任一子会话
+    // （子代理、辅助对话等）有活跃流即拒绝。
     // 子会话随主会话级联删除，若此时引擎仍在写 JSONL，会写向已删目录产生竞态
     // （孤儿 SSE 事件 + 落盘报错），故子会话的活跃流同样纳入检测。
     const children = await this.sessionStore.childrenOf(sessionId);
@@ -1084,7 +1273,7 @@ export class SessionService {
       throw new HttpException(
         {
           error: activeChild
-            ? "子代理正在运行中，请先停止后再删除会话"
+            ? "子会话正在运行中，请先停止后再删除会话"
             : "会话正在流式输出中，无法删除",
           code: "SESSION_STREAMING",
           activeSessionId: activeChild ? activeChild.id : sessionId,
@@ -1163,10 +1352,12 @@ export class SessionService {
 
       // 子代理会话与 Bot 会话的标题由系统维护：
       // - sub_agent 用固定标识；
-      // - bot 的标题承载外部用户/群标识，自动改写会让会话列表失去稳定身份。
+      // - bot 的标题承载外部用户/群标识，自动改写会让会话列表失去稳定身份；
+      // - side_chat 标题固定为「父标题 · 辅助对话」，多开由右侧标签序号区分。
       if (
         session.sessionType === "sub_agent" ||
-        session.sessionType === "bot"
+        session.sessionType === "bot" ||
+        session.sessionType === "side_chat"
       ) {
         return {
           title: session.title,

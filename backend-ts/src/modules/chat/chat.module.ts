@@ -31,6 +31,7 @@ import { WsEventsGateway } from "./ws-events.gateway";
 import { UploadPathService } from "../../common/services/upload-path.service";
 import { WorkspaceWatcherService } from "../../common/services/workspace-watcher.service";
 import { ChatRunnerService } from "./chat-runner.service";
+import { SideChatService } from "./side-chat.service";
 import { UserInputQueueService } from "./user-input-queue.service";
 import { SessionQueueController } from "./session-queue.controller";
 import { EventBusService } from "../../common/events/event-bus.service";
@@ -82,6 +83,7 @@ import { TagParserPipeline } from "./parsers/tag-parser-pipeline.service";
     WsEventsGateway,
     UserInputQueueService,
     ChatRunnerService,
+    SideChatService,
     JobNotifierService,
     SessionReplayService,
     // 老会话模型回填（全局默认对话模型移除后的一次性数据收敛）

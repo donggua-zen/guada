@@ -90,6 +90,34 @@ onUnmounted(() => {
   unsubscribePetAction = null
 })
 
+/**
+ * 页面刷新/关闭时 best-effort 终止仍在运行的辅助对话。
+ *
+ * 标签快照现在只存在内存里，刷新后必然丢失；如果不终止，后端回合会变成
+ * 无 UI 入口的隐藏运行。只处理有未完成工作的 side_chat，空闲会话无需处理。
+ */
+function closeRunningSideChatsOnPageHide() {
+  for (const session of Array.from(sessionStore.sessionsMap.values())) {
+    if (session.sessionType !== 'side_chat') continue
+    const sid = session.id
+    const status = sessionStore.peekStreamStatus(sid)
+    const busy =
+      status === 'running' ||
+      status === 'pending' ||
+      sessionStore.peekQueueLength(sid) > 0 ||
+      sessionStore.peekSessionPendingAskQueue(sid).length > 0
+    if (busy) apiService.closeSideChatSessionKeepalive(sid)
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('pagehide', closeRunningSideChatsOnPageHide)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('pagehide', closeRunningSideChatsOnPageHide)
+})
+
 // 主题切换过渡状态
 const showThemeTransition = ref(false)
 const isTransitioning = ref(false)

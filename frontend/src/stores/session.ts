@@ -184,7 +184,7 @@ export const useSessionStore = defineStore('session', () => {
 
     /** 会话是否出现在侧边栏分组区（置顶项由「已置顶」分区单独聚合） */
     const isVisibleInGroup = (s: Session): boolean =>
-        !s.archived && !s.pinned && s.sessionType !== 'bot' && s.sessionType !== 'sub_agent'
+        !s.archived && !s.pinned && s.sessionType !== 'bot' && s.sessionType !== 'sub_agent' && s.sessionType !== 'side_chat'
 
     /**
      * 目录模式桶解析器（由侧边栏注入，见 GlobalSidebar）。
@@ -340,7 +340,7 @@ export const useSessionStore = defineStore('session', () => {
         const removed: string[] = []
         for (const [id, session] of sessionsMap.value) {
             if (keepIds.has(id) || id === activeSessionId) continue
-            if (session.sessionType === 'bot' || session.sessionType === 'sub_agent') continue
+            if (session.sessionType === 'bot' || session.sessionType === 'sub_agent' || session.sessionType === 'side_chat') continue
             // 正在工作/待答/排队：桌面宠物与托盘还要用，即使它已经落到
             // 当前分页窗口之外也不能从统一数据源里删掉。unread 不保活：
             // 未读标记最可能是旧状态，保活会让远端已删除的会话变成幽灵行。
@@ -437,7 +437,7 @@ export const useSessionStore = defineStore('session', () => {
      */
     const getPinnedSessions = (): Session[] => {
         return Array.from(sessionsMap.value.values())
-            .filter(s => s.pinned && !s.archived && s.sessionType !== 'bot' && s.sessionType !== 'sub_agent')
+            .filter(s => s.pinned && !s.archived && s.sessionType !== 'bot' && s.sessionType !== 'sub_agent' && s.sessionType !== 'side_chat')
             .sort(compareSessionsByActivity)
     }
 
@@ -448,7 +448,7 @@ export const useSessionStore = defineStore('session', () => {
     const getGroupTotal = (groupId: string | null): number => {
         const targetGroupId = groupId === UNGROUPED_ID ? null : groupId
         return Array.from(sessionsMap.value.values())
-            .filter(s => (s.groupId || null) === targetGroupId && !s.pinned && s.sessionType !== 'bot' && s.sessionType !== 'sub_agent').length
+            .filter(s => (s.groupId || null) === targetGroupId && !s.pinned && s.sessionType !== 'bot' && s.sessionType !== 'sub_agent' && s.sessionType !== 'side_chat').length
     }
 
     /**

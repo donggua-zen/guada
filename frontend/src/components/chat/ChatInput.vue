@@ -374,6 +374,8 @@ const props = defineProps({
   readonly: { type: Boolean, default: false },
   /** Bot 会话：模型/思考强度/知识库由 Bot 配置统一决定，输入区只展示不可改 */
   configLocked: { type: Boolean, default: false },
+  /** 辅助对话面板：不展示 /side、/btw（不允许再开下一层） */
+  disableSideChat: { type: Boolean, default: false },
   /** 只读模式占位文案覆盖（Bot 会话等旁路宿主用；缺省用子代理文案） */
   readonlyPlaceholder: { type: String, default: null },
   buttons: { type: Object as PropType<Record<string, boolean>>, default: () => ({}) },
@@ -1467,7 +1469,7 @@ const selectCommand = (item: SkillCommand) => {
  * 选中后插入纯文本 `/compact `，真正执行由 ChatPanel / 后端在发送时拦截，
  * 不产生 `[/provider:name]` 标签、不写用户消息、不进 LLM 上下文。
  */
-const localSlashCommandItems = (): SkillCommand[] => [
+const allLocalSlashCommandItems = (): SkillCommand[] => [
   {
     name: 'compact',
     label: 'compact',
@@ -1484,7 +1486,36 @@ const localSlashCommandItems = (): SkillCommand[] => [
     trigger: 'slash',
     local: true,
   },
+  // 辅助对话：选中插入 `/side `，发送时由 ChatPanel 拦截并新建子会话
+  // （`/btw` 是等价别名，保留两种用户习惯）
+  {
+    name: 'side',
+    label: 'side',
+    description: t('chat.command.sideDescription'),
+    providerId: 'local',
+    trigger: 'slash',
+    local: true,
+  },
+  {
+    name: 'btw',
+    label: 'btw',
+    description: t('chat.command.sideDescription'),
+    providerId: 'local',
+    trigger: 'slash',
+    local: true,
+  },
 ];
+
+/**
+ * 本地命令 picker 展示项。
+ * 辅助对话面板自身不再展示「新建辅助对话」入口（后端也限制父类型为 web）。
+ */
+const localSlashCommandItems = (): SkillCommand[] => {
+  const items = allLocalSlashCommandItems();
+  return props.disableSideChat
+    ? items.filter((item) => item.name !== 'side' && item.name !== 'btw')
+    : items;
+};
 
 const loadCommands = async (trigger: 'slash' | 'mention') => {
   const local = trigger === 'slash' ? localSlashCommandItems() : [];

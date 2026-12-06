@@ -146,6 +146,7 @@
                   :config="chatInputConfig" :streaming="isStreaming" :stopping="stopRequested && isStreaming" :readonly="readonly" mode="chat"
                   :config-locked="configLocked"
                   :readonly-placeholder="readonlyPlaceholder"
+                  :disable-side-chat="props.disableSideChat === true"
                   :uploader="chatAttachmentUploader" :send-pending="sendPending"
                   :backdrop="hasWallpaper" @config-change="handleConfigChange" @send="handleSendMessage"
                   @abort="abortResponse">
@@ -272,6 +273,8 @@ import {
   parseLocalSlashCommand,
   type LocalSlashCommand,
 } from '@/utils/localSlashCommand'
+import { parseSideChatCommand } from '@/utils/sideChatCommand'
+import { useSideChat } from '@/composables/useSideChat'
 import type { SnipData } from './workspace/FilePreviewPanel.vue'
 
 // 组件导入
@@ -309,6 +312,7 @@ function syncWatchedSession(next: string | null) {
 }
 const authStore = useAuthStore()
 const sessionStore = useSessionStore();
+const { createSideChat } = useSideChat();
 const capabilities = useCapabilitiesStore();
 const { scheduleSave, flushSession } = useSessionSettingsSync();
 const layoutStore = useLayoutStore();
@@ -392,6 +396,8 @@ const props = defineProps<{
   sendHandler?: (params: ChatStreamParams) => Promise<ChatStreamResponse>;
   /** 禁用回合分支（Bot 页面避免跳转到主聊天路由） */
   disableBranch?: boolean;
+  /** 禁用辅助对话命令（辅助对话面板自身：不允许再开下一层） */
+  disableSideChat?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -2649,10 +2655,48 @@ async function handleSendMessage(payload?: InputMessageState) {
 
   sendPending.value = true;
   try {
+    // 辅助对话命令（/side、/btw）：App 层动作——新建子会话并可选发送首条消息，
+    // 不进入主会话消息/流。必须早于本地命令与流式入队拦截（父会话流式中也允许）。
+    const sideCommand = parseSideChatCommand(content);
+    if (sideCommand) {
+      // 辅助对话面板自身不允许再开下一层：消费命令并提示，不发给模型
+      if (
+        props.disableSideChat ||
+        currentSession.value?.sessionType === 'side_chat'
+      ) {
+        toast.warning(t('chat.command.sideChatNestedUnsupported'));
+        return;
+      }
+      // 附件/KB 引用/编辑态不消费，沿原发送路径处理
+      if (
+        !editTurnId &&
+        files.length === 0 &&
+        !(knowledgeBaseIds?.length) &&
+        currentSessionId.value
+      ) {
+        const created = await createSideChat(currentSessionId.value, {
+          firstText: sideCommand.text,
+        });
+        if (created) {
+          finishAcceptedSend(sentSnapshot, sessionIdAtSend, editTurnId);
+        }
+        return;
+      }
+    }
+
     // 本地斜杠命令（/compact、/goal）：控制指令，直接执行，不进消息队列、不发模型。
     // 必须在"流式入队"之前拦截——否则命令会被当成普通文本排队，流结束后再发给模型。
     const localCommand = parseLocalSlashCommand(content);
     if (localCommand) {
+      // 辅助对话不提供目标循环：子会话只做旁支问答，避免隐藏会话里跑后台 goal
+      if (
+        localCommand.name === 'goal' &&
+        (props.disableSideChat ||
+          currentSession.value?.sessionType === 'side_chat')
+      ) {
+        toast.warning(t('chat.command.goalSideChatUnsupported'));
+        return;
+      }
       if (localCommand.name === 'goal') {
         const sid = currentSessionId.value;
         // 计划模式与目标循环互斥：两者都会改写回合编排，交给后端之前先拦下

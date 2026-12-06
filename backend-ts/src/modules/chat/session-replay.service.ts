@@ -36,6 +36,20 @@ const MAX_TAIL_EVENTS = 2000;
 const MAX_TAIL_EVENTS_DEFAULT = 500;
 
 /**
+ * 辅助对话继承信封只给模型看（replayer 递归折叠），前端时间线必须从空白开始。
+ * 读页/增量统一在返回层过滤；分页边界、endSeq、nextBeforeSeq、tailSeq 保持原值
+ * ——信封都在子会话首个自有回合之前，正常分页本就不会带出，零回合时过滤后为空页
+ * 但基线仍指向真实尾部。
+ */
+function withoutInheritedEvents<T extends { events: BaseEvent[] }>(page: T): T {
+  if (!page.events.some((e) => e.type === 'side_chat/inherit')) return page;
+  return {
+    ...page,
+    events: page.events.filter((e) => e.type !== 'side_chat/inherit'),
+  };
+}
+
+/**
  * 反向 start 计数（页定位核心）：从 fromIdx 向前数 N 个有效 turn/start。
  * turn/delete 目标按 turnId 排除；未闭合轮次（无 finish）也计入（前端显示即算数，
  * 稳态下修复会补 turn/finish）。与锚点索引快路径、全量兜底路径共用，保证语义一致。
@@ -111,7 +125,9 @@ export class SessionReplayService {
     const pageIndex = this.backend.index;
     if (pageIndex) {
       try {
-        return await pageIndex.readPage(sessionId, opts);
+        return withoutInheritedEvents(
+          await pageIndex.readPage(sessionId, opts),
+        );
       } catch (e) {
         // 真实损坏（全量校验语义）保持 fail-fast；其它异常（索引失效残留/fs 错误）回退全量
         if (e instanceof CorruptSessionLogError) throw e;
@@ -151,7 +167,9 @@ export class SessionReplayService {
     const pageIndex = this.backend.index;
     if (pageIndex?.readTail) {
       try {
-        const tail = await pageIndex.readTail(sessionId, { afterSeq, limit });
+        const tail = withoutInheritedEvents(
+          await pageIndex.readTail(sessionId, { afterSeq, limit }),
+        );
         return {
           ...tail,
           tailSeq: await this.backend.tailSeq(sessionId),
@@ -168,7 +186,7 @@ export class SessionReplayService {
     const after = events.filter((e) => e.seq > afterSeq);
     const page = after.slice(0, limit);
     return {
-      events: page,
+      events: withoutInheritedEvents({ events: page }).events,
       endSeq: page.length > 0 ? page[page.length - 1].seq : afterSeq,
       tailSeq: events.length > 0 ? events[events.length - 1].seq : -1,
       hasMoreAfter: after.length > limit,
@@ -201,13 +219,15 @@ export class SessionReplayService {
     const { enough, pageStartIdx } = countStartsBackward(events, endIdx, turns);
     const start = enough ? pageStartIdx : 0;
 
-    // 领域事件原样返回（seq 序；前端折叠器自行消费/消解删除与压缩，零转码）
+    // 领域事件原样返回（seq 序；前端折叠器自行消费/消解删除与压缩，零转码），
+    // 仅剥离辅助对话继承信封（模型可见、UI 不可见）。基线字段必须按**过滤前**
+    // 的页区间计算：信封可能占据页尾，过滤后不能把 endSeq 退回到更早的事件。
     const pageEvents = events.slice(start, endIdx + 1);
     const firstSeq = pageEvents[0]?.seq ?? -1;
     const lastSeq = pageEvents[pageEvents.length - 1]?.seq ?? opts.beforeSeq ?? -1;
     const hasMore = enough ? start > 0 : false; // 全量数组恒覆盖起点
     return {
-      events: pageEvents,
+      events: withoutInheritedEvents({ events: pageEvents }).events,
       endSeq: lastSeq,
       nextBeforeSeq: start > 0 ? firstSeq - 1 : null,
       hasMore,

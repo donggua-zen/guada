@@ -92,9 +92,13 @@ export function useTrayStats() {
     if (map) {
       for (const [sid, session] of map) {
         if (!sid) continue
-        // 与侧边栏可见性对齐：归档会话和 bot/sub_agent 不进桌宠
+        // 与侧边栏可见性对齐：归档会话和 bot/sub_agent/side_chat 不进桌宠
         if (session?.archived) continue
-        if (session?.sessionType === 'bot' || session?.sessionType === 'sub_agent')
+        if (
+          session?.sessionType === 'bot' ||
+          session?.sessionType === 'sub_agent' ||
+          session?.sessionType === 'side_chat'
+        )
           continue
         const state = sessionStore.getSidebarState(sid)
         const at = new Date(
@@ -239,7 +243,11 @@ export function useTrayStats() {
       const status = event.payload?.status
       if (status !== 'completed' && status !== 'error') return
       const sessionType = event.payload?.sessionType ?? event.payload?.session?.sessionType
-      if (sessionType === 'sub_agent' || sessionType === 'bot') return
+      if (
+        sessionType === 'sub_agent' ||
+        sessionType === 'bot' ||
+        sessionType === 'side_chat'
+      ) return
       lastOutcome = { kind: status === 'error' ? 'error' : 'success', at: Date.now() }
     })
   })

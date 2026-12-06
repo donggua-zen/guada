@@ -440,6 +440,19 @@ export class ChatRunnerService {
   }
 
   /**
+   * 清空会话的内部队列（辅助对话关闭时调用）：
+   * 排队中的调度器/子代理/工作流消息、以及非正常收尾后的重试 timer 一并丢弃，
+   * 避免关闭后的隐藏会话被下一次 processQueue 重新唤醒。
+   */
+  clearSessionQueue(sessionId: string): void {
+    this.queues.delete(sessionId);
+    const timer = this.queueRetryTimers.get(sessionId);
+    if (timer) clearTimeout(timer);
+    this.queueRetryTimers.delete(sessionId);
+    this.queueRetryAttempts.delete(sessionId);
+  }
+
+  /**
    * 获取队列状态（用于监控）
    */
   getQueueStatus(sessionId: string): {

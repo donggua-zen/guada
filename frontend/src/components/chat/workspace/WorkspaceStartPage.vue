@@ -50,6 +50,16 @@
             <span class="start-item-desc">{{ t('chat.workspace.startPageSubagentDesc') }}</span>
           </span>
         </button>
+        <!-- 辅助对话：从当前会话派生一个继承上下文、可独立多轮的子会话 -->
+        <button class="start-item" @click="emit('open-side-chat')">
+          <span class="start-item-icon">
+            <ChatMultiple20Regular class="w-4.5 h-4.5"  />
+          </span>
+          <span class="start-item-text">
+            <span class="start-item-title">{{ t('chat.workspace.sideChat') }}</span>
+            <span class="start-item-desc">{{ t('chat.workspace.startPageSideChatDesc') }}</span>
+          </span>
+        </button>
         <!-- 工作流：面板常驻入口（无论有无运行都可进入，面板内列出历史 run） -->
         <button class="start-item" @click="emit('open-workflow')">
           <span class="start-item-icon">
@@ -87,7 +97,7 @@
 
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
-import { Folder16Regular, WindowConsole20Regular, Globe16Regular, Branch20Regular, Bot20Regular, Flowchart20Regular, Notepad20Regular, DataUsage20Regular } from "@vicons/fluent";
+import { Folder16Regular, WindowConsole20Regular, Globe16Regular, Branch20Regular, Bot20Regular, Flowchart20Regular, Notepad20Regular, DataUsage20Regular, ChatMultiple20Regular } from "@vicons/fluent";
 
 const { t } = useI18n();
 
@@ -100,6 +110,7 @@ const emit = defineEmits<{
   "open-workflow": [];
   "open-plan": [];
   "open-trajectory": [];
+  "open-side-chat": [];
 }>();
 </script>
 

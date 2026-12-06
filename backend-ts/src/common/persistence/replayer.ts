@@ -187,6 +187,24 @@ export function foldEvent(
   opts?: FoldOptions,
 ): ReplayState {
   switch (event.type) {
+    // ─── 辅助对话继承信封 ───
+    // 子会话创建时把父会话已完成回合的事件包成信封写入；内层事件递归折叠，
+    // 因此模型上下文/占用统计/压缩都能看到继承历史。前端读路径已在
+    // SessionReplayService 整体过滤该类型，子会话 UI 时间线保持空白。
+    // 用信封 seq 覆盖内层 seq：子会话日志的 seq 才是权威顺序。
+    case 'side_chat/inherit': {
+      const inner = (event.data as { event?: BaseEvent } | undefined)?.event;
+      if (
+        inner &&
+        typeof inner === 'object' &&
+        inner.data &&
+        inner.type !== 'side_chat/inherit'
+      ) {
+        foldEvent(state, { ...inner, seq: event.seq }, opts);
+      }
+      break;
+    }
+
     case 'session/init':
       break;
 

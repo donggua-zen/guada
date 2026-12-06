@@ -49,7 +49,13 @@ export type EventType =
   | 'goal/change'
   | 'sub_agent/link'
   | 'turn/retry'
-  | 'context/window_changed';
+  | 'context/window_changed'
+  /**
+   * 辅助对话继承信封：data.event 内层是父会话的一条原始事件。
+   * 模型侧由 replayer 递归折叠（父历史对模型可见）；前端读路径
+   * （SessionReplayService）整体过滤，子会话时间线从空白开始。
+   */
+  | 'side_chat/inherit';
 
 // ─── 基础事件 ───
 

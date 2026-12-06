@@ -21,6 +21,7 @@ import type { Request, Response } from "express";
 import { Public } from "../auth/public.decorator";
 import { PreviewTicketService } from "./preview-ticket.service";
 import { SessionService } from "./session.service";
+import { SideChatService } from "./side-chat.service";
 import { WorkspaceService } from "../../common/services/workspace.service";
 import { PlanHistoryService } from "./plan-history.service";
 import { EventBusService } from "../../common/events/event-bus.service";
@@ -60,6 +61,7 @@ export class SessionsController {
     private readonly eventBus: EventBusService,
     private readonly previewTicket: PreviewTicketService,
     private readonly planHistoryService: PlanHistoryService,
+    private readonly sideChatService: SideChatService,
   ) { }
 
   @Get("sessions")
@@ -230,6 +232,35 @@ export class SessionsController {
     });
 
     return session;
+  }
+
+  /**
+   * 辅助对话：从主会话派生一个继承历史（模型可见、UI 隐藏）的可写子会话
+   */
+  @Post("sessions/:id/side-chat")
+  async createSideChatSession(
+    @Param("id") id: string,
+    @Headers("x-client-id") clientId: string,
+  ) {
+    const session = await this.sessionService.createSideChatSession(id);
+
+    // 携带 source 使前端能过滤自身事件；其他客户端也不会把它当主会话入侧栏
+    this.eventBus.emit(HOOKS.SESSION_CREATED, {
+      sessionId: session.id,
+      timestamp: new Date().toISOString(),
+      source: clientId || undefined,
+      payload: { session },
+    });
+
+    return session;
+  }
+
+  /**
+   * 关闭辅助对话：终止当前运行、清空队列与后台作业，保留会话历史
+   */
+  @Post("sessions/:id/side-chat/close")
+  async closeSideChatSession(@Param("id") id: string) {
+    return this.sideChatService.close(id);
   }
 
   @Put("sessions/:id")
