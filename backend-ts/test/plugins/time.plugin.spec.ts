@@ -28,6 +28,26 @@ describe('TimePlugin', () => {
     expect(plugin.onLoad).toBeDefined();
   });
 
+  it('registers the time-context reminder provider and no prompt section', async () => {
+    const registerTurnReminderProvider = jest.fn();
+    const registerPrompt = jest.fn();
+    const registerTool = jest.fn();
+    const api = {
+      registerNls: jest.fn(),
+      registerToolKit: () => ({ registerTool, registerPrompt }),
+      registerTurnReminderProvider,
+    } as any;
+
+    await plugin.onLoad(api);
+
+    expect(registerPrompt).not.toHaveBeenCalled();
+    expect(registerTurnReminderProvider).toHaveBeenCalledTimes(1);
+    expect(registerTurnReminderProvider.mock.calls[0][0]).toMatchObject({
+      id: 'time-context',
+      order: 120,
+    });
+  });
+
   describe('getTimeString', () => {
     it('should return full format by default', () => {
       // Access private method via prototype
@@ -61,14 +81,6 @@ describe('TimePlugin', () => {
       // 无效时区在 full 格式下会触发 RangeError（toLocaleDateString 校验）
       expect(() => (plugin as any).getTimeString({ timezone: 'Invalid/Zone' }))
         .toThrow(RangeError);
-    });
-  });
-
-  describe('getCurrentTimeString', () => {
-    it('should return current time string for prompt injection', () => {
-      const result = (plugin as any).getCurrentTimeString();
-      expect(typeof result).toBe('string');
-      expect(result).toContain('# Current Date');
     });
   });
 });

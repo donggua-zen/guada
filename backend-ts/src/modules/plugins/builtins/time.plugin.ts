@@ -5,6 +5,7 @@ import { PluginApi } from "../api/plugin-api";
 import { z } from "zod";
 import langZh from "./time.lang.zh.json";
 import langEn from "./time.lang.en.json";
+import { createTimeContextReminderProvider } from "./time-reminder";
 
 @Injectable()
 export class TimePlugin extends PluginBase {
@@ -60,12 +61,10 @@ export class TimePlugin extends PluginBase {
       readOnly: true,
     });
 
-    // 当前时间信息随工具包注入：智能体层禁用 time 工具包时一并隐藏
-    timeKit.registerPrompt({
-      frequency: "STATIC",
-      description: "当前时间信息（自动注入）",
-      content: () => this.getCurrentTimeString(),
-    });
+    // 时间读数（time-context）：按固定间隔注入持久化的 <system_reminder> 时间读数，
+    // 取代原先随工具包注入的 STATIC `# Current Date` 段——系统提示词不再随日期变化，
+    // 读数按需追加在历史尾部（KV 前缀稳定），并带时分秒、时区与耗时语义。
+    api.registerTurnReminderProvider(createTimeContextReminderProvider());
   }
 
   private getTimeString(args: { timezone?: string; format?: string }): string {
@@ -118,21 +117,5 @@ export class TimePlugin extends PluginBase {
         `Timestamp: ${now.getTime()}`,
         `ISO 8601: ${now.toISOString()}`,
       ].join("\n");
-  }
-
-  private getCurrentTimeString(): string {
-    const now = new Date();
-    const currentTime = now.toLocaleDateString("en-CA", {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    });
-    return [
-      "# Current Date",
-      currentTime,
-      "",
-      "When interacting with the user, use the accurate time provided above if you need to mention time-related information.",
-      "You can also call the `get_current_time` tool for detailed information.",
-    ].join("\n");
   }
 }
