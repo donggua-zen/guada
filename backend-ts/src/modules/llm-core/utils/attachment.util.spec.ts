@@ -147,28 +147,28 @@ describe('attachment.util', () => {
       expect(
         fileBlockToText({ name: 'a.pdf', url: 'uploads/files/a.pdf', attachmentId: 'f1' }),
       ).toBe(
-        `[文件: a.pdf (${path.join(path.resolve(tmpDir), 'files/a.pdf')})]。` +
-          '解析内容请调用 doc_parse（file_path 传上面的绝对路径）',
+        `[File: a.pdf (${path.join(path.resolve(tmpDir), 'files/a.pdf')})]` +
+          ' To parse the content, call doc_parse with file_path set to the absolute path above.',
       );
     });
 
     it('文本类扩展名指向 read 工具', () => {
       const text = fileBlockToText({ name: 'a.log', url: 'uploads/files/a.log' });
-      expect(text).toContain('读取内容请调用 read');
+      expect(text).toContain('call read');
     });
 
     it('无法桥接时只给文件名（不编造路径、不当路径用 attachmentId）', () => {
-      expect(fileBlockToText({ attachmentId: 'f2' })).toBe('[文件: f2]');
+      expect(fileBlockToText({ attachmentId: 'f2' })).toBe('[File: f2]');
     });
 
     it("'workspace' 引用需要 ctx.workspaceDir 才能桥接", () => {
       const ref = { name: 'b.docx', url: 'uploads/20260915/b.docx', refType: 'workspace' as const };
       // 无上下文 → 只给文件名
-      expect(fileBlockToText(ref)).toBe('[文件: b.docx]');
+      expect(fileBlockToText(ref)).toBe('[File: b.docx]');
       // 有上下文 → 工作目录下桥接
       expect(fileBlockToText(ref, { workspaceDir: '/ws' })).toBe(
-        `[文件: b.docx (${path.join(path.resolve('/ws'), 'uploads/20260915/b.docx')})]。` +
-          '解析内容请调用 doc_parse（file_path 传上面的绝对路径）',
+        `[File: b.docx (${path.join(path.resolve('/ws'), 'uploads/20260915/b.docx')})]` +
+          ' To parse the content, call doc_parse with file_path set to the absolute path above.',
       );
     });
 
@@ -177,7 +177,7 @@ describe('attachment.util', () => {
       try {
         const localPath = path.join(path.resolve('/'), 'somewhere', 'note.txt');
         expect(fileBlockToText({ name: 'note.txt', url: localPath, refType: 'local' })).toBe(
-          `[文件: note.txt (${path.normalize(localPath)})]。读取内容请调用 read（file_path 传上面的绝对路径）`,
+          `[File: note.txt (${path.normalize(localPath)})] To read the content, call read with file_path set to the absolute path above.`,
         );
       } finally {
         process.env.UPLOAD_ROOT_DIR = tmpDir;

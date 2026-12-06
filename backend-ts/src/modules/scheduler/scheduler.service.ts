@@ -31,7 +31,7 @@ export class SchedulerService {
   async getTask(id: string): Promise<ScheduledTask> {
     const task = await this.storage.getTaskById(id);
     if (!task) {
-      throw new NotFoundException("任务不存在");
+      throw new NotFoundException("Task not found");
     }
     return task;
   }
@@ -43,18 +43,18 @@ export class SchedulerService {
     // 根据调度类型验证参数
     if (dto.scheduleType === "cron") {
       if (!dto.cronExpression || !this.taskScheduler.validateCron(dto.cronExpression)) {
-        throw new BadRequestException("无效的 cron 表达式");
+        throw new BadRequestException("Invalid cron expression");
       }
     } else if (dto.scheduleType === "once") {
       if (!dto.executeAt) {
-        throw new BadRequestException("一次性任务需要指定 executeAt");
+        throw new BadRequestException("One-shot tasks require executeAt");
       }
       const executeTime = new Date(dto.executeAt);
       if (isNaN(executeTime.getTime()) || executeTime <= new Date()) {
-        throw new BadRequestException("executeAt 必须是未来的有效时间");
+        throw new BadRequestException("executeAt must be a valid future time");
       }
     } else {
-      throw new BadRequestException("scheduleType 必须是 cron 或 once");
+      throw new BadRequestException("scheduleType must be cron or once");
     }
 
     const now = new Date().toISOString();
@@ -109,16 +109,16 @@ export class SchedulerService {
       if (newScheduleType === "cron") {
         const newCron = dto.cronExpression || task.cronExpression;
         if (!newCron || !this.taskScheduler.validateCron(newCron)) {
-          throw new BadRequestException("无效的 cron 表达式");
+          throw new BadRequestException("Invalid cron expression");
         }
       } else if (newScheduleType === "once") {
         const newExecuteAt = dto.executeAt !== undefined ? dto.executeAt : task.executeAt;
         if (!newExecuteAt) {
-          throw new BadRequestException("一次性任务需要指定 executeAt");
+          throw new BadRequestException("One-shot tasks require executeAt");
         }
         const executeTime = new Date(newExecuteAt);
         if (isNaN(executeTime.getTime()) || executeTime <= new Date()) {
-          throw new BadRequestException("executeAt 必须是未来的有效时间");
+          throw new BadRequestException("executeAt must be a valid future time");
         }
       }
     }
@@ -145,7 +145,7 @@ export class SchedulerService {
 
     const updated = await this.storage.updateTask(id, updates);
     if (!updated) {
-      throw new NotFoundException("更新任务失败");
+      throw new NotFoundException("Failed to update task");
     }
 
     // 重新调度任务
@@ -179,7 +179,7 @@ export class SchedulerService {
       enabled: !task.enabled,
     });
     if (!updated) {
-      throw new NotFoundException("更新任务失败");
+      throw new NotFoundException("Failed to update task");
     }
 
     // 重新调度

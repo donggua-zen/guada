@@ -46,57 +46,57 @@ export class SchedulerPlugin extends PluginBase {
     schedKit.registerTool({
       name: "scheduler_create_task",
       description:
-        "创建一个定时任务，让 AI 可以在指定时间自动执行提示词。定时器本身不会自动获得执行结果，仅仅是发送提示词，本质是一个「闹钟」。",
+        "Create a scheduled task that sends a prompt into this conversation at the specified time. The scheduler is an alarm clock: it delivers the prompt only and does not fetch or summarize execution results.",
       inputSchema: z.object({
         name: z
           .string()
-          .describe("任务名称，建议简短明确，如「每日早报」「开会提醒」"),
-        prompt: z.string().describe("到达指定时间后发送的提示词内容"),
+          .describe('Task name; keep it short and clear, e.g. "Daily briefing"'),
+        prompt: z.string().describe("The prompt content to send when the scheduled time arrives"),
         schedule_type: z
           .enum(["cron", "once"])
-          .describe("调度类型：cron=按cron表达式重复执行，once=一次性执行"),
+          .describe("Schedule type: cron = repeat per cron expression, once = one-shot"),
         cron_expression: z
           .string()
           .optional()
           .describe(
-            "cron 表达式，schedule_type 为 cron 时必填。示例：'0 9 * * *' 表示每天9点",
+            "Cron expression, required when schedule_type is cron. Example: '0 9 * * *' = daily at 9 AM",
           ),
         execute_at: z
           .string()
           .optional()
           .describe(
-            "执行时间，schedule_type 为 once 时必填。ISO 8601 格式，如 '2026-01-01T00:00:00Z'",
+            "Execution time, required when schedule_type is once. ISO 8601, e.g. '2026-01-01T00:00:00Z'",
           ),
         expires_at: z
           .string()
           .optional()
-          .describe("到期时间 ISO 字符串，到期后自动暂停不再执行；不传则永不到期"),
+          .describe("Expiry ISO timestamp; the task auto-pauses past it (omit = never expires)"),
         max_retries: z
           .number()
           .int()
           .min(0)
           .optional()
-          .describe("失败重试次数，默认 0"),
+          .describe("Retries on failure, default 0"),
         retry_interval: z
           .number()
           .int()
           .min(1)
           .optional()
-          .describe("重试间隔（秒），默认 60"),
+          .describe("Retry interval in seconds, default 60"),
       }),
       execute: async (args, ctx) => {
         const sessionId = ctx?.session.sessionId;
-        if (!sessionId) throw new Error("无法获取会话ID，无法创建定时任务");
+        if (!sessionId) throw new Error("Unable to get the session ID; cannot create a scheduled task");
 
         const scheduleType = args.schedule_type;
         if (!scheduleType || !["cron", "once"].includes(scheduleType)) {
-          throw new Error("schedule_type 必须是 cron 或 once");
+          throw new Error("schedule_type must be cron or once");
         }
         if (scheduleType === "cron" && !args.cron_expression) {
-          throw new Error("cron 类型任务需要提供 cron_expression");
+          throw new Error("cron tasks require cron_expression");
         }
         if (scheduleType === "once" && !args.execute_at) {
-          throw new Error("once 类型任务需要提供 execute_at");
+          throw new Error("once tasks require execute_at");
         }
 
         // AI 只能使用 existing_session 模式（注入当前会话）
@@ -117,7 +117,7 @@ export class SchedulerPlugin extends PluginBase {
         const task = await this.schedulerService.createTask(dto as any);
         return JSON.stringify({
           success: true,
-          message: `定时任务 "${task.name}" 创建成功`,
+          message: `Scheduled task "${task.name}" created`,
           task: {
             id: task.id,
             name: task.name,
@@ -137,33 +137,33 @@ export class SchedulerPlugin extends PluginBase {
     schedKit.registerTool({
       name: "scheduler_update_task",
       description:
-        "修改一个已存在的定时任务。只传需要变更的字段，未传字段保持不变。修改调度时 schedule_type 与对应的 cron_expression/execute_at 需要一起传。",
+        "Modify an existing scheduled task. Pass only the fields to change; omitted fields keep their values. When changing the schedule, pass schedule_type together with the matching cron_expression/execute_at.",
       inputSchema: z.object({
-        task_id: z.string().describe("要修改的定时任务 ID；不确定时先用 scheduler_list_tasks 查询"),
-        name: z.string().optional().describe("新的任务名称"),
-        prompt: z.string().optional().describe("新的提示词"),
+        task_id: z.string().describe("ID of the task to modify; call scheduler_list_tasks first if unsure"),
+        name: z.string().optional().describe("New task name"),
+        prompt: z.string().optional().describe("New prompt content"),
         schedule_type: z
           .enum(["cron", "once"])
           .optional()
-          .describe("新的调度类型：cron=重复执行，once=一次性执行"),
+          .describe("New schedule type: cron = repeat, once = one-shot"),
         cron_expression: z
           .string()
           .optional()
-          .describe("新的 cron 表达式（schedule_type=cron 时必填），如 '0 9 * * *'"),
+          .describe("New cron expression (required when schedule_type=cron), e.g. '0 9 * * *'"),
         execute_at: z
           .string()
           .optional()
-          .describe("新的一次性执行时间（schedule_type=once 时必填），ISO 8601 格式"),
+          .describe("New one-shot execution time (required when schedule_type=once), ISO 8601"),
         expires_at: z
           .string()
           .nullable()
           .optional()
-          .describe("新的到期时间 ISO 字符串；传 null 表示取消到期"),
-        max_retries: z.number().int().min(0).optional().describe("失败重试次数"),
-        retry_interval: z.number().int().min(1).optional().describe("重试间隔（秒）"),
+          .describe("New expiry ISO timestamp; pass null to cancel expiry"),
+        max_retries: z.number().int().min(0).optional().describe("Retries on failure"),
+        retry_interval: z.number().int().min(1).optional().describe("Retry interval in seconds"),
       }),
       execute: async (args) => {
-        if (!args.task_id) throw new Error("需要提供 task_id");
+        if (!args.task_id) throw new Error("task_id is required");
 
         const dto: UpdateTaskDto = {};
         if (args.name !== undefined) dto.name = args.name;
@@ -176,24 +176,24 @@ export class SchedulerPlugin extends PluginBase {
         if (args.retry_interval !== undefined) dto.retryInterval = args.retry_interval;
 
         if (args.schedule_type === "cron") {
-          if (!args.cron_expression) throw new Error("cron 类型任务需要提供 cron_expression");
+          if (!args.cron_expression) throw new Error("cron tasks require cron_expression");
           // 切到 cron 时清掉旧的一次性时间，避免残留
           dto.executeAt = null;
         } else if (args.schedule_type === "once") {
-          if (!args.execute_at) throw new Error("once 类型任务需要提供 execute_at");
+          if (!args.execute_at) throw new Error("once tasks require execute_at");
           dto.cronExpression = "";
         } else if (args.cron_expression !== undefined && args.execute_at !== undefined) {
-          throw new Error("cron_expression 与 execute_at 只能提供一个");
+          throw new Error("Provide only one of cron_expression and execute_at");
         }
 
         if (Object.keys(dto).length === 0) {
-          throw new Error("至少需要提供一个要修改的字段");
+          throw new Error("Provide at least one field to change");
         }
 
         const task = await this.schedulerService.updateTask(args.task_id, dto);
         return JSON.stringify({
           success: true,
-          message: `定时任务 "${task.name}" 已更新`,
+          message: `Scheduled task "${task.name}" updated`,
           task: {
             id: task.id,
             name: task.name,
@@ -216,7 +216,7 @@ export class SchedulerPlugin extends PluginBase {
 
     schedKit.registerTool({
       name: "scheduler_list_tasks",
-      description: "获取所有定时任务列表",
+      description: "List all scheduled tasks",
       inputSchema: z.object({}),
       execute: async (_args, ctx) => {
         const tasks = await this.schedulerService.getTasks();
@@ -249,14 +249,14 @@ export class SchedulerPlugin extends PluginBase {
 
     schedKit.registerTool({
       name: "scheduler_delete_task",
-      description: "删除指定的定时任务",
+      description: "Delete a scheduled task",
       inputSchema: z.object({
-        task_id: z.string().describe("要删除的定时任务 ID"),
+        task_id: z.string().describe("ID of the task to delete"),
       }),
       execute: async (args, ctx) => {
-        if (!args.task_id) throw new Error("需要提供 task_id");
+        if (!args.task_id) throw new Error("task_id is required");
         await this.schedulerService.deleteTask(args.task_id);
-        return JSON.stringify({ success: true, message: "任务已删除" });
+        return JSON.stringify({ success: true, message: "Task deleted" });
       },
       display: {
         actionType: "scheduler_delete",
@@ -268,16 +268,16 @@ export class SchedulerPlugin extends PluginBase {
 
     schedKit.registerTool({
       name: "scheduler_toggle_task",
-      description: "启用或禁用指定的定时任务",
+      description: "Enable or disable a scheduled task",
       inputSchema: z.object({
-        task_id: z.string().describe("要启用或禁用的定时任务 ID"),
+        task_id: z.string().describe("ID of the task to enable or disable"),
       }),
       execute: async (args, ctx) => {
-        if (!args.task_id) throw new Error("需要提供 task_id");
+        if (!args.task_id) throw new Error("task_id is required");
         const task = await this.schedulerService.toggleTask(args.task_id);
         return JSON.stringify({
           success: true,
-          message: `任务已${task.enabled ? "启用" : "禁用"}`,
+          message: `Task ${task.enabled ? "enabled" : "disabled"}`,
           task: {
             id: task.id,
             name: task.name,
@@ -306,7 +306,7 @@ export class SchedulerPlugin extends PluginBase {
         "1. Tasks created here always belong to the current conversation — do not ask for a session id.",
         "2. cron expressions use 5 fields: minute hour day-of-month month day-of-week, interpreted in the server's local timezone. Do not convert to UTC.",
         "3. For one-shot tasks set schedule_type=\"once\" and provide execute_at as a future ISO 8601 timestamp.",
-        "4. Name tasks with the schedule when helpful, e.g. \"每天 9 点早报\".",
+        '4. Name tasks with the schedule when helpful, e.g. "Daily 9am briefing".',
         "5. Use scheduler_update_task to change an existing task. Pass only the fields that change; call scheduler_list_tasks first if the id is unknown.",
         "6. Do not create a task whose prompt asks the future run to create or modify another scheduled task.",
         "7. After create/update/delete, reply with a brief confirmation; do not restate the whole task in a code block.",

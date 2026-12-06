@@ -157,12 +157,12 @@ export class SkillPlugin extends PluginBase {
     skillKit.registerTool({
       name: "skill_learn",
       description:
-        "通过名称获取技能的完整指令内容或工具包的工具定义。技能正文已去除 YAML 元数据头，可直接使用；资源目录用于执行技能自带脚本、读取随附资源。传入懒加载工具包 ID 时返回包内所有工具的定义与用法。",
+        "Get a skill's full instructions or a lazy-load toolkit's tool definitions by name. Skill bodies have their YAML frontmatter stripped and are ready to use; the resource directory is for running the skill's bundled scripts and reading its bundled resources. Pass a lazy-load toolkit ID to get the definitions and usage of all tools in it.",
       inputSchema: z.object({
         name: z
           .string()
           .describe(
-            "技能名称（SKILL.md frontmatter 中定义的 name 字段）或懒加载工具包 ID",
+            "Skill name (the name field defined in the SKILL.md frontmatter) or a lazy-load toolkit ID",
           ),
       }),
       execute: async (args, ctx) => {

@@ -72,7 +72,7 @@ describe('SchedulerPlugin 定时任务工具', () => {
         },
         { session: {} } as any,
       ),
-    ).rejects.toThrow(/无法获取会话ID/);
+    ).rejects.toThrow(/Unable to get the session ID/);
     expect(createTask).not.toHaveBeenCalled();
   });
 
@@ -141,7 +141,7 @@ describe('SchedulerPlugin 定时任务工具', () => {
 
     await expect(
       tools['scheduler_update_task'].execute({ task_id: 'task-1' }, {} as any),
-    ).rejects.toThrow(/至少需要提供一个要修改的字段/);
+    ).rejects.toThrow(/Provide at least one field to change/);
     expect(updateTask).not.toHaveBeenCalled();
   });
 

@@ -71,13 +71,13 @@ export async function connectSshAgent(
         opts.signal,
         HANDSHAKE_TIMEOUT_MS,
       );
-      if (!ping?.pong) throw new Error("agent ping 未返回预期响应");
+      if (!ping?.pong) throw new Error("agent ping did not return the expected response");
       opts.onLog?.(`Agent connected over SSH stdio (v${ping.version || provision.version})`);
     } catch (err: any) {
       transport.close();
       const tail = transport.getStderrTail();
       throw new Error(
-        `agent 握手失败(ssh stdio)：${err?.message || err}` +
+        `agent handshake failed (ssh stdio): ${err?.message || err}` +
           (tail ? `\nAgent output:\n${tail.slice(-600)}` : ""),
       );
     }
@@ -109,7 +109,7 @@ export async function connectSshAgent(
     const rpc = new RpcClient(new WsRpcTransport(ws));
     rpc.setConnected();
     const ping = await rpc.call<{ pong: string }>("ping", undefined, opts.signal, HANDSHAKE_TIMEOUT_MS);
-    if (!ping?.pong) throw new Error("agent ping 未返回预期响应");
+    if (!ping?.pong) throw new Error("agent ping did not return the expected response");
     opts.onLog?.(`Agent connected over WebSocket forward (v${provision.version})`);
     return {
       rpc,
@@ -134,6 +134,6 @@ export async function connectSshAgent(
     try {
       provision.sshClient.end();
     } catch {}
-    throw new Error(`agent 握手失败(ws forward)：${err?.message || err}`);
+    throw new Error(`agent handshake failed (ws forward): ${err?.message || err}`);
   }
 }

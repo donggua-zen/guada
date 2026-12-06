@@ -206,55 +206,55 @@ describe("image-viewable.util 白名单", () => {
 
   it("两道关可分开调用：扩展名判定零 IO，字节探测单独可用", async () => {
     expect(assertViewableImageExtension("a.png")).toBeUndefined();
-    expect(() => assertViewableImageExtension("a.bmp")).toThrow(/不支持的图片格式 \.bmp/);
+    expect(() => assertViewableImageExtension("a.bmp")).toThrow(/unsupported image format \.bmp/);
 
     const png = await solid().png().toBuffer();
     expect((await assertDecodableImage("a.png", png)).mimeType).toBe("image/png");
     await expect(
       assertDecodableImage("a.png", Buffer.from("junk")),
-    ).rejects.toThrow(/无法被识别为有效的 PNG 图片/);
+    ).rejects.toThrow(/not a valid PNG image/);
   });
 
   describe("被拒绝的情况", () => {
     it("扩展名不在白名单：RLE8 BMP（事故文件）→ 直接拒，错误里列出支持的格式", async () => {
       const bmp = makeRle8Bmp(1920, 1080);
       await expect(assertViewableImageFile("logo.bmp", bmp)).rejects.toThrow(
-        /无法查看图片「logo\.bmp」：不支持的图片格式 \.bmp/,
+        /Cannot view image "logo\.bmp": unsupported image format \.bmp/,
       );
       // 错误里列出支持的格式，模型知道该转成什么
       await expect(assertViewableImageFile("logo.bmp", bmp)).rejects.toThrow(
-        /支持：.*\.png.*\.jpeg.*\.webp/,
+        /supports:.*\.png.*\.jpeg.*\.webp/,
       );
       await expect(assertViewableImageFile("logo.bmp", bmp)).rejects.toThrow(
-        /转换为 PNG 或 JPEG/,
+        /Convert the file to PNG or JPEG/,
       );
     });
 
     it("扩展名不在白名单：未压缩 BMP 同样拒（与压缩方式无关）", async () => {
       await expect(
         assertViewableImageFile("plain.bmp", makePlainBmp(8, 8)),
-      ).rejects.toThrow(/不支持的图片格式 \.bmp/);
+      ).rejects.toThrow(/unsupported image format \.bmp/);
     });
 
     it("无扩展名 / 非图片扩展名 → 拒", async () => {
       await expect(
         assertViewableImageFile("Makefile", Buffer.from("x")),
-      ).rejects.toThrow(/无扩展名/);
+      ).rejects.toThrow(/no extension/);
       await expect(
         assertViewableImageFile("a.pdf", Buffer.from("%PDF-1.4")),
-      ).rejects.toThrow(/不支持的图片格式 \.pdf/);
+      ).rejects.toThrow(/unsupported image format \.pdf/);
     });
 
     it("扩展名在白名单但内容不是图（改了后缀）→ 第 2 道探测拒", async () => {
       await expect(
         assertViewableImageFile("fake.png", Buffer.from("just some text, not an image")),
-      ).rejects.toThrow(/无法被识别为有效的 PNG 图片/);
+      ).rejects.toThrow(/not a valid PNG image/);
     });
 
     it("扩展名在白名单但字节是 BMP → 第 2 道探测拒（扩展名说谎拦不住的由字节拦）", async () => {
       await expect(
         assertViewableImageFile("sneaky.png", makeRle8Bmp(64, 48)),
-      ).rejects.toThrow(/无法被识别为有效的 PNG 图片/);
+      ).rejects.toThrow(/not a valid PNG image/);
     });
 
     it("像素总量超限（解压炸弹防护）→ 单独说明原因", async () => {
@@ -289,7 +289,7 @@ describe("image-viewable.util 白名单", () => {
         chunk("IEND", Buffer.alloc(0)),
       ]);
       await expect(assertViewableImageFile("huge.png", bomb)).rejects.toThrow(
-        /像素总量超过上限/,
+        /total pixels exceed the limit/,
       );
     });
   });
@@ -388,9 +388,9 @@ describe("image_view 工具（唯一看图入口）", () => {
 
     // 拦截前：这里不抛错，返回「Image loaded successfully」+ 引用，失败要等引擎物化才暴露
     expect(caught).toBeInstanceOf(Error);
-    expect(caught.message).toContain("无法查看图片「logo.bmp」");
+    expect(caught.message).toContain('Cannot view image "logo.bmp"');
     expect(caught.message).toContain(".bmp");
-    expect(caught.message).toContain("转换为 PNG 或 JPEG");
+    expect(caught.message).toContain("Convert the file to PNG or JPEG");
     // 不透出 sharp 的原始英文错给模型
     expect(caught.message).not.toContain("Input buffer contains unsupported");
   });
@@ -400,7 +400,7 @@ describe("image_view 工具（唯一看图入口）", () => {
 
     await expect(
       tool.execute({ image_path: "sneaky.png" }, { session: makeSession(tmpDir, true) }),
-    ).rejects.toThrow(/无法被识别为有效的 PNG 图片/);
+    ).rejects.toThrow(/not a valid PNG image/);
   });
 
   it("文件不存在（白名单扩展名）→ 仍然抛错（存在性校验未被拦截取代）", async () => {
@@ -414,7 +414,7 @@ describe("image_view 工具（唯一看图入口）", () => {
     // 会先把整个文件读进内存才拒绝
     await expect(
       tool.execute({ image_path: "missing.mp4" }, { session: makeSession(tmpDir, true) }),
-    ).rejects.toThrow(/不支持的图片格式 \.mp4/);
+    ).rejects.toThrow(/unsupported image format \.mp4/);
   });
 
   it("纯文本模型 → 走视觉助手：返回描述文字，发出的是转码后的 JPEG", async () => {
@@ -465,7 +465,7 @@ describe("image_view 工具（唯一看图入口）", () => {
 
     await expect(
       tool.execute({ image_path: "logo.bmp" }, { session: makeSession(tmpDir, false) }),
-    ).rejects.toThrow(/不支持的图片格式 \.bmp/);
+    ).rejects.toThrow(/unsupported image format \.bmp/);
     expect(completions).not.toHaveBeenCalled();
   });
 

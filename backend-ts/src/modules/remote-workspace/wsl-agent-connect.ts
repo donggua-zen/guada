@@ -172,7 +172,7 @@ export function runWsl(
       } catch {}
       reject(
         new Error(
-          `wsl.exe 调用超时(${opts.timeoutMs ?? WSL_CMD_TIMEOUT_MS}ms)` +
+          `wsl.exe call timed out (${opts.timeoutMs ?? WSL_CMD_TIMEOUT_MS}ms)` +
             (opts.errorHint ? ` — ${opts.errorHint}` : ""),
         ),
       );
@@ -198,7 +198,7 @@ export function runWsl(
       clearTimeout(timer);
       reject(
         new Error(
-          `wsl.exe 不可用（${err0.message}）— 请确认已安装 WSL（Windows 10 2004+ / Windows 11，可运行 wsl --install）`,
+          `wsl.exe unavailable (${err0.message}) — make sure WSL is installed (Windows 10 2004+ / Windows 11; run wsl --install)`,
         ),
       );
     });
@@ -311,19 +311,19 @@ export async function inspectWslTarget(
   signal?: AbortSignal,
 ): Promise<WslTargetInfo> {
   const distro = config.distro?.trim() || "";
-  const ref = distro ? `'${distro}'` : "（默认发行版）";
+  const ref = distro ? `'${distro}'` : "(default distro)";
   const r = await runWsl(config, ["--exec", "sh", "-c", WSL_PROBE_SCRIPT], {
     timeoutMs: WSL_COLD_START_TIMEOUT_MS,
     signal,
-    errorHint: `发行版 ${ref} 不可用`,
+    errorHint: `Distro ${ref} is not available`,
   });
   if (r.code !== 0) {
-    const detail = lastLine(r.stderr || r.stdout) || `wsl.exe 退出码 ${r.code}`;
+    const detail = lastLine(r.stderr || r.stdout) || `wsl.exe exit code ${r.code}`;
     throw new Error(
-      `无法连接 WSL 发行版 ${ref}：${detail}\n` +
+      `Cannot connect to WSL distro ${ref}: ${detail}\n` +
         (distro
-          ? `请确认发行版名正确（wsl -l -v），未安装的发行版可用 "wsl --install -d ${distro}" 安装`
-          : `未安装任何发行版时可用 "wsl --install -d Ubuntu" 安装`),
+          ? `Check the distro name (wsl -l -v); an uninstalled distro can be installed with "wsl --install -d ${distro}"`
+          : `With no distro installed, run "wsl --install -d Ubuntu" to install one`),
     );
   }
   const [osRaw = "", archRaw = "", userRaw = "", homeRaw = "", shRaw = ""] = r.stdout
@@ -331,17 +331,17 @@ export async function inspectWslTarget(
     .split(/\r?\n---\r?\n/)
     .map((s) => s.trim());
   if (!shRaw.includes("sh-ok")) {
-    throw new Error(`发行版 ${ref} 内缺少 sh — 无法作为工作区（agent 的 execute/browse 依赖 sh）`);
+    throw new Error(`Distro ${ref} has no sh — cannot be used as a workspace (the agent's execute/browse depend on sh)`);
   }
   if (osRaw && osRaw.toLowerCase() !== "linux") {
-    throw new Error(`发行版 ${ref} 报告内核类型为 ${osRaw}（需要 Linux）`);
+    throw new Error(`Distro ${ref} reports kernel type ${osRaw} (Linux required)`);
   }
   const mapped = mapLinuxArch(archRaw.toLowerCase());
   if (mapped.ok === false) {
-    throw new Error(`不支持 WSL 发行版架构 ${archRaw}（需要 x86_64 或 aarch64）`);
+    throw new Error(`Unsupported WSL distro architecture ${archRaw} (x86_64 or aarch64 required)`);
   }
   return {
-    distro: distro || "默认发行版",
+    distro: distro || "default distro",
     os: osRaw || "Linux",
     arch: archRaw,
     goArch: mapped.goArch,
@@ -364,7 +364,7 @@ async function finalizeInjection(
     signal,
   });
   if (mv.code !== 0) {
-    throw new Error(`落位失败（mv -f）：${lastLine(mv.stderr) || `退出码 ${mv.code}`}`);
+    throw new Error(`Staging failed (mv -f): ${lastLine(mv.stderr) || `exit code ${mv.code}`}`);
   }
 }
 
@@ -445,21 +445,21 @@ async function injectBinaryIntoWsl(
   } catch {
     /* best-effort */
   }
-  throw new Error(`agent 二进制注入失败：${errors.join("；")}`);
+  throw new Error(`Failed to inject the agent binary: ${errors.join("; ")}`);
 }
 
 const WSL_AGENT_UNSUPPORTED_HINT =
-  "请确认发行版的 $HOME 与 /tmp 可写；无 sh 的裁剪发行版暂不支持（可改用 SSH 或 Docker 连接）。";
+  "Make sure $HOME and /tmp in the distro are writable; stripped distros without sh are not supported (use an SSH or Docker connection instead).";
 const WSL_DIR_MISSING_HINT =
-  "请在连接配置中改选一个已存在的目录（发行版内路径，如 /home/<user>/proj，或 Windows 盘挂载路径如 /mnt/d/proj）";
+  "Pick an existing directory in the connection config (a path inside the distro, e.g. /home/<user>/proj, or a mounted Windows drive path such as /mnt/d/proj)";
 
 /** 基础环境适配器：执行/注入/长连接（候选目录由 wslEnv 按目标 $HOME 补全） */
 function wslBaseEnv(config: WslConnectionConfig, distroName: string): CliAgentEnv {
   const ref = `'${distroName}'`;
   return {
-    noun: "WSL 发行版",
+    noun: "WSL distro",
     targetRef: ref,
-    installErrorPrefix: `无法在 WSL 发行版 ${ref} 内安装 agent`,
+    installErrorPrefix: `Cannot install the agent inside WSL distro ${ref}`,
     unsupportedHint: WSL_AGENT_UNSUPPORTED_HINT,
     dirMissingHint: WSL_DIR_MISSING_HINT,
     exec: (args, opts) => wslExec(config, args, opts),

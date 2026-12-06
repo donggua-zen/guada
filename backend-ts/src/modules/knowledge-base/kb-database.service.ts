@@ -362,6 +362,6 @@ export function assertValidKbId(id: string): void {
     id === "undefined" ||
     id === "null"
   ) {
-    throw new Error(`非法的知识库/条目 id："${id}"`);
+    throw new Error(`Invalid knowledge base / entry id: "${id}"`);
   }
 }

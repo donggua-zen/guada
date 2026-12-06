@@ -118,7 +118,7 @@ describe("ToolExecutor 大结果处理与 meta", () => {
     );
 
     expect(res.meta).toBeUndefined();
-    expect(JSON.parse(res.content).warning).toContain("无法保存到工作目录");
+    expect(JSON.parse(res.content).warning).toContain("could not be saved to the workspace");
   });
 
   it("正文超阈值：与正文无关的 meta.link 仍保留，其余字段随正文丢弃", async () => {

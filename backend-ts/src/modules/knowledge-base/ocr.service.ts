@@ -292,7 +292,7 @@ export class OcrService {
     const config = await this.getOcrConfig();
 
     if (config.provider === "none") {
-      throw new Error("OCR 未配置，无法识别图片");
+      throw new Error("OCR is not configured; cannot recognize the image");
     }
 
     const label = hintName || mimeType || "image";
@@ -303,7 +303,7 @@ export class OcrService {
     } else if (config.provider === "deepseek") {
       return await this.recognizeImageWithDeepSeek(buffer, config, label);
     }
-    throw new Error(`不支持的 OCR 提供商: ${config.provider}`);
+    throw new Error(`Unsupported OCR provider: ${config.provider}`);
   }
 
   // ==================== PDF 渲染识别（百度等仅支持图片的提供商） ====================
@@ -326,10 +326,10 @@ export class OcrService {
   ): Promise<Array<{ page: number; text: string }>> {
     const config = await this.getOcrConfig();
     if (config.provider === "none") {
-      throw new Error("OCR 未配置，无法识别");
+      throw new Error("OCR is not configured; cannot recognize");
     }
     if (!this.pdfToImage) {
-      throw new Error("PDF 转图片服务未初始化，无法执行渲染识别");
+      throw new Error("PDF-to-image service is not initialized; cannot run rendered OCR");
     }
     if (!pageNumbers || pageNumbers.length === 0) {
       return [];
@@ -389,12 +389,12 @@ export class OcrService {
     onProgress?: FileProgressCallback,
   ): Promise<OcrResult> {
     if (!this.pdfToImage) {
-      throw new Error("PDF 转图片服务未初始化，无法执行渲染识别");
+      throw new Error("PDF-to-image service is not initialized; cannot run rendered OCR");
     }
 
     const totalPages = await this.pdfToImage.getPageCount(filePath);
     if (totalPages <= 0) {
-      throw new Error("PDF 无有效页面");
+      throw new Error("PDF has no valid pages");
     }
 
     this.logger.log(
@@ -411,7 +411,7 @@ export class OcrService {
 
     // 拼接全文（与 UMI PDF 路径同构）
     const fullText = pages
-      .map((p) => `[第 ${p.page} 页]\n${p.text}`)
+      .map((p) => `[Page ${p.page}]\n${p.text}`)
       .join("\n\n");
 
     return {
@@ -452,7 +452,7 @@ export class OcrService {
 
     // 4. 拼接全文
     const fullText = pages
-      .map((p) => `[第 ${p.page} 页]\n${p.text}`)
+      .map((p) => `[Page ${p.page}]\n${p.text}`)
       .join("\n\n");
 
     return {
@@ -491,7 +491,7 @@ export class OcrService {
     );
 
     if (response.data.code !== 100) {
-      throw new Error(`UMI PDF 上传失败: ${response.data.data}`);
+      throw new Error(`UMI PDF upload failed: ${response.data.data}`);
     }
 
     return response.data.data;
@@ -560,7 +560,7 @@ export class OcrService {
         if (result.state === "success") {
           return allPages;
         }
-        throw new Error(`UMI PDF OCR 失败: ${result.message || "未知错误"}`);
+        throw new Error(`UMI PDF OCR failed: ${result.message || "unknown error"}`);
       }
 
       // 检查是否长时间无进度
@@ -625,7 +625,7 @@ export class OcrService {
     );
 
     if (response.data.code !== 100) {
-      throw new Error(`UMI OCR 识别失败: ${JSON.stringify(response.data)}`);
+      throw new Error(`UMI OCR recognition failed: ${JSON.stringify(response.data)}`);
     }
 
     const lines = Array.isArray(response.data.data) ? response.data.data : [];
@@ -646,7 +646,7 @@ export class OcrService {
     label: string = "image",
   ): Promise<string> {
     if (!config.baiduApiKey || !config.baiduSecretKey) {
-      throw new Error("百度 OCR 配置不完整，请检查 API Key 和 Secret Key");
+      throw new Error("Baidu OCR configuration is incomplete; check the API Key and Secret Key");
     }
 
     this.logger.log(`使用百度 OCR 识别图片: ${label}`);
@@ -674,7 +674,7 @@ export class OcrService {
     const data = response.data;
 
     if (data.error_code) {
-      throw new Error(`百度 OCR 识别失败: ${data.error_msg}`);
+      throw new Error(`Baidu OCR recognition failed: ${data.error_msg}`);
     }
 
     return (data.words_result || []).map((r) => r.words).join("\n");
@@ -716,13 +716,13 @@ export class OcrService {
       const key = (candidates.find((p) => p.enabled) || candidates[0])?.apiKey?.trim();
       if (key) return key;
       throw new Error(
-        "未在模型服务中找到 DeepSeek API Key，请在「模型服务」中配置 DeepSeek 供应商，" +
-        "或在 OCR 设置中关闭「使用模型服务 Key」并手动填写。",
+        "No DeepSeek API key found in Model Services; configure the DeepSeek provider under Model Services, " +
+        "or turn off \"Use model provider key\" in OCR settings and enter one manually.",
       );
     }
     const manualKey = config.deepseek?.apiKey?.trim();
     if (!manualKey) {
-      throw new Error("请先在设置中配置 DeepSeek OCR API Key");
+      throw new Error("Configure the DeepSeek OCR API Key in Settings first");
     }
     return manualKey;
   }
@@ -797,16 +797,16 @@ export function parseDeepSeekOcrResponse(
     try {
       data = JSON.parse(raw);
     } catch {
-      throw new Error(`DeepSeek OCR 响应不是合法 JSON: ${label}`);
+      throw new Error(`DeepSeek OCR response is not valid JSON: ${label}`);
     }
   }
 
   if (data?.error) {
-    throw new Error(`DeepSeek OCR 识别失败: ${data.error.message || JSON.stringify(data.error)}`);
+    throw new Error(`DeepSeek OCR recognition failed: ${data.error.message || JSON.stringify(data.error)}`);
   }
   const pages: any[] = Array.isArray(data?.pages) ? data.pages : [];
   if (pages.length === 0) {
-    throw new Error(`DeepSeek OCR 未返回识别结果: ${label}`);
+    throw new Error(`DeepSeek OCR returned no recognition result: ${label}`);
   }
 
   const truncated = pages.filter((p) => p?.finish_reason === "length").length;

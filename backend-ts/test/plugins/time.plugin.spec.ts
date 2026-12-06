@@ -33,12 +33,12 @@ describe('TimePlugin', () => {
       // Access private method via prototype
       const result = (plugin as any).getTimeString({});
       expect(typeof result).toBe('string');
-      expect(result).toContain('【当前详细时间信息】');
-      expect(result).toContain('日期：');
-      expect(result).toContain('星期：');
-      expect(result).toContain('时间：');
-      expect(result).toContain('时区：');
-      expect(result).toContain('时间戳：');
+      expect(result).toContain('[Current time details]');
+      expect(result).toContain('Date:');
+      expect(result).toContain('Weekday:');
+      expect(result).toContain('Time:');
+      expect(result).toContain('Timezone:');
+      expect(result).toContain('Timestamp:');
     });
 
     it('should return ISO format when format=iso', () => {

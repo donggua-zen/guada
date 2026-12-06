@@ -47,21 +47,21 @@ export class SessionManagementPlugin extends PluginBase {
     sessionKit.registerTool({
       name: "clear_session",
       description:
-        "清空当前会话的所有消息历史，开始全新的对话。此操作会将当前会话归档，后续消息将创建新的会话。",
+        "Clear all message history in the current session and start a fresh conversation. This archives the current session; subsequent messages will create a new session.",
       inputSchema: z.object({ confirm: z.boolean() }),
       execute: async (args, ctx) => {
         const sessionId = ctx?.session.sessionId;
         const sessionType = ctx?.session?.sessionType;
-        if (!sessionId) throw new Error("无法获取会话 ID");
+        if (!sessionId) throw new Error("Unable to get the session ID");
         if (sessionType !== "bot")
-          throw new Error("此工具仅在机器人会话中可用");
+          throw new Error("This tool is only available in bot sessions");
         if (!args.confirm)
-          throw new Error("需要设置 confirm: true 来确认清空操作");
+          throw new Error("Set confirm: true to confirm the clear operation");
 
         const session = await this.sessionStore.get(sessionId);
-        if (!session) throw new Error(`会话不存在: ${sessionId}`);
+        if (!session) throw new Error(`Session not found: ${sessionId}`);
         if (session.sessionType !== "bot")
-          throw new Error("此工具仅在机器人会话中可用");
+          throw new Error("This tool is only available in bot sessions");
 
         const oldExternalId = session.externalId;
         const newExternalId = appendResetMarker(oldExternalId);
@@ -76,7 +76,7 @@ export class SessionManagementPlugin extends PluginBase {
 
         return JSON.stringify({
           success: true,
-          message: "会话已清空，下次对话将创建新的会话",
+          message: "Session cleared; the next message will create a new session",
           archivedExternalId: newExternalId,
         });
       },

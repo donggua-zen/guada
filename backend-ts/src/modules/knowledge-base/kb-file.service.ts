@@ -340,7 +340,7 @@ export class KbFileService implements OnModuleInit {
   ) {
     const kb = await this.kbMetaStore.getKb(kbId);
     if (!kb) {
-      throw new NotFoundException("知识库不存在");
+      throw new NotFoundException("Knowledge base not found");
     }
 
     const originalName = this.fixFilenameEncoding(file.originalname);
@@ -425,10 +425,10 @@ export class KbFileService implements OnModuleInit {
   ) {
     const kb = await this.kbMetaStore.getKb(kbId);
     if (!kb) {
-      throw new NotFoundException("知识库不存在");
+      throw new NotFoundException("Knowledge base not found");
     }
     if (!fs.existsSync(sourceFilePath)) {
-      throw new Error(`源文件不存在：${sourceFilePath}`);
+      throw new Error(`Source file not found: ${sourceFilePath}`);
     }
 
     const content = await fs.promises.readFile(sourceFilePath, "utf-8");
@@ -501,7 +501,7 @@ export class KbFileService implements OnModuleInit {
   ) {
     const kb = await this.kbMetaStore.getKb(kbId);
     if (!kb) {
-      throw new NotFoundException("知识库不存在");
+      throw new NotFoundException("Knowledge base not found");
     }
     this.validateFileName(folderName, true);
 
@@ -615,7 +615,7 @@ export class KbFileService implements OnModuleInit {
 
       const kb = await this.kbMetaStore.getKb(kbId);
       if (!kb) {
-        throw new Error(`知识库不存在：${kbId}`);
+        throw new Error(`Knowledge base not found: ${kbId}`);
       }
 
       await updateProgress(1, "正在准备处理...");
@@ -660,7 +660,7 @@ export class KbFileService implements OnModuleInit {
         kb.embeddingModelId,
       );
       if (!modelWithProvider) {
-        throw new Error(`向量模型不存在：${kb.embeddingModelId}`);
+        throw new Error(`Embedding model not found: ${kb.embeddingModelId}`);
       }
 
       const allEmbeddings = await this.embeddingService.getEmbeddings(
@@ -743,7 +743,7 @@ export class KbFileService implements OnModuleInit {
 
   async listFiles(kbId: string, skip: number = 0, limit: number = 50) {
     const kb = await this.kbMetaStore.getKb(kbId);
-    if (!kb) throw new NotFoundException("知识库不存在");
+    if (!kb) throw new NotFoundException("Knowledge base not found");
     const { items, total } = await this.fileRepo.findByKnowledgeBaseId(
       kbId,
       skip,
@@ -763,7 +763,7 @@ export class KbFileService implements OnModuleInit {
     limit: number = 50,
   ) {
     const kb = await this.kbMetaStore.getKb(kbId);
-    if (!kb) throw new NotFoundException("知识库不存在");
+    if (!kb) throw new NotFoundException("Knowledge base not found");
     const { items, total } = await this.fileRepo.findByParentFolderId(
       kbId,
       parentFolderId,
@@ -784,7 +784,7 @@ export class KbFileService implements OnModuleInit {
     limit: number = 50,
   ) {
     const kb = await this.kbMetaStore.getKb(kbId);
-    if (!kb) throw new NotFoundException("知识库不存在");
+    if (!kb) throw new NotFoundException("Knowledge base not found");
 
     let parentFolderId: string | null = null;
     if (relativePath) {
@@ -841,9 +841,9 @@ export class KbFileService implements OnModuleInit {
 
   async getFile(fileId: string, kbId: string) {
     const kb = await this.kbMetaStore.getKb(kbId);
-    if (!kb) throw new NotFoundException("知识库不存在");
+    if (!kb) throw new NotFoundException("Knowledge base not found");
     const file = await this.fileRepo.findById(kbId, fileId);
-    if (!file) throw new NotFoundException("文件不存在");
+    if (!file) throw new NotFoundException("File not found");
     return file;
   }
 
@@ -855,7 +855,7 @@ export class KbFileService implements OnModuleInit {
 
   async batchGetFileStatus(fileIds: string[], kbId: string) {
     const kb = await this.kbMetaStore.getKb(kbId);
-    if (!kb) throw new NotFoundException("知识库不存在");
+    if (!kb) throw new NotFoundException("Knowledge base not found");
     const files = await this.fileRepo.findByIds(kbId, fileIds);
     // 一次查询取回所有条目的策略，避免 N 次点查
     const strategies = await this.chunkRepo.findStrategiesForItems(kbId, fileIds);
@@ -902,7 +902,7 @@ export class KbFileService implements OnModuleInit {
    */
   async deleteFileAndChunks(fileId: string, kbId: string): Promise<boolean> {
     const kb = await this.kbMetaStore.getKb(kbId);
-    if (!kb) throw new NotFoundException("知识库不存在");
+    if (!kb) throw new NotFoundException("Knowledge base not found");
 
     const file = await this.fileRepo.findById(kbId, fileId);
     if (!file) return false;
@@ -988,10 +988,10 @@ export class KbFileService implements OnModuleInit {
    */
   async retryFileProcessing(fileId: string, kbId: string) {
     const kb = await this.kbMetaStore.getKb(kbId);
-    if (!kb) throw new NotFoundException("知识库不存在");
+    if (!kb) throw new NotFoundException("Knowledge base not found");
 
     const file = await this.fileRepo.findById(kbId, fileId);
-    if (!file) throw new NotFoundException("文件不存在");
+    if (!file) throw new NotFoundException("File not found");
 
     if (!["failed", "completed"].includes(file.processingStatus)) {
       throw new Error(
@@ -1091,12 +1091,12 @@ export class KbFileService implements OnModuleInit {
    */
   async renameFile(fileId: string, kbId: string, newName: string) {
     const kb = await this.kbMetaStore.getKb(kbId);
-    if (!kb) throw new NotFoundException("知识库不存在");
+    if (!kb) throw new NotFoundException("Knowledge base not found");
 
     this.validateFileName(newName);
 
     const file = await this.fileRepo.findById(kbId, fileId);
-    if (!file) throw new NotFoundException("文件不存在");
+    if (!file) throw new NotFoundException("File not found");
 
     const existingItem = await this.fileRepo.findByPathAndParent(
       kbId,
@@ -1140,10 +1140,10 @@ export class KbFileService implements OnModuleInit {
     targetParentFolderId: string | null,
   ) {
     const kb = await this.kbMetaStore.getKb(kbId);
-    if (!kb) throw new NotFoundException("知识库不存在");
+    if (!kb) throw new NotFoundException("Knowledge base not found");
 
     const file = await this.fileRepo.findById(kbId, fileId);
-    if (!file) throw new NotFoundException("文件不存在");
+    if (!file) throw new NotFoundException("File not found");
 
     if (file.parentFolderId === targetParentFolderId) {
       return { success: true, message: "文件已在目标位置", data: file };
@@ -1255,10 +1255,10 @@ export class KbFileService implements OnModuleInit {
     limit: number = 10,
   ) {
     const kb = await this.kbMetaStore.getKb(kbId);
-    if (!kb) throw new NotFoundException("知识库不存在");
+    if (!kb) throw new NotFoundException("Knowledge base not found");
 
     const file = await this.fileRepo.findById(kbId, fileId);
-    if (!file) throw new NotFoundException("文件不存在");
+    if (!file) throw new NotFoundException("File not found");
 
     if (
       file.processingStatus !== "completed" &&
@@ -1282,10 +1282,10 @@ export class KbFileService implements OnModuleInit {
     fileId: string,
   ): Promise<{ absolutePath: string; rawName: string; fileExtension: string } | null> {
     const kb = await this.kbMetaStore.getKb(kbId);
-    if (!kb) throw new NotFoundException("知识库不存在");
+    if (!kb) throw new NotFoundException("Knowledge base not found");
 
     const file = await this.fileRepo.findById(kbId, fileId);
-    if (!file) throw new NotFoundException("文件不存在");
+    if (!file) throw new NotFoundException("File not found");
 
     const absolutePath = this.rawFilePath(kbId, fileId, file.rawName);
     if (!absolutePath || !fs.existsSync(absolutePath)) return null;
@@ -1312,10 +1312,10 @@ export class KbFileService implements OnModuleInit {
     fileId: string,
   ): Promise<{ text: string; chunkCount: number }> {
     const kb = await this.kbMetaStore.getKb(kbId);
-    if (!kb) throw new NotFoundException("知识库不存在");
+    if (!kb) throw new NotFoundException("Knowledge base not found");
 
     const file = await this.fileRepo.findById(kbId, fileId);
-    if (!file) throw new NotFoundException("文件不存在");
+    if (!file) throw new NotFoundException("File not found");
 
     // limit=-1：SQLite 语义为不限制
     const chunks = await this.chunkRepo.findByItemId(kbId, fileId, 0, -1);

@@ -208,7 +208,7 @@ describe("MemoryPlugin", () => {
       const prompt = await renderPrompt();
       const index = await fs.readFile(path.join(memoryDir, MEMORY_INDEX_FILE), "utf-8");
 
-      expect(index).toContain("[历史事实记忆（迁移）](notes/legacy_factual.md)");
+      expect(index).toContain("[Legacy factual memory (migrated)](notes/legacy_factual.md)");
       expect(index).toContain("[架构决策](memos/架构决策.md) — ");
       // 迁移结果同时注入上下文
       expect(prompt).toContain("[架构决策](memos/架构决策.md) — ");

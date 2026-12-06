@@ -344,7 +344,7 @@ export class LLMSummaryProvider implements SummaryProvider {
     return {
       messages: [
         this.instructionMessage(
-          `${instruction}\n\n待压缩对话：\n"""\n${shadowedText || '(空)'}\n"""\n\n压缩检查点：`,
+          `${instruction}\n\nConversation to compress:\n"""\n${shadowedText || '(empty)'}\n"""\n\nCompression checkpoint:`,
         ),
       ],
     };

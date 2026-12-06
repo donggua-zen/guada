@@ -442,11 +442,9 @@ describe("JobsPlugin", () => {
   });
 
   it("提示词要求：通知已含输出时不要重复 job_read", () => {
-    const prompt = prompts[0].content as string;
-    expect(prompt).toContain("counts as delivered");
-    expect(prompt).toContain("do NOT call job_read");
-
+    // 该规则以 job_read 描述为唯一出处（jobs 提示词段只留作业生命周期与收尾清单）
     const jobRead = tools.get("job_read").description as string;
+    expect(jobRead).toContain("completion notice already includes the output");
     expect(jobRead).toContain("Do NOT call job_read just to confirm it");
   });
 

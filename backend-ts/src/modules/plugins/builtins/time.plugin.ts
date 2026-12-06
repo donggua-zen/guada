@@ -29,26 +29,26 @@ export class TimePlugin extends PluginBase {
     timeKit.registerTool({
       name: "get_current_time",
       description:
-        "获取当前详细时间信息，包括日期、星期、时间、时区等。当用户询问当前时间、日期、星期几或时区信息时使用此工具。",
+        "Get detailed current time information: date, weekday, time, timezone, etc. Use when the user asks about the current time, date, day of week, or timezone.",
       inputSchema: z.object({
         timezone: z
           .string()
           .optional()
           .describe(
-            "时区名称，例如 'Asia/Shanghai'、'UTC'、'America/New_York'。默认为系统本地时区",
+            "Timezone name, e.g. 'Asia/Shanghai', 'UTC', 'America/New_York'. Defaults to the system local timezone",
           ),
         format: z
           .enum(["iso", "locale", "full"])
           .optional()
           .describe(
-            "时间格式：iso=ISO 8601 格式、locale=本地化格式、full=完整详细信息。默认 full",
+            "Time format: iso = ISO 8601, locale = localized, full = full details. Default full",
           ),
       }),
       execute: async (args) => {
         try {
           return this.getTimeString(args);
         } catch (error: any) {
-          throw new Error(`获取时间信息失败：${error.message}`);
+          throw new Error(`Failed to get time information: ${error.message}`);
         }
       },
       display: {
@@ -86,47 +86,46 @@ export class TimePlugin extends PluginBase {
     let timezoneOffset = "";
     try {
       const tz = timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const parts = new Intl.DateTimeFormat("zh-CN", {
-        timeZone: tz,
-        timeZoneName: "longOffset",
-      }).formatToParts(now);
-      const off = parts.find((p) => p.type === "timeZoneName");
-      timezoneOffset = off ? off.value : "";
-    } catch {
-      timezoneOffset = "无法获取时区偏移";
-    }
+        const parts = new Intl.DateTimeFormat("en-US", {
+          timeZone: tz,
+          timeZoneName: "longOffset",
+        }).formatToParts(now);
+        const off = parts.find((p) => p.type === "timeZoneName");
+        timezoneOffset = off ? off.value : "";
+      } catch {
+        timezoneOffset = "Unable to determine timezone offset";
+      }
 
-    if (format === "iso") return now.toISOString();
-    if (format === "locale") return now.toLocaleString("zh-CN", localeOptions);
+      if (format === "iso") return now.toISOString();
+      if (format === "locale") return now.toLocaleString("en-US", localeOptions);
 
-    const weekdays = [
-      "星期日",
-      "星期一",
-      "星期二",
-      "星期三",
-      "星期四",
-      "星期五",
-      "星期六",
-    ];
-    return [
-      "【当前详细时间信息】",
-      `日期：${now.toLocaleDateString("zh-CN", { timeZone: timezone })}`,
-      `星期：${weekdays[now.getDay()]}`,
-      `时间：${now.toLocaleTimeString("zh-CN", { timeZone: timezone, hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })}`,
-      `时区：${timezone || Intl.DateTimeFormat().resolvedOptions().timeZone}`,
-      `时区偏移：${timezoneOffset}`,
-      `时间戳：${now.getTime()}`,
-      `ISO 格式：${now.toISOString()}`,
-    ].join("\n");
+      const weekdays = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+      ];
+      return [
+        "[Current time details]",
+        `Date: ${now.toLocaleDateString("en-CA", { timeZone: timezone })}`,
+        `Weekday: ${weekdays[now.getDay()]}`,
+        `Time: ${now.toLocaleTimeString("en-GB", { timeZone: timezone, hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })}`,
+        `Timezone: ${timezone || Intl.DateTimeFormat().resolvedOptions().timeZone}`,
+        `UTC offset: ${timezoneOffset}`,
+        `Timestamp: ${now.getTime()}`,
+        `ISO 8601: ${now.toISOString()}`,
+      ].join("\n");
   }
 
   private getCurrentTimeString(): string {
     const now = new Date();
-    const currentTime = now.toLocaleString("zh-CN", {
+    const currentTime = now.toLocaleDateString("en-CA", {
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
-      hour12: false,
     });
     return [
       "# Current Time",

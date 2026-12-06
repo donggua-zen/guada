@@ -258,7 +258,7 @@ describe('KbDatabaseService', () => {
 
   it('非法 kbId 被拒绝（路径穿越 / 保留字符 / 字面量 undefined）', async () => {
     for (const bad of ['../escape', 'a/b', 'a\\b', '.hidden', 'undefined', 'null', '']) {
-      await expect(service.getDb(bad)).rejects.toThrow(/非法/);
+      await expect(service.getDb(bad)).rejects.toThrow(/Invalid knowledge base/);
     }
   });
 

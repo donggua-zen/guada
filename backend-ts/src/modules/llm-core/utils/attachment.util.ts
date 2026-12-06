@@ -404,9 +404,9 @@ function inferExtension(attachment: FileLikeAttachment): string {
  */
 export function fileToolHint(extension: string): string {
   if (DOC_PARSE_EXTENSIONS.has(extension)) {
-    return '。解析内容请调用 doc_parse（file_path 传上面的绝对路径）';
+    return ' To parse the content, call doc_parse with file_path set to the absolute path above.';
   }
-  return '。读取内容请调用 read（file_path 传上面的绝对路径）';
+  return ' To read the content, call read with file_path set to the absolute path above.';
 }
 
 /**
@@ -426,6 +426,6 @@ export function fileBlockToText(
 ): string {
   const name = attachment.name ?? attachment.attachmentId ?? 'attachment';
   const visiblePath = resolveModelVisiblePath(attachment, ctx);
-  if (!visiblePath) return `[文件: ${name}]`;
-  return `[文件: ${name} (${visiblePath})]${fileToolHint(inferExtension(attachment))}`;
+  if (!visiblePath) return `[File: ${name}]`;
+  return `[File: ${name} (${visiblePath})]${fileToolHint(inferExtension(attachment))}`;
 }

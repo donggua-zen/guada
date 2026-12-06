@@ -431,7 +431,7 @@ export class PluginManager {
         if (tk.loadMode !== "lazy") continue;
         activators.push({
           name: tk.id,
-          activator: tk.activator || `${rp.plugin.name} 工具包`,
+          activator: tk.activator || `${rp.plugin.name} toolkit`,
         });
       }
     }

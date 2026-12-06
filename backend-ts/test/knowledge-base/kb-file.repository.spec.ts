@@ -79,7 +79,7 @@ describe('KBFileRepository', () => {
     '非法 id 被拒绝且不落库：%s',
     async (bad) => {
       await expect(repo.create(kbId, { id: bad, displayName: 'X' })).rejects.toThrow(
-        /非法/,
+        /Invalid knowledge base/,
       );
       expect(await repo.countByKnowledgeBaseId(kbId)).toBe(0);
     },

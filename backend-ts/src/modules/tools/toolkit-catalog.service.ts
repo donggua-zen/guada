@@ -55,7 +55,7 @@ export class ToolkitCatalogService {
           id: tk.id,
           name: tk.name || tk.id,
           description: tk.description,
-          activator: tk.activator || `${rp.plugin.name} 工具包`,
+          activator: tk.activator || `${rp.plugin.name} toolkit`,
           pluginId: rp.plugin.id,
         });
       }
@@ -84,7 +84,7 @@ export class ToolkitCatalogService {
           id: kitInfo.id,
           name: kitInfo.name || kitInfo.id,
           description: kitInfo.description,
-          activator: kitInfo.activator || `${rp.plugin.name} 工具包`,
+          activator: kitInfo.activator || `${rp.plugin.name} toolkit`,
           pluginId: rp.plugin.id,
         };
       }

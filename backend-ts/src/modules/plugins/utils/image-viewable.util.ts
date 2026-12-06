@@ -101,11 +101,11 @@ export function assertViewableImageExtension(fileName: string): void {
   const ext = extensionOf(fileName);
   if (isViewableImageExtension(ext)) return;
   throw new Error(
-    `无法查看图片「${fileName}」：不支持的图片格式${ext ? ` .${ext}` : "（无扩展名）"}。` +
-      `image_view 支持：${[...new Set(VIEWABLE_IMAGE_EXTENSIONS)]
+    `Cannot view image "${fileName}": unsupported image format${ext ? ` .${ext}` : " (no extension)"}. ` +
+      `image_view supports: ${[...new Set(VIEWABLE_IMAGE_EXTENSIONS)]
         .map((e) => `.${e}`)
-        .join(" / ")}。` +
-      `请先将该文件转换为 PNG 或 JPEG，再重新调用。`,
+        .join(" / ")}. ` +
+      `Convert the file to PNG or JPEG and call again.`,
   );
 }
 
@@ -160,14 +160,14 @@ function describeUnviewable(error: any, fileName: string, ext: string): string {
   // 解压炸弹防护：头部合法但像素总量超限
   if (raw.includes(PIXEL_LIMIT_ERROR_MESSAGE)) {
     return (
-      `无法查看图片「${fileName}」：像素总量超过上限` +
-      `（${IMAGE_LIMIT_INPUT_PIXELS / (1024 * 1024)}MP），请先缩小图片再试。`
+      `Cannot view image "${fileName}": total pixels exceed the limit ` +
+      `(${IMAGE_LIMIT_INPUT_PIXELS / (1024 * 1024)}MP). Downscale the image and retry.`
     );
   }
 
   return (
-    `无法查看图片「${fileName}」：文件内容无法被识别为有效的 ${ext.toUpperCase()} 图片。` +
-    `常见原因：文件已损坏、扩展名与实际内容不符，或使用了当前环境不支持的编码方式。` +
-    `请先将其转换为 PNG 或 JPEG，再重新调用。`
+    `Cannot view image "${fileName}": the file content is not a valid ${ext.toUpperCase()} image. ` +
+    `Common causes: the file is corrupted, the extension does not match the content, or the encoding is not supported in this environment. ` +
+    `Convert it to PNG or JPEG and call again.`
   );
 }

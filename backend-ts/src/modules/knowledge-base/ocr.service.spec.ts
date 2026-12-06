@@ -84,12 +84,12 @@ describe("parseDeepSeekOcrResponse", () => {
   it("空 pages 抛错", () => {
     expect(() =>
       parseDeepSeekOcrResponse({ pages: [] }, silentLogger, "x"),
-    ).toThrow("未返回识别结果");
+    ).toThrow("DeepSeek OCR returned no recognition result");
   });
 
   it("非法 JSON 抛错", () => {
     expect(() => parseDeepSeekOcrResponse("not json", silentLogger, "x")).toThrow(
-      "不是合法 JSON",
+      "is not valid JSON",
     );
   });
 });
@@ -165,7 +165,7 @@ describe("OcrService (DeepSeek)", () => {
     });
     await expect(
       service.recognizeImageBuffer(Buffer.from("img"), "image/png", "a.png"),
-    ).rejects.toThrow("请在「模型服务」中配置 DeepSeek 供应商");
+    ).rejects.toThrow("No DeepSeek API key found in Model Services");
     expect(httpPost).not.toHaveBeenCalled();
   });
 
@@ -215,7 +215,7 @@ describe("OcrService (DeepSeek)", () => {
     });
     await expect(
       service.recognizeImageBuffer(Buffer.from("img"), "image/png", "a.png"),
-    ).rejects.toThrow("未返回识别结果");
+    ).rejects.toThrow("DeepSeek OCR returned no recognition result");
   });
 
   it("HTTP 错误由 axios 抛出时向上传播", async () => {
@@ -239,7 +239,7 @@ describe("OcrService (既有供应商回归)", () => {
   it("未配置时 recognizeImageBuffer 抛「OCR 未配置」", async () => {
     const { service } = makeService({ ocrSettings: { provider: "none" } });
     await expect(service.recognizeImageBuffer(Buffer.from("x"))).rejects.toThrow(
-      "OCR 未配置",
+      "OCR is not configured",
     );
   });
 

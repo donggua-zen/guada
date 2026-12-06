@@ -133,10 +133,9 @@ describe("UniversalToolsPlugin tool_use 结果透传", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("tool_learn 已退役：不再注册，tool_use 描述指向 skill_learn", async () => {
+  it("tool_learn 已退役：不再注册（两步协议以 # Tool Skill Toolkits 为唯一出处）", async () => {
     const { tools } = await loadToolUse(async () => ({ content: "ok" }));
     expect(tools.has("tool_learn")).toBe(false);
-    expect(tools.get("tool_use").description).toContain("skill_learn");
   });
 });
 

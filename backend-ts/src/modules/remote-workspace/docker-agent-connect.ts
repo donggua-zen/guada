@@ -95,7 +95,7 @@ export function runDocker(
       } catch {}
       reject(
         new Error(
-          `docker ${args[0]} 超时(${opts.timeoutMs ?? DOCKER_CMD_TIMEOUT_MS}ms)` +
+          `docker ${args[0]} timed out (${opts.timeoutMs ?? DOCKER_CMD_TIMEOUT_MS}ms)` +
             (opts.errorHint ? ` — ${opts.errorHint}` : ""),
         ),
       );
@@ -119,7 +119,7 @@ export function runDocker(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      reject(new Error(`docker CLI 不可用（${err.message}）— 请确认已安装 Docker 且已启动`));
+      reject(new Error(`docker CLI unavailable (${err.message}) — make sure Docker is installed and running`));
     });
     child.on("close", (code) => {
       if (settled) return;
@@ -192,11 +192,11 @@ export function mapContainerPlatform(
   arch: string,
 ): { ok: true; goArch: "amd64" | "arm64" } | { ok: false; reason: string } {
   if (os !== "linux") {
-    return { ok: false, reason: `不支持 ${os} 容器（guada-agent 为 Linux 二进制，Windows 容器请改用 SSH 工作区）` };
+    return { ok: false, reason: `Unsupported ${os} container (guada-agent is a Linux binary; use an SSH workspace for Windows containers)` };
   }
   const mapped = mapLinuxArch(arch);
   if (mapped.ok === false) {
-    return { ok: false, reason: `不支持容器架构 ${arch}（仅 linux/amd64、linux/arm64）` };
+    return { ok: false, reason: `Unsupported container architecture ${arch} (only linux/amd64, linux/arm64)` };
   }
   return mapped;
 }
@@ -210,7 +210,7 @@ export async function inspectContainer(
   signal?: AbortSignal,
 ): Promise<ContainerInfo> {
   const container = config.container?.trim();
-  if (!container) throw new Error("未配置容器名（container）");
+  if (!container) throw new Error("No container name configured (container)");
   const inspect = await runDocker(
     config,
     [
@@ -219,24 +219,24 @@ export async function inspectContainer(
       "{{.State.Running}}|{{.Image}}|{{.Config.WorkingDir}}|{{.Name}}",
       container,
     ],
-    { signal, errorHint: `容器 '${container}' 不存在或 Docker 不可用` },
+    { signal, errorHint: `Container '${container}' does not exist or Docker is unavailable` },
   );
   if (inspect.code !== 0) {
     const detail = (inspect.stderr || inspect.stdout).trim().split("\n").slice(-1)[0] || "";
-    throw new Error(`无法读取容器 '${container}'：${detail || "docker inspect 失败"}`);
+    throw new Error(`Cannot read container '${container}': ${detail || "docker inspect failed"}`);
   }
   const base = parseContainerInspect(inspect.stdout);
   if (!base.running) {
-    throw new Error(`容器 '${base.name || container}' 未在运行，请先启动容器（docker start）后重试`);
+    throw new Error(`Container '${base.name || container}' is not running; start it first (docker start) and retry`);
   }
   const imgInspect = await runDocker(
     config,
     ["image", "inspect", "--format", "{{.Os}}|{{.Architecture}}", base.image],
-    { signal, errorHint: `镜像 ${base.image} 未找到` },
+    { signal, errorHint: `Image ${base.image} not found` },
   );
   if (imgInspect.code !== 0) {
     throw new Error(
-      `无法读取容器镜像平台信息：${(imgInspect.stderr || "").trim().split("\n").slice(-1)[0] || "docker image inspect 失败"}`,
+      `Cannot read container image platform info: ${(imgInspect.stderr || "").trim().split("\n").slice(-1)[0] || "docker image inspect failed"}`,
     );
   }
   const img = parseImageInspect(imgInspect.stdout);
@@ -272,12 +272,12 @@ export async function killAgentInContainer(
 function dockerEnv(config: DockerConnectionConfig, container: string): CliAgentEnv {
   const ref = `'${container}'`;
   return {
-    noun: "容器",
+    noun: "container",
     targetRef: ref,
-    installErrorPrefix: `无法在容器 ${ref} 内安装 agent`,
+    installErrorPrefix: `Cannot install the agent inside container ${ref}`,
     unsupportedHint:
-      "请确认容器可写（rootfs 非只读）且不限制 /tmp 执行；distroless 等无 shell 镜像暂不支持。",
-    dirMissingHint: "请在连接配置中改选一个已存在的目录（容器内路径，如 /app、/workspace）",
+      "Make sure the container is writable (rootfs not read-only) and allows execution in /tmp; shell-less images such as distroless are not supported.",
+    dirMissingHint: "Pick an existing directory in the connection config (a container path such as /app or /workspace)",
     exec: (args, opts) => dockerExec(config, container, args, opts),
     agentDirCandidates: () => DOCKER_AGENT_DIR_CANDIDATES.map((base) => `${base}/${AGENT_SUBDIR}`),
     injectBinary: async (localPath, destPath, opts) => {
@@ -286,7 +286,7 @@ function dockerEnv(config: DockerConnectionConfig, container: string): CliAgentE
         timeoutMs: DOCKER_TRANSFER_TIMEOUT_MS,
       });
       if (cp.code !== 0) {
-        throw new Error(`docker cp 失败 — ${(cp.stderr || "").trim().split("\n").slice(-1)[0]}`);
+        throw new Error(`docker cp failed — ${(cp.stderr || "").trim().split("\n").slice(-1)[0]}`);
       }
     },
     killStaleAgents: () => killAgentInContainer(config, container),
@@ -404,11 +404,11 @@ export async function listDockerContainers(
   const r = await runDocker(
     config,
     ["ps", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}"],
-    { signal, errorHint: "Docker 未运行或不可访问" },
+    { signal, errorHint: "Docker is not running or not reachable" },
   );
   if (r.code !== 0) {
     throw new Error(
-      `无法列出容器：${(r.stderr || "").trim().split("\n").slice(-1)[0] || "docker ps 失败"}（请确认 Docker 已启动）`,
+      `Cannot list containers: ${(r.stderr || "").trim().split("\n").slice(-1)[0] || "docker ps failed"} (make sure Docker is running)`,
     );
   }
   return r.stdout

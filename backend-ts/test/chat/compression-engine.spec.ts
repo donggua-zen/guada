@@ -724,7 +724,7 @@ describe('LLMSummaryProvider', () => {
     const prompt = call.messages[0].content[0].text as string;
     expect(prompt).toContain('旧检查点');
     expect(prompt).toContain('<compacted-summary>');
-    expect(prompt).toContain('待压缩对话');
+    expect(prompt).toContain('Conversation to compress');
   });
 
   it('/compact 附加指令：拼进提示词 Additional Instructions（不改变消息历史）', async () => {

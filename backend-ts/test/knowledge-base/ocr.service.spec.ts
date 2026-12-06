@@ -141,9 +141,9 @@ describe('OcrService', () => {
 
       expect(result).not.toBeNull();
       expect(result!.pages).toHaveLength(2);
-      expect(result!.text).toContain('[第 1 页]');
+      expect(result!.text).toContain('[Page 1]');
       expect(result!.text).toContain('第一页文字');
-      expect(result!.text).toContain('[第 2 页]');
+      expect(result!.text).toContain('[Page 2]');
       expect(result!.text).toContain('第二页文字');
       // 必须调用了渲染服务（整文件 = 全部页）
       expect(mockPdfToImage.getPageCount).toHaveBeenCalledWith('/fake/path.pdf');
@@ -344,9 +344,9 @@ describe('OcrService', () => {
       const result = await service.recognizePdf('/fake/path.pdf');
 
       expect(result).not.toBeNull();
-      expect(result!.text).toContain('[第 1 页]');
+      expect(result!.text).toContain('[Page 1]');
       expect(result!.text).toContain('第一页内容');
-      expect(result!.text).toContain('[第 2 页]');
+      expect(result!.text).toContain('[Page 2]');
       expect(result!.text).toContain('第二页内容');
       expect(result!.pages).toHaveLength(2);
     });
@@ -462,7 +462,7 @@ describe('OcrService', () => {
       );
       await expect(
         bareService.recognizePdfPages('/fake/doc.pdf', [1]),
-      ).rejects.toThrow('PDF 转图片服务未初始化');
+      ).rejects.toThrow('PDF-to-image service is not initialized');
     });
   });
 

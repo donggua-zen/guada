@@ -162,7 +162,7 @@ describe("ensureAgentInCliEnv", () => {
       readOnlyDirs: ["/tmp/.guada-agent", "/var/tmp/.guada-agent"],
     });
     await expect(ensureAgentInCliEnv(env, "amd64", {})).rejects.toThrow(
-      /无法在目标 't1' 内安装 agent（已尝试 \/tmp\/\.guada-agent、\/var\/tmp\/\.guada-agent）[\s\S]*Read-only file system[\s\S]*SUPPORT_HINT/,
+      /无法在目标 't1' 内安装 agent \(tried \/tmp\/\.guada-agent, \/var\/tmp\/\.guada-agent\)[\s\S]*Read-only file system[\s\S]*SUPPORT_HINT/,
     );
   });
 
@@ -170,7 +170,7 @@ describe("ensureAgentInCliEnv", () => {
     const { env } = makeFakeEnv(["/tmp/.guada-agent", "/dev/shm/.guada-agent"], {
       injectVersion: "", // 注入后 --version 仍不可读
     });
-    await expect(ensureAgentInCliEnv(env, "amd64", {})).rejects.toThrow(/注入后无法执行/);
+    await expect(ensureAgentInCliEnv(env, "amd64", {})).rejects.toThrow(/injected binary cannot execute/);
   });
 
   it("注入抛错 → 归入该候选错误并继续（下一候选可用则成功）", async () => {
@@ -197,7 +197,7 @@ describe("assertDirInCliEnv", () => {
       exec: async () => ({ code: 0, stdout: "MISSING\n", stderr: "" }),
     };
     await expect(assertDirInCliEnv(env, "/nope")).rejects.toThrow(
-      /目标内工作目录不存在：\/nope — DIR_HINT/,
+      /Working directory does not exist in 目标: \/nope — DIR_HINT/,
     );
   });
 });

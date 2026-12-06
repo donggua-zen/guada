@@ -45,24 +45,24 @@ export class DocumentPlugin extends PluginBase {
     docKit.registerTool({
       name: "doc_parse",
       description:
-        "解析 PDF、Word 或 Excel 文档，提取其中的纯文本内容。支持 .pdf、.docx、.xlsx 和 .xls 格式。",
+        "Parse a PDF, Word, or Excel document and extract its plain-text content. Supports .pdf, .docx, .xlsx and .xls.",
       inputSchema: z.object({
         file_path: z.string(),
         max_chars: z.number().optional(),
       }),
       execute: async (args, ctx, abortSignal) => {
         const { file_path, max_chars = 20000 } = args;
-        if (!file_path) throw new Error("文件路径不能为空");
+        if (!file_path) throw new Error("file_path is required");
         const resolvedPath = this.workspaceService.resolveFilePath(
           file_path,
           ctx?.session.workspacePath,
         );
         this.logger.log(`解析文档: ${file_path} -> ${resolvedPath}`);
         const stats = await fs.stat(resolvedPath);
-        if (!stats.isFile()) throw new Error(`${resolvedPath} 不是一个文件`);
+        if (!stats.isFile()) throw new Error(`${resolvedPath} is not a file`);
         const ext = path.extname(resolvedPath).replace(/^\./, "").toLowerCase();
         if (!["pdf", "docx", "xlsx", "xls"].includes(ext))
-          throw new Error(`不支持的文件格式：.${ext}`);
+              throw new Error(`Unsupported file format: .${ext}`);
         const result = await this.fileParserService.parseFile(resolvedPath);
         const content = result.text;
         if (!content?.trim())
@@ -70,7 +70,7 @@ export class DocumentPlugin extends PluginBase {
             file_path: resolvedPath,
             content: "",
             total_chars: 0,
-            warning: "文档内容为空",
+            warning: "Document content is empty",
           });
         const totalChars = content.length;
         const truncated =
@@ -97,7 +97,7 @@ export class DocumentPlugin extends PluginBase {
     docKit.registerTool({
       name: "doc_batch_parse",
       description:
-        "批量解析多个 PDF 或 Word 文档，返回每个文件的文本内容摘要。",
+        "Batch-parse multiple documents (PDF, Word, Excel) and return a per-file text summary.",
       inputSchema: z.object({
         file_paths: z.array(z.string()),
         max_chars_per_file: z.number().optional(),
@@ -105,9 +105,9 @@ export class DocumentPlugin extends PluginBase {
       execute: async (args, ctx, abortSignal) => {
         const { file_paths, max_chars_per_file = 10000 } = args;
         if (!Array.isArray(file_paths) || file_paths.length === 0)
-          throw new Error("文件路径列表不能为空");
+          throw new Error("file_paths is required");
         if (file_paths.length > 10)
-          throw new Error("批量解析最多支持 10 个文件");
+          throw new Error("Batch parsing supports at most 10 files");
         const results: any[] = [];
         for (const fp of file_paths) {
           try {
@@ -120,10 +120,10 @@ export class DocumentPlugin extends PluginBase {
               .replace(/^\./, "")
               .toLowerCase();
             if (!["pdf", "docx", "xlsx", "xls"].includes(ext))
-              throw new Error(`不支持的文件格式：.${ext}`);
-            const stats = await fs.stat(resolvedPath);
+          throw new Error(`Unsupported file format: .${ext}`);
+        const stats = await fs.stat(resolvedPath);
             if (!stats.isFile())
-              throw new Error(`${resolvedPath} 不是一个文件`);
+              throw new Error(`${resolvedPath} is not a file`);
             const result = await this.fileParserService.parseFile(resolvedPath);
             const content = result.text ? safeTruncate(result.text, max_chars_per_file) : "";
             results.push({

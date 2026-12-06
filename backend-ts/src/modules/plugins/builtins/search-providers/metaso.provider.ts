@@ -15,7 +15,7 @@ const METASO_READER_URL = "https://metaso.cn/api/v1/reader";
 @Injectable()
 export class MetasoProvider implements SearchProvider {
   readonly name = "metaso";
-  readonly displayName = "秘塔搜索";
+  readonly displayName = "Metaso";
   readonly capabilities: SearchCapabilities = {
     scope: { supported: true, values: ["webpage", "paper", "document"] },
     searchReturnsContent: true,

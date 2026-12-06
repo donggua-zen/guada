@@ -600,7 +600,7 @@ describe('file-path-bridge step', () => {
     expect(out[0].content).toHaveLength(1);
     const expectedUrl = path.join(path.resolve('/ws'), 'uploads/20260915/a.pdf');
     expect(fileBlockToText((out[0].content[0] as any).attachment)).toBe(
-      `[文件: a.pdf (${expectedUrl})]。解析内容请调用 doc_parse（file_path 传上面的绝对路径）`,
+      `[File: a.pdf (${expectedUrl})] To parse the content, call doc_parse with file_path set to the absolute path above.`,
     );
   });
 });

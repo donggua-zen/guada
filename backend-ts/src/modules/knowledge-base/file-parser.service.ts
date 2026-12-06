@@ -176,7 +176,7 @@ export class FileParserService {
       this.logger.error(
         `文件解析失败：${filePath}, type=${fileType}, error=${error.message}`,
       );
-      throw new Error(`文件解析失败：${error.message}`);
+      throw new Error(`File parsing failed: ${error.message}`);
     }
   }
 
@@ -196,7 +196,7 @@ export class FileParserService {
     const limit = limits[fileType] || this.MAX_TEXT_SIZE;
     if (fileSize > limit) {
       throw new Error(
-        `文件超出大小限制（最大 ${Math.floor(limit / 1024 / 1024)}MB）`,
+        `File exceeds the size limit (max ${Math.floor(limit / 1024 / 1024)}MB)`,
       );
     }
   }
@@ -357,7 +357,7 @@ export class FileParserService {
           };
         }
         // OCR 已配置但识别失败 → 抛错
-        throw new Error("OCR 识别失败或结果为空");
+        throw new Error("OCR recognition failed or returned empty content");
       }
 
       // 渲染逐页路径：render 型提供商（百度等）全场景；native 提供商（umi）混合 PDF 局部补页
@@ -367,7 +367,7 @@ export class FileParserService {
         ocrOnProgress,
       );
       if (!ocrPages.length || ocrPages.every((p) => !p.text.trim())) {
-        throw new Error("OCR 识别失败或结果为空");
+        throw new Error("OCR recognition failed or returned empty content");
       }
 
       // 合并：文本层页 + OCR 页，按页码升序
@@ -392,7 +392,7 @@ export class FileParserService {
       return { text: cleanedText, pages: merged };
     } catch (error: any) {
       this.logger.error(`PDF 解析失败: ${error.message}`);
-      throw new Error(`PDF 文件解析失败: ${error.message}`);
+      throw new Error(`PDF parsing failed: ${error.message}`);
     }
   }
 
@@ -436,7 +436,7 @@ export class FileParserService {
       return { text: fullText, pages };
     } catch (error: any) {
       this.logger.error(`Excel 文件解析失败: ${error.message}`);
-      throw new Error(`Excel 文件解析失败: ${error.message}`);
+      throw new Error(`Excel parsing failed: ${error.message}`);
     }
   }
 
@@ -524,7 +524,7 @@ export class FileParserService {
       return "";
     } catch (error: any) {
       this.logger.error(`Word 文档解析失败: ${error.message}`);
-      throw new Error(`Word 文件解析失败: ${error.message}`);
+      throw new Error(`Word parsing failed: ${error.message}`);
     }
   }
 

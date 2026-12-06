@@ -280,7 +280,7 @@ export class FilePlugin extends PluginBase {
       }),
       execute: async (args, ctx, abortSignal) => {
         const { pattern, directory, limit = 100, depth } = args;
-        if (!pattern) throw new Error("pattern 不能为空");
+        if (!pattern) throw new Error("pattern is required");
         this.assertJailGlobPattern(pattern, ctx);
         throwIfAborted(abortSignal);
 

@@ -136,7 +136,7 @@ export async function ensureAgentInCliEnv(
         signal: opts.signal,
       });
       if (mk.code !== 0) {
-        errors.push(`${agentDir}: ${(mk.stderr || mk.stdout).trim().split("\n").slice(-1)[0] || "目录不可写"}`);
+        errors.push(`${agentDir}: ${(mk.stderr || mk.stdout).trim().split("\n").slice(-1)[0] || "directory not writable"}`);
         continue;
       }
 
@@ -173,8 +173,8 @@ export async function ensureAgentInCliEnv(
       const injected = await getAgentVersionInCliEnv(env, binaryPath);
       if (injected && !versionAtLeast(injected, MIN_STDIO_AGENT_VERSION)) {
         errors.push(
-          `${agentDir}: 注入的 agent v${injected} 不支持 stdio 工作区（需要 >= ${MIN_STDIO_AGENT_VERSION}）——` +
-            `本地缓存二进制过旧，请更新 ${opts.downloadUrl ? "下载地址配置" : "本地缓存 ~/.guada/agent/guada-agent-linux-" + goArch}`,
+          `${agentDir}: injected agent v${injected} does not support stdio workspaces (requires >= ${MIN_STDIO_AGENT_VERSION}) — ` +
+            `the local cached binary is too old; update ${opts.downloadUrl ? "the download URL config" : "the local cache ~/.guada/agent/guada-agent-linux-" + goArch}`,
         );
         continue;
       }
@@ -182,7 +182,7 @@ export async function ensureAgentInCliEnv(
         return { agentDir, binaryPath, version: injected, injected: true, log };
       }
       errors.push(
-        `${agentDir}: 注入后无法执行（该目录可能以 noexec 挂载，或缺少可执行权限支持）`,
+        `${agentDir}: injected binary cannot execute (the directory may be mounted noexec, or lack executable permission support)`,
       );
     } catch (err: any) {
       errors.push(`${agentDir}: ${err?.message || err}`);
@@ -190,7 +190,7 @@ export async function ensureAgentInCliEnv(
   }
 
   throw new Error(
-    `${env.installErrorPrefix}（已尝试 ${candidates.join("、")}）：\n` +
+    `${env.installErrorPrefix} (tried ${candidates.join(", ")}):\n` +
       errors.map((e) => `  - ${e}`).join("\n") +
       `\n${env.unsupportedHint}`,
   );
@@ -203,7 +203,7 @@ export async function assertDirInCliEnv(env: CliAgentEnv, dir: string): Promise<
     { timeoutMs: 15_000 },
   );
   if (!r.stdout.includes("OK")) {
-    throw new Error(`${env.noun}内工作目录不存在：${dir} — ${env.dirMissingHint}`);
+    throw new Error(`Working directory does not exist in ${env.noun}: ${dir} — ${env.dirMissingHint}`);
   }
 }
 
@@ -245,7 +245,7 @@ export async function startCliAgentStdio(
       opts.signal,
       opts.handshakeTimeoutMs ?? 20_000,
     );
-    if (!pong?.pong) throw new Error("agent ping 未返回预期响应");
+    if (!pong?.pong) throw new Error("agent ping did not return the expected response");
     if (pong.root && pong.root.replace(/\/+$/, "") !== opts.rootPath.replace(/\/+$/, "")) {
       // 符号链接解析等可能导致轻微差异：仅告警，不阻断（与 SSH 链路一致不做强校验）
       logger.warn(
@@ -263,7 +263,7 @@ export async function startCliAgentStdio(
     transport.close();
     const stderrTail = transport.getStderrTail();
     throw new Error(
-      `agent 握手失败：${err?.message || err}` + (stderrTail ? ` — ${stderrTail.slice(-300)}` : ""),
+      `agent handshake failed: ${err?.message || err}` + (stderrTail ? ` — ${stderrTail.slice(-300)}` : ""),
     );
   }
 }
@@ -285,7 +285,7 @@ export async function browseCliPath(
   });
   if (r.code !== 0 && !r.stdout.trim()) {
     throw new Error(
-      `${env.noun}内目录浏览失败：${(r.stderr || "").trim().split("\n").slice(-1)[0] || "命令执行失败（环境可能缺少 ls/awk）"}`,
+      `${env.noun} directory browsing failed: ${(r.stderr || "").trim().split("\n").slice(-1)[0] || "command failed (the environment may lack ls/awk)"}`,
     );
   }
   return parseBrowseOutput(r.stdout);
@@ -297,5 +297,5 @@ export function mapLinuxArch(
 ): { ok: true; goArch: "amd64" | "arm64" } | { ok: false; reason: string } {
   if (arch === "amd64" || arch === "x86_64") return { ok: true, goArch: "amd64" };
   if (arch === "arm64" || arch === "aarch64") return { ok: true, goArch: "arm64" };
-  return { ok: false, reason: `不支持架构 ${arch}（仅 linux/amd64、linux/arm64）` };
+    return { ok: false, reason: `Unsupported architecture ${arch} (only linux/amd64, linux/arm64)` };
 }

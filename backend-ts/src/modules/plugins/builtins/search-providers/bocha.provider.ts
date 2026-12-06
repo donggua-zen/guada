@@ -14,7 +14,7 @@ const BOCHA_SEARCH_URL = "https://api.bocha.cn/v1/web-search";
 @Injectable()
 export class BochaProvider implements SearchProvider {
   readonly name = "bocha";
-  readonly displayName = "博查";
+  readonly displayName = "Bocha";
   readonly capabilities: SearchCapabilities = {
     scope: { supported: false },
     searchReturnsContent: true,

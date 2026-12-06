@@ -153,7 +153,7 @@ export class ToolExecutor {
           await settle(index, {
             toolCallId: req.id,
             name: req.name,
-            content: "工具参数不完整（上游流被截断），本次未执行。",
+            content: "Tool arguments incomplete (upstream stream truncated); not executed.",
             isError: true,
             outcome: "skipped",
           });
@@ -342,7 +342,7 @@ export class ToolExecutor {
           return {
             toolCallId,
             name: fullToolName,
-            content: `参数校验失败：${issues}`,
+            content: `Argument validation failed: ${issues}`,
             isError: true,
           };
         }
@@ -484,9 +484,9 @@ export class ToolExecutor {
     if (!workspacePath) {
       return {
         content: JSON.stringify({
-          warning: `结果过大（约 ${tokenCount} tokens），且无法保存到工作目录`,
+          warning: `Result too large (~${tokenCount} tokens) and could not be saved to the workspace`,
           preview,
-          tool_truncated_hint: "请使用 read 工具读取文件，或要求缩小范围",
+          tool_truncated_hint: "Use the read tool on the file, or ask to narrow the scope",
         }),
         replaced: true,
       };
@@ -500,10 +500,10 @@ export class ToolExecutor {
       await fs.writeFile(path.join(outputDir, fileName), content, "utf-8");
       return {
         content: JSON.stringify({
-          message: `结果较大（约 ${tokenCount} tokens），已保存到工作目录`,
+          message: `Result too large (~${tokenCount} tokens); saved to the workspace`,
           file_path: path.join(".guada", "tools_output", fileName),
           preview,
-          tool_truncated_hint: `完整结果已保存至上述文件。如需读取，请使用 read 工具并指定 file_path 参数为 "${path.join(".guada", "tools_output", fileName)}"，可配合 unit/offset/limit 分块读取（unit="char" 按字符偏移读取）。`,
+          tool_truncated_hint: `The full result was saved to the file above. To read it, use the read tool with file_path set to "${path.join(".guada", "tools_output", fileName)}", optionally paging with unit/offset/limit (unit="char" reads by character offset).`,
         }),
         replaced: true,
       };
@@ -513,9 +513,9 @@ export class ToolExecutor {
       );
       return {
         content: JSON.stringify({
-          warning: "结果过大且无法保存到文件",
+          warning: "Result too large and could not be saved to a file",
           preview,
-          tool_truncated_hint: "请使用 read 工具读取文件，或要求缩小范围",
+          tool_truncated_hint: "Use the read tool on the file, or ask to narrow the scope",
           token_count: tokenCount,
         }),
         replaced: true,
