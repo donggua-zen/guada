@@ -128,7 +128,7 @@ export class TimePlugin extends PluginBase {
       day: "2-digit",
     });
     return [
-      "# Current Time",
+      "# Current Date",
       currentTime,
       "",
       "When interacting with the user, use the accurate time provided above if you need to mention time-related information.",

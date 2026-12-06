@@ -77,6 +77,10 @@ describe("ClaudeImportService.scanClaudeSessions", () => {
 
     process.env.HOME = homeDir;
     process.env.USERDATA_DIR = userData;
+    // Jest 的 process.env 是沙箱副本：赋值不会写回真实环境，os.homedir() 读不到
+    // （Windows 上它走 USERPROFILE）。直接钉住 homedir，避免扫到本机真实的
+    // ~/.claude/projects——真实会话（UUID 命名、mtime 更新）会挤进候选列表。
+    jest.spyOn(require("os"), "homedir").mockReturnValue(homeDir);
 
     // 假装 session-a 已经导入过：会话表里存在它的幂等锚点
     existingImportedId = ClaudeImportService.importedSessionId(
@@ -99,6 +103,7 @@ describe("ClaudeImportService.scanClaudeSessions", () => {
   afterEach(() => {
     delete process.env.HOME;
     delete process.env.USERDATA_DIR;
+    jest.restoreAllMocks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 

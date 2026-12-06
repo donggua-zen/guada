@@ -26,8 +26,9 @@ function buildController(opts?: { session?: any; plans?: any[] }) {
     sessionService as any,
     workspaceService as any,
     {} as any, // eventBus
-    {} as any, // jwtService
+    {} as any, // previewTicket
     planHistoryService as any,
+    {} as any, // sideChatService
   );
   return { controller, sessionService, workspaceService, planHistoryService };
 }

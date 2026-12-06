@@ -68,7 +68,7 @@ describe('TimePlugin', () => {
     it('should return current time string for prompt injection', () => {
       const result = (plugin as any).getCurrentTimeString();
       expect(typeof result).toBe('string');
-      expect(result).toContain('# Current Time');
+      expect(result).toContain('# Current Date');
     });
   });
 });
