@@ -25,10 +25,7 @@
                 <button type="button" :tabindex="-1" aria-label="减少" :disabled="atMin"
                     class="flex min-h-0 w-full flex-1 cursor-pointer items-center justify-center border-0 border-t border-[var(--gd-color-border)] bg-transparent p-0 text-[var(--gd-color-field-text-placeholder)] transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40 md:hover:bg-[var(--gd-color-field-option-bg-hover)] md:hover:text-[var(--gd-color-field-text)]"
                     @click.stop="stepBy(-1)" @mousedown.prevent>
-                    <svg class="size-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"
-                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="m6 9 6 6 6-6" />
-                    </svg>
+                    <ChevronDown12Regular class="size-2.5" />
                 </button>
             </span>
         </template>
@@ -36,6 +33,7 @@
     </div>
 </template>
 <script setup lang="ts">
+import { ChevronDown12Regular } from '@vicons/fluent'
 import { computed, ref, useAttrs } from "vue";
 import GdInput from "./GdInput.vue";
 

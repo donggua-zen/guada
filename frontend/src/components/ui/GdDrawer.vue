@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CloseThinIcon from '@/assets/icons/ui/close-thin.svg?component'
 import { ref, computed, watch, useSlots, onBeforeUnmount, useId } from 'vue'
 import { t } from '@/locales'
 import { acquireOverlayZIndex, lockBodyScroll, unlockBodyScroll } from './gdOverlayState'
@@ -135,9 +136,7 @@ onBeforeUnmount(() => {
               :aria-label="t('common.close')"
               @click="close"
             >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-              </svg>
+              <CloseThinIcon width="16" height="16" />
             </button>
           </header>
           <div v-if="rendered || !destroyOnClose" class="l-drawer__body">

@@ -115,10 +115,7 @@
             :current-value="props.config?.maxTokensLimit ?? null" @change="handleMaxTokensChange" />
           <!-- 停止/发送按钮（单按钮）：流式中无输入=停止，有输入/附件=发送（投递时机由排队项按钮选择） -->
           <button v-if="streaming && !inputContent.trim() && uploadFiles.length === 0" v-tooltip="props.stopping ? t('chat.input.stopping') : t('chat.input.stopGenerating')" class="send-btn stop-btn" :disabled="props.stopping" @click="abortResponse">
-              <svg v-if="props.stopping" class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" stroke-opacity="0.25" />
-                <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
-              </svg>
+              <SpinnerIcon v-if="props.stopping" class="w-4 h-4 animate-spin" />
               <Stop24Filled v-else class="w-4.5 h-4.5" />
             </button>
           <button v-else v-tooltip="sendBusy ? t('chat.input.sending') : t('chat.input.send')" class="send-btn" :class="{ 'send-btn--pending': sendBusy }"
@@ -126,10 +123,7 @@
               :disabled="props.readonly || (!inputContent.trim() && uploadFiles.length === 0) || !props.config?.modelId || sendBusy">
               <!-- 发送中：转圈 loading（与 GdButton 的 loading 同款视觉），
                    避免"文本不清空 = 点击没生效"的错觉 -->
-              <svg v-if="sendBusy" class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" stroke-opacity="0.25" />
-                <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
-              </svg>
+              <SpinnerIcon v-if="sendBusy" class="w-4 h-4 animate-spin" />
               <Send24Filled v-else class="w-4.5 h-4.5" />
             </button>
         </div>
@@ -158,6 +152,7 @@
 
 
 <script setup lang="ts">
+import SpinnerIcon from '@/assets/icons/ui/spinner.svg?component'
 import { getErrorMessage } from '@/utils/errorMessage'
 import { ref, watch, computed, nextTick, onUnmounted, onMounted, reactive, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'

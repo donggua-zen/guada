@@ -3,10 +3,7 @@
         :class="btnClasses" :data-variant="resolvedType" :data-size="resolvedSize" @click="handleClick">
         <span v-if="loading || $slots.icon"
             class="flex items-center justify-center align-middle leading-none shrink-0" :class="iconClasses">
-            <svg v-if="loading" class="animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" stroke-opacity="0.25" />
-                <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
-            </svg>
+            <SpinnerIcon v-if="loading" class="animate-spin" />
             <slot v-else name="icon"></slot>
         </span>
         <!-- 纯文字标签：text-box-trim 把行盒裁到字形边缘（cap 顶到基线）再交给 flex 居中。
@@ -21,6 +18,7 @@
     </button>
 </template>
 <script setup lang="ts">
+import SpinnerIcon from '@/assets/icons/ui/spinner.svg?component'
 import { Comment, Fragment, Text, computed, useSlots, type CSSProperties, type VNode } from "vue";
 
 const $slots = useSlots();

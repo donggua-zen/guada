@@ -4,11 +4,7 @@
         <button type="button" class="gd-collapse__header flex w-full cursor-pointer select-none items-center justify-between gap-2 border-0 bg-transparent px-3.5 py-3 text-left text-[14px] text-(--gd-color-text)"
             :aria-expanded="isOpen ? 'true' : 'false'" @click="toggle">
             <span class="min-w-0 flex items-center gap-2"><slot name="title">{{ title }}</slot></span>
-            <svg class="gd-collapse__chevron size-4 shrink-0 text-(--gd-color-text-gray) transition-transform duration-[var(--gd-motion-duration-base)] ease-[var(--gd-motion-ease-out)]"
-                :class="{ 'rotate-180': isOpen }" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m6 9 6 6 6-6" />
-            </svg>
+            <ChevronDown12Regular class="gd-collapse__chevron size-4 shrink-0 text-(--gd-color-text-gray) transition-transform duration-[var(--gd-motion-duration-base)] ease-[var(--gd-motion-ease-out)]" :class="{ 'rotate-180': isOpen }" />
         </button>
         <!-- 内容区：grid-rows 0fr/1fr 纯 CSS 展开动画（无需 JS 测高） -->
         <div class="gd-collapse__content grid transition-[grid-template-rows] duration-[var(--gd-motion-duration-base)] ease-[var(--gd-motion-ease-out)]"
@@ -22,6 +18,7 @@
     </div>
 </template>
 <script setup lang="ts">
+import { ChevronDown12Regular } from '@vicons/fluent'
 import { computed } from "vue";
 
 defineOptions({ name: "GdCollapse" });

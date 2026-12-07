@@ -14,11 +14,7 @@
         <div class="wh-run-row" v-tooltip="run.description || run.name || run.runId"
           @click="toggleRun(run.runId)">
           <WorkflowStatusDot :status="run.status" />
-          <svg class="wh-chevron" :class="{ 'is-open': isExpanded(run.runId) }" width="12" height="12"
-            viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-            stroke-linejoin="round">
-            <path d="M9 18l6-6-6-6" />
-          </svg>
+          <ChevronRight12Regular class="wh-chevron" :class="{ 'is-open': isExpanded(run.runId) }" width="12" height="12" />
           <span class="wh-name">{{ run.name || run.runId }}</span>
           <span class="wh-meta">{{ runMetaText(run) }}</span>
         </div>
@@ -46,6 +42,7 @@
 </template>
 
 <script setup lang="ts">
+import { ChevronRight12Regular } from '@vicons/fluent'
 import { ref, computed, watch, inject } from "vue";
 import { useI18n } from "vue-i18n";
 import WorkflowStatusDot from "@/components/chat/workflow/WorkflowStatusDot.vue";

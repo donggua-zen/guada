@@ -15,14 +15,12 @@
             :class="[sizeSpec.thumb, thumbClass]"></span>
         <!-- spinner 叠在轨道上，不参与布局 -->
         <span v-if="loading" class="gd-switch__spinner absolute inset-0 flex items-center justify-center leading-none pointer-events-none">
-            <svg class="animate-spin" :class="spinnerClass" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" stroke-opacity="0.25" />
-                <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
-            </svg>
+            <SpinnerIcon class="animate-spin" :class="spinnerClass" />
         </span>
     </button>
 </template>
 <script setup lang="ts">
+import SpinnerIcon from '@/assets/icons/ui/spinner.svg?component'
 import { computed } from "vue";
 
 defineOptions({ name: "GdSwitch" });

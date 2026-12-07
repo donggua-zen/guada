@@ -10,9 +10,7 @@
           :disabled="!store.canGoBack"
           @click="goBack"
         >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="15 18 9 12 15 6"/>
-          </svg>
+          <ChevronLeft12Regular width="14" height="14" />
         </button>
         <button
           class="nav-btn"
@@ -20,9 +18,7 @@
           :disabled="!store.canGoForward"
           @click="goForward"
         >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="9 18 15 12 9 6"/>
-          </svg>
+          <ChevronRight12Regular width="14" height="14" />
         </button>
         <button
           class="nav-btn"
@@ -87,9 +83,7 @@
               <span>{{ t('chat.workspace.viewportAdaptive') }}</span>
               <span class="viewport-option-right">
                 <span v-if="adaptiveSizeLabel" class="viewport-option-size">{{ adaptiveSizeLabel }}</span>
-                <svg v-if="isAdaptiveActive" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="20 6 9 17 4 12"/>
-                </svg>
+                <CheckIcon v-if="isAdaptiveActive" width="13" height="13" />
               </span>
             </button>
             <div class="viewport-divider"></div>
@@ -101,9 +95,7 @@
               @click="applyViewport(p.width, p.height, true)"
             >
               <span>{{ p.width }} × {{ p.height }}</span>
-              <svg v-if="isViewportActive(p)" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="20 6 9 17 4 12"/>
-              </svg>
+              <CheckIcon v-if="isViewportActive(p)" width="13" height="13" />
             </button>
             <div class="viewport-custom">
               <span class="viewport-custom-label">{{ t('chat.workspace.viewportCustom') }}</span>
@@ -163,6 +155,11 @@
 </template>
 
 <script setup lang="ts">
+import CheckIcon from '@/assets/icons/ui/check.svg?component'
+import {
+  ChevronLeft12Regular,
+  ChevronRight12Regular,
+} from '@vicons/fluent'
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useBrowserWebviewStore } from '@/stores/browserWebview'

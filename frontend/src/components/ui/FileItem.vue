@@ -38,15 +38,13 @@
         <div v-if="closable && !isUploading"
             class="file-remove absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-500 text-white flex items-center justify-center cursor-pointer transition-all duration-200 hover:bg-red-600 hover:scale-110"
             v-show="close_button_visible" @click="removeFile">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-                <path
-                    d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
-            </svg>
+            <CloseThinIcon width="14" height="14" />
         </div>
     </div>
 </template>
 
 <script setup lang="ts">
+import CloseThinIcon from '@/assets/icons/ui/close-thin.svg?component'
 import { ref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getFileIconByExt } from '@/composables/useFileIcon'

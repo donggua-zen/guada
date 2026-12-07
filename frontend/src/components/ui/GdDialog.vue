@@ -1,4 +1,5 @@
 <script lang="ts">
+import CloseThinIcon from '@/assets/icons/ui/close-thin.svg?component'
 // 关闭动画期间也计入打开数量，避免旧弹窗退场时抢走新弹窗的焦点。
 let openDialogCount = 0
 </script>
@@ -285,9 +286,7 @@ onBeforeUnmount(() => {
               :aria-label="t('common.close')"
               @click="close"
             >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-              </svg>
+              <CloseThinIcon width="16" height="16" />
             </button>
           </div>
           <!-- Floating close button when no header -->
@@ -298,9 +297,7 @@ onBeforeUnmount(() => {
             :aria-label="t('common.close')"
             @click="close"
           >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-            </svg>
+            <CloseThinIcon width="16" height="16" />
           </button>
 
           <!-- Body -->

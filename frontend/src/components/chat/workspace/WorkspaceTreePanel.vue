@@ -33,9 +33,7 @@
                     <!-- 加载中（右对齐，带淡出过渡） -->
                     <Transition name="fade">
                         <span v-if="treeStore.loadingPaths.has(row.path)" class="loading-indicator">
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="spin">
-                                <path d="M21 12a9 9 0 11-6.219-8.56"/>
-                            </svg>
+                            <SpinnerIcon width="12" height="12" class="spin" />
                         </span>
                     </Transition>
                 </template>
@@ -53,6 +51,7 @@
 </template>
 
 <script setup lang="ts">
+import SpinnerIcon from '@/assets/icons/ui/spinner.svg?component'
 import { getErrorMessage } from '@/utils/errorMessage'
 import { writeTextToClipboard } from '@/utils/clipboard'
 import { ref, computed, watch, nextTick } from 'vue';

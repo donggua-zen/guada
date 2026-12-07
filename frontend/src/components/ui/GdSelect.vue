@@ -13,9 +13,7 @@
                 <button v-if="!disabled" type="button" :tabindex="-1" aria-label="移除"
                     class="flex size-3 cursor-pointer items-center justify-center border-0 bg-transparent p-0 text-[var(--gd-color-field-text-placeholder)] transition-colors duration-150 md:hover:text-[var(--gd-color-field-text)]"
                     @click.stop="removeChip(val)">
-                    <svg class="size-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                        <path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
-                    </svg>
+                    <CloseThinIcon class="size-3" />
                 </button>
             </span>
         </template>
@@ -36,15 +34,11 @@
             <button type="button" :tabindex="-1" aria-label="清空"
                 class="flex size-4 cursor-pointer items-center justify-center border-0 bg-transparent p-0 text-[var(--gd-color-field-text-placeholder)] transition-colors duration-150 md:hover:text-[var(--gd-color-field-text)]"
                 @click.stop="handleClear">
-                <svg class="size-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
-                </svg>
+                <CloseThinIcon class="size-3.5" />
             </button>
         </span>
         <span v-else class="ml-1.5 flex shrink-0 items-center text-[var(--gd-color-field-text-placeholder)]">
-            <svg class="size-4 transition-transform duration-200" :class="show ? 'rotate-180' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m6 9 6 6 6-6" />
-            </svg>
+            <ChevronDown12Regular class="size-4 transition-transform duration-200" :class="show ? 'rotate-180' : ''" />
         </span>
         <!-- GdOption 子组件的挂载出口：GdOption render null，仅 setup 阶段向本组件注册。
              没有这个 <slot> 出口，Vue 不会实例化插槽内容，所有子组件式下拉都会是"无数据" -->
@@ -59,10 +53,7 @@
         <div :id="`${uid}-listbox`" role="listbox" :aria-busy="loading || undefined" class="flex flex-col gap-0.5">
             <!-- loading 态 -->
             <div v-if="loading" class="flex min-h-[32px] items-center justify-center gap-2 px-2 py-1 text-[13px] leading-none text-[var(--gd-color-field-text-placeholder)]">
-                <svg class="size-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" stroke-opacity="0.25" />
-                    <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
-                </svg>
+                <SpinnerIcon class="size-4 animate-spin" />
             </div>
             <!-- 可创建虚拟项 -->
             <div v-else-if="createItem" :id="`${uid}-opt-create`" role="option" :aria-selected="false"
@@ -93,8 +84,13 @@
     </GdPopover>
 </template>
 <script setup lang="ts">
+import SpinnerIcon from '@/assets/icons/ui/spinner.svg?component'
+import CloseThinIcon from '@/assets/icons/ui/close-thin.svg?component'
 import { computed, nextTick, provide, ref, watch } from "vue";
-import { Checkmark16Filled } from "@vicons/fluent";
+import {
+  Checkmark16Filled,
+  ChevronDown12Regular,
+} from '@vicons/fluent';
 import GdPopover from "./GdPopover.vue";
 import { gdSelectKey } from "./gdSelectContext";
 

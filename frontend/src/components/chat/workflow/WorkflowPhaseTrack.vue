@@ -12,10 +12,7 @@
          滚到头的一侧箭头消失（与渐隐遮罩同一份 edgeFade 状态）。 -->
     <button v-if="edgeFade.left" class="wf-track-nav is-left" :aria-label="t('chat.workspace.wfPhasePrev')"
       @click="page(-1)">
-      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
-        stroke-linecap="round" stroke-linejoin="round">
-        <path d="M15 18l-6-6 6-6" />
-      </svg>
+      <ChevronLeft12Regular width="10" height="10" />
     </button>
     <div ref="trackEl" class="wf-track" :style="trackMask">
       <div class="wf-track-inner">
@@ -78,15 +75,16 @@
     </div>
     <button v-if="edgeFade.right" class="wf-track-nav is-right" :aria-label="t('chat.workspace.wfPhaseNext')"
       @click="page(1)">
-      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
-        stroke-linecap="round" stroke-linejoin="round">
-        <path d="M9 18l6-6-6-6" />
-      </svg>
+      <ChevronRight12Regular width="10" height="10" />
     </button>
   </div>
 </template>
 
 <script setup lang="ts">
+import {
+  ChevronLeft12Regular,
+  ChevronRight12Regular,
+} from '@vicons/fluent'
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import WorkflowStatusDot from "./WorkflowStatusDot.vue";

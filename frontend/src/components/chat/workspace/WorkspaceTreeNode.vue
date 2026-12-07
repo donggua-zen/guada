@@ -9,12 +9,8 @@
         >
             <!-- 展开/折叠图标（仅目录） -->
             <span v-if="node.isDirectory" class="expand-icon" @click.stop="toggle">
-                <svg v-if="expanded" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="6 9 12 15 18 9"/>
-                </svg>
-                <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polyline points="9 18 15 12 9 6"/>
-                </svg>
+                <ChevronDown12Regular v-if="expanded" width="14" height="14" />
+                <ChevronRight12Regular width="14" height="14" />
             </span>
             <span v-else class="expand-icon-placeholder" />
 
@@ -32,9 +28,7 @@
             <!-- 加载中（右对齐，带淡出过渡） -->
             <Transition name="fade">
                 <span v-if="loadingPaths.has(node.path)" class="loading-indicator">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="spin">
-                        <path d="M21 12a9 9 0 11-6.219-8.56"/>
-                    </svg>
+                    <SpinnerIcon width="12" height="12" class="spin" />
                 </span>
             </Transition>
         </div>
@@ -59,6 +53,11 @@
 </template>
 
 <script setup lang="ts">
+import {
+  ChevronDown12Regular,
+  ChevronRight12Regular,
+} from '@vicons/fluent'
+import SpinnerIcon from '@/assets/icons/ui/spinner.svg?component'
 import { ref, watch } from 'vue';
 import type { WorkspaceNode } from '@/types/workspace';
 

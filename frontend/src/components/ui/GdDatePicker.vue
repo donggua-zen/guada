@@ -14,9 +14,7 @@
             <button type="button" :tabindex="-1" aria-label="清空"
                 class="flex size-4 cursor-pointer items-center justify-center border-0 bg-transparent p-0 text-[var(--gd-color-field-text-placeholder)] transition-colors duration-150 md:hover:text-[var(--gd-color-field-text)]"
                 @click.stop="handleClear">
-                <svg class="size-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
-                </svg>
+                <CloseThinIcon class="size-3.5" />
             </button>
         </span>
     </div>
@@ -77,6 +75,7 @@
 </template>
 
 <script setup lang="ts">
+import CloseThinIcon from '@/assets/icons/ui/close-thin.svg?component'
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import GdPopover from "./GdPopover.vue";

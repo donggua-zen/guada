@@ -10,11 +10,7 @@
             :class="hasValue ? 'text-[var(--gd-color-field-text)]' : 'text-[var(--gd-color-field-text-placeholder)]'">
             {{ modelValue || placeholder || '' }}
         </span>
-        <svg class="shrink-0 text-[var(--gd-color-field-text-placeholder)] transition-transform duration-200"
-            :class="[sizeSpec.icon, show ? 'rotate-180' : '']" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="m6 9 6 6 6-6" />
-        </svg>
+        <ChevronDown12Regular class="shrink-0 text-[var(--gd-color-field-text-placeholder)] transition-transform duration-200" :class="[sizeSpec.icon, show ? 'rotate-180' : '']" />
     </div>
 
     <!-- 时/分两列滚轮：中央选中带横跨两列，选中值恒在同一行（滚动即选中）
@@ -50,7 +46,10 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import GdPopover from "./GdPopover.vue";
-import { Clock16Regular } from "@vicons/fluent";
+import {
+  ChevronDown12Regular,
+  Clock16Regular,
+} from '@vicons/fluent';
 import { combineTime, HOUR_RANGE, MINUTE_RANGE, pad2 } from "./gdDateTime";
 
 defineOptions({ name: "GdTimePicker", inheritAttrs: false });

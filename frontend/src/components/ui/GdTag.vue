@@ -5,13 +5,12 @@
         <button v-if="closable" type="button" :tabindex="-1" aria-label="移除"
             class="gd-tag__close -mr-1 flex size-3.5 shrink-0 cursor-pointer items-center justify-center border-0 bg-transparent p-0 opacity-60 transition-opacity duration-150 hover:opacity-100"
             @click.stop="emit('close', $event)">
-            <svg class="size-2.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
-            </svg>
+            <CloseThinIcon class="size-2.5" />
         </button>
     </span>
 </template>
 <script setup lang="ts">
+import CloseThinIcon from '@/assets/icons/ui/close-thin.svg?component'
 import { computed, type CSSProperties } from "vue";
 
 defineOptions({ name: "GdTag" });

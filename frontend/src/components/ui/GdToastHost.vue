@@ -10,10 +10,7 @@
                     :data-type="item.type" role="status" :aria-live="item.type === 'error' ? 'assertive' : 'polite'">
                     <!-- 语义图标：loading 用 spinner，其余按类型配色 -->
                     <span v-if="item.type === 'loading'" class="gd-toast__icon flex shrink-0 items-center text-[var(--gd-color-primary)]">
-                        <svg class="size-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" stroke-opacity="0.25" />
-                            <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
-                        </svg>
+                        <SpinnerIcon class="size-4 animate-spin" />
                     </span>
                     <span v-else class="gd-toast__icon flex shrink-0 items-center" :class="semanticIconClass[item.type]">
                         <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -28,9 +25,7 @@
                     <button v-if="item.showClose" type="button" :tabindex="-1" aria-label="关闭"
                         class="ml-1 flex size-4 shrink-0 cursor-pointer items-center justify-center self-center border-0 bg-transparent p-0 text-[var(--gd-color-text-gray)] transition-colors duration-150 md:hover:text-[var(--gd-color-text)]"
                         @click="dismissToast(item.id)">
-                        <svg class="size-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                            <path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
-                        </svg>
+                        <CloseThinIcon class="size-3" />
                     </button>
                 </div>
             </TransitionGroup>
@@ -38,6 +33,8 @@
     </Teleport>
 </template>
 <script setup lang="ts">
+import SpinnerIcon from '@/assets/icons/ui/spinner.svg?component'
+import CloseThinIcon from '@/assets/icons/ui/close-thin.svg?component'
 import { toastStack, dismissToast } from './toastService';
 import { semanticIconClass, semanticIconPaths } from './semanticIcons';
 
