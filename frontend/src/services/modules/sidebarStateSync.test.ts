@@ -3,7 +3,10 @@ import type {
   SidebarStateChangeMeta,
   SidebarStateSnapshot,
 } from "./SessionEventsService";
-import { SidebarStateSync } from "./sidebarStateSync";
+import {
+  SidebarStateSync,
+  type SidebarStateSyncOptions,
+} from "./sidebarStateSync";
 
 function stateFromKey(key: string): SidebarStateSnapshot {
   const [bootId, revision] = key.split(":");
@@ -15,7 +18,7 @@ function stateFromKey(key: string): SidebarStateSnapshot {
   };
 }
 
-function createHarness() {
+function createHarness(overrides: Partial<SidebarStateSyncOptions> = {}) {
   let key: string | null = "boot-1:1";
   let visible = true;
   const listeners = new Set<
@@ -32,6 +35,9 @@ function createHarness() {
     ping,
     refresh,
     isVisible: () => visible,
+    // 现有用例不依赖周期兜底；需要时由用例显式覆盖
+    periodicReconcileMs: 0,
+    ...overrides,
   });
 
   return {
@@ -63,11 +69,14 @@ function createHarness() {
 
 describe("SidebarStateSync", () => {
   let doc: EventTarget;
+  let win: EventTarget;
 
   beforeEach(() => {
     vi.useFakeTimers();
     doc = new EventTarget();
+    win = new EventTarget();
     vi.stubGlobal("document", doc);
+    vi.stubGlobal("window", win);
   });
 
   afterEach(() => {
@@ -204,6 +213,87 @@ describe("SidebarStateSync", () => {
     h.sync.stop();
 
     await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.refresh).not.toHaveBeenCalled();
+  });
+
+  it("恢复可见且距上次应用超过阈值：revision 没变也强制刷新", async () => {
+    const h = createHarness({ visibleReconcileMinMs: 5_000 });
+    h.sync.start();
+    h.sync.markApplied();
+
+    // 没有 revision 推送，仅时间流逝超过阈值
+    await vi.advanceTimersByTimeAsync(5_000);
+    h.setVisible(true);
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.ping).toHaveBeenCalled();
+    expect(h.refresh).toHaveBeenCalledTimes(1);
+    h.sync.stop();
+  });
+
+  it("窗口聚焦且距上次应用超过阈值：revision 没变也强制刷新", async () => {
+    const h = createHarness({ focusReconcileMinMs: 10_000 });
+    h.sync.start();
+    h.sync.markApplied();
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    win.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.refresh).toHaveBeenCalledTimes(1);
+    h.sync.stop();
+  });
+
+  it("窗口聚焦未超过阈值：不刷新", async () => {
+    const h = createHarness({ focusReconcileMinMs: 10_000 });
+    h.sync.start();
+    h.sync.markApplied();
+
+    win.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.refresh).not.toHaveBeenCalled();
+    h.sync.stop();
+  });
+
+  it("可见时周期兜底：到周期强制刷新一次（revision 没变）", async () => {
+    const h = createHarness({ periodicReconcileMs: 60_000 });
+    h.sync.start();
+    h.sync.markApplied();
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(h.refresh).not.toHaveBeenCalled();
+
+    // 60s 到点触发周期回调；回调里 schedule(true, 0) 的 0ms 定时器再走一个 tick
+    await vi.advanceTimersByTimeAsync(2);
+    expect(h.refresh).toHaveBeenCalledTimes(1);
+    h.sync.stop();
+  });
+
+  it("隐藏时周期兜底不拉，恢复可见后立即补一次", async () => {
+    const h = createHarness({ periodicReconcileMs: 60_000 });
+    h.sync.start();
+    h.sync.markApplied();
+    h.setVisible(false);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.refresh).not.toHaveBeenCalled();
+
+    h.setVisible(true);
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.refresh).toHaveBeenCalledTimes(1);
+    h.sync.stop();
+  });
+
+  it("stop 清理周期兜底定时器", async () => {
+    const h = createHarness({ periodicReconcileMs: 60_000 });
+    h.sync.start();
+    h.sync.markApplied();
+    h.sync.stop();
+
+    await vi.advanceTimersByTimeAsync(120_000);
     expect(h.refresh).not.toHaveBeenCalled();
   });
 });

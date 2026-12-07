@@ -452,6 +452,35 @@ describe("sessionStore 分组分页窗口", () => {
     expect(store.getVisibleSessionsByGroup("g1")).toHaveLength(4);
   });
 
+  it("mergeSessionWithWindow：远端移动分组/取消置顶时扩大目标窗口", () => {
+    const store = useSessionStore();
+    seedGroup(store, 2);
+    store.setLoadedCount("g1", 2);
+
+    // 从 g2 移入 g1：目标窗口 +1
+    store.setSession(
+      mkSession("s-other", {
+        groupId: "g2",
+        lastActiveAt: "2026-03-01T00:00:00.000Z",
+      }),
+    );
+    store.setLoadedCount("g2", 1);
+    store.mergeSessionWithWindow({
+      id: "s-other",
+      groupId: "g1",
+      lastActiveAt: "2026-03-02T00:00:00.000Z",
+    } as any);
+
+    expect(store.getLoadedCount("g1")).toBe(3);
+    expect(store.getVisibleSessionsByGroup("g1").map((s) => s.id)).toContain("s-other");
+
+    // 取消置顶：从「已置顶」回到分组区，目标窗口 +1
+    store.setSession(mkSession("s-pinned", { groupId: "g1", pinned: true }));
+    store.mergeSessionWithWindow({ id: "s-pinned", pinned: false } as any);
+
+    expect(store.getVisibleSessionsByGroup("g1").map((s) => s.id)).toContain("s-pinned");
+  });
+
   it("初始为空的分组后来新增会话不被截断", () => {
     const store = useSessionStore();
     store.setLoadedCount("g-empty", 0);

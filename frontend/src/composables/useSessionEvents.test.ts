@@ -929,6 +929,121 @@ describe("useSessionEvents 统一订阅器", () => {
     expect(store.getSession("s-old")!.lastActiveAt).toBe("2026-08-01T00:00:00Z");
   });
 
+  it("running 事件发现本地缺会话:补拉一次并插入侧栏", async () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    emitStreamStatus(
+      {
+        sessionId: "s-missing",
+        status: "running",
+        lastActiveAt: "2026-08-24T00:00:00Z",
+      },
+      "client-other",
+    );
+
+    await vi.waitFor(() => {
+      expect(store.getSession("s-missing")).toBeDefined();
+    });
+    expect(apiService.fetchSession).toHaveBeenCalledWith("s-missing");
+    expect(apiService.fetchSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("running 事件命中本地已有会话:不补拉", async () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+    store.setSession({ id: "s1", title: "已加载" } as any);
+
+    emitStreamStatus({ sessionId: "s1", status: "running" }, "client-other");
+    await Promise.resolve();
+
+    expect(apiService.fetchSession).not.toHaveBeenCalled();
+  });
+
+  it("子 Agent/bot 的 running 事件不补拉侧栏会话", async () => {
+    useSessionEvents().init();
+
+    emitStreamStatus(
+      { sessionId: "sub-1", status: "running", sessionType: "sub_agent" },
+      "client-other",
+    );
+    emitStreamStatus(
+      { sessionId: "bot-1", status: "running", sessionType: "bot" },
+      "client-other",
+    );
+    await Promise.resolve();
+
+    expect(apiService.fetchSession).not.toHaveBeenCalled();
+  });
+
+  it("并发 running 事件只补拉一次", async () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    emitStreamStatus({ sessionId: "s-missing", status: "running" }, "client-other");
+    emitStreamStatus({ sessionId: "s-missing", status: "running" }, "client-other");
+
+    await vi.waitFor(() => {
+      expect(store.getSession("s-missing")).toBeDefined();
+    });
+    expect(apiService.fetchSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("主会话流状态事件推进侧栏对账代际", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+    const before = store.sidebarEventEpoch;
+
+    emitStreamStatus(
+      { sessionId: "s1", status: "running", sessionType: "web" },
+      "client-other",
+    );
+
+    expect(store.sidebarEventEpoch).toBe(before + 1);
+  });
+
+  it("远端 session_updated 移动分组时扩大目标窗口", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    store.setSession({
+      id: "g2-a",
+      groupId: "g2",
+      sessionType: "web",
+      lastActiveAt: "2026-01-01T00:00:00Z",
+    } as any);
+    store.setSession({
+      id: "g2-b",
+      groupId: "g2",
+      sessionType: "web",
+      lastActiveAt: "2026-01-02T00:00:00Z",
+    } as any);
+    store.setLoadedCount("g2", 2);
+    store.setSession({
+      id: "moved",
+      groupId: "g1",
+      sessionType: "web",
+      lastActiveAt: "2026-01-03T00:00:00Z",
+    } as any);
+
+    emitSessionEvent("session_updated", {
+      sessionId: "moved",
+      source: "client-other",
+      payload: {
+        session: {
+          id: "moved",
+          groupId: "g2",
+          lastActiveAt: "2026-01-04T00:00:00Z",
+        },
+      },
+    });
+
+    expect(store.getLoadedCount("g2")).toBe(3);
+    expect(
+      store.getVisibleSessionsByGroup("g2").map((s) => s.id),
+    ).toContain("moved");
+  });
+
   it("queue_updated：应用服务端快照（条目/暂停/计数）", () => {
     useSessionEvents().init();
     const store = useSessionStore();

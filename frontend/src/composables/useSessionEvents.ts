@@ -85,6 +85,8 @@ export function useSessionEvents() {
   let hiddenAt: number | null = null;
   /** 每会话最后一次强制重拉时间（双触发去抖） */
   const lastForceReloadAt = new Map<string, number>();
+  /** 正在补拉侧栏会话投影的 id（running 事件发现本地缺失时触发，去重并发请求） */
+  const hydratingSessionIds = new Set<string>();
 
   /** 本地是否仍有未闭合回合（快照把 isStreaming 清掉后，回合级工作态仍在） */
   function hasOpenTurn(sessionId: string): boolean {
@@ -148,6 +150,34 @@ export function useSessionEvents() {
     for (const sid of sessionStore.streamingSessionIds()) {
       void probeStreamingSession(sid);
     }
+  }
+
+  /**
+   * 远端续聊事件发现本地没有该会话时，补拉一次会话投影并插入侧栏。
+   *
+   * 历史会话可能落在本地分页窗口之外（首屏每组 5/7/10 条，reconcile 会剪除
+   * 窗口外投影）。此时 stream_status_changed 只能改已在 map 的会话的
+   * lastActiveAt，无法插入；消息活动又不 bump 侧栏修订号，于是侧栏永远看不到它。
+   * 这里按 id 补一次（setSession 负责扩窗与置顶排序），失败静默，交给下一次
+   * running 事件 / 重连 / 周期对账。
+   */
+  function hydrateSidebarSession(sessionId: string): void {
+    if (hydratingSessionIds.has(sessionId)) return;
+    if (sessionStore.getSession(sessionId)) return;
+    hydratingSessionIds.add(sessionId);
+    void apiService
+      .fetchSession(sessionId)
+      .then((session) => {
+        if (session && !sessionStore.getSession(session.id)) {
+          sessionStore.setSession(session);
+        }
+      })
+      .catch(() => {
+        /* 补拉失败静默：下一次触发点再试 */
+      })
+      .finally(() => {
+        hydratingSessionIds.delete(sessionId);
+      });
   }
 
   /** watchdog：前台时段轮询，本地 running 且长时间无流帧 → 探测服务端状态 */
@@ -415,7 +445,9 @@ export function useSessionEvents() {
         if (payload?.session) {
           const existing = sessionStore.getSession(sessionId);
           if (existing) {
-            Object.assign(existing, payload.session);
+            // 远端可能把会话移入新分组/取消归档/取消置顶：合并时同步扩窗，
+            // 否则目标桶窗口已满时会被分页切片藏住。
+            sessionStore.mergeSessionWithWindow(payload.session);
           } else {
             sessionStore.setSession(payload.session);
           }
@@ -522,6 +554,10 @@ export function useSessionEvents() {
         // 子代理/机器人:tab 状态由 ChatPage watch store 派生,不处理侧边栏/队列/会话对象
         if (isSubOrBot) return;
 
+        // 主会话的流状态变化也算侧栏代际：在途 reconcile 若在事件前发起，
+        // 其快照可能没有刚写入的 lastActiveAt/isStreaming，必须丢弃重拉。
+        sessionStore.bumpSidebarEventEpoch();
+
         // 主会话:侧边栏"工作中"(后端确认 running 才显示)
         sessionStore.setSidebarFlag(sessionId, "working", status === "running");
 
@@ -538,12 +574,15 @@ export function useSessionEvents() {
 
         if (status === "running") {
           if (payload?.session) {
-            const existing = sessionStore.getSession(sessionId);
-            if (existing) {
-              Object.assign(existing, payload.session);
+            if (sessionStore.getSession(sessionId)) {
+              sessionStore.mergeSessionWithWindow(payload.session);
             } else {
               sessionStore.setSession(payload.session);
             }
+          } else if (!sessionStore.getSession(sessionId)) {
+            // 事件不带会话快照：本地又没加载过该历史会话 → 补拉一次并插入，
+            // 否则它永远不会出现在侧栏（消息活动不 bump 修订号）。
+            hydrateSidebarSession(sessionId);
           }
         }
 

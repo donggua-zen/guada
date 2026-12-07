@@ -274,6 +274,31 @@ export const useSessionStore = defineStore('session', () => {
     }
 
     /**
+     * 合并远端会话快照，并在可见窗口变化时扩窗。
+     *
+     * 与 mergeSession 的唯一区别：远端 session_updated 可能把会话移入新分组、
+     * 取消归档或取消置顶；若目标桶的已加载窗口已满，仅 Object.assign 会让它
+     * 被分页切片藏住。这里按 setSession 的 becameVisible/movedGroup 语义补一次
+     * growVisibleCount（仍用 Object.assign 保留前端注入字段）。
+     */
+    const mergeSessionWithWindow = (session: Session): void => {
+        const existing = sessionsMap.value.get(session.id)
+        if (!existing) {
+            setSession(session)
+            return
+        }
+        const wasVisible = isVisibleInGroup(existing)
+        const previousKey = wasVisible ? visibleWindowKey(existing) : undefined
+        Object.assign(existing, session)
+        if (!isVisibleInGroup(existing)) return
+        if (!wasVisible) {
+            growVisibleCount(existing)
+        } else if (previousKey !== visibleWindowKey(existing)) {
+            growVisibleCount(existing, previousKey)
+        }
+    }
+
+    /**
      * 按字段增量更新会话（输入区配置的本地发布入口）。
      *
      * 只写入显式出现的键：`null` 是合法值（如清空 modelId），不能被 `!== undefined`
@@ -1222,6 +1247,7 @@ export const useSessionStore = defineStore('session', () => {
         setChatSidebar,
         setSession,
         mergeSession,
+        mergeSessionWithWindow,
         getSession,
         patchSession,
         patchSessionSettings,
