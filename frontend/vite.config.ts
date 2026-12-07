@@ -25,9 +25,11 @@ export default defineConfig({
     }),
     tailwindcss(),
     // 图标资源：import X from './x.svg?component' 编译为 Vue 组件（保留 currentColor 继承）。
-    // svgo 关闭：默认优化会删掉 viewBox —— 图标靠 CSS 覆盖成 18/16px，没有 viewBox 就不缩放，
+    // 必须显式 defaultImport: 'url' —— 插件 v5 默认把裸 .svg 导入也当成组件，
+    // 而 useFileIcon.ts 等 28 处裸导入期待 URL 字符串（<img :src>），否则请求会变成 [object Object]。
+    // svgo 关闭：默认优化会删掉 viewBox —— 图标靠 CSS 覆盖成 16/18px，没有 viewBox 就不缩放，
     // 内容会被裁切；同时它会烘焙 transform 并改写 stroke-width（设置齿轮的 0.88 缩放）。
-    svgLoader({ svgo: false }),
+    svgLoader({ svgo: false, defaultImport: 'url' }),
     visualizer({
       open: false,
       gzipSize: true,
