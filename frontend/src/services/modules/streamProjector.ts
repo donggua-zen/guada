@@ -20,7 +20,7 @@
 
 import { reactive } from "vue";
 import { messageToTurnContent, extFromMediaType } from "@/services/modules/message.api";
-import { updateTokenStatsFromSSE } from "@/composables/useSessionTokenStats";
+import { clearTokenStats, updateTokenStatsFromSSE } from "@/composables/useSessionTokenStats";
 import { perfStart, perfStartScoped } from "@/utils/perf";
 import type { WireStreamEvent } from "@/types/stream";
 import type { DomainEvent } from "@/types/stream/domain-event.types";
@@ -142,11 +142,14 @@ function getCurrentTurn(sessionId: string): string | undefined {
  * 展示折叠：结果按 callId 挂回调用块，而非按消息 id。
  */
 function isDiscardedBundle(bundle: {
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
 }): boolean {
+  const streamRecovery = bundle.metadata?.streamRecovery as
+    | { discarded?: boolean }
+    | undefined;
   return (
     bundle.metadata?.excludedFromContext === true ||
-    bundle.metadata?.streamRecovery?.discarded === true ||
+    streamRecovery?.discarded === true ||
     bundle.metadata?.streamRecoveryDiscarded === true
   );
 }
@@ -655,6 +658,29 @@ function applyDomainEvent(
     case "context/stats":
       // 小轮次占用锚点：只供冷启动扫描（useSessionTokenStats），不影响回合树
       return;
+    case "assistant/segment": {
+      // 个人助理「新对话」：模型上下文重置，但 UI 时间线完整保留。
+      // 只追加一条分隔事件（幂等），并清掉当前 token 统计——后续 context/stats
+      // 会重新填充新段占用。
+      const turns = sessionStore.getTurns(sessionId) || [];
+      const segmentId = ev.data.segmentId;
+      const markerId = `__assistant_segment_${segmentId}`;
+      if (!turns.some((t) => t.id === markerId)) {
+        turns.push({
+          id: markerId,
+          kind: "event",
+          metadata: {
+            eventType: "assistant-segment",
+            segmentId,
+            createdAt: ev.data.createdAt,
+          },
+          visible: true,
+          messages: [],
+        });
+      }
+      clearTokenStats(sessionId);
+      return;
+    }
     default:
       // command/*、message/prune、message/meta、approval/*、compaction/start|end、session/*、envelope → 暂不处理
       return;

@@ -138,6 +138,7 @@
   // ── 侧边栏 ──
   sidebar: {
     navNewTask: 'New Task',
+    navAssistant: 'Personal Assistant',
     navAgents: 'Agents',
     navBots: 'Bots',
     navKnowledgeBase: 'Knowledge Base',

@@ -183,6 +183,13 @@ export class AskUserPlugin extends PluginBase {
     if (!session) {
       throw new Error("ask_user requires a session context");
     }
+    // 没有可见应答面（IM-only 个人助理 / bot / 子代理）时不能弹卡等待：
+    // 直接失败让模型改用纯文本提问，避免回合永久挂起。
+    if (session.hasAnswerSurface && !session.hasAnswerSurface()) {
+      throw new Error(
+        "ask_user is unavailable: no desktop window can answer this prompt. Ask the user in plain text instead.",
+      );
+    }
 
     const questions: AskQuestion[] = args.questions.map((q, i) => ({
       id: questionIdOf(i),

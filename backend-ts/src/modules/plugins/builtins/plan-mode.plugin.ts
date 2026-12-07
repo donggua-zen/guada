@@ -210,6 +210,14 @@ Ensure your plan is complete and unambiguous:
     ctx?: PluginContext,
     signal?: AbortSignal,
   ): Promise<ToolResultObject> {
+    // 计划审批需要桌面审批卡；IM-only 时没有应答面，提前失败，
+    // 避免计划文件已落盘却永远等不到审批。
+    if (session.hasAnswerSurface && !session.hasAnswerSurface()) {
+      throw new Error(
+        "submit_plan is unavailable: no desktop window can approve the plan. Continue without plan approval or explain the plan in the reply.",
+      );
+    }
+
     // 先落盘、后翻转状态：写失败即中止本次提交（审批通过即代表计划已定稿，
     // 不能出现"已批准但没有计划文件"的半截状态）。
     // planId = 本次工具调用 id（计划身份与转录对齐；每份计划一个文件，历史计划互不覆盖）

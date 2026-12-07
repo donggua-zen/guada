@@ -256,6 +256,16 @@ export type DomainEvent =
         overWindow?: boolean;
       };
     }
+  | {
+      /** 个人助理「新对话」边界：模型上下文从此之后重新开始，UI 只插入分隔线 */
+      type: "assistant/segment";
+      seq: number;
+      data: {
+        segmentId: string;
+        createdAt: string;
+        mode?: "segment";
+      };
+    }
   | { type: "workflow/event"; seq: number; data: import("./workflow.types").WorkflowEventData }
   | {
       /** 工具调用 ↔ 子会话关联（一次性状态的事实源；切会话/刷新后据此重建索引） */

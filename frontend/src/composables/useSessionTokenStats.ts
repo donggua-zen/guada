@@ -256,9 +256,20 @@ export function applyContextStatsFromEvents(
     }
   }
 
+  // 个人助理「新对话」边界：占用统计只看最后一个边界之后的事件。
+  // 边界前的 context/stats 属于上一段上下文，模型已经看不到，不能继续展示。
+  let scanStart = 0
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i] as { type?: unknown } | null | undefined
+    if (e?.type === 'assistant/segment') {
+      scanStart = i + 1
+      break
+    }
+  }
+
   let anchorIndex = -1
   let anchor: ContextStatsAnchor | null = null
-  for (let i = events.length - 1; i >= 0; i--) {
+  for (let i = events.length - 1; i >= scanStart; i--) {
     const candidate = readContextStatsAnchor(events[i])
     if (!candidate) continue
     if (candidate.turnId && deletedTurnIds.has(candidate.turnId)) continue
@@ -266,10 +277,14 @@ export function applyContextStatsFromEvents(
     anchor = candidate
     break
   }
-  if (!anchor) return false
+  if (!anchor) {
+    // 新段还没有产生上下文统计：清掉上一段的显示（不是保留旧值）
+    if (scanStart > 0) clearTokenStats(sessionId)
+    return false
+  }
 
   let request = anchor.stats.request
-  for (let i = anchorIndex; !request && i >= 0; i--) {
+  for (let i = anchorIndex; !request && i >= scanStart; i--) {
     const candidate = readContextStatsAnchor(events[i])
     if (!candidate) continue
     if (candidate.turnId && deletedTurnIds.has(candidate.turnId)) continue

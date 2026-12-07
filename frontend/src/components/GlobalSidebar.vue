@@ -363,7 +363,7 @@
 import { getApiErrorStatus, getErrorMessage } from '@/utils/errorMessage'
 import { resolveProjectBucketId } from '@/utils/projectGroupBucket'
 import { resolveGroupWorkspacePath } from '@/utils/newSessionEntry'
-import { NEW_SESSION_ID, SIDEBAR_PINNED_SECTION_LIMIT, SIDEBAR_GROUP_COUNT_STORAGE_KEY } from '@/constants'
+import { ASSISTANT_SESSION_ID, NEW_SESSION_ID, SIDEBAR_PINNED_SECTION_LIMIT, SIDEBAR_GROUP_COUNT_STORAGE_KEY } from '@/constants'
 import { resolveSidebarPageSize } from '@/utils/sidebarPaging'
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, markRaw, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -776,6 +776,11 @@ const navItems = computed(() => [
     shortcut: isElectron ? 'Ctrl N' : 'Ctrl Alt N'
   },
   {
+    key: 'assistant',
+    label: t('ui.sidebar.navAssistant'),
+    icon: Person16Regular
+  },
+  {
     key: 'agents',
     label: t('ui.sidebar.navAgents'),
     icon: 'agent'
@@ -818,8 +823,10 @@ const currentActiveTab = computed(() => {
     // 仅在新建会话时高亮"新建任务"，查看已有会话时不高亮
     const sessionId = route.params.sessionId
     const sessionIdStr = Array.isArray(sessionId) ? sessionId[0] : sessionId
+    if (sessionIdStr === ASSISTANT_SESSION_ID) return 'assistant'
     return sessionIdStr === NEW_SESSION_ID ? 'chat' : ''
   }
+  if (routeName === 'Assistant') return 'assistant'
   if (routeName === 'Agents') return 'agents'
   if (routeName === 'Bots') return 'bots'
   if (routeName === 'SystemSettings') return 'setting'
@@ -1409,6 +1416,8 @@ const handleNavClick = (tab: string) => {
   if (isMobileDevice) layoutStore.setSidebarVisible(false)
   if (tab === 'chat') {
     router.replace({ name: 'Chat', params: { sessionId: NEW_SESSION_ID } })
+  } else if (tab === 'assistant') {
+    router.replace({ name: 'Assistant' })
   } else if (tab === 'agents') {
     router.replace({ name: 'Agents' })
   } else if (tab === 'bots') {

@@ -110,7 +110,7 @@ export interface GetMessagesOptions {
 export interface ISessionContext {
   // === 身份标识 ===
   readonly sessionId: string;
-  readonly sessionType: "web" | "bot" | "sub_agent" | "side_chat";
+  readonly sessionType: "web" | "bot" | "sub_agent" | "side_chat" | "assistant";
   /** 父会话 ID（子代理场景下为主会话 ID，主会话场景下为 null） */
   readonly parentSessionId?: string | null;
   /** 当前会话绑定的智能体 ID（无智能体时为 null） */

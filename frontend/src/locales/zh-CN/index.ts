@@ -10,6 +10,7 @@ import session from './session'
 import ui from './ui'
 import git from './git'
 import trajectory from './trajectory'
+import assistant from './assistant'
 
 export default {
   common,
@@ -24,4 +25,5 @@ export default {
   ui,
   git,
   trajectory,
+  assistant,
 }

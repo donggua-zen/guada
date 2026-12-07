@@ -8,7 +8,7 @@ import {
 } from "vue-router";
 import { createPinia } from "pinia";
 import { useAuthStore } from "./stores/auth";
-import { NEW_SESSION_ID } from "@/constants";
+import { NEW_SESSION_ID, ASSISTANT_SESSION_ID } from "@/constants";
 import NProgress from "nprogress";
 
 import "./tailwind.css";
@@ -100,6 +100,18 @@ const routes = [
         name: "Chat",
         meta: { titleKey: "common.route.chat", requiresAuth: true },
         component: () => import("./components/chat/ChatPage.vue"),
+        // 助理固定会话只走 /assistant（带通道/设置等专属操作），普通聊天路由重定向
+        beforeEnter: (to) =>
+          to.params.sessionId === ASSISTANT_SESSION_ID
+            ? { name: "Assistant" }
+            : true,
+      },
+      {
+        // 个人助理：固定会话入口，复用 ChatPage 的聊天/工作区能力
+        path: "assistant",
+        name: "Assistant",
+        meta: { titleKey: "common.route.assistant", requiresAuth: true },
+        component: () => import("./components/assistant/AssistantPage.vue"),
       },
       {
         path: "agents/:tab?",

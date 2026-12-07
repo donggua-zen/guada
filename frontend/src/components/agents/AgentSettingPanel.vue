@@ -48,7 +48,7 @@
                     <span class="text-xs text-gray-500 dark:text-[#8b8d95]">{{ t('agents.setting.titleHint') }}</span>
                   </div>
                   <div class="w-1/2 flex justify-end">
-                    <GdInput v-model="agentForm.name" :placeholder="t('agents.setting.titlePlaceholder')" class="w-full"  :error="!!errors.name" @blur="validateField('name')" />
+                    <GdInput v-model="agentForm.name" :placeholder="t('agents.setting.titlePlaceholder')" class="w-full" :disabled="props.variant === 'assistant'" :error="!!errors.name" @blur="validateField('name')" />
                   </div>
                 </div>
                 <!-- 智能体描述 -->
@@ -74,7 +74,7 @@
                     </span>
                   </div>
                   <div class="w-1/2">
-                    <GdInput v-model="agentForm.id" :readonly="!props.isNew"
+                    <GdInput v-model="agentForm.id" :readonly="!props.isNew || props.variant === 'assistant'"
                       :placeholder="t('agents.setting.idPlaceholder')" class="w-full font-mono"  :error="!!errors.id" @blur="validateField('id')" />
                   </div>
                 </div>
@@ -494,6 +494,14 @@ const props = defineProps({
       lockedSkillIds: Set<string>
     } | null>,
     default: null
+  },
+  /**
+   * 助理变体：隐藏提示词页、锁定 id/名称。
+   * 个人助理的提示词由后端固定并按下发版本刷新，只能编辑技能/工具/模型等。
+   */
+  variant: {
+    type: String as PropType<'default' | 'assistant'>,
+    default: 'default'
   }
 })
 
@@ -534,7 +542,9 @@ const providers = ref<ModelProvider[]>([]);
 
 // 表单引用
 
-const tabsValue = ref(props.tab)
+const tabsValue = ref(
+  props.variant === 'assistant' && props.tab === 'prompt' ? 'basic' : props.tab,
+)
 
 // 初始表单数据对照（用于检测是否有未保存的变更）
 // 在 loadAllData 全部就绪后记录
@@ -566,7 +576,9 @@ const sidebarGroups = computed(() => [
     label: t('agents.setting.groupBasic'),
     items: [
       { label: t('agents.setting.navBasic'), path: 'basic', icon: Person16Regular },
-      { label: t('agents.setting.navPrompt'), path: 'prompt', icon: Chat16Regular },
+      ...(props.variant === 'assistant'
+        ? []
+        : [{ label: t('agents.setting.navPrompt'), path: 'prompt', icon: Chat16Regular }]),
     ]
   },
   {

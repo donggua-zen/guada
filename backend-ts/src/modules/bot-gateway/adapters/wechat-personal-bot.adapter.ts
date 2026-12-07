@@ -53,6 +53,11 @@ export class WechatPersonalBotAdapter extends BaseBotAdapter {
   }
 
   private getSessionPath(config: BotConfig): string {
+    // 宿主可显式指定凭据文件（个人助理通道用独立目录，避免和机器人中心混在一起）
+    const explicit = config.platformConfig?.sessionPath;
+    if (typeof explicit === "string" && explicit.trim()) {
+      return path.resolve(explicit);
+    }
     const safeId = String(config.id).replace(/[^a-zA-Z0-9._-]/g, "_");
     // 优先使用 USERDATA_DIR（Electron 用户数据目录），其次 DATA_DIR，最后回退到 process.cwd()/data
     const dataDir = process.env.USERDATA_DIR || process.env.DATA_DIR || path.join(process.cwd(), "data");

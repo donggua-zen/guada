@@ -590,6 +590,39 @@ export class JsonlMessageService implements IMessageStore {
   }
 
   /**
+   * 个人助理「新对话」边界。
+   *
+   * 在会话级写锁内追加 `assistant/segment`，由 replayer 清空模型可见态；
+   * 当前段没有任何消息时直接返回 noop，避免用户连点产生一串空边界。
+   */
+  async startAssistantSegment(
+    sessionId: string,
+  ): Promise<{ seq: number; segmentId: string; noop?: boolean }> {
+    return this.runExclusive(sessionId, async () => {
+      await this.ensureReplayReady(sessionId);
+      const state = await this.getState(sessionId);
+      if (state.messages.length === 0) {
+        return {
+          seq: state.lastProcessedSeq,
+          segmentId: '',
+          noop: true,
+        };
+      }
+      const segmentId = generateOrderedMessageId('m');
+      const finalized = await this.append(sessionId, {
+        type: 'assistant/segment',
+        time: Date.now(),
+        data: {
+          segmentId,
+          createdAt: new Date().toISOString(),
+          mode: 'segment',
+        },
+      });
+      return { seq: finalized.seq, segmentId };
+    });
+  }
+
+  /**
    * 每会话写互斥：任务排队串行执行（仅覆盖写入路径）。
    * 读取（getState/getLastProcessedSeq/事件页）不走锁——它们只读缓存/磁盘，
    * 与游标推进无竞争。锁内禁止再调用公开写方法（会排队死锁），

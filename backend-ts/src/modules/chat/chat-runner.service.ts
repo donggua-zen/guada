@@ -60,7 +60,20 @@ export type QueueSource =
    * 协调者投递（主 Agent → 运行中子会话的兜底路径）：目标忙且非 manager 跟踪时，
    * SubAgentManager.deliver 走 enqueueMessage 入队，当前流结束后开新回合投递。
    */
-  | { kind: "coordinator"; senderSessionId?: string; [key: string]: any };
+  | { kind: "coordinator"; senderSessionId?: string; [key: string]: any }
+  /**
+   * 个人助理通道入站。kind 带 channel+conversation+batch 后缀，使不同会话 /
+   * 不同批次在队列里**不会**被按同来源合并（合并批次会串消息、重复回发）；
+   * toMessageSource 走默认，前端按真实用户输入渲染。
+   */
+  | {
+      kind: `assistant_channel:${string}`;
+      channel?: string;
+      conversationId?: string;
+      senderId?: string;
+      senderName?: string;
+      [key: string]: any;
+    };
 
 /**
  * QueueSource → MessageSource（P4b：队列来源真正进入三层消息的 source）

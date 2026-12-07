@@ -10,6 +10,13 @@
         <div v-show="!layoutStore.workspaceVisible" class="absolute inset-0 flex flex-col">
           <PageHeader :title="mainSession?.title || ''">
             <template #title-actions>
+              <AssistantHeaderActions
+                v-if="assistantMode"
+                :busy="assistantSegmentBusy"
+                @new-conversation="startNewAssistantConversation"
+                @channels="assistantChannelsVisible = true"
+                @settings="assistantSettingsVisible = true"
+              />
               <DropdownMenu @command="handleMoreSelect">
                 <div class="header-icon-btn">
                   <MoreHorizontal24Regular class="w-5 h-5" />
@@ -27,7 +34,7 @@
                       <span>{{ t('chat.header.copySessionId') }}</span>
                     </span>
                   </DropdownMenuItem>
-                  <DropdownMenuItem command="clear">
+                  <DropdownMenuItem v-if="!assistantMode" command="clear">
                     <span class="flex items-center gap-2">
                       <Delete16Regular class="w-4 h-4" />
                       <span>{{ t('chat.header.clearRecords') }}</span>
@@ -37,9 +44,14 @@
               </DropdownMenu>
             </template>
           </PageHeader>
+          <AssistantModelNotice
+            v-if="assistantMode"
+            :show="assistantNeedsModel"
+            @settings="assistantSettingsVisible = true"
+          />
           <Teleport :disabled="true" to="#floating-chat">
             <ChatPanel ref="chatPanelRef" :session="mainSession" :session-id="routeSessionId ?? undefined"
-              :sub-sessions="subSessions"
+              :sub-sessions="subSessions" :disable-branch="assistantMode" :disable-side-chat="assistantMode"
               :aside-width="0" :aside-reserve="0"
               @container-resize="onChatContainerResize"
               @select-agent="handleSelectAgent" />
@@ -74,6 +86,13 @@
               <PageHeader :title="mainSession?.title || ''">
                 <!-- 标题后缀操作区：更多操作紧跟标题（不再随右侧操作组右对齐） -->
                 <template #title-actions>
+                  <AssistantHeaderActions
+                    v-if="assistantMode"
+                    :busy="assistantSegmentBusy"
+                    @new-conversation="startNewAssistantConversation"
+                    @channels="assistantChannelsVisible = true"
+                    @settings="assistantSettingsVisible = true"
+                  />
                   <DropdownMenu @command="handleMoreSelect">
                     <div class="header-icon-btn">
                       <MoreHorizontal24Regular class="w-5 h-5" />
@@ -91,7 +110,7 @@
                           <span>{{ t('chat.header.copySessionId') }}</span>
                         </span>
                       </DropdownMenuItem>
-                      <DropdownMenuItem command="clear">
+                      <DropdownMenuItem v-if="!assistantMode" command="clear">
                         <span class="flex items-center gap-2">
                           <Delete16Regular class="w-4 h-4" />
                           <span>{{ t('chat.header.clearRecords') }}</span>
@@ -140,6 +159,11 @@
                   </div>
                 </template>
               </PageHeader>
+              <AssistantModelNotice
+                v-if="assistantMode"
+                :show="assistantNeedsModel"
+                @settings="assistantSettingsVisible = true"
+              />
 
               <!-- 主体：会话面板（恒显主会话；子代理在侧边栏标签打开，同屏并存）。
                    工作区全屏时 pane1 整列收起（display:none），ChatPanel 经 Teleport 搬进
@@ -149,7 +173,7 @@
                    BrowserWebviewLayer（卡片自带 z-index 会形成层叠上下文把浮窗困在下层） -->
               <Teleport :disabled="!layoutStore.workspaceFullscreen" to="#floating-chat">
                 <ChatPanel ref="chatPanelRef" :session="mainSession" :session-id="routeSessionId ?? undefined"
-                  :sub-sessions="subSessions"
+                  :sub-sessions="subSessions" :disable-branch="assistantMode" :disable-side-chat="assistantMode"
                   :aside-width="asideWidth" :aside-reserve="asideReserveWidth"
                   @container-resize="onChatContainerResize"
                   @select-agent="handleSelectAgent">
@@ -218,6 +242,16 @@
       <PageHeader :title="t('chat.welcome.newSession')" />
       <CreateSessionChatPanel @create-session="handleCreateSessionWithMessage" />
     </template>
+
+    <AssistantSettingsDialog
+      v-if="assistantMode"
+      v-model:show="assistantSettingsVisible"
+      @saved="handleAssistantAgentSaved"
+    />
+    <AssistantChannelDialog
+      v-if="assistantMode"
+      v-model:show="assistantChannelsVisible"
+    />
   </div>
 
 
@@ -230,7 +264,12 @@ import { useI18n } from "vue-i18n";
 const { t } = useI18n()
 import { apiService } from "@/services/ApiService";
 import { emitSessionResync } from "@/utils/sessionResync";
-import { NEW_SESSION_ID } from "@/constants";
+import { NEW_SESSION_ID, ASSISTANT_SESSION_ID } from "@/constants";
+import type { AssistantSnapshot } from '@/types/assistant';
+import AssistantSettingsDialog from '@/components/assistant/AssistantSettingsDialog.vue';
+import AssistantChannelDialog from '@/components/assistant/AssistantChannelDialog.vue';
+import AssistantHeaderActions from '@/components/assistant/AssistantHeaderActions.vue';
+import AssistantModelNotice from '@/components/assistant/AssistantModelNotice.vue';
 import { useRouter, useRoute } from 'vue-router';
 import { usePopup } from "@/composables/usePopup";
 import { toast } from '@/components/ui/toastService';
@@ -600,9 +639,23 @@ const sessionGroupStore = useSessionGroupStore();
 // 新建页暂存草稿（切换走再切回时恢复输入内容；创建成功即清空）
 const newSessionDraftStore = useNewSessionDraftStore();
 
+// 个人助理模式：/assistant 路由传入。固定会话 id，不依赖 route.params.sessionId。
+const props = defineProps<{
+  assistantMode?: boolean
+}>()
+
+const assistantSnapshot = ref<AssistantSnapshot | null>(null)
+const assistantSettingsVisible = ref(false)
+const assistantChannelsVisible = ref(false)
+const assistantSegmentBusy = ref(false)
+const assistantNeedsModel = computed(() =>
+  !!props.assistantMode && assistantSnapshot.value?.needsModel === true,
+)
+
 // 路由会话 ID：刷新时同步可用（mainSession 异步就位前的过渡），供 ChatPanel 立即挂载。
 // 输入区/工作目录条等按 ID 依赖，故 new-session 时 ChatPanel 整体不挂载（守卫见模板首行）
 const routeSessionId = computed<string | null>(() => {
+  if (props.assistantMode) return ASSISTANT_SESSION_ID
   const p = route.params.sessionId;
   return Array.isArray(p) ? (p[0] ?? null) : (p ?? null);
 });
@@ -871,6 +924,64 @@ const updateSelectedSession = async (sessionId: string) => {
 };
 
 
+/** 确保个人助理固定会话存在，并同步到 store（路由页面首屏用） */
+async function loadAssistantSnapshot() {
+  if (!props.assistantMode) return
+  try {
+    const snapshot = await apiService.fetchAssistant()
+    assistantSnapshot.value = snapshot
+    if (snapshot?.session) {
+      sessionStore.setSession(snapshot.session)
+    }
+  } catch (err) {
+    console.error('[ChatPage] 加载个人助理失败:', err)
+    toast.error(t('assistant.channel.failed', { error: String(err) }))
+  }
+}
+
+/** 助理设置保存后，把新的 agent 视图合并回当前会话（模型/技能立即生效） */
+function handleAssistantAgentSaved(agent: Agent) {
+  assistantSnapshot.value = assistantSnapshot.value
+    ? {
+        ...assistantSnapshot.value,
+        agent,
+        needsModel: !(assistantSnapshot.value.session?.modelId || agent.modelId),
+      }
+    : assistantSnapshot.value
+  const current = sessionStore.getSession(ASSISTANT_SESSION_ID)
+  if (current) {
+    sessionStore.setSession({ ...current, agent, agentId: agent.id })
+  }
+}
+
+/** 个人助理「新对话」：写边界事件后强制重建时间线 */
+async function startNewAssistantConversation() {
+  if (!props.assistantMode || assistantSegmentBusy.value) return
+  assistantSegmentBusy.value = true
+  try {
+    const result = await apiService.startNewAssistantSegment()
+    if (result.noop) {
+      toast.info(t('assistant.newConversationEmpty'))
+      return
+    }
+    await chatPanelRef.value?.reloadHistory(ASSISTANT_SESSION_ID)
+    toast.success(t('assistant.newConversationSuccess'))
+  } catch (err) {
+    if (getApiErrorStatus(err) === 409) {
+      toast.warning(t('assistant.newConversationBusy'))
+    } else {
+      const e = err as { response?: { data?: { error?: string } }; message?: string }
+      toast.error(
+        t('assistant.channel.failed', {
+          error: e?.response?.data?.error || e?.message || String(err),
+        }),
+      )
+    }
+  } finally {
+    assistantSegmentBusy.value = false
+  }
+}
+
 const handleCreateSessionWithMessage = async (session: CreateSessionRequest, inputMessage: InputMessageState) => {
   if (!authStore.isAuthenticated) {
     // 未登录早退：内容已被输入框自清空，还回草稿避免白丢
@@ -1072,10 +1183,12 @@ window.addEventListener('visibilitychange', onParentVisibility);
 removeParentVisibility = () => window.removeEventListener('visibilitychange', onParentVisibility);
 
 onMounted(async () => {
-  const sessionId = Array.isArray(route.params.sessionId) ? route.params.sessionId[0] : route.params.sessionId;
+  const sessionId = routeSessionId.value;
   unsubscribeSubAgentCreate = apiService.onSessionEvent('sub_agent_create', handleSubAgentCreate);
   unsubscribeSubAgentEnded = apiService.onSessionEvent('sub_agent_ended', handleSubAgentEnded);
-  await updateSelectedSession(sessionId);
+  // 助理固定会话可能还没建（首次使用/被外部清理）：先 ensure 再拉详情
+  if (props.assistantMode) await loadAssistantSnapshot();
+  if (sessionId) await updateSelectedSession(sessionId);
 });
 
 // 工作目录隐藏时重置全屏状态（显示由激活标签驱动，无需重置标签）

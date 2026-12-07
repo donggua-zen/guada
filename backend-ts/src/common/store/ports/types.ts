@@ -10,7 +10,7 @@
  */
 
 /** 会话类型（与 `sessions.session_type` 取值一致） */
-export type SessionType = 'web' | 'bot' | 'sub_agent' | 'side_chat' | 'team' | (string & {});
+export type SessionType = 'web' | 'bot' | 'sub_agent' | 'side_chat' | 'team' | 'assistant' | (string & {});
 
 /**
  * 会话元信息行（领域视图，camelCase）。

@@ -91,6 +91,20 @@
       </div>
     </div>
 
+    <!-- 个人助理「新对话」边界：模型上下文从这里重新开始，历史仍保留在时间线上 -->
+    <div v-else-if="eventType === 'assistant-segment'" class="py-4">
+      <div class="flex items-center gap-3">
+        <span class="h-px flex-1 bg-(--gd-color-border)" />
+        <span class="shrink-0 text-xs font-medium text-(--gd-color-text-subtlest)">
+          {{ t('assistant.divider') }}
+        </span>
+        <span class="h-px flex-1 bg-(--gd-color-border)" />
+      </div>
+      <div class="mt-1.5 text-center text-[11px] text-gray-400 dark:text-gray-500">
+        {{ t('assistant.dividerHint') }}
+      </div>
+    </div>
+
     <!-- 工具截图裁剪完成（维护操作；原文件与路径保留） -->
     <div v-else-if="eventType === 'tool-image-prune'" class="event-card__compaction">
       <span class="event-card__chip event-card__chip--static">

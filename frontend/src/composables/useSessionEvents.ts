@@ -336,7 +336,8 @@ export function useSessionEvents() {
         if (
           payload?.session?.sessionType === "sub_agent" ||
           payload?.session?.sessionType === "bot" ||
-          payload?.session?.sessionType === "side_chat"
+          payload?.session?.sessionType === "side_chat" ||
+          payload?.session?.sessionType === "assistant"
         )
           return;
         if (payload?.session) {
@@ -406,7 +407,8 @@ export function useSessionEvents() {
         if (
           payload?.session?.sessionType === "sub_agent" ||
           payload?.session?.sessionType === "bot" ||
-          payload?.session?.sessionType === "side_chat"
+          payload?.session?.sessionType === "side_chat" ||
+          payload?.session?.sessionType === "assistant"
         )
           return;
 
@@ -483,7 +485,8 @@ export function useSessionEvents() {
         const isSubOrBot =
           sessionType === "sub_agent" ||
           sessionType === "bot" ||
-          sessionType === "side_chat";
+          sessionType === "side_chat" ||
+          sessionType === "assistant";
 
         // 统一写流状态(子 Agent 也写——概览"子代理"区/侧边栏标签据此派生运行状态)
         sessionStore.setStreamStatus(

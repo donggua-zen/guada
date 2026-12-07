@@ -138,6 +138,7 @@ export default {
   // ── 侧边栏 ──
   sidebar: {
     navNewTask: '新建任务',
+    navAssistant: '个人助理',
     navAgents: '智能体',
     navBots: '机器人',
     navKnowledgeBase: '知识库',

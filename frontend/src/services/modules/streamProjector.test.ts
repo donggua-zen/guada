@@ -1572,4 +1572,25 @@ describe("持久化的瞬态帧重放（turn/retry · context/window_changed）"
     expect(notices).toHaveLength(1);
     expect(notices[0].metadata.contextNotice.reason).toBe("token-limit");
   });
+
+  it("assistant/segment 追加分隔事件并保留之前的时间线", () => {
+    foldEvents(store as any, "s1", [
+      ...turnPage("T1", "上一段", "上一段回答"),
+      {
+        type: "assistant/segment",
+        seq: 99,
+        data: {
+          segmentId: "seg-1",
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      },
+    ] as any);
+
+    expect(store.state.turns).toHaveLength(2);
+    expect(store.state.turns[0].id).toBe("T1");
+    expect(store.state.turns[0].messages).toHaveLength(2);
+    expect(store.state.turns[1].kind).toBe("event");
+    expect(store.state.turns[1].metadata.eventType).toBe("assistant-segment");
+    expect(store.state.turns[1].metadata.segmentId).toBe("seg-1");
+  });
 });

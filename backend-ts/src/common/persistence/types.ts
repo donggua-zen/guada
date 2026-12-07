@@ -55,7 +55,12 @@ export type EventType =
    * 模型侧由 replayer 递归折叠（父历史对模型可见）；前端读路径
    * （SessionReplayService）整体过滤，子会话时间线从空白开始。
    */
-  | 'side_chat/inherit';
+  | 'side_chat/inherit'
+  /**
+   * 个人助理「新对话」边界：模型侧折叠时清空此前的可见消息，
+   * 前端仍保留完整时间线并渲染分隔线。仅出现在 sessionType='assistant' 的会话。
+   */
+  | 'assistant/segment';
 
 // ─── 基础事件 ───
 
@@ -621,6 +626,22 @@ export interface ContextWindowChangedData {
   triggerRatio?: number;
   willAutoCompact?: boolean;
   overWindow?: boolean;
+}
+
+// ─── 个人助理新对话边界（assistant/segment）───
+
+/**
+ * 个人助理的对话分段边界。
+ *
+ * 语义：该事件之后的消息构成新的模型可见上下文；之前的消息只保留在日志/UI。
+ * 落库后 replayer 清空可见消息、回合游标、压缩括号、占用锚点与目标状态，
+ * 因此模型不会看到上一段对话。
+ */
+export interface AssistantSegmentData {
+  segmentId: string;
+  createdAt: string;
+  /** 可选来源标记（后续 new_session 模式区分） */
+  mode?: 'segment';
 }
 
 // ─── 会话目标（goal：唯一事实源是 JSONL 事件日志）───

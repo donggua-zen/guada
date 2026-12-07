@@ -52,7 +52,7 @@ export class JsonlSessionContextFactory {
       this.knowledgeBaseService,
       this.bindingState,
       this.sessionMetaStore,
-      () => this.sessionEvents.hasConnectedClients(),
+      () => this.sessionEvents.hasConnectedClientForSession(session.sessionId),
     );
     await context.initialize();
     return context;

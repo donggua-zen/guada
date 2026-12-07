@@ -327,6 +327,17 @@ export interface IMessageStore {
     options?: { expectedRevision?: number; expectedGoalId?: string },
   ): Promise<{ seq: number; revision: number }>;
 
+  /**
+   * 个人助理「新对话」：写入 `assistant/segment` 边界事件。
+   *
+   * 折叠态会清空模型可见消息（历史仍完整留在 JSONL / 前端时间线），
+   * 因此下一条用户消息开始新的模型上下文。写操作与其它持久化写入共用
+   * 会话级串行锁；调用方需自行保证当前没有活跃流。
+   */
+  startAssistantSegment(
+    sessionId: string,
+  ): Promise<{ seq: number; segmentId: string; noop?: boolean }>;
+
   // ─── 会话生命周期 / 内部维护 ───
   /** 懒创建语义：会话不存在则创建存储（新会话/断点恢复前调用） */
   ensureSession(sessionId: string, meta?: Partial<SessionMeta>): Promise<void>;

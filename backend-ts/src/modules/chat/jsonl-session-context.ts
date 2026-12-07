@@ -171,7 +171,7 @@ export interface ContextSnapshot {
 
 export class JsonlSessionContext implements ISessionContext, CompactionDataSource {
   readonly sessionId: string;
-  readonly sessionType: 'web' | 'bot' | 'sub_agent' | 'side_chat';
+  readonly sessionType: 'web' | 'bot' | 'sub_agent' | 'side_chat' | 'assistant';
   readonly parentSessionId?: string | null;
   readonly agentId?: string | null;
   readonly botId?: string | null;
@@ -1142,10 +1142,16 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
    *  2. 进程内有消费者在位（如后台续跑经 chatRunner 带 callbacks 订阅）。
    *
    * bot / 子代理会话没有可见应答面（子代理的审批卡只在用户主动打开该子会话标签时可见），
-   * 一律按"无人应答"处理，避免审批无限期挂住。
+   * 一律按"无人应答"处理，避免审批无限期挂住；个人助理只认桌面 SSE（IM 转发器不能审批）。
    */
   hasAnswerSurface(): boolean {
     if (this.sessionType === "bot" || this.sessionType === "sub_agent") return false;
+    // 个人助理可能由 IM 通道驱动：runner 的 callbacks 订阅者是通道转发器，
+    // 不是能点击审批卡的人。只有桌面 SSE 在线才算有应答面；否则审批 fail-closed，
+    // 避免命令审批无限期挂住整个 IM 回合。
+    if (this.sessionType === "assistant") {
+      return this.answerSurfaceProbe?.() === true;
+    }
     if (this.answerSurfaceProbe?.()) return true;
     return (this.streamManager.getStreamStatus?.(this.sessionId)?.subscriberCount ?? 0) > 0;
   }

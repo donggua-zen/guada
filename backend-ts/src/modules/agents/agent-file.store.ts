@@ -184,6 +184,9 @@ export class AgentFileStore {
   async listAgents(options?: { includeHidden?: boolean }): Promise<AgentDefinition[]> {
     await this.initialize();
     const diskAgents = Array.from(this.cache.values())
+      // 磁盘侧的 internal 智能体（如个人助理）永不进入列表：
+      // 它们只由所属功能按固定 id 读取，不能被新建会话/子代理选中。
+      .filter((c) => c.settings?.hidden !== true)
       .sort((a, b) => {
         if (a.id === DEFAULT_AGENT_ID) return b.id === DEFAULT_AGENT_ID ? 0 : -1;
         if (b.id === DEFAULT_AGENT_ID) return 1;

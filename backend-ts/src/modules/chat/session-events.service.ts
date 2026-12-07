@@ -409,6 +409,20 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * 是否有前端连接正在 watch 指定会话（= 该会话的审批卡有人能看见）。
+   *
+   * 与 `hasConnectedClients` 的区别：全局连接在线不代表用户正看着这个会话。
+   * 个人助理 / 普通会话的审批面判断都应使用本方法，避免把卡片投给正在看
+   * 其它会话的界面后无人应答。
+   */
+  hasConnectedClientForSession(sessionId: string): boolean {
+    for (const connection of this.connections.values()) {
+      if (connection.watchedSessions.has(sessionId)) return true;
+    }
+    return false;
+  }
+
+  /**
    * 注销一条连接（WebSocket close 时调用）。
    *
    * 键即身份：同 clientId 的新连接是独立条目，旧连接 close 只删自己那条。

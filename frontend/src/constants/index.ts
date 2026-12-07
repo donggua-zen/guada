@@ -21,6 +21,10 @@ export const SSH_CONNECTION_ATTACHMENT_TYPE = 'ssh-connection' as const
  */
 export const NEW_SESSION_ID = 'new-session' as const
 
+/** 个人助理固定会话 / 隐藏智能体 id（与后端 personal-assistant.constants 保持一致） */
+export const ASSISTANT_SESSION_ID = 'assistant' as const
+export const ASSISTANT_AGENT_ID = 'guada-personal-assistant' as const
+
 /** 压缩档位选项（i18n key 指向 agents.setting.*） */
 export const COMPRESSION_TIER_OPTIONS = [
   { value: 'off', labelKey: 'agents.setting.tierOff', descKey: 'agents.setting.tierOffDesc' },

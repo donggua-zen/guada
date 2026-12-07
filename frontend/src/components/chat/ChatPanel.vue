@@ -2999,9 +2999,20 @@ function regenerateResponse(turn: Turn) {
 // 将方法暴露给父组件
 // （旧 subscribeToActiveStream 已删：接收唯一链路是 useSessionEvents 的
 //   streamEventHub.subscribeAll——常驻、按 sessionId 路由，本组件无需再"订阅活跃流"）
+/**
+ * 强制从服务端重建当前会话时间线（个人助理「新对话」后调用）。
+ * 先让缓存门禁失效，再走带内快照整页重载；live 事件照常由常驻链路接管。
+ */
+async function reloadHistory(sessionId = currentSessionId.value) {
+  if (!sessionId) return
+  invalidateSessionHistory(sessionStore, sessionId)
+  await loadMessages(sessionId, { isInitial: true, skipIncremental: true })
+}
+
 defineExpose({
   sendMessage: handleSendMessage,
   loadMessages,
+  reloadHistory,
   visibleTurns,
   isStreaming,
   scrollToMessage,

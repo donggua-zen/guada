@@ -21,6 +21,7 @@ import { KnowledgeBaseModule } from "./modules/knowledge-base/knowledge-base.mod
 import { SearchModule } from "./common/search/search.module";
 import { McpClientModule } from "./common/mcp/mcp-client.module";
 import { BotGatewayModule } from "./modules/bot-gateway/bot-gateway.module";
+import { PersonalAssistantModule } from "./modules/personal-assistant/personal-assistant.module";
 import { SkillsModule } from './modules/skills/skills.module';
 import { LlmCoreModule } from './modules/llm-core/providers.module';
 import { SchedulerModule } from './modules/scheduler/scheduler.module';
@@ -79,6 +80,7 @@ import { MobileAccessModule } from './modules/mobile-access/mobile-access.module
     ToolsModule,
     KnowledgeBaseModule,
     BotGatewayModule, // 机器人网关模块
+    PersonalAssistantModule, // 个人助理（固定会话 + 独立微信/飞书通道）
     SchedulerModule,  // 定时任务模块
     SubAgentModule,   // 子 Agent 模块
     WorkflowModule,   // Workflow 子代理编排模块

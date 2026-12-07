@@ -39,6 +39,7 @@ import { createMockMethods, shouldEnableMock } from "./mock/MockApiService";
 // 领域 API 模块
 import { modelApi, type ModelApi } from "./modules/model.api";
 import { agentApi, type AgentApi } from "./modules/agent.api";
+import { assistantApi, type AssistantApi } from "./modules/assistant.api";
 import { sessionApi, type SessionApi } from "./modules/session.api";
 import {
   sessionQueueApi,
@@ -93,6 +94,7 @@ export function parseJsonBody(data: unknown): unknown {
 interface ApiService
   extends ModelApi,
     AgentApi,
+    AssistantApi,
     SessionApi,
     SessionQueueApi,
     WorkspaceApi,
@@ -419,6 +421,7 @@ Object.assign(
   ApiService.prototype,
   modelApi,
   agentApi,
+  assistantApi,
   sessionApi,
   sessionQueueApi,
   workspaceApi,

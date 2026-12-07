@@ -373,7 +373,7 @@ export interface Session {
     data?: Record<string, any> | null
     
     // === Bot 会话专用字段 ===
-    sessionType?: string      // "web" | "bot"
+    sessionType?: string      // "web" | "bot" | "sub_agent" | "side_chat" | "assistant"
     botId?: string            // Bot 实例ID
     platform?: string         // 来源平台: 'qq', 'wechat'
     externalId?: string       // 外部会话标识,格式: "platform:type:nativeId"

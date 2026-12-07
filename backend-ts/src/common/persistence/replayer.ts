@@ -213,6 +213,19 @@ export function foldEvent(
     case 'session/rotate':
       break;
 
+    // ─── 个人助理「新对话」边界 ───
+    // 只清空模型可见态：消息、回合游标、压缩括号、占用锚点、目标状态。
+    // 事件本身仍留在 JSONL，前端展示链路保留完整时间线。
+    case 'assistant/segment': {
+      state.messages = [];
+      state.currentTurnId = null;
+      state.openCompactionSeq = null;
+      state.occupancyAnchor = null;
+      state.goal = null;
+      state.goalFailure = null;
+      break;
+    }
+
     case 'envelope':
       state.envelope = (event.data as unknown) as Envelope;
       break;

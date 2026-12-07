@@ -16,6 +16,7 @@ import {
   parseAgentMarkdown,
 } from "./agent-file.mapper";
 import { isPluginAgentId, PLUGIN_AGENT_ID_PREFIX } from "../plugins/registry/plugin-agent.registry";
+import { ASSISTANT_AGENT_ID } from "../personal-assistant/personal-assistant.constants";
 
 /**
  * 智能体/智能体服务（文件权威）
@@ -82,6 +83,10 @@ export class AgentService {
         `智能体 id 前缀「${PLUGIN_AGENT_ID_PREFIX}」为插件注册智能体保留，不能使用`,
       );
     }
+    // 个人助理的系统 id：固定会话引用它，不能让用户抢先创建
+    if (explicitId === ASSISTANT_AGENT_ID) {
+      throw new BadRequestException("该智能体 id 为个人助理系统保留，不能使用");
+    }
 
     const agent = await this.agentStore.create({
       // 留空则由 store 生成 `agent-<uuid v4>`；不传 undefined 以免覆盖该兜底
@@ -115,10 +120,23 @@ export class AgentService {
 
     const patch: Record<string, any> = {};
     const name = data.name ?? data.title;
-    if (name !== undefined) patch.name = this.readName({ name });
+    // 个人助理是产品内置角色：提示词与名称固定，隐藏标记恒真；
+    // 其余设置（模型/技能/工具/MCP/子代理）仍由助理设置页正常编辑。
+    const isAssistantAgent = agentId === ASSISTANT_AGENT_ID;
+    if (!isAssistantAgent && name !== undefined) patch.name = this.readName({ name });
     if (data.description !== undefined) patch.description = data.description;
     if (data.modelId !== undefined) patch.modelId = data.modelId;
-    if (data.settings !== undefined) patch.settings = data.settings;
+    if (data.settings !== undefined) {
+      patch.settings = isAssistantAgent
+        ? {
+            ...(existing.settings ?? {}),
+            ...(data.settings ?? {}),
+            systemPrompt: existing.settings?.systemPrompt,
+            hidden: true,
+            __personalAssistant: true,
+          }
+        : data.settings;
+    }
 
     const updated = await this.agentStore.update(agentId, patch);
     if (!updated) {
@@ -132,6 +150,10 @@ export class AgentService {
     // （store.delete 另有防御性拦截，此处先行抛 400 让前端可提示）
     if (agentId === DEFAULT_AGENT_ID) {
       throw new BadRequestException("内置默认智能体不可删除");
+    }
+    // 个人助理是固定会话绑定的系统角色，删除会让助理入口永久失效
+    if (agentId === ASSISTANT_AGENT_ID) {
+      throw new BadRequestException("个人助理智能体不可删除");
     }
     // v4：插件注册的智能体随插件卸载/禁用消失，不走删除流程
     if (isPluginAgentId(agentId)) {

@@ -545,6 +545,13 @@ export class SessionService {
     if (!session) {
       throw new HttpException("会话不存在", HttpStatus.NOT_FOUND);
     }
+    // 个人助理是固定入口的常驻会话：归档会让入口指向一个被隐藏的会话
+    if (session.sessionType === "assistant") {
+      throw new HttpException(
+        { error: "个人助理会话不可归档", code: "ASSISTANT_SESSION_PROTECTED" },
+        HttpStatus.BAD_REQUEST,
+      );
+    }
 
     // 归档时校验：流式输出中禁止归档
     if (archived && this.streamManager.hasActiveStream(sessionId)) {
@@ -573,6 +580,10 @@ export class SessionService {
     for (const id of sessionIds) {
       const session = await this.hydrateSession(id);
       if (!session) {
+        skipped.push(id);
+        continue;
+      }
+      if (session.sessionType === "assistant") {
         skipped.push(id);
         continue;
       }
@@ -1202,6 +1213,17 @@ export class SessionService {
       }
     }
 
+    // 个人助理是固定智能体/标题/分组的常驻会话：模型与安全设置可调，
+    // 但身份字段不允许被普通会话更新接口改写。
+    if (session.sessionType === "assistant") {
+      delete updateData.title;
+      delete updateData.groupId;
+      delete updateData.pinned;
+      if (updateData.agentId !== undefined) {
+        delete updateData.agentId;
+      }
+    }
+
     // 模型引用写入边界校验：拒绝解析不到的 id（权威来源是 providers/*.yaml）
     if (updateData.modelId !== undefined) {
       assertResolvableModelRef(this.modelStore, updateData.modelId, 'modelId');
@@ -1259,6 +1281,13 @@ export class SessionService {
     const session = await this.hydrateSession(sessionId);
     if (!session) {
       throw new Error("Session not found");
+    }
+    // 固定入口的常驻会话：删除后助理入口会失效，且通道绑定仍指向该 id
+    if (session.sessionType === "assistant") {
+      throw new HttpException(
+        { error: "个人助理会话不可删除", code: "ASSISTANT_SESSION_PROTECTED" },
+        HttpStatus.BAD_REQUEST,
+      );
     }
 
     // 运行中禁止删除（对齐 archiveSession 的护栏）：主会话或任一子会话
@@ -1357,7 +1386,8 @@ export class SessionService {
       if (
         session.sessionType === "sub_agent" ||
         session.sessionType === "bot" ||
-        session.sessionType === "side_chat"
+        session.sessionType === "side_chat" ||
+        session.sessionType === "assistant"
       ) {
         return {
           title: session.title,
