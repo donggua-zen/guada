@@ -979,6 +979,13 @@ export interface ResolvedPluginInfo {
     loadMode: ToolKitLoadMode;
     activator?: string;
     enabled: boolean;
+    /**
+     * 注册侧作用域（visibleTo）是否放行当前智能体。
+     * false = 这个包本来就不属于当前智能体（设置页应隐藏），
+     * true/缺省 + enabled=false = 属于但被当前智能体配置关闭（设置页可重新打开）。
+     * 可选以兼容旧测试替身/旧调用方；生产端始终写入。
+     */
+    visible?: boolean;
     /** 该工具包注册的工具数量 */
     toolCount: number;
     /** 该工具包注册的提示词数量 */

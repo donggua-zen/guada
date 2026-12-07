@@ -74,9 +74,20 @@ export class PluginsController {
       config?: RolePluginConfig;
       lang?: string;
       includeSystem?: boolean;
+      /**
+       * 正在编辑/查询的智能体 id（可选）。
+       * 用于按 visibleTo 计算工具包/顶层工具可见性；缺省 = 无智能体上下文，
+       * 限定作用域的能力一律 fail-closed。
+       */
+      agentId?: string | null;
     },
   ) {
-    const resolved = await this.pluginManager.resolvePlugins(undefined, body?.config, true);
+    const resolved = await this.pluginManager.resolvePlugins(
+      undefined,
+      body?.config,
+      true,
+      body?.agentId ?? null,
+    );
     const nlsLocale = this.toNlsLocale(body?.lang);
     const includeSystem = body?.includeSystem === true;
 
@@ -145,6 +156,7 @@ export class PluginsController {
             description: this.nlsService.resolveString(r.plugin.id, k.description || "", nlsLocale),
             loadMode: k.loadMode,
             enabled: k.enabled,
+            visible: k.visible,
             toolCount: k.toolCount,
             promptCount: k.promptCount,
           })),

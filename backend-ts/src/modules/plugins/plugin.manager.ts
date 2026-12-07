@@ -472,12 +472,22 @@ export class PluginManager {
     session?: ISessionContext,
     roleCfg?: RolePluginConfig,
     skipHandler = false,
+    /**
+     * 可见性判定用的智能体 id 覆盖（无 session 的查询路径用）。
+     * 例如智能体设置页的 /plugins/query：没有会话，但必须按「正在编辑的智能体」
+     * 解析 visibleTo，否则插件专属能力会被错误地放大/隐藏。
+     */
+    visibilityAgentId?: string | null,
   ): Promise<ResolvedPluginInfo[]> {
+    const agentId =
+      visibilityAgentId !== undefined
+        ? visibilityAgentId
+        : (session?.agentId ?? null);
     // 全局层 → 智能体层：两个配置各自独立解析，互不耦合
     const stateMap = await this.resolveGlobalLayer();
     this.applyRoleLayer(stateMap, roleCfg);
-    this.applyVisibilityLayer(stateMap, session?.agentId ?? null);
-    this.applyLockedKitLayer(stateMap, session?.agentId ?? null);
+    this.applyVisibilityLayer(stateMap, agentId);
+    this.applyLockedKitLayer(stateMap, agentId);
     const kitAvailability = this.buildKitAvailability(stateMap, roleCfg);
 
     const result: ResolvedPluginInfo[] = [];
@@ -489,6 +499,7 @@ export class PluginManager {
           session,
           roleCfg,
           kitAvailability,
+          agentId,
         ),
       );
     }
@@ -715,6 +726,8 @@ export class PluginManager {
     session?: ISessionContext,
     roleCfg?: RolePluginConfig,
     kitAvailability?: Map<string, boolean>,
+    /** 可见性判定用智能体 id（由 resolvePlugins 统一计算） */
+    visibilityAgentId: string | null = session?.agentId ?? null,
   ): Promise<ResolvedPluginInfo> {
     const manifest = state.manifest;
     const allTools = [
@@ -736,6 +749,11 @@ export class PluginManager {
           loadMode: k.def.loadMode || "eager",
           activator: k.def.activator,
           enabled: false,
+          // 运行时可见性（与 enabled 解耦）：插件专属能力在无会话/其他智能体下
+          // 仍应让消费方知道"这个包存在但我不该看见"，设置页据此直接隐藏。
+          visible:
+            k.def.governance === "self" ||
+            isVisibleToAgent(k.def.visibleTo, manifest.id, visibilityAgentId),
           toolCount: k.tools.length,
           promptCount: k.prompts.length,
         })),
@@ -751,7 +769,7 @@ export class PluginManager {
     ].filter(
       // v4：顶层工具的作用域声明——其他智能体/无智能体上下文时不可见。
       // findTool 执行侧同样从 enabledTools 查找，自然 fail-closed。
-      (t) => isVisibleToAgent(t.visibleTo, manifest.id, session?.agentId ?? null),
+      (t) => isVisibleToAgent(t.visibleTo, manifest.id, visibilityAgentId),
     );
     const enabledToolKits: ResolvedPluginInfo["enabledToolKits"] = [];
 
@@ -759,6 +777,12 @@ export class PluginManager {
       // 自治理工具包不参与智能体层过滤：applyRoleLayer 写入的 deniedToolkits 对其无效。
       // 这是 handler 必然被执行的前提——被 deny 的工具包会跳过 handler 直接取静态默认值。
       const isSelfGoverned = kitReg.def.governance === "self";
+      // 可见性（visibleTo）与消费侧 enabled 解耦：设置页需要区分
+      // 「被当前智能体配置关掉」（仍展示、可重新打开）和
+      // 「本来就不属于这个智能体」（直接隐藏，不允许通过配置复活）。
+      const visible =
+        isSelfGoverned ||
+        isVisibleToAgent(kitReg.def.visibleTo, manifest.id, visibilityAgentId);
       const denied =
         !isSelfGoverned && state.deniedToolkits.has(kitReg.def.id);
       // requiresAnyKits 依赖判定（OR 语义）：声明的生产者工具包全部不可用时整包隐藏。
@@ -799,6 +823,7 @@ export class PluginManager {
         loadMode,
         activator,
         enabled: !denied,
+        visible,
         toolCount: kitReg.tools.length,
         promptCount: kitReg.prompts.length,
       });

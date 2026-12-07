@@ -20,7 +20,7 @@ export interface SettingsApi {
   queryPlugins(
     config?: PluginQueryConfig,
     lang?: string,
-    opts?: { includeSystem?: boolean },
+    opts?: { includeSystem?: boolean; agentId?: string | null },
   ): Promise<PluginQueryResult>;
   updateGlobalToolStatus(pluginId: string, enabled: boolean): Promise<{ success: boolean }>;
   reloadPlugin(pluginId: string): Promise<{ success: boolean }>;
@@ -43,6 +43,12 @@ export interface PluginQueryToolkit {
   description?: string
   loadMode?: string
   enabled?: boolean
+  /**
+   * 注册侧 visibleTo 是否放行当前查询智能体。
+   * false = 插件专属能力不属于当前智能体，设置页应直接隐藏；
+   * true + enabled=false = 属于但被当前智能体配置关闭，仍可展示并重新打开。
+   */
+  visible?: boolean
   toolCount?: number
   promptCount?: number
 }
@@ -267,7 +273,7 @@ export const settingsApi: SettingsApi = {
     this: ApiContext,
     config?: PluginQueryConfig,
     lang?: string,
-    opts?: { includeSystem?: boolean },
+    opts?: { includeSystem?: boolean; agentId?: string | null },
   ) {
     return await this._request<PluginQueryResult>("/plugins/query", {
       method: "POST",
@@ -275,6 +281,7 @@ export const settingsApi: SettingsApi = {
         config,
         ...(lang ? { lang } : {}),
         ...(opts?.includeSystem ? { includeSystem: true } : {}),
+        ...(opts?.agentId !== undefined ? { agentId: opts.agentId } : {}),
       },
     });
   },

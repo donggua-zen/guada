@@ -1105,6 +1105,24 @@ function initKitSettings(stored: Record<string, boolean> = {}) {
 
 // 加载本地工具列表
 async function loadLocalTools() {
+  // 设置页没有会话上下文，必须显式把「正在编辑的智能体」传给后端，
+  // 让 visibleTo 按该智能体解析；否则插件专属能力会被错误地展示/隐藏。
+  const agentId = props.data?.id || undefined;
+  const applyQueryResult = (plugins: PluginQueryPlugin[]): PluginQueryPlugin[] =>
+    plugins
+      .filter(
+        (p) =>
+          p.enabled &&
+          !(DEDICATED_PLUGIN_IDS as readonly string[]).includes(p.pluginId),
+      )
+      // visible=false：该能力包由插件声明为别的智能体专属，设置页直接隐藏，
+      // 不允许通过智能体配置把它“复活”（运行时 applyVisibilityLayer 也会拒绝）。
+      .map((p) => ({
+        ...p,
+        toolkits: (p.toolkits || []).filter((k) => k.visible !== false),
+      }))
+      .filter((p) => p.toolkits.length > 0);
+
   try {
     const stored = { ...agentToolSettings.value };
     // 根据当前 UI 状态动态构建查询配置（工具包粒度预览）
@@ -1121,31 +1139,23 @@ async function loadLocalTools() {
         queryConfig[pid] = { toolkits_deny: list };
       }
 
-      const response = await apiService.queryPlugins(queryConfig, getLocale());
+      const response = await apiService.queryPlugins(queryConfig, getLocale(), {
+        agentId,
+      });
 
-      const plugins = response.plugins || [];
-      // 本地工具列表：后端已过滤 system 插件；此处只保留全局启用的插件
-      // （全局关闭的插件其工具包对智能体层不可见，二级过滤），
-      // 并排除不参与通用网格的自治理/专用插件（mcp/skill/sub_agent/jobs）
-      localTools.value = plugins.filter(
-        (p) =>
-          p.enabled &&
-          !(DEDICATED_PLUGIN_IDS as readonly string[]).includes(p.pluginId),
-      );
+      localTools.value = applyQueryResult(response.plugins || []);
       initKitSettings(stored);
     } else {
       // 全部禁用：仅传 strategy，由后端拒绝所有非受保护插件的能力包
-      const response = await apiService.queryPlugins({
-        __strategy: 'deny_nonsystem',
-      }, getLocale());
-
-      const plugins = response.plugins || [];
-      // 全部禁用模式下仍只展示全局启用的插件（全局关闭的插件工具包不可见）
-      localTools.value = plugins.filter(
-        (p) =>
-          p.enabled &&
-          !(DEDICATED_PLUGIN_IDS as readonly string[]).includes(p.pluginId),
+      const response = await apiService.queryPlugins(
+        {
+          __strategy: 'deny_nonsystem',
+        },
+        getLocale(),
+        { agentId },
       );
+
+      localTools.value = applyQueryResult(response.plugins || []);
       initKitSettings(stored);
     }
   } catch (error) {
