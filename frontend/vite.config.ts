@@ -7,6 +7,7 @@ import clean from 'vite-plugin-clean'
 
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
+import svgLoader from 'vite-svg-loader'
 import type { PluginOption } from 'vite'
 
 // https://vite.dev/config/
@@ -23,6 +24,10 @@ export default defineConfig({
       },
     }),
     tailwindcss(),
+    // 图标资源：import X from './x.svg?component' 编译为 Vue 组件（保留 currentColor 继承）。
+    // svgo 关闭：默认优化会删掉 viewBox —— 图标靠 CSS 覆盖成 18/16px，没有 viewBox 就不缩放，
+    // 内容会被裁切；同时它会烘焙 transform 并改写 stroke-width（设置齿轮的 0.88 缩放）。
+    svgLoader({ svgo: false }),
     visualizer({
       open: false,
       gzipSize: true,

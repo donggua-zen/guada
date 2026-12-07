@@ -38,7 +38,7 @@
 <script setup lang="ts">
 import { useLayoutStore } from '@/stores/layout'
 import { useI18n } from 'vue-i18n'
-import LeftBarIcon from './icons/LeftBarIcon.vue'
+import LeftBarIcon from '@/assets/icons/misc/left-bar.svg?component'
 import { useFullscreen } from '@/composables/useFullscreen'
 
 const { t } = useI18n()

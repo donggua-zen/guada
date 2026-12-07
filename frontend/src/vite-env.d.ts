@@ -48,6 +48,13 @@ declare module '*.svg' {
   export default src
 }
 
+// vite-svg-loader：显式加 ?component 时才作为 Vue 组件导入（裸 *.svg 仍是 URL）
+declare module '*.svg?component' {
+  import type { DefineComponent } from 'vue'
+  const component: DefineComponent<{}>
+  export default component
+}
+
 // 环境变量声明
 interface ImportMetaEnv {
   readonly VITE_APP_TITLE: string

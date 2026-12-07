@@ -13,8 +13,7 @@
         :class="currentActiveTab === item.key
           ? 'nav-item-active bg-(--gd-color-sidebar-bg-active) text-(--gd-color-sidebar-text-active)'
           : 'text-(--gd-color-text) hover:bg-(--gd-color-sidebar-bg-hover) hover:text-(--gd-color-sidebar-text-hover)'">
-        <SidebarIcon v-if="typeof item.icon === 'string'" :name="item.icon" class="w-4.5 h-4.5 shrink-0" />
-        <component v-else :is="item.icon" class="w-4.5 h-4.5 shrink-0" />
+        <component :is="item.icon" class="w-4 h-4 shrink-0" />
         <span class="text-sm font-medium flex-1 truncate">{{ item.label }}</span>
         <span v-if="item.shortcut"
           class="text-[10px] leading-none font-mono text-gray-400 dark:text-gray-500 select-none">
@@ -272,7 +271,7 @@
             </div>
           </div>
           <DropdownMenuItem command="settings">
-            <SidebarIcon name="settings" class="w-4 h-4 mr-2" />
+            <SettingsIcon class="w-4 h-4 mr-2" />
             {{ t('ui.sidebar.settingsCenter') }}
           </DropdownMenuItem>
           <DropdownMenuItem v-if="authStore.authRequired" command="logout" class="border-t border-(--gd-color-border)">
@@ -285,7 +284,7 @@
       <!-- 移动访问：手机端远程控制入口（仅桌面端） -->
       <div v-if="isElectron" v-tooltip:bottom="t('ui.sidebar.mobileAccess')" @click="mobileAccessDialogVisible = true"
           class="relative flex items-center justify-center px-2.5 py-2 rounded-lg cursor-pointer transition-all duration-200 shrink-0 text-(--gd-color-text-gray) hover:bg-(--gd-color-sidebar-bg-hover) hover:text-(--gd-color-sidebar-text-hover)">
-          <SidebarIcon name="phone" class="w-4 h-4" />
+          <PhoneIcon class="w-4 h-4" />
           <span v-if="mobileAccessActive" class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
         </div>
 
@@ -295,7 +294,7 @@
           :class="currentActiveTab === 'setting'
             ? 'bg-(--gd-color-sidebar-bg-active) text-(--gd-color-sidebar-text-active)'
             : 'text-(--gd-color-text-gray) hover:bg-(--gd-color-sidebar-bg-hover) hover:text-(--gd-color-sidebar-text-hover)'">
-          <SidebarIcon name="settings" class="w-4 h-4" />
+          <SettingsIcon class="w-4 h-4" />
         </div>
     </div>
   </div>
@@ -389,7 +388,16 @@ import DropdownMenu from './ui/DropdownMenu.vue'
 import DropdownMenuItem from './ui/DropdownMenuItem.vue'
 import GroupEditDialog from './session/GroupEditDialog.vue'
 import GroupIcon from './session/GroupIcon.vue'
-import SidebarIcon from './icons/SidebarIcon.vue'
+// 侧栏图标为 src/assets/icons/sidebar/*.svg；?component 让 vite-svg-loader 输出 Vue 组件，
+// 保留 currentColor 继承与 class 透传（尺寸仍由使用处的 w-4.5 / w-4 决定）。
+import NewTaskIcon from '@/assets/icons/sidebar/new-task.svg?component'
+import AgentIcon from '@/assets/icons/sidebar/agent.svg?component'
+import BotIcon from '@/assets/icons/sidebar/bot.svg?component'
+import KnowledgeIcon from '@/assets/icons/sidebar/knowledge.svg?component'
+import PluginsIcon from '@/assets/icons/sidebar/plugins.svg?component'
+import ScheduleIcon from '@/assets/icons/sidebar/schedule.svg?component'
+import PhoneIcon from '@/assets/icons/sidebar/phone.svg?component'
+import SettingsIcon from '@/assets/icons/sidebar/settings.svg?component'
 import GdDialog from '@/components/ui/GdDialog.vue'
 import GdCheckbox from '@/components/ui/GdCheckbox.vue';
 import GdButton from '@/components/ui/GdButton.vue'
@@ -772,7 +780,7 @@ const navItems = computed(() => [
   {
     key: 'chat',
     label: t('ui.sidebar.navNewTask'),
-    icon: 'new-task',
+    icon: NewTaskIcon,
     shortcut: isElectron ? 'Ctrl N' : 'Ctrl Alt N'
   },
   {
@@ -783,27 +791,27 @@ const navItems = computed(() => [
   {
     key: 'agents',
     label: t('ui.sidebar.navAgents'),
-    icon: 'agent'
+    icon: AgentIcon
   },
   {
     key: 'bots',
     label: t('ui.sidebar.navBots'),
-    icon: 'bot'
+    icon: BotIcon
   },
   {
     key: 'knowledge-base',
     label: t('ui.sidebar.navKnowledgeBase'),
-    icon: 'knowledge'
+    icon: KnowledgeIcon
   },
   {
     key: 'plugins',
     label: t('ui.sidebar.navPlugins'),
-    icon: 'plugins'
+    icon: PluginsIcon
   },
   {
     key: 'scheduler',
     label: t('ui.sidebar.navScheduler'),
-    icon: 'schedule'
+    icon: ScheduleIcon
   },
   // v3：插件全页工作台（`main` slot）自动出现在导航里，无需插件改宿主
   ...pluginSlots

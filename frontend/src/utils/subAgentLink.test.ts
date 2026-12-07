@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 // subAgentLink → toolDisplay 的依赖链在 node 测试环境不可用，与 toolDisplay.test.ts 同样 mock
 vi.mock("@/locales", () => ({ t: (k: string) => k }));
-vi.mock("@/components/icons/Terminal.vue", () => ({ default: {} }));
+vi.mock("@/assets/icons/misc/terminal.svg?component", () => ({ default: {} }));
 import { resolveSubAgentLink, findToolResponse } from "./subAgentLink";
 import type { ToolCall } from "./toolDisplay";
 

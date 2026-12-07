@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 // toolDisplay 依赖链中的 locales / 图标组件在 node 测试环境不可用，mock 掉。
 // t 用 vi.fn 包一层：默认仍是返回 key（既有断言不变），但可断言具名插值确实传了。
 vi.mock("@/locales", () => ({ t: vi.fn((k: string) => k) }));
-vi.mock("@/components/icons/Terminal.vue", () => ({ default: {} }));
+vi.mock("@/assets/icons/misc/terminal.svg?component", () => ({ default: {} }));
 import { t } from "@/locales";
 import {
   setPluginToolDisplays,

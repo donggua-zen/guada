@@ -192,6 +192,8 @@
   --gd-dialog-gap: 8px;
 
   /* 浮层层级：统一管理，避免各处裸写 z-index */
+  /* 插件全局浮层：高于 webview(40)/悬浮聊天(100)，低于命令面板(1000)/弹窗(2000) */
+  --gd-z-plugin-overlay: 120;
   --gd-z-modal: 2000;
   --gd-z-popover: 3000;
   --gd-z-element: 4000;
@@ -1065,6 +1067,29 @@ html.dark img[src*="images/models/OpenAI.svg"],
 html.dark img[src*="images/providers/openai.svg"],
 html.dark img[src*="images/providers/openai-response.svg"] {
   filter: invert(0.92);
+}
+
+/* 侧栏自绘图标（src/assets/icons/sidebar/*.svg，经 vite-svg-loader 变成组件）。
+   当前为「单色线性」：只描边、不填面，与项目里绝大多数 Fluent 图标保持一致。
+   墨色不写死，由使用处的 color 决定（导航项 --gd-color-text、底部操作
+   --gd-color-text-gray），因此主题预设、hover、选中换色时自动跟随，无暗色分支。
+   若要恢复双色（面 = 同一 currentColor 的 16% / 30% alpha），把下面三处
+   fill: none 改回 fill: currentColor + fill-opacity: 0.16（次级面 0.3），
+   gd-ic-cutout 改回 fill: var(--gd-color-sidebar-bg)。 */
+.gd-ic-plane,
+.gd-ic-accent {
+  fill: none;
+}
+
+/* 机器人眼睛这类实心点保留填充，属线条图标里的常规强调 */
+.gd-ic-solid {
+  fill: currentColor;
+  stroke: none;
+}
+
+/* 齿轮中心圆：单色下只画圈，不再"挖洞" */
+.gd-ic-cutout {
+  fill: none;
 }
 
 /* ==================== 移动端适配（html.mobile 门控，Electron 永不命中） ==================== */

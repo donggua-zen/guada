@@ -1,7 +1,7 @@
 import { beforeEach, describe, it, expect, vi } from "vitest";
 // toolWorkspace 依赖 toolDisplay，后者会间接加载 locales / 图标组件；node 测试环境按既有约定 mock。
 vi.mock("@/locales", () => ({ t: vi.fn((k: string) => k) }));
-vi.mock("@/components/icons/Terminal.vue", () => ({ default: {} }));
+vi.mock("@/assets/icons/misc/terminal.svg?component", () => ({ default: {} }));
 import {
   formatArgsTextWithRemote,
   getRemoteWorkspaceName,
