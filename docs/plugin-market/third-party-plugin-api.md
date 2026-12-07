@@ -329,9 +329,14 @@ api.registerHook({
 
 | slot | 位置 | meta | props |
 |---|---|---|---|
-| `settings` | 设置页侧边栏 | 需要 `meta.label` | — |
-| `main` | 全页工作台（左导航自动出现入口） | 需要 `meta.label` / `meta.icon` | `{ pluginId, sessionId: null, host }` |
-| `conversation.side.panel` | 对话右侧 dock（页签） | 需要 `meta.label` | `{ pluginId, sessionId, host }` |
+| `settings` | 设置页侧边栏 | 需要 `meta.label` | `{ pluginId, host }` + 静态 props |
+| `main` | 全页工作台（左导航自动出现入口） | 需要 `meta.label` / `meta.icon` | `{ pluginId, sessionId: null, host }` + 静态 props |
+| `conversation.side.panel` | 对话右侧 dock（页签） | 需要 `meta.label` | `{ pluginId, sessionId, host }` + 静态 props |
+| `overlay` | 全局浮层（跨路由常驻） | 可选 | `{ pluginId, sessionId, host }` + 静态 props |
+
+`overlay` 约定：容器 `pointer-events:none`，插件根节点自行 `pointer-events:auto`；
+层级用 `--gd-z-plugin-overlay`（默认 120）；`loadMode: "immediate"` 可让脚本在启动时预载；
+Electron 下覆盖标题栏时加 `-webkit-app-region: no-drag`。`shell.overlay` 为历史别名。
 
 已规划（宿主实现后可用）：
 
@@ -340,7 +345,6 @@ api.registerHook({
 | `conversation.header.actions` | 会话标题右侧 |
 | `conversation.composer.toolbar` | 输入框工具条 |
 | `conversation.message.node` | 消息节点 |
-| `shell.overlay` | 全局浮层 |
 
 > 在宿主实现前，注册这些 slot 不会渲染；不会报错。
 

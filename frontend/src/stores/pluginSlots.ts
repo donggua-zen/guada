@@ -33,6 +33,8 @@ export interface SlotItem {
   props?: Record<string, unknown>
   /** slot 消费方读取的元数据（如设置页的 label） */
   meta?: Record<string, unknown>
+  /** 加载策略：immediate 在清单下发后立即预载脚本，lazy 在首次渲染时加载 */
+  loadMode?: 'immediate' | 'lazy'
   /** 插件资源版本号，拼静态资源 URL 用 */
   rev?: string
   /**
@@ -195,12 +197,16 @@ export const usePluginSlots = defineStore('pluginSlots', {
         }
       }
 
+      const allItems: SlotItem[] = []
       for (const [slot, items] of Object.entries(slots)) {
         for (const item of items) {
           this.prepareExternal(item)
+          allItems.push(item)
         }
         this.slots[slot] = items.map(markRaw)
       }
+      // loadMode=immediate：清单下发即预载，不等首次渲染（overlay 等常驻 UI 依赖此语义）
+      this.preloadImmediate(allItems)
       this.syncThemes(themes)
       void this.syncSkins(skins)
       this.version++
@@ -213,7 +219,7 @@ export const usePluginSlots = defineStore('pluginSlots', {
      * 这里只处理「当前生效的富主题被移除」的回退。
      */
     async syncSkins(skins: unknown[]) {
-      const rich = (skins || []) as Array<Record<string, any>>
+      const rich = (skins || []) as Array<Record<string, unknown>>
       if (rich.length === 0 && activeThemeId() && isRichTheme(getThemePreset(activeThemeId()!))) {
         // 插件被禁用/卸载：富主题清单清空，但主题 id 还指向它
         removeTheme()
@@ -248,14 +254,14 @@ export const usePluginSlots = defineStore('pluginSlots', {
               pluginId: t.pluginId,
               cssFile: t.cssFile,
               // v3：富主题字段（原「皮肤」）
-              cssFiles: (t as any).cssFiles,
-              runtimeScript: (t as any).runtimeScript,
-              assetBase: (t as any).assetBase,
-              bodyAttribute: (t as any).bodyAttribute,
-              settings: (t as any).settings,
-              preview: (t as any).preview,
-              ownsBackground: (t as any).ownsBackground,
-              recommendedThemes: (t as any).recommendedThemes,
+              cssFiles: t.cssFiles,
+              runtimeScript: t.runtimeScript,
+              assetBase: t.assetBase,
+              bodyAttribute: t.bodyAttribute,
+              settings: t.settings,
+              preview: t.preview,
+              ownsBackground: t.ownsBackground,
+              recommendedThemes: t.recommendedThemes,
               rev: t.rev,
             },
             cssUrl: this.themeCssUrl(t),
@@ -316,6 +322,27 @@ export const usePluginSlots = defineStore('pluginSlots', {
         url: `${base}/plugins/${item.pluginId}/assets/${dir}/${item.component}.js?rev=${rev}`,
         cssUrl: `${base}/plugins/${item.pluginId}/assets/${dir}/${item.component}.css?rev=${rev}`,
       })
+    },
+
+    /**
+     * 预载声明为 immediate 的插件产物。
+     *
+     * 必须在 prepareExternal 之后调用；失败只告警，不影响其余 slot：
+     * 真正需要该组件的渲染点仍有 defineAsyncComponent 的加载/错误边界兜底。
+     */
+    preloadImmediate(items: SlotItem[]) {
+      for (const item of items) {
+        if (item.loadMode !== 'immediate') continue
+        if (!item.component || item.component.startsWith('builtin:')) continue
+        const id = slotModuleId(item)
+        try {
+          void moduleLoader()
+            .import(id)
+            .catch((e) => console.warn(`[pluginSlots] immediate preload failed: ${id}`, e))
+        } catch (e) {
+          console.warn(`[pluginSlots] immediate preload unavailable: ${id}`, e)
+        }
+      }
     },
 
     // 从所有 slot 移除某插件的条目（插件禁用时）

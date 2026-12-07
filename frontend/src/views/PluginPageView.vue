@@ -11,7 +11,7 @@
       v-else
       :is="resolved.component"
       :key="resolved.pluginId + ':' + resolved.component"
-      v-bind="resolved.extraProps"
+      v-bind="resolved.slotProps"
     />
   </div>
 </template>
@@ -23,6 +23,7 @@ import { useI18n } from 'vue-i18n'
 
 import { usePluginSlots } from '@/stores/pluginSlots'
 import { usePluginHost } from '@/services/plugin-host'
+import { buildSlotProps } from '@/utils/pluginSlotProps'
 
 /**
  * 插件全页工作台（v3 `main` slot）
@@ -56,7 +57,7 @@ const resolved = computed(() => {
   return {
     pluginId: item.pluginId,
     component: item.component,
-    extraProps: { pluginId: item.pluginId, sessionId: null, host },
+    slotProps: buildSlotProps(item, { pluginId: item.pluginId, sessionId: null, host }),
   }
 })
 

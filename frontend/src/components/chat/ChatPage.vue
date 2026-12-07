@@ -209,7 +209,7 @@
                       <div class="flex-1 min-h-0">
                         <component v-if="activePluginPanel" :is="activePluginPanel.component"
                           :key="activePluginPanel.pluginId + ':' + activePluginPanel.slotKey"
-                          v-bind="{ pluginId: activePluginPanel.pluginId, sessionId: mainSession?.id ?? null, host: pluginHost }" />
+                          v-bind="buildSlotProps(activePluginPanel, { pluginId: activePluginPanel.pluginId, sessionId: mainSession?.id ?? null, host: pluginHost })" />
                         <OverviewPanel v-else-if="asideWidth > 0" :session-id="mainSession?.id ?? null"
                           :agent="mainSession?.agent ?? null" />
                       </div>
@@ -288,6 +288,7 @@ import { writeTextToClipboard } from '@/utils/clipboard';
 import { previewFile } from '@/utils/workspacePreview';
 import { beginSessionOpenTrace, traceSessionOpen, perfStart } from '@/utils/perf';
 import { getApiErrorStatus } from '@/utils/errorMessage';
+import { buildSlotProps } from '@/utils/pluginSlotProps';
 import type { Session, CreateSessionRequest, InputMessageState } from '@/types/session';
 import type { Agent } from '@/types/agent';
 import type { SessionEvent } from '@/services/modules/SessionEventsService';

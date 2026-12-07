@@ -28,8 +28,8 @@
   <!-- 浏览器 Webview 浮层（跨会话持久，fixed 定位覆盖在预览占位区域上方） -->
   <BrowserWebviewLayer />
 
-  <!-- 全局浮层锚点（v2.2 皮肤/插件用；本身不可见，只提供定位上下文） -->
-  <div data-gd-slot="overlay" class="pointer-events-none fixed inset-0 z-[9999] hidden"></div>
+  <!-- 插件全局浮层（v4）：跨路由常驻，容器不拦截指针，层级走 --gd-z-plugin-overlay -->
+  <GlobalPluginOverlay />
 </template>
 
 <script setup lang="ts">
@@ -49,6 +49,7 @@ import GlobalSidebar from './GlobalSidebar.vue'
 import CustomTitlebar from './CustomTitlebar.vue'
 import BrowserWebviewLayer from './BrowserWebviewLayer.vue'
 import FloatingChatPanel from './chat/FloatingChatPanel.vue'
+import GlobalPluginOverlay from './plugins/GlobalPluginOverlay.vue'
 
 const layoutStore = useLayoutStore()
 const sessionStore = useSessionStore()

@@ -162,6 +162,21 @@ module.exports = MyPlugin;
 | `registerSkin(reg)` | v3 | 富主题（`registerSkin` 是 `registerTheme` 的别名） |
 | `registerAttachmentType(reg)` | v1 | 自定义附件类型 |
 
+已消费的 slot 名：`settings`、`main`、`conversation.side.panel`、`overlay`。
+
+`overlay` 是 **v4 起接线的全局浮层**（`shell.overlay` 为历史别名）：
+
+- 容器固定在视口上、`pointer-events:none`，跨路由常驻；插件根节点必须自己声明
+  `pointer-events:auto`，否则可见但不可点。
+- 层级走 `--gd-z-plugin-overlay`（默认 120：高于 webview/悬浮聊天，低于命令面板/弹窗/Toast）。
+- 注入 props：`{ pluginId, sessionId, host }`；`registerSlot({ props })` 的静态值先合并，
+  注入项覆盖同名键。
+- `loadMode: "immediate"` 在清单下发后预载脚本，适合常驻浮层；仍建议首次播放等
+  重副作用等用户手势。
+- Electron 下若浮层可能覆盖标题栏，根节点加 `-webkit-app-region: no-drag`。
+- 插件禁用/卸载时宿主卸载组件并移除其 `<Component>.css`；插件仍需自行停止音频、
+  清定时器、移除自注入的 `<style>`。
+
 ### 3.5 前后端通道
 
 | 方法 | 版本 | 生效方式 |

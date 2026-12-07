@@ -116,7 +116,7 @@
                             <template v-else-if="isPluginTab">
                                 <component
                                     :is="activePluginItem?._item.component"
-                                    v-bind="activePluginItem?._item.props"
+                                    v-bind="activePluginSlotProps"
                                 />
                             </template>
                         </div>
@@ -186,6 +186,8 @@ import { usePluginSlots, type ResolvedSlotItem } from '../../stores/pluginSlots'
 import { PuzzleCube20Regular } from '@vicons/fluent'
 import { useLayoutStore } from '@/stores/layout'
 import { isMobileDevice } from '@/composables/useDevice'
+import { usePluginHost } from '@/services/plugin-host'
+import { buildSlotProps } from '@/utils/pluginSlotProps'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -383,6 +385,13 @@ const isPluginTab = computed(() => currentTabValue.value.startsWith('plugin:'))
 const activePluginItem = computed(() =>
   pluginSidebarItems.value.find((i) => i.path === currentTabValue.value),
 )
+// 设置页 slot 也统一注入宿主动态上下文；静态 props 仍由 registerSlot 声明
+const pluginHost = usePluginHost()
+const activePluginSlotProps = computed(() => {
+  const item = activePluginItem.value?._item
+  if (!item) return {}
+  return buildSlotProps(item, { pluginId: item.pluginId, host: pluginHost })
+})
 
 const isMac = typeof window !== 'undefined' &&
   window.electronAPI !== undefined &&

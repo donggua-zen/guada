@@ -19,7 +19,7 @@
 | `data-gd-slot="message"` | 单条消息（turn 外壳） | `components/chat/TurnItem.vue` | 消息气泡样式 |
 | `data-gd-slot="landing"` | 欢迎页 | `components/chat/WelcomeScreen.vue` | 着陆页构图 |
 | `data-gd-slot="settings"` | 设置页容器 | `components/setting/SystemSettings.vue` | 设置面板装饰 |
-| `data-gd-slot="overlay"` | 全局浮层锚点 | `components/MainLayout.vue` | 皮肤自建的全屏层定位上下文 |
+| `data-gd-slot="overlay"` | 全局浮层容器（插件 overlay slot 的挂载根） | `components/plugins/GlobalPluginOverlay.vue` | 皮肤自建的全屏层定位上下文；插件浮窗也在此层 |
 
 ## 使用约定
 

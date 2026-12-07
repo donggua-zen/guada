@@ -170,6 +170,28 @@ api.registerSlot({
 - 同屏只显示一个面板（`usePluginPanels`）
 - 注入 props：`{ pluginId, sessionId, host }`
 
+### `overlay`（全局浮层）
+
+```js
+api.registerSlot({
+  name: "overlay",
+  component: "MusicOverlay",
+  mode: "single",
+  order: 120,
+  loadMode: "immediate",
+  meta: { label: "网易云音乐" },
+});
+```
+
+宿主行为：
+
+- `MainLayout` 根层渲染，跨路由常驻；容器铺满视口但 `pointer-events:none`
+- 插件根节点必须 `pointer-events:auto`；层级由 `--gd-z-plugin-overlay` 统一管理
+- `loadMode: "immediate"` 会在 `/plugins/slots` 下发后预载脚本
+- 注入 props：`{ pluginId, sessionId, host }`；静态 `props` 先合并，注入项覆盖
+- 插件禁用/卸载 → 组件卸载、`<Component>.css` 移除；音频/定时器由插件自行清理
+- `shell.overlay` 作为历史别名仍被消费，新插件请用 `overlay`
+
 ### `host` 桥
 
 ```ts

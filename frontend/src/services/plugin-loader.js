@@ -15,7 +15,11 @@
 const registry = new Map();      // id → exports
 const factories = new Map();     // id → { url, cssUrl }
 const loadCache = new Map();     // id → Promise<exports>
-const injectedCss = new Set();
+/**
+ * 插件组件 CSS：按 URL 引用计数，避免两个模块共享同一份样式时误删。
+ * url → { link, ids:Set<moduleId> }
+ */
+const cssEntries = new Map();
 
 function loadScript(url) {
   return new Promise((resolve, reject) => {
@@ -44,13 +48,29 @@ function loadScript(url) {
   });
 }
 
-function injectStylesheet(url) {
-  if (injectedCss.has(url)) return;
-  injectedCss.add(url);
-  const link = document.createElement('link');
-  link.rel = 'stylesheet';
-  link.href = url;
-  document.head.append(link);
+function injectStylesheet(url, id) {
+  let entry = cssEntries.get(url);
+  if (!entry) {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = url;
+    document.head.append(link);
+    entry = { link, ids: new Set() };
+    cssEntries.set(url, entry);
+  }
+  if (id) entry.ids.add(id);
+}
+
+/** 模块卸载时释放它对样式表的引用；最后一个引用释放后移除 <link>。 */
+function releaseStylesheet(id) {
+  if (!id) return;
+  for (const [url, entry] of cssEntries) {
+    if (!entry.ids.delete(id)) continue;
+    if (entry.ids.size === 0) {
+      try { entry.link.remove(); } catch { /* link 已被移除 */ }
+      cssEntries.delete(url);
+    }
+  }
 }
 
 window.__GuaDaModuleLoader__ = {
@@ -71,7 +91,7 @@ window.__GuaDaModuleLoader__ = {
       const meta = factories.get(id);
       if (!meta) throw new Error(`plugin-loader: unknown module ${id} (not prepared)`);
       if (meta.cssUrl) {
-        try { injectStylesheet(meta.cssUrl); } catch { /* 样式缺失不致命 */ }
+        try { injectStylesheet(meta.cssUrl, id); } catch { /* 样式缺失不致命 */ }
       }
       const scriptError = await loadScript(meta.url);
       if (!registry.has(id)) {
@@ -93,6 +113,7 @@ window.__GuaDaModuleLoader__ = {
   unload(id) {
     this.invalidate(id);
     factories.delete(id);
+    releaseStylesheet(id);
   },
 
   // 诊断：当前已注册/已准备模块
@@ -100,6 +121,7 @@ window.__GuaDaModuleLoader__ = {
     return {
       registered: Array.from(registry.keys()),
       prepared: Array.from(factories.keys()),
+      stylesheets: Array.from(cssEntries.keys()),
     };
   },
 };

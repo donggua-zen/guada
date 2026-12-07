@@ -28,10 +28,13 @@
 <script setup>
 import { computed, onMounted } from 'vue'
 import { usePluginSlots } from '@/stores/pluginSlots'
+import { buildSlotProps } from '@/utils/pluginSlotProps'
 
 const props = defineProps({
   name: { type: String, required: true },
   mode: { type: String, default: 'list' }, // 'single' | 'list' | 'chain'
+  /** 调用方动态注入的 props（覆盖插件静态声明） */
+  inject: { type: Object, default: () => ({}) },
 })
 
 const slots = usePluginSlots()
@@ -44,6 +47,6 @@ const items = computed(() => {
 
 // 静态 props（注册时）+ 调用方动态 props（渲染时）合并，inject 覆盖静态
 function mergedProps(item) {
-  return { ...(item.props || {}), ...(item.extraProps || {}) }
+  return buildSlotProps(item, props.inject)
 }
 </script>
