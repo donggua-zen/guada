@@ -149,4 +149,75 @@ describe("ChatRunnerService.startStream 流生命周期", () => {
     )?.[1];
     expect(runningEvent.payload.lastActiveAt).toBe("2026-08-24T00:00:00.000Z");
   });
+
+  it("running 事件携带 web 会话的侧栏投影，供其它端本地缺会话时直接插入", async () => {
+    sessionService.getSessionById.mockResolvedValue({
+      id: sessionId,
+      sessionType: "web",
+      title: "历史会话",
+      avatarUrl: null,
+      groupId: "g1",
+      pinned: false,
+      archived: false,
+      workspacePath: "/work/a",
+      workspaceKey: "work-a",
+      modelId: "m1",
+      agentId: "a1",
+      createdAt: "2026-08-01T00:00:00.000Z",
+      updatedAt: "2026-08-01T00:00:00.000Z",
+      closeReason: null,
+    });
+    sessionContextFactory.createFromSession.mockResolvedValue({
+      sessionId,
+      workspacePath: "/work/a",
+      sessionType: "web",
+    });
+    agentEngine.run.mockResolvedValue({ finishReason: "stop" });
+
+    await runner.startStream({ sessionId, userMessage: { content: "hi" } });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const runningEvent = eventBus.emit.mock.calls.find(
+      (call) =>
+        call[0] === "stream.status_changed" &&
+        call[1].payload.status === "running",
+    )?.[1];
+    expect(runningEvent.payload.session).toMatchObject({
+      id: sessionId,
+      title: "历史会话",
+      groupId: "g1",
+      workspacePath: "/work/a",
+      workspaceKey: "work-a",
+      lastActiveAt: "2026-08-24T00:00:00.000Z",
+      updatedAt: "2026-08-24T00:00:00.000Z",
+      sessionType: "web",
+      isStreaming: true,
+      modelId: "m1",
+      agentId: "a1",
+    });
+  });
+
+  it("bot/sub_agent 会话的 running 事件不携带侧栏投影", async () => {
+    sessionService.getSessionById.mockResolvedValue({
+      id: sessionId,
+      sessionType: "bot",
+      title: "bot 会话",
+    });
+    sessionContextFactory.createFromSession.mockResolvedValue({
+      sessionId,
+      workspacePath: "/tmp",
+      sessionType: "bot",
+    });
+    agentEngine.run.mockResolvedValue({ finishReason: "stop" });
+
+    await runner.startStream({ sessionId, userMessage: { content: "hi" } });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const runningEvent = eventBus.emit.mock.calls.find(
+      (call) =>
+        call[0] === "stream.status_changed" &&
+        call[1].payload.status === "running",
+    )?.[1];
+    expect(runningEvent.payload.session).toBeUndefined();
+  });
 });

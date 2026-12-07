@@ -176,7 +176,8 @@ socat 需要自行安装（`apt install socat` / `yum install socat`），并同
 多端（PC / 手机 / 多窗口）的侧栏会话列表按以下层次同步：
 
 - **事件驱动**：`session_created/updated/deleted`、`stream_status_changed` 经 WebSocket
-  全量广播；续聊事件发现本地没有该会话时，会按 id 补拉一次并插入（`useSessionEvents.ts`）。
+  全量广播；web 会话的续聊事件自带侧栏会话投影，接收端本地缺会话时直接插入；
+  投影缺失（旧后端/维护流）时再按 id 补拉一次（`useSessionEvents.ts`）。
 - **修订号对账**：分组/目录分组的排序、改名、图标、归档、删除，以及自动标题，走
   `sidebar.state_changed` 修订号；服务端 300ms 合并广播，客户端 400ms 防抖后重拉
   `/sessions/sidebar` + `/sessions/pinned`，端到端约 0.7–1s。

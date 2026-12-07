@@ -18,6 +18,7 @@ export interface StreamStatusChangedEvent {
     lastActiveAt?: string | null;
     messageId?: string;
     replaceTurnId?: string | null;
+    /** running 时的侧栏会话投影（仅 web；接收端本地缺会话时可直接插入） */
     session?: any;
     // 结束态时
     reason?: "completed" | "user_cancel" | "error";

@@ -960,6 +960,30 @@ describe("useSessionEvents 统一订阅器", () => {
     expect(apiService.fetchSession).not.toHaveBeenCalled();
   });
 
+  it("running 事件携带 session 快照:直接插入,不再补拉", async () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    emitStreamStatus(
+      {
+        sessionId: "s-payload",
+        status: "running",
+        lastActiveAt: "2026-08-24T00:00:00Z",
+        session: {
+          id: "s-payload",
+          title: "带快照",
+          sessionType: "web",
+          lastActiveAt: "2026-08-24T00:00:00Z",
+        },
+      },
+      "client-other",
+    );
+    await Promise.resolve();
+
+    expect(store.getSession("s-payload")?.title).toBe("带快照");
+    expect(apiService.fetchSession).not.toHaveBeenCalled();
+  });
+
   it("子 Agent/bot 的 running 事件不补拉侧栏会话", async () => {
     useSessionEvents().init();
 

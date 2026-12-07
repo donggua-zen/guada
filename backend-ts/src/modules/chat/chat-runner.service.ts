@@ -143,6 +143,43 @@ interface SessionQueueState {
 }
 
 /**
+ * 随 stream_status_changed(running) 下发的侧栏会话投影。
+ *
+ * 消息活动不 bump 侧栏修订号；如果事件本身也不带会话对象，其它端在本地
+ * 没有这条会话（落在分页窗口外/已被对账剪除）时只能干等刷新。这里只带
+ * 侧栏渲染与排序所需的最小字段，让接收端可以直接 setSession 插入；不含
+ * data/settings/subSessions 等重字段，也不含 bot 扩展数据。
+ *
+ * 仅 web 会话使用；bot/sub_agent/side_chat/assistant 有自己的同步面，
+ * 且前端本来就会在 isSubOrBot 处提前返回。
+ */
+function toSidebarSessionProjection(
+  session: any,
+  lastActiveAt: string | null,
+): Record<string, any> | undefined {
+  if (!session) return undefined;
+  return {
+    id: session.id,
+    title: session.title ?? "",
+    avatarUrl: session.avatarUrl ?? null,
+    groupId: session.groupId ?? null,
+    pinned: !!session.pinned,
+    archived: !!session.archived,
+    workspacePath: session.workspacePath ?? null,
+    workspaceKey: session.workspaceKey ?? null,
+    lastActiveAt: lastActiveAt ?? session.lastActiveAt ?? null,
+    // updateLastActiveAt 同步刷新 updated_at；用持久化活跃时间避免下发旧值
+    updatedAt: lastActiveAt ?? session.updatedAt ?? null,
+    createdAt: session.createdAt ?? null,
+    sessionType: session.sessionType ?? "web",
+    isStreaming: true,
+    modelId: session.modelId ?? null,
+    agentId: session.agentId ?? null,
+    closeReason: session.closeReason ?? null,
+  };
+}
+
+/**
  * Chat 运行器服务
  *
  * 封装完整的对话执行业务逻辑，供 HTTP 请求和定时任务复用。
@@ -252,6 +289,12 @@ export class ChatRunnerService {
     // 更新会话最后活跃时间；返回值就是持久化的排序时间，随 running 事件透传。
     const lastActiveAt = await this.sessionService.updateLastActiveAt(sessionId);
 
+    // 侧栏投影：仅 web 会话随 running 事件下发，供其它端在本地缺会话时直接插入。
+    const sidebarSession =
+      (session.sessionType ?? "web") === "web"
+        ? toSidebarSessionProjection(session, lastActiveAt)
+        : undefined;
+
     const hasActiveStream = this.streamManager.hasActiveStream(sessionId);
 
     // 已有活跃流则拒绝（subscribe 模式已由前端常驻接收链路取代，不再有加入订阅的路径）
@@ -326,6 +369,7 @@ export class ChatRunnerService {
         resumeData,
         clientId,
         lastActiveAt,
+        sidebarSession,
       ).catch((error) => {
         this.logger.error(`Agent engine error stack:`, error?.stack);
         this.streamManager.publish(sessionId, {
@@ -892,6 +936,7 @@ export class ChatRunnerService {
     resumeData?: any,
     clientId?: string,
     lastActiveAt?: string | null,
+    sidebarSession?: Record<string, any>,
   ): Promise<void> {
     const sessionId = sessionContext.sessionId;
     let finalReason: string | undefined;
@@ -908,6 +953,8 @@ export class ChatRunnerService {
           lastActiveAt,
           workspacePath: sessionContext.workspacePath,
           sessionType: sessionContext.sessionType,
+          // web 会话的侧栏投影：接收端本地缺会话时可直接插入（仅 web 有值）
+          session: sidebarSession,
         },
       };
       this.eventBus.emit("stream.status_changed", startEvent);
