@@ -72,12 +72,15 @@
             <div class="api-key-input-wrapper">
               <GdInput v-model="currentProviderEdit.apiKey" placeholder="api_key" type="password" show-password />
               <GdButton type="primary" @click="handleTestConnection" :loading="testingConnection"
-                :disabled="!currentProviderEdit.apiUrl || !currentProviderEdit.apiKey">
+                :disabled="!currentProviderEdit.apiUrl || (!currentProviderEdit.apiKey && !currentProviderEdit.apiKeyOptional)">
                 {{ t('settings.models.test') }}
               </GdButton>
             </div>
+            <div v-if="currentProviderEdit.apiKeyOptional" class="text-xs text-gray-400 mt-1">
+              {{ t('settings.models.apiKeyOptionalHint') }}
+            </div>
             <!-- API Key 获取链接（仅非自定义供应商显示） -->
-            <div v-if="currentProviderEdit.provider !== 'custom'" class="mt-2">
+            <div v-if="currentProviderEdit.provider !== 'custom' && !currentProviderEdit.apiKeyOptional" class="mt-2">
               <GdButton link type="primary" class="text-xs" @click="handleOpenApiKeyUrl">
                 <Link16Regular class="mr-1 size-3.5" />
                 {{ t('settings.models.getApiKey') }}
@@ -154,7 +157,7 @@ const { errors, validate, validateField, clearValidate } = useFormValidation({
   name: [{ validator: (v) => (String(v ?? '') ? null : t('settings.models.nameRequired')) }],
   protocol: [{ validator: (v) => (String(v ?? '') ? null : t('settings.models.protocolRequired')) }],
   apiUrl: [{ validator: (v) => (String(v ?? '') ? null : t('settings.models.apiUrlRequired')) }],
-  apiKey: [{ validator: (v) => (String(v ?? '') ? null : t('settings.models.apiKeyRequired')) }],
+  apiKey: [{ validator: (v) => (String(v ?? '') || currentProviderEdit.value?.apiKeyOptional === true) ? null : t('settings.models.apiKeyRequired') }],
   headers: [{ validator: (v) => {
     const errs = validateHeadersText(String(v ?? ''));
     return errs.length > 0 ? errs.join('；') : null;
@@ -230,6 +233,7 @@ const currentProviderEdit = ref<{
   apiKey: string
   provider: string
   protocol: string
+  apiKeyOptional?: boolean
   headers: string
   requestCompression: boolean
   attributes: {
@@ -241,6 +245,7 @@ const currentProviderEdit = ref<{
   apiKey: "",
   provider: "custom",
   protocol: "openai",
+  apiKeyOptional: false,
   headers: "",
   requestCompression: false,
   attributes: {
@@ -341,6 +346,7 @@ const handleCreateGroup = async () => {
     apiKey: "",
     provider: "custom",
     protocol: "openai",
+    apiKeyOptional: false,
     headers: '',
     requestCompression: false,
     attributes: {
@@ -436,7 +442,7 @@ const handleTestConnection = async () => {
     notify.error(t('settings.models.configError'), t('settings.models.apiUrlFirst'), { duration: 2000 })
     return
   }
-  if (!currentProviderEdit.value.apiKey) {
+  if (!currentProviderEdit.value.apiKey && currentProviderEdit.value.apiKeyOptional !== true) {
     notify.error(t('settings.models.configError'), t('settings.models.apiKeyFirst'), { duration: 2000 })
     return
   }
@@ -541,6 +547,7 @@ const handleEditProvider = (provider: ProviderRow) => {
     apiKey: provider.apiKey || "",
     provider: provider.provider || "custom",
     protocol: provider.protocol || "openai",
+    apiKeyOptional: provider.apiKeyOptional === true,
     requestCompression: provider.requestCompression === true,
     headers: Object.entries(existingHeaders)
       .map(([key, value]) => `${key}: ${value}`)
@@ -565,6 +572,7 @@ const handleTemplateClick = (template: ProviderTemplateRow) => {
     apiKey: "",
     provider: template.id,
     protocol: template.protocol || 'openai',
+    apiKeyOptional: template.apiKeyOptional === true,
     requestCompression: template.requestCompression === true,
     headers: '',
     attributes: {

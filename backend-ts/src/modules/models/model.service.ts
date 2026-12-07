@@ -73,6 +73,7 @@ export class ModelService {
         enabled: provider.enabled,
         description: card?.description,
         apiKeyUrl: card?.apiKeyUrl,
+        apiKeyOptional: card?.apiKeyOptional === true,
         // 类型来源快照：插件包禁用/卸载后卡片消失，实例文件保留。
         // typeAvailable=false 表示「类型来源已不可用」（custom 恒为 true）。
         typeAvailable: provider.type === "custom" ? true : !!typeSource?.active,
@@ -166,6 +167,7 @@ export class ModelService {
         defaultApiUrl: card.defaultApiUrl,
         description: card.description,
         apiKeyUrl: card.apiKeyUrl,
+        apiKeyOptional: card.apiKeyOptional === true,
         avatarUrl: this.resolveCardAvatarUrl(card),
         // 类型卡默认的请求体压缩（创建实例时预选开关用）
         requestCompression: card.requestCompression === true,

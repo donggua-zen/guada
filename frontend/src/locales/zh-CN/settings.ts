@@ -790,6 +790,7 @@ export default {
     protocolRequired: '请选择协议类型',
     apiUrlRequired: '请输入API地址',
     apiKeyRequired: '请输入API密钥',
+    apiKeyOptionalHint: '该供应商使用插件登录态，API Key 可留空',
     headerFormatError: '第 {line} 行格式错误，缺少冒号',
     headerNameEmpty: '第 {line} 行 Header 名称不能为空',
     providerUpdated: '供应商信息已更新',

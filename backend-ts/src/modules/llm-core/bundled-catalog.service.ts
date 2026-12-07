@@ -42,6 +42,8 @@ export interface BundledTypeCard {
   name: string;
   description?: string;
   apiKeyUrl?: string;
+  /** 该类型不依赖 API Key（插件自持登录态/账户池），前端表单允许留空 */
+  apiKeyOptional?: boolean;
   avatarUrl?: string;
   protocol: string;
   defaultApiUrl?: string;
@@ -145,6 +147,7 @@ export function parseProviderTypeCard(
     description:
       typeof raw.description === 'string' ? raw.description : undefined,
     apiKeyUrl: typeof raw.apiKeyUrl === 'string' ? raw.apiKeyUrl : undefined,
+    ...(raw.apiKeyOptional === true ? { apiKeyOptional: true } : {}),
     avatarUrl: typeof raw.avatarUrl === 'string' ? raw.avatarUrl : undefined,
     protocol: typeof raw.protocol === 'string' ? raw.protocol : 'openai',
     defaultApiUrl:

@@ -958,7 +958,7 @@ const filteredFetchedModels = computed(() => {
 })
 
 const handleFetchModels = async () => {
-  if (!props.provider.apiUrl || !props.provider.apiKey) {
+  if (!props.provider.apiUrl || (!props.provider.apiKey && !props.provider.apiKeyOptional)) {
     notify.error(t('settings.providerDetail.configError'), t('settings.providerDetail.configApiError'), { duration: 2000 })
     return
   }

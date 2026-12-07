@@ -109,6 +109,8 @@ export interface ModelProvider {
     apiBase?: string
     apiUrl?: string
     apiKey?: string
+    /** 该供应商类型不依赖 API Key（插件自持登录态/账户池），表单允许留空 */
+    apiKeyOptional?: boolean
     apiKeySet: boolean
     isActive: boolean
     avatarUrl?: string
@@ -146,6 +148,8 @@ export interface ProviderTemplate {
     attributes?: { headers?: Record<string, string> }
     /** 类型卡默认的请求体压缩（创建实例时预选开关） */
     requestCompression?: boolean
+    /** 该类型不依赖 API Key，创建/编辑时允许留空 */
+    apiKeyOptional?: boolean
     /** 类型卡来源：builtin=随应用分发；plugin=供应商包贡献 */
     source?: 'builtin' | 'plugin'
     /** 贡献该模板的插件 id */

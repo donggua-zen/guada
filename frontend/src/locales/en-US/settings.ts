@@ -795,6 +795,7 @@ export default {
     protocolRequired: 'Please select a protocol type',
     apiUrlRequired: 'Please enter the API URL',
     apiKeyRequired: 'Please enter the API key',
+    apiKeyOptionalHint: 'This provider uses the plugin login state; the API key can be left empty.',
     headerFormatError: 'Format error on line {line}, missing colon',
     headerNameEmpty: 'Header name on line {line} cannot be empty',
     providerUpdated: 'Provider info updated',
