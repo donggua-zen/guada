@@ -480,6 +480,26 @@ describe("SessionMetaStore", () => {
       expect(((await store.query({ sessionType: "web", keyword: "会话" }))).map((m) => m.id)).toEqual(["a3"]);
     });
 
+    it("activeFrom/activeTo 按 lastActiveAt 左闭右开过滤", async () => {
+      const day = (
+        await store.query({
+          sessionType: "web",
+          activeFrom: "2026-01-04T00:00:00.000Z",
+          activeTo: "2026-01-05T00:00:00.000Z",
+        })
+      ).map((m) => m.id);
+      expect(day).toEqual(["a2"]); // a1 恰在 01-05 零点，属于下一区间
+
+      const range = (
+        await store.query({
+          sessionType: "web",
+          activeFrom: "2026-01-03T00:00:00.000Z",
+          activeTo: "2026-01-06T00:00:00.000Z",
+        })
+      ).map((m) => m.id);
+      expect(range).toEqual(["a1", "a2", "a3"]);
+    });
+
     it("LIKE 通配符不注入（% 与 _ 按字面匹配）", async () => {
       expect((await store.query({ keyword: "%" }))).toHaveLength(0);
       expect((await store.query({ keyword: "_" }))).toHaveLength(0);

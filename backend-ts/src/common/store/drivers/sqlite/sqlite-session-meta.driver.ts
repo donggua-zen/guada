@@ -279,6 +279,15 @@ export class SqliteSessionMetaDriver implements SessionMetaPort, OnModuleDestroy
       where.push('archived = ?');
       params.push(filter.archived ? 1 : 0);
     }
+    // 活跃时间范围（ISO 字符串可直接按字典序比较；走 idx_sessions_last_active）
+    if (filter.activeFrom !== undefined) {
+      where.push('last_active_at >= ?');
+      params.push(filter.activeFrom);
+    }
+    if (filter.activeTo !== undefined) {
+      where.push('last_active_at < ?');
+      params.push(filter.activeTo);
+    }
     if (filter.pinned !== undefined) {
       where.push('pinned = ?');
       params.push(filter.pinned ? 1 : 0);

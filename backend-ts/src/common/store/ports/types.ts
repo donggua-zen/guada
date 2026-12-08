@@ -81,6 +81,12 @@ export interface SessionQueryFilter {
   workspace?: WorkspaceScope;
   /** 标题子串（大小写不敏感） */
   keyword?: string;
+  /**
+   * 活跃时间范围（ISO 字符串，左闭右开）：`last_active_at >= activeFrom`、
+   * `last_active_at < activeTo`。用于「某天/某时间段有哪些会话」的只读筛选。
+   */
+  activeFrom?: string;
+  activeTo?: string;
   parentId?: string;
   botId?: string;
 }
