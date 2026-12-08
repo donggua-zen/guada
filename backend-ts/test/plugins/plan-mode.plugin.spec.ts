@@ -41,6 +41,8 @@ describe("PlanModePlugin", () => {
       setPlanEnabled: jest.fn(async (v: boolean) => {
         planEnabled = v;
       }),
+      // 应答面判定：默认"有桌面连接在线"（真实守卫的一道门，见 hasAnswerSurface）
+      hasAnswerSurface: jest.fn(() => overrides.hasAnswerSurface !== false),
       getSandboxMode: jest.fn(() => "workspace-write"),
       getWorkspacePath: jest.fn(() => workspaceDir),
       appendSessionModeChanged: jest.fn().mockResolvedValue(undefined),
@@ -165,6 +167,30 @@ describe("PlanModePlugin", () => {
     // 模式状态零翻转
     expect(session.setPlanEnabled).not.toHaveBeenCalled();
     expect(session.publishStream).not.toHaveBeenCalled();
+  });
+
+  it("无桌面事件连接：不落盘、不发审批卡，把不可用原因直接回给模型", async () => {
+    // 与模式无关：普通模式同样受应答面判定约束（判定在写盘之前）
+    const session = createSession({ planEnabled: false, hasAnswerSurface: false });
+
+    await expect(
+      exitTool().handler(
+        { plan: "# 计划" },
+        { session, toolCallId: "tc-no-surface" } as any,
+      ),
+    ).rejects.toThrow(
+      /submit_plan is unavailable: no desktop window can approve the plan/,
+    );
+
+    expect(askMock).not.toHaveBeenCalled();
+    // 守卫先于写盘：被拒的这次不留孤儿计划文件
+    await expect(
+      planFile.readPlan({
+        workspacePath: workspaceDir,
+        sessionId: session.sessionId,
+        planId: "tc-no-surface",
+      }),
+    ).resolves.toBeNull();
   });
 
   it("批准：落盘 + 退出计划态 + 写审计事件 + 发流帧", async () => {

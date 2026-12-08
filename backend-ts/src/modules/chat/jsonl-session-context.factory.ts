@@ -35,7 +35,11 @@ export class JsonlSessionContextFactory {
     private readonly knowledgeBaseService: KnowledgeBaseService,
     private readonly bindingState: RemoteBindingStateService,
     @Inject(SESSION_STORE_TOKEN) private readonly sessionMetaStore: SessionStoreFacade,
-    /** 前端 SSE 在线探测（命令策略层"有人能应答审批"的判据；见 JsonlSessionContext.hasAnswerSurface） */
+    /**
+     * 前端事件连接在线探测（命令策略层"有人能应答审批"的判据；见 JsonlSessionContext.hasAnswerSurface）。
+     * 只判"有任一连接在线"：审批卡走 `ask_requested` 全局广播，任何在线连接都能收到并应答，
+     * 不要求它正 watch 本会话（否则用户切走会话后，回合中段的审批会被误判成"无人可批"）。
+     */
     private readonly sessionEvents: SessionEventsService,
   ) {}
 
@@ -52,7 +56,7 @@ export class JsonlSessionContextFactory {
       this.knowledgeBaseService,
       this.bindingState,
       this.sessionMetaStore,
-      () => this.sessionEvents.hasConnectedClientForSession(session.sessionId),
+      () => this.sessionEvents.hasConnectedClients(),
     );
     await context.initialize();
     return context;

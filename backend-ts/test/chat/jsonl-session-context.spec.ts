@@ -131,19 +131,19 @@ function createContext(overrides: any = {}) {
     } as any,
     // sessionMetaStore（可选）：这些用例不落库会话设置
     overrides.sessionMetaStore,
-    // answerSurfaceProbe（可选）：命令策略层"有人能应答审批"的探针
+    // answerSurfaceProbe（可选）：命令策略层"有任一在线事件连接"的探针
     overrides.answerSurfaceProbe,
   );
   return { ctx, messageStore, tokenMeter, streamManager };
 }
 
 describe('hasAnswerSurface（命令策略层 fail-closed 判据）', () => {
-  it('web 会话 + 前端 SSE 在线 → true', () => {
+  it('web 会话 + 有前端事件连接在线 → true（不要求正看着本会话）', () => {
     const { ctx } = createContext({ answerSurfaceProbe: () => true });
     expect(ctx.hasAnswerSurface()).toBe(true);
   });
 
-  it('web 会话 + 前端离线且无进程内消费者 → false', () => {
+  it('web 会话 + 前端全部离线且无进程内消费者 → false', () => {
     const { ctx } = createContext({ answerSurfaceProbe: () => false });
     expect(ctx.hasAnswerSurface()).toBe(false);
   });

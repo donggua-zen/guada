@@ -257,7 +257,7 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
     @Optional() @Inject(SESSION_STORE_TOKEN)
     private readonly sessionMetaStore?: SessionStoreFacade,
     /**
-     * "有人能应答审批"的探针（可选，由 SessionEventsService 提供：前端 SSE 是否有在线连接）。
+     * "有人能应答审批"的探针（可选，由 SessionEventsService 提供：是否有任一在线前端事件连接）。
      * 用回调而不是直接注入服务，避免上下文对事件服务的直接依赖与潜在循环。
      */
     private readonly answerSurfaceProbe?: () => boolean,
@@ -1136,19 +1136,23 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
    * 是否有"人能应答审批"的面（命令策略层 fail-closed 的判据）。
    *
    * 两个来源任一为真即可：
-   *  1. 前端 SSE 在线（probe 由 SessionEventsService 提供）——审批卡经它直投到界面；
-   *     注意**不能**用 streamManager.subscribers 判这个：那里只有进程内消费者（runner 的
-   *     callbacks 订阅），前端连接登记在 SessionEventsService，两套注册表互不可见。
+   *  1. 有前端事件连接在线（probe 由 SessionEventsService 提供）——审批卡经 `ask_requested`
+   *     全局广播下发，任何一条在线连接都能收到并应答，所以判据是"有连接在线"，而不是
+   *     "这条连接正看着本会话"：判定发生在工具执行的那一刻，要求 watch 会把"用户切到
+   *     别的会话/别的页面继续干活"误判成无人可批。注意**不能**用 streamManager.subscribers
+   *     判这个：那里只有进程内消费者（runner 的 callbacks 订阅），前端连接登记在
+   *     SessionEventsService，两套注册表互不可见。
    *  2. 进程内有消费者在位（如后台续跑经 chatRunner 带 callbacks 订阅）。
    *
    * bot / 子代理会话没有可见应答面（子代理的审批卡只在用户主动打开该子会话标签时可见），
-   * 一律按"无人应答"处理，避免审批无限期挂住；个人助理只认桌面 SSE（IM 转发器不能审批）。
+   * 一律按"无人应答"处理，避免审批无限期挂住；个人助理只认桌面连接（IM 转发器不能审批），
+   * 同样不要求该连接正 watch 本会话——卡片是广播投递的。
    */
   hasAnswerSurface(): boolean {
     if (this.sessionType === "bot" || this.sessionType === "sub_agent") return false;
     // 个人助理可能由 IM 通道驱动：runner 的 callbacks 订阅者是通道转发器，
-    // 不是能点击审批卡的人。只有桌面 SSE 在线才算有应答面；否则审批 fail-closed，
-    // 避免命令审批无限期挂住整个 IM 回合。
+    // 不是能点击审批卡的人。只有桌面连接在线才算有应答面（卡片广播投递，不要求正看本会话）；
+    // 否则审批 fail-closed，避免命令审批无限期挂住整个 IM 回合。
     if (this.sessionType === "assistant") {
       return this.answerSurfaceProbe?.() === true;
     }
