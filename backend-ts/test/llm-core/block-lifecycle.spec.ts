@@ -145,4 +145,78 @@ describe('StreamBlockTracker 通道切换闭块', () => {
     expect(blocks[1]).toEqual({ type: 'reasoning', summary: '思考' });
     expect(blocks[2]).toEqual({ type: 'text', text: '真正文' });
   });
+
+  // 2026-12-08 回归：responses 转换链路里同一 item_id 的正文会在 reasoning
+  // 前后复用（relay 用同一个 msg item_id）。重开后必须把 baseKey 指向新通道，
+  // 否则每一帧都会判「旧通道不是最后一个 index」而再开一块，正文碎成一字一块。
+  it('同一 item_id 在 reasoning 后复用：只重开一次，不按增量碎块', () => {
+    const tracker = new StreamBlockTracker();
+    const chunks = [
+      ...tracker.textDelta(' ', 'msg_0'),
+      ...tracker.reasoningDelta('思考'),
+      ...tracker.textDelta('验证', 'msg_0'),
+      ...tracker.textDelta('已', 'msg_0'),
+      ...tracker.textDelta('完成', 'msg_0'),
+      ...tracker.closeAll(),
+    ];
+
+    const textStarts = chunks.filter(
+      (c) => c.type === 'block_start' && (c as any).blockType === 'text',
+    );
+    expect(textStarts).toHaveLength(2); // 空白块 + 续写块
+
+    const blocks = chunks
+      .filter((c) => c.type === 'block_end')
+      .sort((a: any, b: any) => a.index - b.index)
+      .map((c: any) => c.block);
+    expect(blocks.map((b) => b.type)).toEqual(['text', 'reasoning', 'text']);
+    expect(blocks[0]).toEqual({ type: 'text', text: ' ' });
+    expect(blocks[2]).toEqual({ type: 'text', text: '验证已完成' });
+  });
+
+  it('工具调用后同一 item_id 正文复用：重开一次后持续追加', () => {
+    const tracker = new StreamBlockTracker();
+    const chunks = [
+      ...tracker.textDelta('前言', 'msg_0'),
+      ...tracker.toolCallDelta(0, {
+        toolCallId: 'call_1',
+        name: 'edit',
+        argumentsDelta: '{}',
+      }),
+      ...tracker.textDelta('后', 'msg_0'),
+      ...tracker.textDelta('续', 'msg_0'),
+      ...tracker.closeAll(),
+    ];
+
+    const textStarts = chunks.filter(
+      (c) => c.type === 'block_start' && (c as any).blockType === 'text',
+    );
+    expect(textStarts).toHaveLength(2);
+    const textEnds = chunks
+      .filter((c) => c.type === 'block_end' && (c as any).block.type === 'text')
+      .sort((a: any, b: any) => a.index - b.index);
+    expect((textEnds[1] as any).block.text).toBe('后续');
+  });
+
+  it('reasoning 闭合后再次思考：后续增量继续追加到同一新通道', () => {
+    const tracker = new StreamBlockTracker();
+    const chunks = [
+      ...tracker.reasoningDelta('第一段'),
+      ...tracker.textDelta('正文'),
+      ...tracker.reasoningDelta('第二段'),
+      ...tracker.reasoningDelta('续第二段'),
+      ...tracker.closeAll(),
+    ];
+
+    const reasoningStarts = chunks.filter(
+      (c) => c.type === 'block_start' && (c as any).blockType === 'reasoning',
+    );
+    expect(reasoningStarts).toHaveLength(2);
+
+    const reasoningEnds = chunks.filter(
+      (c) => c.type === 'block_end' && (c as any).block.type === 'reasoning',
+    ) as any[];
+    const second = reasoningEnds.find((e) => e.block.summary.includes('第二段'));
+    expect(second.block.summary).toBe('第二段续第二段');
+  });
 });

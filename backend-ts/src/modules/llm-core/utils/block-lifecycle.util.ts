@@ -117,10 +117,11 @@ export class StreamBlockTracker {
   textDelta(text: string, itemId?: string): StreamChunk[] {
     if (!text) return [];
     const baseKey = `text:${itemId ?? ""}`;
-    let key = baseKey;
-    let lane = this.lanes.get(key);
-    // 同一 item_id 在其它块之后再次出现（工具调用后复用 id）时新开通道，
-    // 保持流顺序。
+    let lane = this.lanes.get(baseKey);
+    // 同一 item_id 在其它块之后再次出现（reasoning / 工具调用后复用 id）时新开通道，
+    // 保持流顺序。重开后 baseKey 必须改指新通道：否则后续同一 item_id 的增量会
+    // 反复看到「旧通道 index != 最后分配的 index」而每帧重开一次，把一段正文
+    // 碎成一字一块（2026-12-08 session-6c1f011a 回归）。
     // 无 item_id 的协议（Chat/Gemini）不启用：它们没有 item 身份，
     // reasoning 与正文交替时按 chunk 拆块会把一段正文碎成多块。
     if (
@@ -130,12 +131,16 @@ export class StreamBlockTracker {
           lane.index !== undefined &&
           lane.index !== this.lastAllocatedIndex()))
     ) {
-      key = `${baseKey}:${++this.laneSeq}`;
-      lane = this.lanes.get(key);
+      if (!lane.closed) {
+        // 旧通道仍开着：改挂唯一键保留（收尾时闭合），baseKey 让给新通道
+        this.lanes.set(`${baseKey}:${++this.laneSeq}`, lane);
+      }
+      this.lanes.delete(baseKey);
+      lane = undefined;
     }
     if (!lane) {
       lane = { type: "text" };
-      this.lanes.set(key, lane);
+      this.lanes.set(baseKey, lane);
     }
     const chunks: StreamChunk[] = [];
     if (lane.text === undefined) lane.text = "";
@@ -153,12 +158,14 @@ export class StreamBlockTracker {
   /** 思考增量：必要时先产出 block_start，再产出 reasoning_delta */
   reasoningDelta(text: string): StreamChunk[] {
     if (!text) return [];
-    // 已闭合的 reasoning 通道（text/tool 切换后再度思考）新开通道，
-    // 避免向已发 block_end 的块追加增量；仍打开的通道直接追加
-    // （Chat 协议的 reasoning_content 与 content 会交替出现，不能按类型切换拆块）。
-    const existing = this.lanes.get("reasoning");
-    const key = existing?.closed ? `reasoning:${++this.laneSeq}` : "reasoning";
-    const lane = this.ensure(key, "reasoning");
+    // 已闭合的 reasoning 通道（text/tool 切换后再度思考）在原键上重建：
+    // 旧对象已发出 block_end，不再需要；后续 reasoning 增量继续追加到新通道，
+    // 不能按帧新建，否则一段思考会被碎成多块。
+    // 仍打开的通道直接追加（Chat 协议的 reasoning_content 与 content 会交替出现）。
+    if (this.lanes.get("reasoning")?.closed) {
+      this.lanes.delete("reasoning");
+    }
+    const lane = this.ensure("reasoning", "reasoning");
     const chunks: StreamChunk[] = [];
     if (lane.text === undefined) {
       lane.text = "";
