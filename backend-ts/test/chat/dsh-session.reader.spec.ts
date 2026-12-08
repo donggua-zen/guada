@@ -36,7 +36,7 @@ function writeDshSession(
   const text = [header, ...bodyLines].join("\n") + "\n";
 
   if (opts.compression === "zstd") {
-    // 与 DSH 写盘一致：header 单独一帧，事件一批一帧，多帧直接拼接
+    // 源会话日志的写盘格式：header 单独一帧，事件一批一帧，多帧直接拼接
     const headerFrame = zlib.zstdCompressSync(Buffer.from(header + "\n", "utf8"));
     const bodyFrame = zlib.zstdCompressSync(Buffer.from(bodyLines.join("\n") + "\n", "utf8"));
     const file = path.join(dir, "session.jsonl.zstd");

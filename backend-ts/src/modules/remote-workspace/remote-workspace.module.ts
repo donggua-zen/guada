@@ -7,10 +7,10 @@ import { RemoteTransferService } from "./remote-transfer.service";
 import { RemoteBindingStateService } from "./remote-binding-state.service";
 import { WorkspaceToolRouter } from "./workspace-router";
 import { PluginManager } from "../plugins";
-import { JobsModule } from "../jobs/jobs.module";
+import { WorkModule } from "../work/work.module";
 
 @Module({
-  imports: [JobsModule],
+  imports: [WorkModule],
   controllers: [RemoteWorkspaceController],
   providers: [
     RemoteWorkspaceService,

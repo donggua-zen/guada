@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from "@nestjs/common";
 import { BridgeClient } from "../bridge/bridge-client";
 import { ChatRunnerService } from "../chat/chat-runner.service";
-import { JobRegistryService } from "../jobs/job-registry.service";
+import { WorkRegistryService } from "../work/work-registry.service";
 
 /**
  * keep-awake 忙碌上报：告诉 Electron 主进程「后端现在有没有在执行任务」。
@@ -25,7 +25,7 @@ export class KeepAwakeService implements OnModuleInit, OnModuleDestroy {
     private readonly chatRunner: ChatRunnerService,
     private readonly bridgeClient: BridgeClient,
     // 后台 shell/remote/subagent/workflow/scheduler job；测试可直接 new 两参。
-    @Optional() private readonly jobRegistry?: JobRegistryService,
+    @Optional() private readonly workRegistry?: WorkRegistryService,
   ) {}
 
   onModuleInit(): void {
@@ -46,7 +46,7 @@ export class KeepAwakeService implements OnModuleInit, OnModuleDestroy {
   isBusy(): boolean {
     return (
       this.chatRunner.hasActiveWork() ||
-      (this.jobRegistry?.hasActiveJobs() ?? false)
+      (this.workRegistry?.hasActiveJobs() ?? false)
     );
   }
 

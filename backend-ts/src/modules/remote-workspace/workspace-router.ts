@@ -18,8 +18,9 @@ import {
   AgentWorkspaceProvider,
   buildRemoteProcessId,
 } from "./agent-workspace-provider";
-import { JobRegistryService } from "../jobs/job-registry.service";
-import type { JobId, JobOutcome } from "../jobs/job.types";
+import { WorkRegistryService } from "../work/work-registry.service";
+import type { WorkAddress, WorkOutcome } from "../work/work.types";
+import { createAbortError } from "../llm-core/utils/abort-error.util";
 
 /**
  * workspace 参数 schema（file / shell 工具共用）：
@@ -45,7 +46,7 @@ export interface RemoteToolTarget {
 /** 主工作目录标识（本地）：这些取值不启用远程分支 */
 export const MAIN_WORKSPACE_VALUES = new Set(["", "main", "local"]);
 
-/** 远程后台进程登记（供 turn.stopping 续跑钩子 + JobRegistry 使用） */
+/** 远程后台进程登记（供 turn.stopping 续跑钩子 + WorkRegistry 使用） */
 interface TrackedRemoteProcess {
   sessionId: string;
   connectionName: string;
@@ -54,14 +55,14 @@ interface TrackedRemoteProcess {
   /** 输出编码（run_command 传入；outputB64 解码用，缺省 utf-8） */
   encoding?: string;
   /** 通用后台作业 id（0.7+ agent / 注册成功时存在）——本地 job-*，与 agent 侧不同源 */
-  jobId?: JobId;
+  jobId?: WorkAddress;
   /**
    * 远端 agent 侧的作业 id（execute 回传）。**与本地 jobId 不是同一个 id 空间**，
    * 只用于匹配 agent 的 process_done 推送（push 可能早于本地注册）。
    */
   agentJobId?: string;
   /** 结算 deferred（push / drain / lost 三处 first-wins） */
-  resolve?: (outcome: JobOutcome) => void;
+  resolve?: (outcome: WorkOutcome) => void;
   settled?: boolean;
   /** 最后一次已知的远端日志大小（供快照，非实时） */
   logSize?: number;
@@ -83,7 +84,7 @@ export class WorkspaceToolRouter {
 
   constructor(
     private readonly manager: RemoteAgentManager,
-    @Optional() private readonly jobRegistry?: JobRegistryService,
+    @Optional() private readonly workRegistry?: WorkRegistryService,
   ) {}
 
   /**
@@ -133,7 +134,7 @@ export class WorkspaceToolRouter {
       /** agent 侧作业 id（execute 回传），仅用于匹配 process_done 推送 */
       agentJobId?: string;
     },
-  ): JobId | undefined {
+  ): WorkAddress | undefined {
     const tracked: TrackedRemoteProcess = {
       sessionId,
       connectionName,
@@ -144,25 +145,28 @@ export class WorkspaceToolRouter {
     };
     this.trackedProcesses.set(prefixedProcessId, tracked);
 
-    if (!this.jobRegistry || !options?.provider || !options.command) {
+    if (!this.workRegistry || !options?.provider || !options.command) {
       return undefined;
     }
 
-    let resolveJob!: (outcome: JobOutcome) => void;
-    const done = new Promise<JobOutcome>((resolve) => {
+    let resolveJob!: (outcome: WorkOutcome) => void;
+    const done = new Promise<WorkOutcome>((resolve) => {
       resolveJob = resolve;
     });
 
     try {
-      const jobId = this.jobRegistry.start({
-        kind: "remote-shell",
+      const jobId = this.workRegistry.start({
+        source: "remote-shell",
         label: options.command,
-        sessionId,
+        ownerSessionId: sessionId,
         handle: prefixedProcessId,
         logFilePath: options.logFilePath,
         notify: true,
         getLogSize: async () => tracked.logSize,
         read: async (opts) => {
+          if (opts.signal?.aborted) {
+            throw createAbortError("work read aborted");
+          }
           const result = await options.provider!.readProcess(
             prefixedProcessId,
             { offset: opts.offset, maxBytes: opts.maxBytes },
@@ -181,14 +185,18 @@ export class WorkspaceToolRouter {
         cancel: () => {
           options.provider!.kill(prefixedProcessId);
         },
-        send: async (input) => {
-          // 纯透传：换行/控制字符由调用方自带（与本地 shell 同一契约）
+        send: async (input, opts) => {
+          // 纯透传：换行/控制字符由调用方自带（与本地 shell 同一契约）。
+          // 远端 write 是 fire-and-forget，但中止后不应再发出这次写请求。
+          if (opts?.signal?.aborted) {
+            throw createAbortError("work send aborted");
+          }
           options.provider!.writeToStdin(prefixedProcessId, input);
         },
         onDisposed: () => this.trackedProcesses.delete(prefixedProcessId),
         done,
       });
-      tracked.jobId = jobId;
+      tracked.jobId = jobId.address;
       tracked.resolve = resolveJob;
       // push 可能早于注册：注册完成后立即消费短缓冲。
       // key 用 agent 侧 jobId（不是本地 jobId）与完整 processId——两端 id 不同源。
@@ -196,7 +204,7 @@ export class WorkspaceToolRouter {
         this.consumePendingRemoteCompletion(options.agentJobId, tracked);
       }
       this.consumePendingRemoteCompletion(prefixedProcessId, tracked);
-      return jobId;
+      return jobId.address;
     } catch (error: any) {
       this.logger.warn(
         `注册远程后台作业失败 (${prefixedProcessId})，继续用 process/turn.stopping: ${error?.message ?? error}`,
@@ -214,7 +222,7 @@ export class WorkspaceToolRouter {
   unregisterRemoteProcess(prefixedProcessId: string): void {
     const tracked = this.trackedProcesses.get(prefixedProcessId);
     if (tracked?.jobId) {
-      this.jobRegistry?.markReported(tracked.jobId);
+      this.workRegistry?.markReported(tracked.jobId);
       this.settleTrackedRemote(tracked, {
         status: "killed",
         exitCode: null,
@@ -355,7 +363,7 @@ export class WorkspaceToolRouter {
       const output = decodeAgentOutputBytes(r.outputB64, tracked?.encoding);
       if (tracked?.jobId) {
         // 当前 turn 已交付输出：抑制完成通知，并给 job 一个终态。
-        this.jobRegistry?.markReported(tracked.jobId);
+        this.workRegistry?.markReported(tracked.jobId);
         this.settleTrackedRemote(tracked, {
           status: r.status,
           exitCode: r.exitCode,

@@ -10,10 +10,9 @@ import { SharedModule } from "../../common/services/shared.module";
 import { ToolsModule } from "../tools/tools.module";
 import { PluginManager } from "../plugins";
 import { SchedulerPlugin } from "./plugins/scheduler.plugin";
-import { JobsModule } from "../jobs/jobs.module";
 
 @Module({
-  imports: [ChatModule, AgentsModule, ToolsModule, SharedModule, JobsModule],
+  imports: [ChatModule, AgentsModule, ToolsModule, SharedModule],
   controllers: [SchedulerController],
   providers: [SchedulerService, TaskSchedulerService, TaskExecutorService, TaskStorageService],
   exports: [SchedulerService],

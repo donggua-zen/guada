@@ -1,5 +1,6 @@
 import { WorkspaceToolRouter } from "./workspace-router";
-import { JobRegistryService } from "../jobs/job-registry.service";
+import { WorkRegistryService } from "../work/work-registry.service";
+import { WorkSourceRegistry, registerCoreWorkSources } from "../work/work-source.registry";
 
 /**
  * WorkspaceToolRouter — workspace 参数分流测试：
@@ -9,7 +10,7 @@ import { JobRegistryService } from "../jobs/job-registry.service";
 describe("WorkspaceToolRouter", () => {
   const buildRouter = (
     getAgentImpl?: (...args: any[]) => Promise<any>,
-    registry?: JobRegistryService,
+    registry?: WorkRegistryService,
     drainImpl?: () => Promise<any[]>,
   ) => {
     const manager: any = {
@@ -79,10 +80,12 @@ describe("WorkspaceToolRouter", () => {
   });
 
   describe("远程 Job", () => {
-    let registry: JobRegistryService;
+    let registry: WorkRegistryService;
 
     beforeEach(() => {
-      registry = new JobRegistryService({ emit: jest.fn() } as any);
+      const sources = new WorkSourceRegistry();
+      registerCoreWorkSources(sources);
+      registry = new WorkRegistryService({ emit: jest.fn() } as any, sources);
     });
 
     afterEach(() => {
@@ -123,7 +126,7 @@ describe("WorkspaceToolRouter", () => {
       const jobId = register(router)!;
       expect(jobId).toMatch(/^job-/);
       expect(registry.get(jobId, "s1")).toMatchObject({
-        kind: "remote-shell",
+        source: "remote-shell",
         label: "sleep 10",
         handle: "r:conn:p1",
         status: "running",

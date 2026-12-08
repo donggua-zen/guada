@@ -13,7 +13,7 @@
  * 3. 硬性超时与响应体上限（防慢速攻击与超大响应打爆内存）；
  * 4. 文本只接受 JSON/文本；二进制下载单独走 fetchMarketBinary，并校验 ZIP 魔数。
  *
- * 参考实现在 nomifun 的 market/client.rs：同样的白名单 + 每跳校验 + 跳数上限。
+ * 手动跟随重定向时必须同时限制跳数，避免白名单校验被重定向链绕过。
  */
 import axios, { AxiosInstance, AxiosResponse } from "axios";
 

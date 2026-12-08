@@ -14,6 +14,8 @@ import {
   LocalCommandDef,
   PluginHookDef,
   PluginJobDef,
+  PluginWorkDef,
+  PluginWorkSourceDef,
   PluginHttpRouteDef,
   PluginLlmCompleteOptions,
   PluginLlmResult,
@@ -24,6 +26,7 @@ import {
   VisibleToAgent,
   PLUGIN_API_VERSION,
 } from "../types/plugin.types";
+import type { WorkSource } from "../../work/work.types";
 import { PluginRegistry } from "../registry/plugin-registry";
 import { PluginAgentRegistry } from "../registry/plugin-agent.registry";
 import { Toolkit, flattenJsonSchema } from "../toolkit/toolkit";
@@ -220,14 +223,20 @@ export interface PluginApi {
   // ── 后台作业（v2.1） ──
 
   /**
-   * 登记一个后台作业并返回 jobId。
+   * 登记后台作业并返回 work 地址（v2.1，兼容入口）。
    *
-   * 作业按 shell 语义登记（字节日志 + 默认完成通知），因此模型可用
-   * 现成的 job_read / job_list / job_stop 读取与取消。
+   * 等价于 `startWork({ ...def, source: "job" })`；source 映射到
+   * `plugin:<pluginId>:job`，不再冒充内置 `shell`。
    *
    * @throws 没有会话上下文（sessionId）时抛错
    */
   startJob(def: PluginJobDef, sessionId?: string): string;
+
+  /** 声明一个插件 work source；返回带命名空间的完整 id。 */
+  registerWorkSource(def: PluginWorkSourceDef): string;
+
+  /** 登记一个后台 work 并返回地址（job-<uuid>）。 */
+  startWork(def: PluginWorkDef, sessionId?: string): string;
 
   // ── HTTP 路由（v3） ──
 
@@ -400,6 +409,8 @@ export class PluginApiImpl implements PluginApi {
   private _hooks: PluginHookDef[] = [];
   /** v2.1：startJob 使用的会话 id（由 PluginManager/工具上下文注入） */
   private jobSessionId?: string;
+  /** 插件内相对 source 名 → 完整 source id */
+  private readonly pluginWorkSources = new Map<string, string>();
 
   constructor(
     private pluginId: string,
@@ -425,19 +436,35 @@ export class PluginApiImpl implements PluginApi {
     private hookRegistry?: {
       register: (pluginId: string, def: PluginHookDef) => void;
     },
-    /** v2.1：后台作业注册表（结构类型避免模块环） */
-    private jobRegistry?: {
+    /** v2.1：后台 work 控制面（结构类型避免模块环） */
+    private workRegistry?: {
       start: (spec: {
-        kind: "shell";
+        source: WorkSource;
         label: string;
-        sessionId: string;
+        ownerSessionId: string;
+        addressKind?: "job" | "session";
         logFilePath?: string;
         notify?: boolean;
+        readModel?: "byte-log" | "snapshot";
         read: (opts: { offset?: number; maxBytes?: number }) => Promise<any>;
         cancel: (reason?: string) => void | Promise<void>;
         send?: (input: string) => Promise<void>;
         done: Promise<any>;
-      }) => string;
+      }) => { address: string };
+    },
+    /** 插件 work source 注册表（结构类型避免模块环） */
+    private workSources?: {
+      registerForPlugin: (
+        pluginId: string,
+        input: {
+          name: string;
+          label: string;
+          readModel?: "byte-log" | "snapshot";
+          defaultNotify?: boolean;
+          uiGroup?: "process" | "plugin";
+        },
+      ) => { id: string };
+      resolve: (id: string) => { id: string };
     },
     /** v3：插件 HTTP 路由注册表（结构类型避免模块环） */
     private httpRegistry?: {
@@ -768,42 +795,81 @@ export class PluginApiImpl implements PluginApi {
   }
 
   /**
-   * 登记后台作业（v2.1）。
+   * 声明一个插件 work source（v2.1）。
    *
-   * 复用 JobRegistry 的 shell 语义：字节日志 + 默认完成通知，
-   * 模型可用现成的 job_read / job_list / job_stop。
+   * 宿主强制加上 `plugin:<pluginId>:` 命名空间；插件不能冒充内置 source。
    */
-  startJob(def: PluginJobDef, sessionId?: string): string {
-    if (!this.jobRegistry) {
+  registerWorkSource(def: PluginWorkSourceDef): string {
+    if (!this.workSources) {
       throw new Error(
-        `plugin ${this.pluginId}: background jobs are not available in this host build`,
+        `plugin ${this.pluginId}: work sources are not available in this host build`,
+      );
+    }
+    const descriptor = this.workSources.registerForPlugin(this.pluginId, def);
+    this.pluginWorkSources.set(def.name, descriptor.id);
+    return descriptor.id as WorkSource;
+  }
+
+  private _resolveWorkSource(source?: string): WorkSource {
+    const name = source ?? "job";
+    const registered = this.pluginWorkSources.get(name);
+    if (registered) return registered as WorkSource;
+    if (name.startsWith("plugin:")) return name as WorkSource;
+    if (name === "job" && this.workSources) {
+      const descriptor = this.workSources.registerForPlugin(this.pluginId, {
+        name: "job",
+        label: `plugin:${this.pluginId}`,
+      });
+      this.pluginWorkSources.set("job", descriptor.id);
+      return descriptor.id as WorkSource;
+    }
+    throw new Error(
+      `plugin ${this.pluginId}: work source "${name}" is not registered; call registerWorkSource first`,
+    );
+  }
+
+  /**
+   * 登记后台 work 并返回地址（job-<uuid>）。
+   * 插件提供 read/cancel/done；模型用 work_read / work_list / work_stop 交互。
+   */
+  startWork(def: PluginWorkDef, sessionId?: string): string {
+    if (!this.workRegistry) {
+      throw new Error(
+        `plugin ${this.pluginId}: background work is not available in this host build`,
       );
     }
     if (!def || typeof def.read !== "function" || typeof def.cancel !== "function") {
       throw new Error(
-        `plugin ${this.pluginId}: startJob requires read and cancel functions`,
+        `plugin ${this.pluginId}: startWork requires read and cancel functions`,
       );
     }
     if (!def.done || typeof (def.done as any).then !== "function") {
-      throw new Error(`plugin ${this.pluginId}: startJob requires a done promise`);
+      throw new Error(`plugin ${this.pluginId}: startWork requires a done promise`);
     }
     const effectiveSession = sessionId || this.jobSessionId;
     if (!effectiveSession) {
       throw new Error(
-        `plugin ${this.pluginId}: startJob requires a session context (sessionId)`,
+        `plugin ${this.pluginId}: startWork requires a session context (sessionId)`,
       );
     }
-    return this.jobRegistry.start({
-      kind: "shell",
+    const snapshot = this.workRegistry.start({
+      source: this._resolveWorkSource(def.source),
       label: def.label || `plugin:${this.pluginId}`,
-      sessionId: effectiveSession,
+      ownerSessionId: effectiveSession,
       logFilePath: def.logFilePath,
       notify: def.notify,
+      ...(def.readModel ? { readModel: def.readModel } : {}),
       read: def.read,
       cancel: def.cancel,
       send: def.send,
       done: def.done as any,
     });
+    return snapshot.address;
+  }
+
+  /** 兼容入口：映射到 plugin:<id>:job。 */
+  startJob(def: PluginJobDef, sessionId?: string): string {
+    return this.startWork({ ...def, source: "job" }, sessionId);
   }
 
   /** 由 PluginManager 在工具执行前注入当前会话 id（startJob 需要） */

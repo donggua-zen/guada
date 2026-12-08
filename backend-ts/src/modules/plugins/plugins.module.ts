@@ -26,7 +26,7 @@ import { TurnReminderRegistry } from "./turn-reminders/turn-reminder.registry";
 import { PluginPathsService } from "./paths/plugin-paths.service";
 import { PluginHookRegistry } from "./hooks/plugin-hook.registry";
 import { LocalSlashCommandRegistry } from "../chat/commands/local-slash-command.registry";
-import { JobsModule } from "../jobs/jobs.module";
+import { WorkModule } from "../work/work.module";
 import { PluginHttpRegistry } from "./http/plugin-http.registry";
 import { PluginHttpController } from "./http/plugin-http.controller";
 import { PluginLlmService } from "./llm/plugin-llm.service";
@@ -34,7 +34,7 @@ import { PluginMarketModule } from "./market/market.module";
 
 @Global()
 @Module({
-  imports: [RemoteWorkspaceModule, JobsModule, PluginMarketModule],
+  imports: [RemoteWorkspaceModule, WorkModule, PluginMarketModule],
   controllers: [PluginsController, PluginHttpController],
   providers: [
     PluginManager,

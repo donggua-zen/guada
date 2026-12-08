@@ -1,5 +1,6 @@
-import { JobRegistryService } from "../jobs/job-registry.service";
-import type { JobId } from "../jobs/job.types";
+import { WorkRegistryService } from "../work/work-registry.service";
+import { WorkSourceRegistry, registerCoreWorkSources } from "../work/work-source.registry";
+import type { WorkAddress } from "../work/work.types";
 import { RemoteTransferService } from "./remote-transfer.service";
 
 const MB = 1024 * 1024;
@@ -33,17 +34,19 @@ function input(overrides: Record<string, any> = {}) {
   };
 }
 
-function jobIdOf(text: string): JobId {
-  const match = /Job ID: (job-[^\s,]+)/.exec(text);
+function jobIdOf(text: string): WorkAddress {
+  const match = /Work address: (job-[^\s,]+)/.exec(text);
   if (!match) throw new Error(`no job id in: ${text}`);
-  return match[1] as JobId;
+  return match[1] as WorkAddress;
 }
 
 describe("RemoteTransferService", () => {
-  let registry: JobRegistryService;
+  let registry: WorkRegistryService;
 
   beforeEach(() => {
-    registry = new JobRegistryService({ emit: jest.fn() } as any);
+    const sources = new WorkSourceRegistry();
+    registerCoreWorkSources(sources);
+    registry = new WorkRegistryService({ emit: jest.fn() } as any, sources);
   });
 
   afterEach(() => {
@@ -65,7 +68,7 @@ describe("RemoteTransferService", () => {
     expect(registry.list("s1")).toHaveLength(0);
   });
 
-  it("超过阈值转后台：返回 job id，job_read 能读到百分比/速率/耗时，完成后结算", async () => {
+  it("超过阈值转后台：返回 job id，work_read 能读到百分比/速率/耗时，完成后结算", async () => {
     let release!: (text: string) => void;
     const upload = jest.fn(
       (_l: string, _r: string, _s: AbortSignal, onProgress: any) => {
@@ -79,15 +82,15 @@ describe("RemoteTransferService", () => {
 
     const text = await service.run(input({ thresholdMs: 20 }));
     expect(text).toMatch(
-      /^\[Transfer exceeded .*switched to background\. Job ID: job-/,
+      /^\[Transfer exceeded .*switched to background\. Work address: job-/,
     );
     expect(text).toContain("Progress: 5.0MB / 10.0MB (50%)");
-    expect(text).toContain("job_read");
+    expect(text).toContain("work_read");
 
     const jobId = jobIdOf(text);
     const snap = registry.get(jobId, "s1")!;
     expect(snap).toMatchObject({
-      kind: "transfer",
+      source: "transfer",
       status: "running",
       handle: "conn1",
       label: "remote_transfer upload big.iso → conn1",
@@ -96,7 +99,7 @@ describe("RemoteTransferService", () => {
     expect(snap.progress?.total).toBe(10 * MB);
     expect(snap.progress?.note).toContain("50%");
 
-    // job_read 路径：内存文本每次重新生成，永远是最新态
+    // work_read 路径：内存文本每次重新生成，永远是最新态
     const read = await registry.readIncremental(jobId, "s1");
     expect(read.output.text).toContain("remote_transfer upload [running]");
     expect(read.output.text).toContain("(50.0%)");

@@ -372,28 +372,28 @@ export interface SessionApi {
   ): Promise<GoalStateResponse>;
   /** 恢复目标迭代 */
   resumeSessionGoal(sessionId: string, expectedRevision: number): Promise<GoalStateResponse>;
-  /** bootId = 后端进程启动标识：变化即 revision 语义重置（后端重启后 revision 归零） */
-  getSessionJobs(
+  /** Work 控制面：全量快照。 */
+  getSessionWork(
     sessionId: string,
-  ): Promise<{ bootId: string; revision: number; jobs: UiJobInfo[] }>;
-  killSessionJob(
+  ): Promise<{ bootId: string; revision: number; works: UiWorkInfo[] }>;
+  killSessionWork(
     sessionId: string,
-    jobId: string,
+    target: string,
     reason?: string,
   ): Promise<{ success: boolean; outcome: string; status: string }>;
-  getSessionJobOutput(
+  getSessionWorkOutput(
     sessionId: string,
-    jobId: string,
+    target: string,
     opts?: { offset?: number; maxBytes?: number },
-  ): Promise<UiJobOutput>;
+  ): Promise<UiWorkOutput>;
   getWorkflowRuns(sessionId: string): Promise<{ runs: import("@/types/stream/workflow.types").WorkflowRunState[] }>;
 }
 
 export type UiJobKind =
   | "shell"
   | "remote-shell"
-  | "pty"
   | "subagent"
+  | "session"
   | "workflow"
   | "scheduler"
   | "transfer";
@@ -414,7 +414,7 @@ export interface UiJobProgress {
   note?: string;
 }
 
-/** 后端 JobSnapshot 的前端形态（GET /sessions/:id/jobs + jobs_snapshot） */
+/** 后端 WorkSnapshot 映射后的前端视图（GET /sessions/:id/work + work_snapshot） */
 export interface UiJobInfo {
   id: string;
   kind: UiJobKind;
@@ -429,11 +429,51 @@ export interface UiJobInfo {
   logFilePath?: string;
   logSize?: number;
   progress?: UiJobProgress;
+  /** Work 控制面字段（新快照携带；旧 jobs 快照缺省） */
+  address?: string;
+  runId?: string;
+  source?: string;
+  sourceLabel?: string;
+  uiGroup?: "process" | "subagent" | "session" | "plugin";
+  recovered?: boolean;
+  observed?: boolean;
+  noticeStatus?: string;
+  readModel?: "byte-log" | "transcript" | "snapshot";
 }
 
-/** GET /sessions/:id/jobs/:jobId/output */
-export interface UiJobOutput {
-  jobId: string;
+/** GET /sessions/:id/work 的 WorkSnapshot */
+export interface UiWorkInfo {
+  address: string;
+  addressKind: "job" | "session";
+  runId: string;
+  source: string;
+  sourceLabel: string;
+  uiGroup: "process" | "subagent" | "session" | "plugin";
+  readModel: "byte-log" | "transcript" | "snapshot";
+  ownerSessionId: string;
+  subjectSessionId?: string;
+  label: string;
+  status: UiJobStatus;
+  detail?: string;
+  handle?: string;
+  startedAt: number;
+  finishedAt?: number;
+  exitCode?: number | null;
+  logFilePath?: string;
+  logSize?: number;
+  progress?: UiJobProgress;
+  observed: boolean;
+  noticeStatus: string;
+  reported: boolean;
+  recovered: boolean;
+}
+
+/** GET /sessions/:id/work/:target/output */
+export interface UiWorkOutput {
+  /** 组件视图用：等于 address（后端不返回该字段） */
+  jobId?: string;
+  address: string;
+  runId: string;
   text: string;
   offset: number;
   nextOffset: number;
@@ -442,6 +482,8 @@ export interface UiJobOutput {
   logFilePath?: string;
   status: UiJobStatus;
   exitCode: number | null;
+  nextCursor?: string | null;
+  droppedBytes?: number;
 }
 
 /** 压缩历史条目（GET /sessions/:id/summaries，与后端 CompactionHistoryItem 同构） */
@@ -768,26 +810,27 @@ export const sessionApi: SessionApi = {
     });
   },
 
-  async getSessionJobs(this: ApiContext, sessionId: string) {
-    return await this._request(`/sessions/${sessionId}/jobs`);
+  async getSessionWork(this: ApiContext, sessionId: string) {
+    return await this._request(`/sessions/${sessionId}/work`);
   },
 
-  async killSessionJob(
+  async killSessionWork(
     this: ApiContext,
     sessionId: string,
-    jobId: string,
+    target: string,
     reason?: string,
   ) {
     const query = reason ? `?reason=${encodeURIComponent(reason)}` : "";
-    return await this._request(`/sessions/${sessionId}/jobs/${jobId}/kill${query}`, {
-      method: "POST",
-    });
+    return await this._request(
+      `/sessions/${sessionId}/work/${encodeURIComponent(target)}/stop${query}`,
+      { method: "POST" },
+    );
   },
 
-  async getSessionJobOutput(
+  async getSessionWorkOutput(
     this: ApiContext,
     sessionId: string,
-    jobId: string,
+    target: string,
     opts?: { offset?: number; maxBytes?: number },
   ) {
     const params = new URLSearchParams();
@@ -795,7 +838,7 @@ export const sessionApi: SessionApi = {
     if (opts?.maxBytes !== undefined) params.set("maxBytes", String(opts.maxBytes));
     const query = params.toString();
     return await this._request(
-      `/sessions/${sessionId}/jobs/${jobId}/output${query ? `?${query}` : ""}`,
+      `/sessions/${sessionId}/work/${encodeURIComponent(target)}/output${query ? `?${query}` : ""}`,
     );
   },
 

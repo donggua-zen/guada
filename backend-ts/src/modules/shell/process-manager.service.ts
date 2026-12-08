@@ -46,8 +46,9 @@ import {
   type ShellKind,
 } from "./windows-shell-detect";
 import { isShellSandboxSupported } from "../../common/services/sandbox-policy";
-import { JobRegistryService } from "../jobs/job-registry.service";
-import type { JobId, JobOutcome } from "../jobs/job.types";
+import { WorkRegistryService } from "../work/work-registry.service";
+import type { WorkAddress, WorkOutcome } from "../work/work.types";
+import { createAbortError } from "../llm-core/utils/abort-error.util";
 import { SettingsStorage } from "../../common/utils/settings-storage.util";
 import {
   SG_SYSTEM,
@@ -291,9 +292,9 @@ interface ProcessEntryBase {
   /** 完成通知已入队（诊断用；不代表一定被消费） */
   noticeQueued?: boolean;
   /** 通用后台作业 id（仅转后台的进程注册；前台命令不注册） */
-  jobId?: JobId;
+  jobId?: WorkAddress;
   /** 结算通用作业的 resolver（与 jobId 同时设置） */
-  jobDoneResolve?: (outcome: JobOutcome) => void;
+  jobDoneResolve?: (outcome: WorkOutcome) => void;
   /** 作业是否已结算（first-wins 防重复） */
   jobSettled?: boolean;
   /** shutdown reaper 的终止信号（handleProcessEnd / cleanupProcess 时 resolve） */
@@ -339,7 +340,7 @@ type ProcessEntry = NodeProcessEntry | NativeProcessEntry;
 export interface PollResult {
   processId: string;
   /** 通用后台作业 id（未转后台的进程没有） */
-  jobId?: JobId;
+  jobId?: WorkAddress;
   status: ProcessStatus;
   exitCode: number | null;
   /** 自上次 poll 以来的新输出（已清洗+截断后的文本） */
@@ -369,7 +370,7 @@ export type ExecuteResult =
       kind: "backgrounded";
       processId: string;
       /** 通用后台作业 id（稳定，跨进程 ID 复用） */
-      jobId?: JobId;
+      jobId?: WorkAddress;
       output: string;
       uptimeMs: number;
       waitMs: number;
@@ -380,7 +381,7 @@ export type ExecuteResult =
 export interface ProcessListEntry {
   id: string;
   /** 通用后台作业 id（未转后台的进程没有） */
-  jobId?: JobId;
+  jobId?: WorkAddress;
   command: string;
   status: ProcessStatus;
   sessionId: string;
@@ -526,8 +527,8 @@ export class ProcessManagerService
   constructor(
     private readonly chatRunnerService: ChatRunnerService,
     private readonly eventEmitter: EventEmitter2,
-    // 允许直接 new 的测试/嵌入场景不挂 Registry；生产由 ShellModule imports JobsModule 注入。
-    @Optional() private readonly jobRegistry?: JobRegistryService,
+    // 允许直接 new 的测试/嵌入场景不挂 Registry；生产由 ShellModule imports WorkModule 注入。
+    @Optional() private readonly workRegistry?: WorkRegistryService,
     // 设置存储：读 shellBackend 手动指定项。@Optional 保持测试直接 new 的用法。
     @Optional() private readonly settingsStorage?: SettingsStorage,
   ) {}
@@ -1327,8 +1328,8 @@ export class ProcessManagerService
     entry.reported = true;
     entry.status = "killed";
     entry.finishedAt = new Date();
-    if (entry.jobId && this.jobRegistry) {
-      this.jobRegistry.markReported(entry.jobId);
+    if (entry.jobId && this.workRegistry) {
+      this.workRegistry.markReported(entry.jobId);
     }
 
     this.pollNotifier.notify(entry.id);
@@ -2501,20 +2502,20 @@ export class ProcessManagerService
    * （配额满等）一律向上抛——不注册 job 就不让转后台，否则配额被回退路径
    * 架空，且模型管不到这个进程（job_stop/job_list 都查不到）。
    */
-  private registerJob(entry: ProcessEntry): JobId | undefined {
+  private registerJob(entry: ProcessEntry): WorkAddress | undefined {
     if (entry.jobId) return entry.jobId;
-    if (!this.jobRegistry) return undefined;
+    if (!this.workRegistry) return undefined;
 
-    let resolveDone!: (outcome: JobOutcome) => void;
-    const done = new Promise<JobOutcome>((resolve) => {
+    let resolveDone!: (outcome: WorkOutcome) => void;
+    const done = new Promise<WorkOutcome>((resolve) => {
       resolveDone = resolve;
     });
     entry.jobDoneResolve = resolveDone;
 
-    entry.jobId = this.jobRegistry.start({
-      kind: "shell",
+    entry.jobId = this.workRegistry.start({
+      source: "shell",
       label: entry.command,
-      sessionId: entry.sessionId,
+      ownerSessionId: entry.sessionId,
       handle: entry.id,
       logFilePath: entry.logFilePath,
       notify: true,
@@ -2523,6 +2524,7 @@ export class ProcessManagerService
         return stat?.size;
       },
       read: async (opts) => {
+        if (opts.signal?.aborted) throw createAbortError("work read aborted");
         const result = await this.readProcessLog(entry.id, entry.sessionId, {
           maxBytes: opts.maxBytes,
           offset: opts.offset,
@@ -2546,12 +2548,17 @@ export class ProcessManagerService
       cancel: () => {
         this.kill(entry.id);
       },
-      send: async (input) => {
-        // 纯透传：换行/控制字符由调用方自带（job_send 的 input 原样写到 stdin）
+      send: async (input, opts) => {
+        // 纯透传：换行/控制字符由调用方自带（work_send 的 input 原样写到 stdin）。
+        // 注意：native 路径的写 stdin 是同步系统调用，只能在开始前检查 abort；
+        // 已中止就不再写入，避免用户停止后还继续卡在写入上。
+        if (opts?.signal?.aborted) {
+          throw createAbortError("work send aborted");
+        }
         this.writeToStdin(entry.id, input);
       },
       done,
-    });
+    }).address;
 
     if (entry.status !== "running") {
       this.settleJob(entry, entry.status);
@@ -2577,8 +2584,8 @@ export class ProcessManagerService
   /** 读取/终止路径已交付终态输出：同步抑制 Registry 的完成通知。 */
   private markJobReported(entry: ProcessEntry): void {
     entry.reported = true;
-    if (entry.jobId && this.jobRegistry) {
-      this.jobRegistry.markReported(entry.jobId);
+    if (entry.jobId && this.workRegistry) {
+      this.workRegistry.markReported(entry.jobId);
     }
   }
 
@@ -2620,7 +2627,7 @@ export class ProcessManagerService
     }
 
     if (entry.jobId) {
-      // 通知权归 JobRegistry：由 job.settled 的 notifier 统一投递
+      // 通知权归 WorkRegistry：由 work.settled 的 notifier 统一投递
       return;
     }
 

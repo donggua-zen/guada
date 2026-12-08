@@ -6,9 +6,17 @@
     <!-- User 部分 -->
     <!-- ============================================ -->
     <div v-if="user" class="user-section">
-      <!-- P5c：通知类回合（process_monitor/sub_agent）渲染为压缩卡同款时间卡片，
-           不再占用用户气泡容器（数据不动：role='user' + source.kind 是唯一分流依据） -->
-      <EventCard v-if="isNotificationTurn" :event="user" class="w-full" />
+      <!-- P5c：通知类回合渲染为压缩卡同款时间卡片。
+           一条通知消息可能含多个 block（混合 batch），每个 block 有自己的 source；
+           按 block 拆成独立 EventCard，避免整条消息共用第一个 source。 -->
+      <template v-if="isNotificationTurn">
+        <EventCard
+          v-for="(notice, index) in notificationBlocks"
+          :key="`${user?.messageId}-${index}`"
+          :event="notice"
+          class="w-full"
+        />
+      </template>
       <div v-else class="message-item__wrapper">
         <div class="message-item__card">
           <!-- 用户文本 -->
@@ -528,6 +536,17 @@ const userView = computed(() => toUserMessageView(user.value));
 const isNotificationTurn = computed(() =>
   isJobNoticeSource(user.value?.source?.kind),
 );
+
+/** 通知消息按 block 拆分：每个 block 用自己的 source（混合批次不再共用第一个 source）。 */
+const notificationBlocks = computed(() => {
+  const bundle = user.value;
+  if (!bundle) return [];
+  return bundle.blocks.map((block) => ({
+    ...bundle,
+    source: block.source ?? bundle.source,
+    blocks: [block],
+  }));
+});
 
 const userTime = computed(() => {
   return {

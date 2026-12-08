@@ -9,7 +9,7 @@ export const ILINK_RETRY_INITIAL_MS = 1_000;
 export const ILINK_RETRY_MAX_MS = 30_000;
 /** iLink 在服务端登记的应用标识，不是 npm 包名。 */
 export const ILINK_APP_ID = "bot";
-/** 适配器版本；对齐 onebots 已验证指纹，参与请求头与 base_info。 */
+/** 适配器版本；使用已验证的请求指纹，参与请求头与 base_info。 */
 export const ADAPTER_SEMVER = "3.0.18";
 /** base_info.bot_agent 标识。 */
 export const ILINK_BOT_AGENT = `OneBots/${ADAPTER_SEMVER}`;

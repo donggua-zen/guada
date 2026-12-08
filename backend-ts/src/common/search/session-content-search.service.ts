@@ -5,7 +5,7 @@
  * worker 仍以 SQLite message_content 为源已断供。本服务直接扫描 JSONL：
  * 每批会话 读盘 → 原文折叠（保留被压缩消息）→ 文本匹配 → 返回后即弃。
  *
- * 设计（低频搜索取舍，对齐 VSCode 全量扫描模式）：
+ * 设计（低频搜索取舍，采用按批全量扫描）：
  * - 零缓存：无任何跨请求状态，内存即用即弃；重复扫描靠 OS 页文件缓存加速
  * - 渐进：上层（SessionService.searchSessions）按批喂会话 id，前端连续拉批，
  *   结果边扫边出；单批内每会话 setImmediate 让出事件循环，不阻塞 SSE 流

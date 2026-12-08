@@ -218,6 +218,7 @@ export type MessageSource =
   | { kind: 'sub_agent'; subSessionId: string; agentName?: string; jobId?: string } // 子代理结果回传
   | { kind: 'scheduler'; schedulerId: string } // 定时任务投递
   | { kind: 'process_monitor'; processId: string; jobId?: string } // 后台进程结束通知
+  | { kind: 'session_work'; targetSessionId: string; address: string; title?: string; jobId?: string } // 委派会话结束通知
   | { kind: 'coordinator'; senderSessionId?: string }; // 协调者中继（未来：专家团/多代理）
 
 /**

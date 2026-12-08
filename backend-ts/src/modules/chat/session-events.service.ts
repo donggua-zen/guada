@@ -28,7 +28,7 @@ import { APP_BOOT_ID } from "../../common/utils/boot-id.util";
 import { SESSION_STORE_TOKEN } from './session-store.facade';
 import type { SessionStoreFacade } from './session-store.facade';
 import { HOOKS } from "./types/hooks.contract";
-import type { JobsSnapshotEvent } from "../jobs/job.types";
+import type { WorkSnapshotEvent } from "../work/work.types";
 import { UserInputQueueService } from "./user-input-queue.service";
 import {
   SIDEBAR_STATE_CHANGED,
@@ -51,7 +51,7 @@ export type SessionEventType =
   | "sub_agent_ended"
   | "todo_updated"
   | "goal_updated"
-  | "jobs_snapshot"
+  | "work_snapshot"
   | "plugins_changed"
   | "queue_updated"
   | "queues_snapshot"
@@ -409,11 +409,13 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * 是否有前端连接正在 watch 指定会话（= 该会话的审批卡有人能看见）。
+   * 是否有前端连接正在 watch 指定会话（= 有人正看着这个会话）。
    *
    * 与 `hasConnectedClients` 的区别：全局连接在线不代表用户正看着这个会话。
-   * 个人助理 / 普通会话的审批面判断都应使用本方法，避免把卡片投给正在看
-   * 其它会话的界面后无人应答。
+   * 审批可用性**不要**改用本方法兜底判断：审批卡走 `ask_requested` 全局广播，
+   * 任何在线连接都能应答，按 watch 判定会把"用户切走会话继续干活"误判成
+   * 无人可批（见 JsonlSessionContext.hasAnswerSurface）。本方法只回答
+   * "谁正看着它"，适合聚焦/未读类场景。
    */
   hasConnectedClientForSession(sessionId: string): boolean {
     for (const connection of this.connections.values()) {
@@ -583,18 +585,17 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  /** 后台作业全量快照（含 shell/remote/subagent/workflow/scheduler）。 */
-  @OnEvent("jobs.changed")
-  handleJobsChanged(event: JobsSnapshotEvent) {
+  /** 后台 work 全量快照（含 shell/remote/transfer/subagent/session/插件）。 */
+  @OnEvent("work.changed")
+  handleWorkChanged(event: WorkSnapshotEvent) {
     this.broadcastToAllClients({
-      type: "jobs_snapshot",
-      sessionId: event.sessionId,
+      type: "work_snapshot",
+      sessionId: event.ownerSessionId,
       timestamp: event.timestamp,
       payload: {
-        // bootId = 后端进程启动标识：前端看到它变化就重置 revision 语义（重启后 revision 归零）
         bootId: event.bootId,
         revision: event.revision,
-        jobs: event.jobs,
+        works: event.works,
       },
     });
   }

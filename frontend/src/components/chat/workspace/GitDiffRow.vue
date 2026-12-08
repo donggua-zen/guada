@@ -154,7 +154,7 @@ const gapText = computed(() => {
      面板背景色竖条，把行号区与彩色内容区分开（sticky 滚动时遮住滑过的内容） */
   border-right: 2px solid var(--gd-color-bg);
   /* 条纹周期：1lh（20px）量化成 2px 整数倍 → 整数周期 2px，
-     每行 10 个整周期、行间虚线相位对齐（参考项目 bars 指示器公式） */
+     每行 10 个整周期、行间虚线相位对齐 */
   --stripe-size: calc(1lh * (1 / round(1lh * (1 / 2px))));
 }
 
@@ -192,7 +192,7 @@ const gapText = computed(() => {
    虚线不是 border:dashed，而是 ::before 窄条上铺 0deg 渐变细条纹：
    每个周期下半段为红色（虚线色块）、上半段为行底色（空隙），
    background-size 用 --stripe-size（1lh 量化到 2px 整数倍）保证每行
-   整数个周期、行间虚线相位对齐（参考项目 bars 指示器实现）。 */
+   整数个周期、行间虚线相位对齐。 */
 .git-diff-line.git-diff-del {
   --diff-bg: color-mix(in srgb, #cf222e 6%, var(--gd-color-bg));
   background: var(--diff-bg);

@@ -12,19 +12,20 @@ import { ISessionContext } from "../chat/session-context";
 import { HOOKS } from "../chat/types/hooks.contract";
 import type { DeliveryMode } from "../../common/types/delivery.types";
 import { safeTruncate } from "../../common/utils/string.utils";
-import { JobRegistryService } from "../jobs/job-registry.service";
-import { JobRecoveryService } from "../jobs/job-recovery.service";
-import type { JobRecoveryHandler } from "../jobs/job-recovery.service";
-import { sliceJobText } from "../jobs/job-output.util";
-import { JOB_NOTICE_MAX_BYTES } from "../jobs/job.types";
+import { WorkRegistryService } from "../work/work-registry.service";
+import { WorkRecoveryService } from "../work/work-recovery.service";
+import type { WorkRecoveryHandler } from "../work/work-recovery.service";
+import { sliceJobText } from "../work/work-output.util";
+import { WORK_NOTICE_MAX_BYTES } from "../work/work.types";
+import { createAbortError } from "../llm-core/utils/abort-error.util";
 import type {
-  JobId,
-  JobOutcome,
-  JobOutputRead,
-  JobReadOptions,
-  JobSendResult,
-  JobSnapshot,
-} from "../jobs/job.types";
+  WorkAddress,
+  WorkOutcome,
+  WorkOutputRead,
+  WorkReadOptions,
+  WorkSendResult,
+  WorkSnapshot,
+} from "../work/work.types";
 import type { SessionRow } from "../../common/store/ports/types";
 import {
   MESSAGE_STORE_TOKEN,
@@ -107,7 +108,7 @@ export function mapFinishReason(reason?: string): SubAgentStopReason {
   }
 }
 
-/** 子 Agent 结果是否失败（与 finalizeSubAgent / toJobOutcome 同口径） */
+/** 子 Agent 结果是否失败（与 finalizeSubAgent / toWorkOutcome 同口径） */
 function isSubAgentError(result: SubAgentResult): boolean {
   return (
     result.status === "error" ||
@@ -116,7 +117,7 @@ function isSubAgentError(result: SubAgentResult): boolean {
 }
 
 /** 子 Agent 结果 → 通用 job 终态（与 finalizeSubAgent 的 isError 口径一致） */
-function toJobOutcome(result: SubAgentResult): JobOutcome {
+function toWorkOutcome(result: SubAgentResult): WorkOutcome {
   const isError = isSubAgentError(result);
   const output = result.content || undefined;
   if (result.stopReason === "aborted" || result.stopReason === "stopped") {
@@ -149,7 +150,7 @@ function toJobOutcome(result: SubAgentResult): JobOutcome {
 export interface SubAgentResult {
   subSessionId: string;
   /** 后台作业 id（仅后台 spawn / 前台超时转后台时存在） */
-  jobId?: JobId;
+  jobId?: WorkAddress;
   status: "completed" | "error" | "running";
   /** 结构化停止原因（P2；unknown 一律 error） */
   stopReason?: SubAgentStopReason;
@@ -173,9 +174,11 @@ export interface SubAgentDeliveryReceipt {
   delivery: "queued" | "started";
   /** queued 时的队列深度 */
   pending?: number;
-  /** started 路径的回合结果 */
+  /** started 路径的回合结果（accept-only：status 通常为 running） */
   result?: SubAgentResult;
-  /** started 路径的回复正文（job_send 直接回给模型，免去二次 job_read） */
+  /** 附加说明（如 accept-only 的「回复走通知」） */
+  detail?: string;
+  /** 兼容旧调用方；accept-only 不再同步返回回复正文 */
   output?: string;
 }
 
@@ -204,7 +207,7 @@ interface ParentSessionState {
     subSessionId: string;
     name: string;
     result: SubAgentResult;
-    jobId?: JobId;
+    jobId?: WorkAddress;
   }[];
   // 等待中的 completer
   completers: SubAgentCompleter[];
@@ -231,7 +234,7 @@ export class SubAgentManager implements OnModuleInit {
   private readonly logger = new Logger(SubAgentManager.name);
   private readonly states = new Map<string, ParentSessionState>();
   /** 子会话 → 通用后台作业 id（确定性地址 `job-<subSessionId>`，仅后台/超时路径） */
-  private readonly jobIds = new Map<string, JobId>();
+  private readonly jobIds = new Map<string, WorkAddress>();
   /**
    * 子会话 → 当前 job 的 generation。
    *
@@ -267,17 +270,17 @@ export class SubAgentManager implements OnModuleInit {
     private eventBus: EventBusService,
     private agentStore: AgentFileStore,
     @Inject(MESSAGE_STORE_TOKEN) private messageStore: IMessageStore,
-    // 允许直接 new 的测试/嵌入场景不挂 Registry；生产由 SubAgentModule imports JobsModule 注入。
-    @Optional() private readonly jobRegistry?: JobRegistryService,
+    // 允许直接 new 的测试/嵌入场景不挂 Registry；生产由 SubAgentModule imports WorkModule 注入。
+    @Optional() private readonly workRegistry?: WorkRegistryService,
     // 子代理的补充消息走与人类用户相同的会话队列（仅 source.kind 不同）。
     // 测试/嵌入场景可不注入：此时降级为直接入 ChatRunner 系统队列。
     @Optional() private readonly userInputQueue?: UserInputQueueService,
     // 无状态作业恢复：job 记录被 TTL/重启清掉后，按 `job-<subSessionId>` 读回/续聊。
-    @Optional() private readonly jobRecovery?: JobRecoveryService,
+    @Optional() private readonly workRecovery?: WorkRecoveryService,
   ) {}
 
   onModuleInit() {
-    this.jobRecovery?.register("subagent", this.buildJobRecoveryHandler());
+    this.workRecovery?.register("subagent", this.buildWorkRecoveryHandler());
     this.logger.log("SubAgentManager initialized");
   }
 
@@ -312,7 +315,7 @@ export class SubAgentManager implements OnModuleInit {
   private async waitForSubAgentQuiesce(subSessionId: string): Promise<void> {
     // 门只挂在生产路径（有 Registry 的后台 Job）：测试/嵌入降级（无 Registry）
     // 保持即时结算，避免嵌入方被接续投递卡住收尾。
-    if (!this.jobRegistry || !this.userInputQueue) return;
+    if (!this.workRegistry || !this.userInputQueue) return;
     if (this.isSubAgentQuiescent(subSessionId)) return;
 
     const state = this.userInputQueue?.getState(subSessionId);
@@ -680,34 +683,62 @@ export class SubAgentManager implements OnModuleInit {
     message: string;
     /** 投递时机；子代理默认 inject（工具边界接管） */
     delivery?: DeliveryMode;
+    /** work_send 的调用方中止信号：已中止则不再投递/起新回合 */
+    signal?: AbortSignal;
   }): Promise<SubAgentDeliveryReceipt> {
+    if (params.signal?.aborted) {
+      throw createAbortError("sub-agent deliver aborted");
+    }
     await this.assertSubSessionOwnership(params.parentSessionId, params.sessionId);
+    if (params.signal?.aborted) {
+      throw createAbortError("sub-agent deliver aborted");
+    }
     const delivery = params.delivery ?? "inject";
 
     const lifecycle = this.lifecycles.get(params.sessionId);
     if (lifecycle?.finishing) {
-      await lifecycle.done;
-    } else {
-      const trackedRunning =
-        this.states.get(params.parentSessionId)?.running.has(params.sessionId) ===
-        true;
-      if (trackedRunning) {
-        await this.enqueueCoordinatorMessage(
-          params.sessionId,
-          params.parentSessionId,
-          params.message,
-          delivery,
+      // accept-only：当前 run 收尾后入队，不阻塞等待 lifecycle.done。
+      void lifecycle.done
+        .then(() => {
+          // 收尾期间被 stop：不要再把消息注入已停止的子会话
+          if (lifecycle.stopped) return;
+          return this.enqueueCoordinatorMessage(
+            params.sessionId,
+            params.parentSessionId,
+            params.message,
+            delivery,
+          );
+        })
+        .catch((error) =>
+          this.logger.warn(
+            `子 Agent 收尾后入队失败: ${params.sessionId}: ${String(error)}`,
+          ),
         );
-        this.logger.log(
-          `子 Agent 运行中，消息已入会话队列: ${params.sessionId}, delivery=${delivery}`,
-        );
-        return {
-          subSessionId: params.sessionId,
-          // job_send 仅支持 queue/inject 两种时机（interrupt 是人类输入框能力）
-          delivery: "queued",
-          pending: this.userInputQueue?.getCount(params.sessionId) ?? 1,
-        };
-      }
+      return {
+        subSessionId: params.sessionId,
+        delivery: "queued",
+        detail: "current run is finishing; message queued after it",
+      };
+    }
+
+    const trackedRunning =
+      this.states.get(params.parentSessionId)?.running.has(params.sessionId) ===
+      true;
+    if (trackedRunning) {
+      await this.enqueueCoordinatorMessage(
+        params.sessionId,
+        params.parentSessionId,
+        params.message,
+        delivery,
+      );
+      this.logger.log(
+        `子 Agent 运行中，消息已入会话队列: ${params.sessionId}, delivery=${delivery}`,
+      );
+      return {
+        subSessionId: params.sessionId,
+        delivery: "queued",
+        pending: this.userInputQueue?.getCount(params.sessionId) ?? 1,
+      };
     }
 
     // 非 manager 跟踪但确有活跃流（用户直接在子会话交互中）：同样入队列
@@ -733,16 +764,22 @@ export class SubAgentManager implements OnModuleInit {
     }
     this.startingRuns.add(params.sessionId);
     try {
-      const result = await this.sendMessage({
-        parentSessionId: params.parentSessionId,
-        sessionId: params.sessionId,
-        message: params.message,
-      });
+      // accept-only：后台起新回合并立即返回；回合结果通过 work.settled 通知 /
+      // work_read 交付，不在本次工具调用里等待。
+      const result = await this.sendMessage(
+        {
+          parentSessionId: params.parentSessionId,
+          sessionId: params.sessionId,
+          message: params.message,
+        },
+        "background",
+      );
       return {
         subSessionId: params.sessionId,
         delivery: "started",
         result,
-        output: result.content,
+        detail:
+          "new turn accepted; the reply will arrive in the completion notice (use work_read to read it)",
       };
     } finally {
       this.startingRuns.delete(params.sessionId);
@@ -886,8 +923,8 @@ export class SubAgentManager implements OnModuleInit {
 
     // 后台作业结算：done 必须在 settle（completed 入队/收尾记录）之后 resolve，
     // 否则 notifier 可能早于状态登记投递，wait/stop 的清理会与投递竞争。
-    let resolveJobDone: ((outcome: JobOutcome) => void) | undefined;
-    const jobDone = new Promise<JobOutcome>((resolve) => {
+    let resolveJobDone: ((outcome: WorkOutcome) => void) | undefined;
+    const jobDone = new Promise<WorkOutcome>((resolve) => {
       resolveJobDone = resolve;
     });
 
@@ -905,7 +942,7 @@ export class SubAgentManager implements OnModuleInit {
           } catch (error) {
             this.logger.error(`子 Agent 结算失败: ${subSessionId}`, error);
           } finally {
-            resolveJobDone?.(toJobOutcome(result));
+            resolveJobDone?.(toWorkOutcome(result));
             this.releaseLifecycle(subSessionId, lifecycle);
           }
         },
@@ -925,7 +962,7 @@ export class SubAgentManager implements OnModuleInit {
           } catch (settleError) {
             this.logger.error(`子 Agent 结算失败: ${subSessionId}`, settleError);
           } finally {
-            resolveJobDone?.(toJobOutcome(errorResult));
+            resolveJobDone?.(toWorkOutcome(errorResult));
             this.releaseLifecycle(subSessionId, lifecycle);
           }
         },
@@ -938,7 +975,7 @@ export class SubAgentManager implements OnModuleInit {
       // 否则配额被回退路径架空，且模型管不到这个进程。
       // 此时流已启动（pending 先行），必须同步回收 running/inbox/lifecycle 并取消流，
       // 否则 registerSubAgentJob 抛错会让这个 run 永久泄漏。
-      let jobId: JobId | undefined;
+      let jobId: WorkAddress | undefined;
       try {
         jobId = this.registerSubAgentJob(
           subSessionId,
@@ -1239,8 +1276,8 @@ export class SubAgentManager implements OnModuleInit {
     items: ParentSessionState["completed"],
   ): void {
     for (const item of items) {
-      if (item.jobId && this.jobRegistry) {
-        this.jobRegistry.markReported(item.jobId);
+      if (item.jobId && this.workRegistry) {
+        this.workRegistry.markReported(item.jobId);
       } else {
         void this.markRunEnded(
           item.subSessionId,
@@ -1344,6 +1381,7 @@ export class SubAgentManager implements OnModuleInit {
   async stopSubAgent(
     parentSessionId: string,
     subSessionId: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     // 主动停止不产生完成通知；同时触发 completed/jobIds 清理。
     this.suppressSubAgentJob(subSessionId);
@@ -1356,7 +1394,7 @@ export class SubAgentManager implements OnModuleInit {
     stateForStop?.running.delete(subSessionId);
 
     // 停止不是工具调用终态：工具行在 spawn 返回时已由通用 tool_call_result 落定。
-    // 后台运行被停止由胶囊（jobs_snapshot → killed）与子代理列表（closeReason=stopped）表达。
+    // 后台运行被停止由胶囊（work_snapshot → killed）与子代理列表（closeReason=stopped）表达。
 
     // 停止是本次运行的终态：未消费的接续投递随之丢弃（运行中注入无意义），
     // 清空子会话队列让结算静默门立即就绪
@@ -1369,12 +1407,21 @@ export class SubAgentManager implements OnModuleInit {
       this.logger.log(`子 Agent 运行中，取消流: ${subSessionId}`);
       this.chatRunnerService.cancelStream(subSessionId);
 
-      // 等待流完全停止（最多 30s），避免直接删除数据库导致异常
+      // 等待流完全停止（最多 30s），避免直接删除数据库导致异常。
+      // 用户中止时不继续等：清理照常做完，但工具调用立即返回。
       const deadline = Date.now() + 30000;
-      while (this.isSubAgentRunning(subSessionId) && Date.now() < deadline) {
+      while (
+        !signal?.aborted &&
+        this.isSubAgentRunning(subSessionId) &&
+        Date.now() < deadline
+      ) {
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
-      if (this.isSubAgentRunning(subSessionId)) {
+      if (signal?.aborted) {
+        this.logger.warn(
+          `停止等待被中止，跳过剩余等待直接清理: ${subSessionId}`,
+        );
+      } else if (this.isSubAgentRunning(subSessionId)) {
         this.logger.warn(
           `子 Agent 流在 30s 内未完全停止，仍继续清理: ${subSessionId}`,
         );
@@ -1486,14 +1533,14 @@ export class SubAgentManager implements OnModuleInit {
     subSessionId: string,
     parentSessionId: string,
     name: string,
-    done: Promise<JobOutcome>,
-  ): JobId | undefined {
-    if (!this.jobRegistry) return undefined;
+    done: Promise<WorkOutcome>,
+  ): WorkAddress | undefined {
+    if (!this.workRegistry) return undefined;
 
-    const jobId = `job-${subSessionId}` as JobId;
+    const jobId = subSessionId;
     const existing = this.jobIds.get(subSessionId);
     if (existing === jobId) {
-      const snapshot = this.jobRegistry.get(jobId);
+      const snapshot = this.workRegistry.get(jobId);
       if (
         snapshot &&
         (snapshot.status === "running" || snapshot.status === "stopping")
@@ -1507,12 +1554,14 @@ export class SubAgentManager implements OnModuleInit {
     const generation = (this.jobGenerations.get(subSessionId) ?? 0) + 1;
     this.jobGenerations.set(subSessionId, generation);
 
-    this.jobRegistry.start({
-      id: jobId,
-      kind: "subagent",
-      label: name,
-      sessionId: parentSessionId,
+    this.workRegistry.start({
+      source: "subagent",
+      address: subSessionId,
+      addressKind: "session",
+      ownerSessionId: parentSessionId,
+      subjectSessionId: subSessionId,
       handle: subSessionId,
+      label: name,
       notify: true,
       read: (opts) => this.readSubAgentJobOutput(subSessionId, opts),
       cancel: () => {
@@ -1521,19 +1570,20 @@ export class SubAgentManager implements OnModuleInit {
         void this.stopSubAgent(parentSessionId, subSessionId).catch(
           (error) => {
             this.logger.error(
-              `job cancel 停止子 Agent 失败: ${subSessionId}`,
+              `work cancel 停止子 Agent 失败: ${subSessionId}`,
               error,
             );
           },
         );
       },
-      send: (input) =>
+      send: (input, opts) =>
         // 运行中 → steer inbox（下一工具轮注入）；空闲 → 直接开新回合。
-        // 回执经 JobRegistry.send 透传给 job_send（steered/started/queued）。
+        // 回执经 WorkRegistry.send 透传给 work_send（accept-only）。
         this.deliver({
           parentSessionId,
           sessionId: subSessionId,
           message: input,
+          signal: opts?.signal,
         }),
       onReported: () =>
         this.handleSubAgentJobReported(
@@ -1553,7 +1603,7 @@ export class SubAgentManager implements OnModuleInit {
     });
 
     this.jobIds.set(subSessionId, jobId);
-    this.attachJobIdToCompleted(subSessionId, parentSessionId, jobId);
+    this.attachWorkAddressToCompleted(subSessionId, parentSessionId, jobId);
     return jobId;
   }
 
@@ -1570,9 +1620,10 @@ export class SubAgentManager implements OnModuleInit {
    */
   private async readSubAgentJobOutput(
     subSessionId: string,
-    opts: JobReadOptions,
-  ): Promise<JobOutputRead> {
-    const maxBytes = opts.maxBytes ?? JOB_NOTICE_MAX_BYTES;
+    opts: WorkReadOptions,
+  ): Promise<WorkOutputRead> {
+    if (opts.signal?.aborted) throw createAbortError("work read aborted");
+    const maxBytes = opts.maxBytes ?? WORK_NOTICE_MAX_BYTES;
 
     if (opts.incremental !== true) {
       // 非增量：沿用"最后一条"语义（settle 校验、外部读取）
@@ -1585,6 +1636,7 @@ export class SubAgentManager implements OnModuleInit {
       subSessionId,
       opts.cursor,
       maxBytes,
+      opts.signal,
     );
     const size = Buffer.byteLength(unread.text, "utf8");
     return {
@@ -1597,90 +1649,85 @@ export class SubAgentManager implements OnModuleInit {
     };
   }
 
-  // ─── 无状态作业恢复（job 记录已被 TTL/重启清掉） ───
+  // ─── 无状态恢复（work 记录已被 TTL/重启清掉） ───
 
-  private buildJobRecoveryHandler(): JobRecoveryHandler {
+  private buildWorkRecoveryHandler(): WorkRecoveryHandler {
     return {
-      // 只有 subagent 注册了恢复处理器，且它只在 registry 查不到记录后才被调用；
-      // 是否真的是本管理器的 job 由 resolveRecoverableSubSession 查库裁决
-      // （旧随机 id 解析出的后缀不是 sub_agent 会话，会得到与原先一致的 unknown job）。
-      canRecover: (id) => id.startsWith("job-"),
-      read: async (id, parentSessionId, options) => {
+      // 子代理地址是子会话 id（生产为 session-*，测试/嵌入可能是任意 id）。
+      // 具体归属由 resolveRecoverableSubSession 查库裁决；非 sub_agent 会话会抛 unknown。
+      canRecover: () => true,
+      read: async (address, parentSessionId, options) => {
+        if (options.signal?.aborted) throw createAbortError("work read aborted");
         const session = await this.resolveRecoverableSubSession(
-          id,
+          address,
           parentSessionId,
         );
+        if (options.signal?.aborted) throw createAbortError("work read aborted");
         const derived = await this.readSubAgentResult(session.id);
+        if (options.signal?.aborted) throw createAbortError("work read aborted");
         return {
           output: sliceJobText(derived.content ?? "", options),
-          job: this.buildRecoveredJobSnapshot(id, session, parentSessionId),
+          work: this.buildRecoveredWorkSnapshot(address, session, parentSessionId),
         };
       },
-      send: async (id, parentSessionId, input) => {
+      send: async (address, parentSessionId, input, signal) => {
+        if (signal?.aborted) throw createAbortError("work send aborted");
         const session = await this.resolveRecoverableSubSession(
-          id,
+          address,
           parentSessionId,
         );
         return this.deliver({
           parentSessionId,
           sessionId: session.id,
           message: input,
+          signal,
         });
       },
-      kill: async (id, parentSessionId) => {
+      kill: async (address, parentSessionId, _reason, signal) => {
+        if (signal?.aborted) throw createAbortError("work stop aborted");
         const session = await this.resolveRecoverableSubSession(
-          id,
+          address,
           parentSessionId,
         );
         if (!this.isRecoveredJobRunning(session.id)) return "already-finished";
         // 空闲时不要调用：stopSubAgent 会无条件把 closedAt 改写成现在。
-        await this.stopSubAgent(parentSessionId, session.id);
+        await this.stopSubAgent(parentSessionId, session.id, signal);
         return "requested";
       },
-      wait: async (id, parentSessionId, timeoutMs, signal) => {
-        const deadline = Date.now() + Math.max(0, timeoutMs);
-        while (Date.now() < deadline) {
-          if (signal?.aborted) throw new Error("wait aborted");
-          const session = await this.resolveRecoverableSubSession(
-            id,
-            parentSessionId,
-          );
-          const snapshot = this.buildRecoveredJobSnapshot(
-            id,
+      list: async (parentSessionId, signal) => {
+        if (signal?.aborted) throw createAbortError("work list aborted");
+        const sessions = await this.sessionStore.query({
+          sessionType: "sub_agent",
+          parentId: parentSessionId,
+          archived: false,
+        });
+        return sessions.map((session) =>
+          this.buildRecoveredWorkSnapshot(
+            session.id,
             session,
             parentSessionId,
-          );
-          if (snapshot.status !== "running" && snapshot.status !== "stopping") {
-            return snapshot;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 200));
-        }
-        const session = await this.resolveRecoverableSubSession(
-          id,
-          parentSessionId,
+          ),
         );
-        return this.buildRecoveredJobSnapshot(id, session, parentSessionId);
       },
     };
   }
 
   /**
-   * 解析确定性 job id 并对子会话做归属校验。
+   * 解析子会话地址并对子会话做归属校验。
    *
-   * 这是安全边界：id 可预测，必须确认子会话存在、类型是 sub_agent、且父会话就是
-   * 当前调用方；否则 job_read/job_send 会变成跨会话读取/注入通道。
+   * 这是安全边界：地址可预测，必须确认子会话存在、类型是 sub_agent、且父会话就是
+   * 当前调用方；否则 work_read/work_send 会变成跨会话读取/注入通道。
    */
   private async resolveRecoverableSubSession(
-    jobId: JobId,
+    address: WorkAddress,
     parentSessionId: string,
   ): Promise<SessionRow> {
-    const subSessionId = jobId.slice("job-".length);
-    const session = await this.sessionStore.get(subSessionId);
+    const session = await this.sessionStore.get(address);
     if (!session || session.sessionType !== "sub_agent") {
-      throw new Error(`unknown job ${jobId}`);
+      throw new Error(`unknown job ${address}`);
     }
     if (session.parentId !== parentSessionId) {
-      throw new Error(`job ${jobId} belongs to another session`);
+      throw new Error(`job ${address} belongs to another session`);
     }
     return session;
   }
@@ -1692,20 +1739,27 @@ export class SubAgentManager implements OnModuleInit {
       : false;
   }
 
-  private buildRecoveredJobSnapshot(
-    jobId: JobId,
+  private buildRecoveredWorkSnapshot(
+    address: WorkAddress,
     session: SessionRow,
     parentSessionId: string,
-  ): JobSnapshot {
+  ): WorkSnapshot {
     const finishedAtRaw = session.closedAt
       ? Date.parse(session.closedAt)
       : Number.NaN;
     const running = this.isRecoveredJobRunning(session.id);
     return {
-      id: jobId,
-      kind: "subagent",
-      label: session.title || "Sub-agent",
       sessionId: parentSessionId,
+      address,
+      addressKind: "session",
+      runId: `recovered-${session.id}`,
+      source: "subagent",
+      sourceLabel: "Subagent",
+      uiGroup: "subagent",
+      readModel: "transcript",
+      ownerSessionId: parentSessionId,
+      subjectSessionId: session.id,
+      label: session.title || "Sub-agent",
       status: running
         ? "running"
         : this.statusFromCloseReason(
@@ -1716,14 +1770,17 @@ export class SubAgentManager implements OnModuleInit {
       handle: session.id,
       startedAt: Date.parse(session.createdAt) || Date.now(),
       ...(Number.isFinite(finishedAtRaw) ? { finishedAt: finishedAtRaw } : {}),
+      observed: false,
+      noticeStatus: "none",
       reported: false,
+      recovered: true,
     };
   }
 
   private statusFromCloseReason(
     closeReason: string | null,
     hasClosedAt: boolean,
-  ): JobSnapshot["status"] {
+  ): WorkSnapshot["status"] {
     if (closeReason === "stopped" || closeReason === "aborted") return "killed";
     if (
       closeReason === "error" ||
@@ -1738,10 +1795,10 @@ export class SubAgentManager implements OnModuleInit {
   }
 
   /** 结算晚于 job 注册时，把 jobId 补进已入队的 completed 条目。 */
-  private attachJobIdToCompleted(
+  private attachWorkAddressToCompleted(
     subSessionId: string,
     parentSessionId: string,
-    jobId: JobId,
+    jobId: WorkAddress,
   ): void {
     const entry = this.states
       .get(parentSessionId)
@@ -1758,14 +1815,14 @@ export class SubAgentManager implements OnModuleInit {
   private handleSubAgentJobReported(
     subSessionId: string,
     parentSessionId: string,
-    jobId: JobId,
+    jobId: WorkAddress,
     generation: number,
   ): void {
     // 同一个子会话的新一轮 run 会复用同一个确定性 id；generation 对不上说明是旧 run
     // 迟到的 report/dispose，绝不能清理新 run 的 jobIds/completed。
     if (this.jobGenerations.get(subSessionId) !== generation) return;
-    const currentJobId = this.jobIds.get(subSessionId);
-    if (currentJobId !== jobId) return;
+    const currentWorkAddress = this.jobIds.get(subSessionId);
+    if (currentWorkAddress !== jobId) return;
     this.jobIds.delete(subSessionId);
     const state = this.states.get(parentSessionId);
     const entry = state?.completed.find(
@@ -1790,8 +1847,8 @@ export class SubAgentManager implements OnModuleInit {
   /** 主动 close / kill 时抑制完成通知。 */
   private suppressSubAgentJob(subSessionId: string): void {
     const jobId = this.jobIds.get(subSessionId);
-    if (!jobId || !this.jobRegistry) return;
-    this.jobRegistry.markReported(jobId);
+    if (!jobId || !this.workRegistry) return;
+    this.workRegistry.markReported(jobId);
   }
 
   /**
@@ -1884,7 +1941,7 @@ export class SubAgentManager implements OnModuleInit {
     name: string,
     options: {
       result: SubAgentResult;
-      jobId?: JobId;
+      jobId?: WorkAddress;
     },
   ): Promise<void> {
     // 如果子 Agent 不在运行中集合（已被 stopSubAgent 移除），说明被主动停止，跳过所有后续处理
@@ -1988,7 +2045,9 @@ export class SubAgentManager implements OnModuleInit {
     subSessionId: string,
     cursor: string | undefined,
     maxBytes: number,
+    signal?: AbortSignal,
   ): Promise<{ text: string; nextCursor?: string; truncated: boolean }> {
+    if (signal?.aborted) throw createAbortError("work read aborted");
     let messages: Message[];
     try {
       messages = await this.messageStore.loadContext({
@@ -2002,6 +2061,7 @@ export class SubAgentManager implements OnModuleInit {
       );
       return { text: "", truncated: false };
     }
+    if (signal?.aborted) throw createAbortError("work read aborted");
 
     // 游标定位：找不到该 id（历史被压缩/裁剪）时降级为"全量未读"，
     // 宁可重复一次，也不能漏内容。
@@ -2065,13 +2125,15 @@ export class SubAgentManager implements OnModuleInit {
    */
   private async readSubAgentResult(
     subSessionId: string,
+    afterIndex = 0,
   ): Promise<{ content: string; reasoningContent?: string }> {
     try {
       const messages = await this.messageStore.loadContext({
         sessionId: subSessionId,
         keepReasoningContent: true,
       });
-      for (let i = messages.length - 1; i >= 0; i--) {
+      let reasoningFallback = "";
+      for (let i = messages.length - 1; i >= afterIndex; i--) {
         const m = messages[i];
         if (m.role !== "assistant") continue;
         const text = m.content
@@ -2082,20 +2144,41 @@ export class SubAgentManager implements OnModuleInit {
           .filter((b): b is ReasoningBlock => b.type === "reasoning")
           .map((b) => b.summary)
           .join("");
-        if (text.trim() || reasoning.trim()) {
+        // reasoning-only 的消息不是可交付正文：继续向前找真正有 text 的消息，
+        // 否则真实回复会被一条只带思考的消息挡掉。
+        if (text.trim()) {
           return {
             content: text,
             reasoningContent: reasoning.trim() ? reasoning : undefined,
           };
         }
+        if (!reasoningFallback && reasoning.trim()) {
+          reasoningFallback = reasoning;
+        }
       }
-      return { content: "" };
+      return {
+        content: "",
+        ...(reasoningFallback ? { reasoningContent: reasoningFallback } : {}),
+      };
     } catch (err) {
       this.logger.warn(
         `子 Agent 结果重放失败，回退流累积文本: ${subSessionId}`,
         err instanceof Error ? err.message : err,
       );
       return { content: "" };
+    }
+  }
+
+  /** 记录本次 run 开始前的消息数，读取结果时只认这个 floor 之后的消息。 */
+  private async messageCount(subSessionId: string): Promise<number> {
+    try {
+      const messages = await this.messageStore.loadContext({
+        sessionId: subSessionId,
+        keepReasoningContent: false,
+      });
+      return messages.length;
+    } catch {
+      return 0;
     }
   }
 
@@ -2112,6 +2195,8 @@ export class SubAgentManager implements OnModuleInit {
     parentSessionId: string,
     abortSignal?: AbortSignal,
   ): Promise<SubAgentResult> {
+    // 本次 run 的消息 floor：读取结果时不得跨到上一轮（避免把旧回复当本轮 reply）。
+    const runFloor = await this.messageCount(subSessionId);
     return new Promise<SubAgentResult>((resolve, reject) => {
       // 结算态：流回调更新；settle() 统一从日志重放推导内容后 resolve（幂等）
       let status: "completed" | "error" = "completed";
@@ -2125,7 +2210,7 @@ export class SubAgentManager implements OnModuleInit {
       const settle = async (): Promise<void> => {
         if (settled) return;
         settled = true;
-        const derived = await this.readSubAgentResult(subSessionId);
+        const derived = await this.readSubAgentResult(subSessionId, runFloor);
         resolve({
           subSessionId,
           status,

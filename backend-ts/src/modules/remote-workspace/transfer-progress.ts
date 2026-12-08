@@ -11,7 +11,7 @@
  */
 
 import { formatBytes } from "./remote-limits";
-import type { JobProgress } from "../jobs/job.types";
+import type { WorkProgress } from "../work/work.types";
 
 export type TransferAction = "upload" | "download";
 
@@ -121,7 +121,7 @@ export class TransferTask {
   }
 
   /** 前端快照用：done/total + 一句摘要（速率与 ETA 由后端算，避免前端重复实现） */
-  snapshot(): JobProgress {
+  snapshot(): WorkProgress {
     const note = this.buildNote();
     return {
       done: this.transferred,

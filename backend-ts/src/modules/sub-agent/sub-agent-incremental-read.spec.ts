@@ -183,3 +183,53 @@ describe("子 Agent job_read 的消息级增量语义", () => {
     expect(result.truncated).toBe(false);
   });
 });
+
+/**
+ * 续聊回合的"最终答案"必须只看本轮（runFloor 之后），不能把上一轮正文当成本轮回复；
+ * reasoning-only 消息也不是可交付正文，要跳过它继续找真正的 text。
+ */
+describe("子 Agent 续聊回合的结果读取（runFloor）", () => {
+  const readResult = (manager: SubAgentManager, afterIndex: number) =>
+    (manager as any).readSubAgentResult("sub-1", afterIndex) as Promise<{
+      content: string;
+      reasoningContent?: string;
+    }>;
+
+  it("floor 之前的历史回复不会被当成本轮回复", async () => {
+    const manager = makeManager([
+      userMessage("u1", "任务"),
+      assistant("a1", "上一轮回答"),
+    ]);
+
+    const result = await readResult(manager, 2);
+
+    expect(result.content).toBe("");
+  });
+
+  it("reasoning-only 消息不挡路：继续向前找真正正文", async () => {
+    const manager = makeManager([
+      assistant("a1", "上一轮回答"),
+      userMessage("u2", "补充"),
+      assistantReasoningOnly("a2", "本轮思考"),
+      assistant("a3", "本轮回答"),
+    ]);
+
+    const result = await readResult(manager, 2);
+
+    expect(result.content).toBe("本轮回答");
+    expect(result.reasoningContent).toBeUndefined();
+  });
+
+  it("本轮只有 reasoning：返回 reasoning 兜底，不返回上一轮正文", async () => {
+    const manager = makeManager([
+      assistant("a1", "上一轮回答"),
+      userMessage("u2", "补充"),
+      assistantReasoningOnly("a3", "本轮思考"),
+    ]);
+
+    const result = await readResult(manager, 2);
+
+    expect(result.content).toBe("");
+    expect(result.reasoningContent).toBe("本轮思考");
+  });
+});

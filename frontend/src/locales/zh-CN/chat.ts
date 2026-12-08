@@ -309,6 +309,7 @@ export default {
     },
     // TurnItem.vue 通知类折叠（process_monitor / sub_agent）
     viewProcessOutput: '查看进程输出',
+    viewDelegatedSessionResult: '查看委派会话结果',
     viewSubagentResult: '查看子代理结果',
     collapseOutput: '收起输出',
   },

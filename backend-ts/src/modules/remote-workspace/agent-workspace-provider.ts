@@ -29,7 +29,7 @@ import {
   MIN_SUDO_ASKPASS_AGENT_VERSION,
   versionAtLeast,
 } from "./agent-version";
-import type { JobOutputRead, JobReadOptions } from "../jobs/job.types";
+import type { WorkOutputRead, WorkReadOptions } from "../work/work.types";
 
 type ProcessExecuteResult = import("../../modules/shell/process-manager.service").ExecuteResult;
 type PollResult = import("../../modules/shell/process-manager.service").PollResult;
@@ -56,7 +56,7 @@ export function parseRemoteProcessId(
 }
 
 /** 远程 job_read 读取结果（offset 为远端原始日志字节） */
-export interface RemoteJobRead extends JobOutputRead {
+export interface RemoteJobRead extends WorkOutputRead {
   status: string;
   exitCode: number | null;
   jobId?: string;
@@ -385,7 +385,7 @@ export class AgentWorkspaceProvider implements WorkspaceProvider {
   /** 非破坏性读取远端后台进程日志；offset=-1 表示尾部。 */
   async readProcess(
     processId: string,
-    opts: JobReadOptions = {},
+    opts: WorkReadOptions = {},
     encoding?: string,
   ): Promise<RemoteJobRead> {
     const parsed = parseRemoteProcessId(processId);

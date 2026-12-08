@@ -21,8 +21,8 @@ import { SkillsModule } from "../skills/skills.module";
 import { SettingsModule } from "../settings/settings.module";
 import { KnowledgeBaseModule } from "../knowledge-base/knowledge-base.module";
 import { RemoteWorkspaceModule } from "../remote-workspace/remote-workspace.module";
-import { JobsModule } from "../jobs/jobs.module";
-import { JobNotifierService } from "../jobs/job-notifier.service";
+import { WorkModule } from "../work/work.module";
+import { WorkNotifierService } from "../work/work-notifier.service";
 
 import { SessionStreamManager } from "./session-stream.manager";
 import { SessionEventsService } from "./session-events.service";
@@ -54,7 +54,7 @@ import { ClaudeImportService } from "./claude-import/claude-import.service";
 import { TagParserPipeline } from "./parsers/tag-parser-pipeline.service";
 
 @Module({
-  imports: [ToolsModule, AgentsModule, LlmCoreModule, SkillsModule, SettingsModule, KnowledgeBaseModule, RemoteWorkspaceModule, JobsModule],
+  imports: [ToolsModule, AgentsModule, LlmCoreModule, SkillsModule, SettingsModule, KnowledgeBaseModule, RemoteWorkspaceModule, WorkModule],
   controllers: [ChatController, MessagesController, SessionsController, SessionGroupController, ProjectGroupController, WorkspaceEventsController, SessionQueueController, ClaudeImportController],
   providers: [
     AgentEngine,
@@ -84,7 +84,7 @@ import { TagParserPipeline } from "./parsers/tag-parser-pipeline.service";
     UserInputQueueService,
     ChatRunnerService,
     SideChatService,
-    JobNotifierService,
+    WorkNotifierService,
     SessionReplayService,
     // 老会话模型回填（全局默认对话模型移除后的一次性数据收敛）
     SessionModelBackfillService,
@@ -102,7 +102,7 @@ import { TagParserPipeline } from "./parsers/tag-parser-pipeline.service";
   ],
   // 会话存储门面由全局 StoreModule 提供（@Global），这里不再重复 provider；
   // 跨域消费者直接 @Inject(SESSION_STORE_TOKEN)，无需 import ChatModule。
-  exports: [AgentEngine, SessionService, SessionEventsService, ChatRunnerService, SessionContextFactory, UserInputQueueService],
+  exports: [AgentEngine, SessionService, SessionEventsService, ChatRunnerService, SessionContextFactory, UserInputQueueService, SessionReplayService],
 })
 export class ChatModule implements OnModuleInit {
   private readonly logger = new Logger(ChatModule.name);

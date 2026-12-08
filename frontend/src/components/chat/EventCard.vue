@@ -76,6 +76,11 @@
           @click="openSubAgentSession(subSessionId)">
           <PanelRightExpand20Filled class="w-3.5 h-3.5" />
         </button>
+        <button v-else-if="isSessionNotice && sessionTargetId" type="button"
+          class="event-card__subagent-btn" v-tooltip="t('chat.turn.viewDelegatedSessionResult')"
+          @click="openDelegatedSession">
+          <PanelRightExpand20Filled class="w-3.5 h-3.5" />
+        </button>
       </span>
       <div v-if="expanded && noticeText" class="event-card__summary">{{ noticeText }}</div>
     </div>
@@ -127,6 +132,7 @@
 <script setup lang="ts">
 import { ref, computed, inject } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRouter } from "vue-router";
 import {
   PanelRightExpand20Filled,
 } from "@vicons/fluent";
@@ -150,6 +156,7 @@ const props = defineProps<{
 }>();
 
 const { t } = useI18n();
+const router = useRouter();
 const expanded = ref(false);
 
 /** 子代理面板跳转：宿主提供（ChatPage）；Bot 会话面板等无 provide 时按钮不渲染 */
@@ -176,6 +183,7 @@ const eventType = computed(() =>
 );
 
 const isSubagentNotice = computed(() => sourceKind.value === "sub_agent");
+const isSessionNotice = computed(() => sourceKind.value === "session_work");
 const subSessionId = computed(() => {
   if (!isSubagentNotice.value) return "";
   const source = (props.event as MessageBundle | null | undefined)?.source as
@@ -183,12 +191,25 @@ const subSessionId = computed(() => {
     | undefined;
   return typeof source?.subSessionId === "string" ? source.subSessionId : "";
 });
+const sessionTargetId = computed(() => {
+  if (!isSessionNotice.value) return "";
+  const source = (props.event as MessageBundle | null | undefined)?.source as
+    | { targetSessionId?: unknown }
+    | undefined;
+  return typeof source?.targetSessionId === "string" ? source.targetSessionId : "";
+});
 
-const noticeLabel = computed(() =>
-  isSubagentNotice.value
-    ? t("chat.turn.viewSubagentResult")
-    : t("chat.turn.viewProcessOutput"),
-);
+const noticeLabel = computed(() => {
+  if (isSubagentNotice.value) return t("chat.turn.viewSubagentResult");
+  if (isSessionNotice.value) return t("chat.turn.viewDelegatedSessionResult");
+  return t("chat.turn.viewProcessOutput");
+});
+
+function openDelegatedSession(): void {
+  if (sessionTargetId.value) {
+    void router.push(`/chat/${encodeURIComponent(sessionTargetId.value)}`);
+  }
+}
 
 const noticeText = computed(() => {
   if (!expanded.value) return "";

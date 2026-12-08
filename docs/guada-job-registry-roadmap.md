@@ -4,6 +4,7 @@
 - 仓库：`D:\AI\ai_chat`（分支 `local-dev`）
 - 上游文档：`docs/guada-background-notification-read-plan.md` 第 6 节
 - 状态：路线已批准；**M1、M2、M4、M5 已执行（2026-10-23）**；M3（持久 PTY）暂缓。见第 8/9/10 节。
+- **2026-12-08 更新：本文所述 `job_*` 控制面已被 `work_*` 取代**（`WorkLink/WorkRun/WorkNotice`；workflow/scheduler 移出；subagent/assistant 使用 session 地址）。本文保留为历史设计记录，当前实现见 `backend-ts/src/modules/work/`。
 
 ---
 

@@ -5,7 +5,8 @@ import * as os from "os";
 import * as path from "path";
 import { PassThrough } from "stream";
 import { ChatRunnerService } from "../chat/chat-runner.service";
-import { JobRegistryService } from "../jobs/job-registry.service";
+import { WorkRegistryService } from "../work/work-registry.service";
+import { WorkSourceRegistry, registerCoreWorkSources } from "../work/work-source.registry";
 import { ProcessManagerService } from "./process-manager.service";
 
 /**
@@ -105,8 +106,10 @@ function killProcesses(entries: string[]): void {
   }
 }
 
-function makeStubRegistry(): JobRegistryService {
-  return new JobRegistryService({ emit: () => {} } as any);
+function makeStubRegistry(): WorkRegistryService {
+  const sources = new WorkSourceRegistry();
+  registerCoreWorkSources(sources);
+  return new WorkRegistryService({ emit: () => {} } as any, sources);
 }
 
 describeUnix("ProcessManagerService 手动终止进程树", () => {

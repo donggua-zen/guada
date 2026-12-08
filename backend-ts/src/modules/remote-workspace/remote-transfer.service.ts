@@ -8,15 +8,16 @@
  *
  * 为什么用 kind=transfer + 内存文本读取：
  * - 传输没有稳定的字节日志，进度是"每次读取重新生成"，正好是 workflow/scheduler 那套语义；
- * - 因此不需要落日志文件，job_read / job_list / job_stop / 完成通知全部免费复用；
+ * - 因此不需要落日志文件，work_read / work_list / work_stop / 完成通知全部免费复用；
  * - getProgress 给前端 1s 快照提供百分比/速率/ETA。
  */
 
 import * as path from "path";
 import { Injectable, Logger, Optional } from "@nestjs/common";
-import { JobRegistryService } from "../jobs/job-registry.service";
-import { sliceJobText } from "../jobs/job-output.util";
-import type { JobId, JobOutcome } from "../jobs/job.types";
+import { WorkRegistryService } from "../work/work-registry.service";
+import { sliceJobText } from "../work/work-output.util";
+import type { WorkAddress, WorkOutcome } from "../work/work.types";
+import { createAbortError } from "../llm-core/utils/abort-error.util";
 import { RemoteAgentManager } from "./remote-workspace-agent-manager";
 import { formatBytes } from "./remote-limits";
 import {
@@ -68,11 +69,11 @@ interface TransferSettlement {
 export class RemoteTransferService {
   private readonly logger = new Logger(RemoteTransferService.name);
   /** jobId → 任务，onDisposed 时清理（记录被 TTL 移除后不再持有任务对象） */
-  private readonly active = new Map<JobId, TransferTask>();
+  private readonly active = new Map<WorkAddress, TransferTask>();
 
   constructor(
     private readonly manager: RemoteAgentManager,
-    @Optional() private readonly jobRegistry?: JobRegistryService,
+    @Optional() private readonly workRegistry?: WorkRegistryService,
   ) {}
 
   /**
@@ -103,12 +104,12 @@ export class RemoteTransferService {
       else input.signal.addEventListener("abort", forwardAbort, { once: true });
     }
 
-    let outcome: JobOutcome | undefined;
-    let resolveDone!: (outcome: JobOutcome) => void;
-    const done = new Promise<JobOutcome>((resolve) => {
+    let outcome: WorkOutcome | undefined;
+    let resolveDone!: (outcome: WorkOutcome) => void;
+    const done = new Promise<WorkOutcome>((resolve) => {
       resolveDone = resolve;
     });
-    const settle = (next: JobOutcome): void => {
+    const settle = (next: WorkOutcome): void => {
       if (outcome !== undefined) return; // 只结算一次（Abort 与成功可能同拍到达）
       outcome = next;
       resolveDone(next);
@@ -217,9 +218,9 @@ export class RemoteTransferService {
     input: RemoteTransferInput,
     task: TransferTask,
     controller: AbortController,
-    done: Promise<JobOutcome>,
-  ): JobId | undefined {
-    const registry = this.jobRegistry;
+    done: Promise<WorkOutcome>,
+  ): WorkAddress | undefined {
+    const registry = this.workRegistry;
     if (!registry) return undefined;
 
     const name =
@@ -228,25 +229,32 @@ export class RemoteTransferService {
         : path.posix.basename(input.remotePath);
 
     try {
-      const jobId = registry.start({
-        kind: "transfer",
+      let address = "";
+      const snapshot = registry.start({
+        source: "transfer",
         label: `remote_transfer ${input.action} ${name} → ${input.connection}`,
-        sessionId: input.sessionId,
+        ownerSessionId: input.sessionId,
         handle: input.connection,
         notify: true,
-        read: async (opts) => sliceJobText(task.render(), opts),
+        read: async (opts) => {
+          if (opts.signal?.aborted) {
+            throw createAbortError("work read aborted");
+          }
+          return sliceJobText(task.render(), opts);
+        },
         cancel: () => {
           task.cancel();
           controller.abort();
         },
         getProgress: () => task.snapshot(),
         onDisposed: () => {
-          this.active.delete(jobId);
+          if (address) this.active.delete(address);
         },
         done,
       });
-      this.active.set(jobId, task);
-      return jobId;
+      address = snapshot.address;
+      this.active.set(address, task);
+      return address;
     } catch (error: any) {
       this.logger.warn(
         `remote_transfer job registration failed (${input.sessionId}): ${error?.message ?? error}`,
@@ -256,7 +264,7 @@ export class RemoteTransferService {
   }
 
   private describeBackground(
-    jobId: JobId,
+    jobId: WorkAddress,
     task: TransferTask,
     reason: string,
   ): string {
@@ -266,8 +274,8 @@ export class RemoteTransferService {
       total && total > 0 ? ` (${((transferred / total) * 100).toFixed(0)}%)` : "";
     const progress = `Progress: ${formatBytes(transferred)}${total ? ` / ${formatBytes(total)}` : ""}${percent}.`;
     return (
-      `[Transfer ${reason}. Job ID: ${jobId}, uptime: ${formatDuration(task.getElapsedMs())}. ` +
-      `${progress} Use job_read ("${jobId}") for live percent/speed/ETA, or job_stop to abort. ` +
+      `[Transfer ${reason}. Work address: ${jobId}, uptime: ${formatDuration(task.getElapsedMs())}. ` +
+      `${progress} Use work_read ("${jobId}") for live percent/speed/ETA, or work_stop to abort. ` +
       `The transfer keeps running after this turn ends; do not re-run it.]`
     );
   }

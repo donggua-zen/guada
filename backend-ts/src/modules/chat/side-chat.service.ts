@@ -11,7 +11,7 @@ import { SessionService } from "./session.service";
 import { SessionStreamManager } from "./session-stream.manager";
 import { ChatRunnerService } from "./chat-runner.service";
 import { UserInputQueueService } from "./user-input-queue.service";
-import { JobRegistryService } from "../jobs/job-registry.service";
+import { WorkRegistryService } from "../work/work-registry.service";
 
 /**
  * 辅助对话生命周期。
@@ -29,7 +29,7 @@ export class SideChatService {
     private readonly streamManager: SessionStreamManager,
     private readonly chatRunner: ChatRunnerService,
     private readonly userInputQueue: UserInputQueueService,
-    private readonly jobRegistry: JobRegistryService,
+    private readonly workRegistry: WorkRegistryService,
     @Inject(SESSION_STORE_TOKEN) private readonly sessionStore: SessionStoreFacade,
   ) {}
 
@@ -65,7 +65,7 @@ export class SideChatService {
 
     try {
       // 后台作业按 sessionId 归属（子代理/工作流/调度器运行等）；dispose 有 2s 上限
-      await this.jobRegistry.disposeSession(sessionId);
+      await this.workRegistry.disposeSession(sessionId);
     } catch (err: any) {
       this.logger.warn(
         `[side-chat] dispose jobs failed for ${sessionId}: ${err?.message ?? err}`,

@@ -220,4 +220,78 @@ describe("ChatRunnerService.startStream 流生命周期", () => {
     )?.[1];
     expect(runningEvent.payload.session).toBeUndefined();
   });
+
+  describe("队列合并的块级 source", () => {
+    const makeItem = (
+      text: string,
+      noticeSource: Record<string, unknown>,
+    ) => ({
+      id: `q-${text}`,
+      sessionId,
+      blocks: [{ type: "text" as const, text }],
+      source: { kind: "process_monitor" as const },
+      createdAt: new Date(),
+      metadata: { noticeSources: [noticeSource] },
+    });
+
+    beforeEach(() => {
+      sessionContextFactory.createFromSession.mockResolvedValue({
+        sessionId,
+        workspacePath: "/tmp",
+        sessionType: "web",
+      });
+      agentEngine.run.mockResolvedValue({ finishReason: "stop" });
+    });
+
+    it("多个 noticeSources 时不合并 text 块，metadata 与 block 一一对应", async () => {
+      await (runner as any).executeQueueItem([
+        makeItem("会话A完成", {
+          kind: "session_work",
+          targetSessionId: "s-a",
+        }),
+        makeItem("进程B完成", { kind: "process_monitor", jobId: "job-b" }),
+      ]);
+
+      const userMessage = agentEngine.run.mock.calls[0][1];
+      expect(userMessage.blocks).toHaveLength(2);
+      expect(userMessage.blocks.map((b: any) => b.text)).toEqual([
+        "会话A完成",
+        "进程B完成",
+      ]);
+      expect(userMessage.metadata.noticeSources).toEqual([
+        { kind: "session_work", targetSessionId: "s-a" },
+        { kind: "process_monitor", jobId: "job-b" },
+      ]);
+    });
+
+    it("普通队列消息仍按原语义合并相邻 text 块", async () => {
+      const first = makeItem("第一段", { kind: "session_work" });
+      delete (first as any).metadata;
+      const second = makeItem("第二段", { kind: "session_work" });
+      delete (second as any).metadata;
+
+      await (runner as any).executeQueueItem([first, second]);
+
+      const userMessage = agentEngine.run.mock.calls[0][1];
+      expect(userMessage.blocks).toHaveLength(1);
+      expect(userMessage.blocks[0].text).toBe("第一段\n第二段");
+      expect(userMessage.metadata?.noticeSources).toBeUndefined();
+    });
+
+    it("带 source 的块与无 source 的块混排时不合并，source 数对不上就丢弃", async () => {
+      const legacy = makeItem("旧通知", { kind: "session_work" });
+      delete (legacy as any).metadata;
+      const notice = makeItem("新通知", {
+        kind: "session_work",
+        targetSessionId: "s-a",
+      });
+
+      await (runner as any).executeQueueItem([legacy, notice]);
+
+      const userMessage = agentEngine.run.mock.calls[0][1];
+      // 保留块边界，避免把两个通知合并后套用第一个 block 的 source
+      expect(userMessage.blocks).toHaveLength(2);
+      expect(userMessage.metadata?.noticeSources).toBeUndefined();
+    });
+  });
 });

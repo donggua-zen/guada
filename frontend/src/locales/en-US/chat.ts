@@ -309,6 +309,7 @@
     },
     // TurnItem.vue notification fold (process_monitor / sub_agent)
     viewProcessOutput: 'View process output',
+    viewDelegatedSessionResult: 'View delegated session result',
     viewSubagentResult: 'View sub-agent result',
     collapseOutput: 'Collapse output',
   },

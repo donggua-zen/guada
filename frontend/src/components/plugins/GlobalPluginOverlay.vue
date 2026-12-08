@@ -31,7 +31,7 @@ const sessionStore = useSessionStore()
 const sessionId = computed(() => sessionStore.activeSessionId ?? null)
 
 /**
- * 正式名 `overlay`；`shell.overlay` 是 DSH 生态的历史别名，保留兼容。
+ * 正式名 `overlay`；`shell.overlay` 是历史别名，保留兼容。
  * 同一组件若两种名字都注册，只渲染一次。
  */
 const items = computed(() => {

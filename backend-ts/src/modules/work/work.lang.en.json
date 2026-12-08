@@ -1,0 +1,13 @@
+{
+  "work.name": "Background Work",
+  "work.description": "Inspect, read, feed input to, and stop background work by address",
+  "work.toolkitDescription": "Manage background work by job address or session id",
+  "work_read.executing": "Reading work output",
+  "work_read.completed": "Read work output",
+  "work_list.executing": "Listing background work",
+  "work_list.completed": "Listed background work",
+  "work_stop.executing": "Stopping background work",
+  "work_stop.completed": "Requested work cancellation",
+  "work_send.executing": "Writing input to work",
+  "work_send.completed": "Wrote input to work"
+}

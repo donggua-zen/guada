@@ -3,7 +3,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { ChatRunnerService } from "../chat/chat-runner.service";
-import { JobRegistryService } from "../jobs/job-registry.service";
+import { WorkRegistryService } from "../work/work-registry.service";
+import { WorkSourceRegistry, registerCoreWorkSources } from "../work/work-source.registry";
 import { ProcessManagerService } from "./process-manager.service";
 
 const isWindows = process.platform === "win32";
@@ -11,8 +12,10 @@ const describeWin = isWindows ? describe : describe.skip;
 
 const SESSION_ID = "native-job-test";
 
-function makeStubRegistry(): JobRegistryService {
-  return new JobRegistryService({ emit: () => {} } as any);
+function makeStubRegistry(): WorkRegistryService {
+  const sources = new WorkSourceRegistry();
+  registerCoreWorkSources(sources);
+  return new WorkRegistryService({ emit: () => {} } as any, sources);
 }
 
 function isAlive(pid: number): boolean {

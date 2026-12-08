@@ -1,4 +1,4 @@
-import { sliceJobText } from "./job-output.util";
+import { sliceJobText } from "./work-output.util";
 
 /// <reference types="jest" />
 

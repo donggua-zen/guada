@@ -124,7 +124,7 @@ export class RemoteWorkspacePlugin extends PluginBase {
       description: `Transfer files between local and remote SSH server.
 - Upload: {"action":"upload","connection":"xxx","local_path":"...","remote_path":"..."}
 - Download: {"action":"download","connection":"xxx","remote_path":"...","local_path":"..."}
-Large transfers take a while: if a transfer exceeds 5 minutes it switches to a background job and returns a Job ID. Use job_read on that id for live progress (percent, speed, elapsed, ETA) and job_stop to abort; the transfer keeps running across turns, so do not re-issue it.
+Large transfers take a while: if a transfer exceeds 5 minutes it switches to a background job and returns a Job ID. Use work_read on that id for live progress (percent, speed, elapsed, ETA) and work_stop to abort; the transfer keeps running across turns, so do not re-issue it.
 Set background=true to skip the wait and get the Job ID immediately.`,
       inputSchema: z.object({
         action: z.enum(["upload", "download"]),

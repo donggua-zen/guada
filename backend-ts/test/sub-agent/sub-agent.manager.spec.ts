@@ -8,9 +8,10 @@
  */
 import { Logger } from "@nestjs/common";
 import { SubAgentManager } from "../../src/modules/sub-agent/sub-agent.manager";
-import { JobRegistryService } from "../../src/modules/jobs/job-registry.service";
-import { JobRecoveryService } from "../../src/modules/jobs/job-recovery.service";
-import type { JobOutcome } from "../../src/modules/jobs/job.types";
+import { WorkRegistryService } from "../../src/modules/work/work-registry.service";
+import { WorkRecoveryService } from "../../src/modules/work/work-recovery.service";
+import { WorkSourceRegistry, registerCoreWorkSources } from "../../src/modules/work/work-source.registry";
+import type { WorkOutcome } from "../../src/modules/work/work.types";
 import {
   FakeAgentFileStore,
   FakeChatRunner,
@@ -22,7 +23,7 @@ import {
   createFakeParentContext,
 } from "./helpers/fakes";
 
-let activeRegistry: JobRegistryService | undefined;
+let activeRegistry: WorkRegistryService | undefined;
 
 function setup(options: { withRegistry?: boolean } = {}) {
   const sessionStore = new FakeSessionMetaStore();
@@ -30,11 +31,13 @@ function setup(options: { withRegistry?: boolean } = {}) {
   const eventBus = new FakeEventBus();
   const agentStore = new FakeAgentFileStore();
   const messageStore = new FakeMessageStore();
+  const sources = new WorkSourceRegistry();
+  registerCoreWorkSources(sources);
   const registry = options.withRegistry
-    ? new JobRegistryService(eventBus as any)
+    ? new WorkRegistryService(eventBus as any, sources)
     : undefined;
   const userInputQueue = new FakeUserInputQueue();
-  const jobRecovery = new JobRecoveryService();
+  const workRecovery = new WorkRecoveryService();
   activeRegistry = registry;
   const manager = new SubAgentManager(
     sessionStore as any,
@@ -44,7 +47,7 @@ function setup(options: { withRegistry?: boolean } = {}) {
     messageStore as any,
     registry,
     userInputQueue as any,
-    jobRecovery,
+    workRecovery,
   );
   manager.onModuleInit();
   return {
@@ -56,7 +59,7 @@ function setup(options: { withRegistry?: boolean } = {}) {
     messageStore,
     registry,
     userInputQueue,
-    jobRecovery,
+    workRecovery,
   };
 }
 
@@ -375,11 +378,14 @@ describe("SubAgentManager", () => {
     it("内容以子会话日志重放为准（而非流累积文本）", async () => {
       const { manager, chatRunner, messageStore } = setup();
       chatRunner.startStreamImpl = (_p, cb) => {
+        // 日志是在回合执行期间落盘的（不能提前于 runFloor 存在）
+        messageStore.messages.set("sub-1", [
+          assistantMessage("日志里的最终答案", "推理摘要"),
+        ]);
         cb.onEvent?.({ type: "text_delta", text: "流里的草稿" });
         cb.onEvent?.({ type: "turn_end", finishReason: "stop" });
         cb.onComplete?.("completed");
       };
-      messageStore.messages.set("sub-1", [assistantMessage("日志里的最终答案", "推理摘要")]);
 
       const result = await manager.spawn({ parentContext: createFakeParentContext(), name: "x", task: "t" });
 
@@ -403,11 +409,15 @@ describe("SubAgentManager", () => {
 
     it("只看最后一条非空 assistant 消息（跳过空转的中间消息）", async () => {
       const { manager, chatRunner, messageStore } = setup();
-      completesImmediately(chatRunner);
-      messageStore.messages.set("sub-1", [
-        assistantMessage("旧结论"),
-        assistantMessage(""), // 末条为空 → 应回退到上一条非空
-      ]);
+      chatRunner.startStreamImpl = (p, cb) => {
+        messageStore.messages.set("sub-1", [
+          assistantMessage("旧结论"),
+          assistantMessage(""), // 末条为空 → 应回退到上一条非空
+        ]);
+        cb.onEvent?.({ type: "turn_end", finishReason: "stop" });
+        cb.onComplete?.("completed");
+        chatRunner.finishStream(p.sessionId);
+      };
 
       const result = await manager.spawn({ parentContext: createFakeParentContext(), name: "x", task: "t" });
 
@@ -739,8 +749,8 @@ describe("SubAgentManager", () => {
       expect(ctx.chatRunner.enqueued[0].sessionId).toBe("parent-1");
     });
 
-    it("空闲子代理 deliver → started（直接开新回合，阻塞至完成）", async () => {
-      const ctx = setup();
+    it("空闲子代理 deliver → started（accept-only，立即返回 running）", async () => {
+      const ctx = setup({ withRegistry: true });
       ctx.sessionStore.seed({
         id: "sub-9",
         parentId: "parent-1",
@@ -756,10 +766,17 @@ describe("SubAgentManager", () => {
       });
 
       expect(receipt.delivery).toBe("started");
-      expect(receipt.result).toMatchObject({ subSessionId: "sub-9", status: "completed" });
-      // 回复正文随回执返回：job_send 直接回给模型，不再引导二次 job_read
-      expect(receipt.output).toBe(receipt.result?.content);
-      expect(ctx.sessionStore.updateCalls.some((u) => u.id === "sub-9" && u.patch.closedAt !== undefined)).toBe(true);
+      // accept-only：回执只说明新回合被接受，不等待也不返回回复正文
+      expect(receipt.result).toMatchObject({
+        subSessionId: "sub-9",
+        status: "running",
+      });
+      expect(receipt.output).toBeUndefined();
+      await until(() =>
+        ctx.sessionStore.updateCalls.some(
+          (u) => u.id === "sub-9" && u.patch.closedAt !== undefined,
+        ),
+      );
     });
 
     it("非 manager 跟踪但会话有活跃流 → queued（转入会话队列，不开新流）", async () => {
@@ -1165,8 +1182,12 @@ describe("SubAgentManager", () => {
   describe("信箱投递（无等待者的后台完成）", () => {
     it("投递 system_reminder 消息，带结果摘要与结构化 source", async () => {
       const { manager, chatRunner, messageStore } = setup();
-      completesImmediately(chatRunner);
-      messageStore.messages.set("sub-1", [assistantMessage("最终结论")]);
+      chatRunner.startStreamImpl = (p, cb) => {
+        messageStore.messages.set("sub-1", [assistantMessage("最终结论")]);
+        cb.onEvent?.({ type: "turn_end", finishReason: "stop" });
+        cb.onComplete?.("completed");
+        chatRunner.finishStream(p.sessionId);
+      };
 
       await manager.spawn({ parentContext: createFakeParentContext(), name: "分析", task: "t" }, "background");
       await until(() => chatRunner.enqueued.length === 1);
@@ -1195,8 +1216,12 @@ describe("SubAgentManager", () => {
 
     it("超长结果被截断为 1000 字符", async () => {
       const { manager, chatRunner, messageStore } = setup();
-      completesImmediately(chatRunner);
-      messageStore.messages.set("sub-1", [assistantMessage("x".repeat(2500))]);
+      chatRunner.startStreamImpl = (p, cb) => {
+        messageStore.messages.set("sub-1", [assistantMessage("x".repeat(2500))]);
+        cb.onEvent?.({ type: "turn_end", finishReason: "stop" });
+        cb.onComplete?.("completed");
+        chatRunner.finishStream(p.sessionId);
+      };
 
       await manager.spawn({ parentContext: createFakeParentContext(), name: "x", task: "t" }, "background");
       await until(() => chatRunner.enqueued.length === 1);
@@ -1332,15 +1357,17 @@ describe("SubAgentManager", () => {
       completesImmediately(ctx.chatRunner);
       ctx.messageStore.messages.set("sub-1", [assistantMessage("超时结算")]);
       jest.useFakeTimers();
+      // 队列在回合收尾的静默检查之前就已 backlog，确保走超时兜底而不是即时结算
+      setQueueState(ctx.userInputQueue, "sub-1", { count: 1 });
 
       const result = await ctx.manager.spawn(
         { parentContext: createFakeParentContext(), name: "bg", task: "t" },
         "background",
       );
-      setQueueState(ctx.userInputQueue, "sub-1", { count: 1 });
 
-      const waitPromise = ctx.registry!.wait(result.jobId!, "parent-1", 15000);
-      await jest.advanceTimersByTimeAsync(10 * 60_000 + 1000);
+      // wait 窗口必须长于静默超时（10min），否则先被 wait 自己超时成 running
+      const waitPromise = ctx.registry!.wait(result.jobId!, "parent-1", 15 * 60_000);
+      await jest.advanceTimersByTimeAsync(15 * 60_000 + 1000);
       const settled = await waitPromise;
       jest.useRealTimers();
 
@@ -1378,7 +1405,7 @@ describe("SubAgentManager", () => {
 
       expect(result.status).toBe("running");
       const jobId = result.jobId!;
-      expect(jobId).toMatch(/^job-/);
+      expect(jobId).toBe(result.subSessionId);
       expect(registry!.get(jobId, "parent-1")?.handle).toBe("sub-1");
 
       const settled = await registry!.wait(jobId, "parent-1", 2000);
@@ -1386,7 +1413,7 @@ describe("SubAgentManager", () => {
 
       const read = await registry!.read(jobId, "parent-1");
       expect(read.output.text).toBe("最终答案");
-      expect(read.job.reported).toBe(true);
+      expect(read.work.reported).toBe(true);
       // jobId 路径不再写信箱，避免双通知
       expect(chatRunner.enqueued).toHaveLength(0);
       await until(() => sessionStore.updateCalls.length > 0);
@@ -1398,8 +1425,12 @@ describe("SubAgentManager", () => {
       const { manager, chatRunner, messageStore, registry } = setup({
         withRegistry: true,
       });
-      completesImmediately(chatRunner);
-      messageStore.messages.set("sub-1", [assistantMessage("wait 结果")]);
+      chatRunner.startStreamImpl = (p, cb) => {
+        messageStore.messages.set("sub-1", [assistantMessage("wait 结果")]);
+        cb.onEvent?.({ type: "turn_end", finishReason: "stop" });
+        cb.onComplete?.("completed");
+        chatRunner.finishStream(p.sessionId);
+      };
 
       const result = await manager.spawn(
         { parentContext: createFakeParentContext(), name: "bg", task: "t" },
@@ -1431,7 +1462,7 @@ describe("SubAgentManager", () => {
       const result = await pending;
 
       expect(result.status).toBe("running");
-      expect(result.jobId).toMatch(/^job-/);
+      expect(result.jobId).toBe(result.subSessionId);
       expect(registry!.get(result.jobId!, "parent-1")?.status).toBe("running");
     });
 
@@ -1463,9 +1494,9 @@ describe("SubAgentManager", () => {
       });
       for (let i = 0; i < 10; i++) {
         registry!.start({
-          kind: "shell",
+          source: "shell",
           label: `filler-${i}`,
-          sessionId: "parent-1",
+          ownerSessionId: "parent-1",
           read: async () => ({
             text: "",
             offset: 0,
@@ -1474,7 +1505,7 @@ describe("SubAgentManager", () => {
             truncated: false,
           }),
           cancel: () => undefined,
-          done: new Promise<JobOutcome>(() => undefined),
+          done: new Promise<WorkOutcome>(() => undefined),
         });
       }
 
@@ -1492,8 +1523,8 @@ describe("SubAgentManager", () => {
   });
 });
 
-describe("确定性 job id 与无状态恢复", () => {
-  it("后台 spawn 使用 job-<subSessionId>；记录被清理后仍能读回最后结果", async () => {
+describe("确定性 session 地址与无状态恢复", () => {
+  it("后台 spawn 使用子会话 id；记录被清理后仍能读回最后结果", async () => {
     const ctx = setup({ withRegistry: true });
     completesImmediately(ctx.chatRunner);
     ctx.messageStore.messages.set("sub-1", [assistantMessage("最终结果")]);
@@ -1503,23 +1534,24 @@ describe("确定性 job id 与无状态恢复", () => {
       "background",
     );
     const jobId = result.jobId!;
-    expect(jobId).toBe(`job-${result.subSessionId}`);
+    expect(jobId).toBe(result.subSessionId);
     await ctx.registry!.wait(jobId, "parent-1", 2000);
 
     // 模拟 TTL/进程重启：内存记录被清掉
     await ctx.registry!.disposeSession("parent-1");
     expect(ctx.registry!.has(jobId)).toBe(false);
 
-    const handler = ctx.jobRecovery.resolve(jobId);
+    const handler = ctx.workRecovery.resolve(jobId);
     expect(handler).toBeTruthy();
     const read = await handler!.read(jobId, "parent-1", {});
     expect(read.output.text).toBe("最终结果");
-    expect(read.job).toMatchObject({
-      id: jobId,
-      kind: "subagent",
-      sessionId: "parent-1",
-      handle: result.subSessionId,
+    expect(read.work).toMatchObject({
+      address: jobId,
+      source: "subagent",
+      ownerSessionId: "parent-1",
+      subjectSessionId: result.subSessionId,
       status: "completed",
+      recovered: true,
     });
   });
 
@@ -1536,7 +1568,7 @@ describe("确定性 job id 与无状态恢复", () => {
     await ctx.registry!.wait(jobId, "parent-1", 2000);
     await ctx.registry!.disposeSession("parent-1");
 
-    const handler = ctx.jobRecovery.resolve(jobId)!;
+    const handler = ctx.workRecovery.resolve(jobId)!;
     await expect(handler.read(jobId, "other-parent", {})).rejects.toThrow(
       "belongs to another session",
     );
@@ -1558,7 +1590,7 @@ describe("确定性 job id 与无状态恢复", () => {
     await ctx.registry!.wait(jobId, "parent-1", 2000);
     await ctx.registry!.disposeSession("parent-1");
 
-    const receipt = await ctx.jobRecovery.resolve(jobId)!.send(
+    const receipt = await ctx.workRecovery.resolve(jobId)!.send(
       jobId,
       "parent-1",
       "继续",

@@ -80,8 +80,8 @@
                 </div>
               </div>
 
-              <!-- 模型选择 -->
-              <div class="mt-3 rounded-xl border border-gray-200 dark:border-[#2e3035] bg-white dark:bg-[#232428] overflow-hidden">
+              <!-- 模型选择：助理跟随输入框当前模型，设置页不暴露这一项 -->
+              <div v-if="props.variant !== 'assistant'" class="mt-3 rounded-xl border border-gray-200 dark:border-[#2e3035] bg-white dark:bg-[#232428] overflow-hidden">
                 <div class="flex flex-col gap-3">
                   <div class="agent-setting-row px-4 py-3.5 flex items-center justify-between gap-4 w-full">
                     <div class="flex flex-col gap-1 w-1/2">

@@ -2,7 +2,7 @@ import { NestFactory } from "@nestjs/core";
 import { ValidationPipe, INestApplication } from "@nestjs/common";
 import { WinstonModule } from 'nest-winston';
 import { AppModule } from "./app.module";
-import { JobRegistryService } from "./modules/jobs/job-registry.service";
+import { WorkRegistryService } from "./modules/work/work-registry.service";
 import { AllExceptionsFilter } from "./common/filters/all-exceptions.filter";
 import { resolveAttachmentResponseHeaders } from "./common/utils/attachment-serving.util";
 import { createWinstonConfig } from './common/logger/winston.config';
@@ -104,7 +104,7 @@ async function shutdown(signal: string): Promise<void> {
   timer.unref();
   try {
     // 先静默 Registry 通知，再跑各模块 reaper。
-    nestApp?.get(JobRegistryService, { strict: false }).beginShutdown();
+    nestApp?.get(WorkRegistryService, { strict: false }).beginShutdown();
   } catch {
     // 应用尚未初始化完成
   }
@@ -395,7 +395,7 @@ async function bootstrap() {
         try {
           // 先静默 Registry 通知，再跑各模块 reaper。
           try {
-            app.get(JobRegistryService, { strict: false }).beginShutdown();
+            app.get(WorkRegistryService, { strict: false }).beginShutdown();
           } catch {}
           // 强制关闭所有 HTTP 连接（包括 keep-alive），使 app.close() 不再挂起
           const server = app.getHttpServer();

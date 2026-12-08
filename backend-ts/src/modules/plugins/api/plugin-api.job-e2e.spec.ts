@@ -1,11 +1,12 @@
 import { EventEmitter2 } from "@nestjs/event-emitter";
 import { EventBusService } from "../../../common/events/event-bus.service";
-import { JobRegistryService } from "../../jobs/job-registry.service";
-import type { JobId } from "../../jobs/job.types";
+import { WorkRegistryService } from "../../work/work-registry.service";
+import { WorkSourceRegistry, registerCoreWorkSources } from "../../work/work-source.registry";
+import type { WorkAddress } from "../../work/work.types";
 import { PluginApiImpl } from "./plugin-api";
 
 /**
- * 端到端契约：PluginApi.startJob → JobRegistryService → job_read/job_stop 语义。
+ * 端到端契约：PluginApi.startJob → WorkRegistryService → job_read/job_stop 语义。
  * 不依赖 Nest DI，直接构造真实 registry + event bus。
  */
 describe("PluginApi.startJob with a real JobRegistry", () => {
@@ -13,12 +14,15 @@ describe("PluginApi.startJob with a real JobRegistry", () => {
   const sessionId = "session-e2e";
   let emitter: EventEmitter2;
   let eventBus: EventBusService;
-  let registry: JobRegistryService;
+  let registry: WorkRegistryService;
+  let sources: WorkSourceRegistry;
 
   beforeEach(() => {
     emitter = new EventEmitter2();
     eventBus = new EventBusService(emitter);
-    registry = new JobRegistryService(eventBus);
+    sources = new WorkSourceRegistry();
+    registerCoreWorkSources(sources);
+    registry = new WorkRegistryService(eventBus, sources);
   });
 
   afterEach(() => {
@@ -41,6 +45,7 @@ describe("PluginApi.startJob with a real JobRegistry", () => {
       undefined,
       undefined,
       registry,
+      sources,
     );
   }
 
@@ -70,13 +75,13 @@ describe("PluginApi.startJob with a real JobRegistry", () => {
         done,
       },
       sessionId,
-    ) as JobId;
+    ) as WorkAddress;
 
     expect(jobId).toMatch(/^job-/);
 
     const list = registry.list(sessionId);
-    expect(list.map((job) => job.id)).toContain(jobId);
-    expect(list[0].kind).toBe("shell");
+    expect(list.map((job) => job.address)).toContain(jobId);
+    expect(list[0].source).toBe("plugin:job-e2e:job");
     expect(list[0].label).toBe("render frames");
 
     const read = await registry.read(jobId, sessionId);

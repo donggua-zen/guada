@@ -299,7 +299,7 @@ export class ShellPlugin extends PluginBase {
         } else {
           const body = execResult.output || "(no output)";
           const jobHint = execResult.jobId
-            ? ` Use job_read ${execResult.jobId} to read the output, job_send to write stdin, or job_stop to stop it.`
+            ? ` Use work_read ${execResult.jobId} to read the output, work_send to write stdin, or work_stop to stop it.`
             : "";
           const bgMsg = background
             ? `[Process moved to background. Job ID: ${execResult.jobId ?? execResult.processId}, uptime: ${formatDuration(execResult.uptimeMs)}.${jobHint}]`
@@ -336,7 +336,7 @@ export class ShellPlugin extends PluginBase {
 
     // ── Prompt ──
     // 后台作业的完整语义（完成通知时机 / job 工具用法 / wait_ms / 通知抑制）以
-    // jobs 提示词段与 job_read 描述为准，这里只保留 Shell 侧的独特建议。
+    // jobs 提示词段与 work_read 描述为准，这里只保留 Shell 侧的独特建议。
     shellKit.registerPrompt({
       frequency: "STATIC",
       description: "Shell tool usage instructions and safety reminders",
@@ -347,7 +347,7 @@ export class ShellPlugin extends PluginBase {
           "",
           "## Background Task Best Practices",
           "- Prefer foreground execution first to check initial output and verify normal startup",
-          "- Use job_stop to terminate a background job that is no longer needed",
+          "- Use work_stop to terminate a background job that is no longer needed",
           ...(isNotSubAgent
             ? [
                 "- After switching to background, you can work on other tasks in parallel, or end the current turn and wait for system notifications",
@@ -632,7 +632,7 @@ export class ShellPlugin extends PluginBase {
       // turn.stopping 收割，不注册一个永远不会结算的 job。
       // 注意不能把 execResult.jobId 当作能力判据：该字段是 agent 对 execute
       // 入参 jobId 的原样回显，而当前后端并未下发 jobId（恒为空）。能力只由
-      // agent 版本决定，否则 0.7+ agent 也永远不会注册，job_read 必然 unknown job。
+      // agent 版本决定，否则 0.7+ agent 也永远不会注册，work_read 必然 unknown job。
       const canRegisterJob = target.provider.supportsRemoteJobs;
       jobId = this.workspaceRouter.registerRemoteProcess(
         ctx.session.sessionId,
@@ -651,10 +651,10 @@ export class ShellPlugin extends PluginBase {
       );
     }
     const jobHint = jobId
-      ? ` Use job_read ${jobId} to read the output or job_stop to stop it.`
+      ? ` Use work_read ${jobId} to read the output or work_stop to stop it.`
       : "";
     // 只有真正注册成功的 job 才配叫 Job ID；否则退回旧的 processId 文案。
-    // 把 r:<连接>:<pid> 冒充 Job ID 会让模型拿它去 job_read，必然 unknown job。
+    // 把 r:<连接>:<pid> 冒充 Job ID 会让模型拿它去 work_read，必然 unknown job。
     const jobRef = jobId ? `Job ID: ${jobId}` : `processId: ${pid}`;
     const moved = args.background === true
       ? `[Process moved to background. ${jobRef}.`

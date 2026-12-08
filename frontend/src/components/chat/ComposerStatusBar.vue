@@ -8,7 +8,7 @@
        后台任务之所以拆成两段而不是一段双图标：两类同时存在时，两个 14px 图标塞不进
        同一个 16px 图标容器，负边距叠压后小尺寸下糊成一团，且合并计数看不出类型构成。
        数据契约：目标（REST + goal_updated + onConnected 补拉）、待办（REST + todo_updated）、
-       后台任务（jobs_snapshot + jobs REST 基线；shell 后台进程与后台子代理已统一为 job 托管，
+       后台任务（work_snapshot + /work REST 基线；shell 后台进程与后台子代理已统一为 work 托管，
        按 kind 拆段展示）、浏览器窗口（browserWebview store，纯 Electron IPC），各域逻辑见
        composables/useGoalStatus.ts、composables/useTodoStatus.ts、composables/useBackgroundJobs.ts、
        composables/useBrowserWindows.ts。

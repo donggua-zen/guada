@@ -216,7 +216,9 @@ module.exports = MyPlugin;
 | 方法 | 版本 | 说明 |
 | --- | --- | --- |
 | `registerHook(def)` | v2 | 白名单 4 事件：`agent.pre_step` `agent.request_error` `turn.stopping` `session.created` |
-| `startJob(def, sessionId?)` | v2.1 | 后台作业，复用宿主 `job_read`/`job_list`/`job_stop`；每会话配额 10 |
+| `registerWorkSource(def)` | v2.1 | 声明插件 work source；宿主强制 `plugin:<pluginId>:` 命名空间，v1 仅 byte-log/snapshot |
+| `startWork(def, sessionId?)` | v2.1 | 登记后台 work，返回 `job-<uuid>` 地址；模型用 `work_read`/`work_list`/`work_stop` 交互 |
+| `startJob(def, sessionId?)` | v2.1 | 兼容入口，等价 `startWork({...def, source: "job"})`；不再冒充内置 shell |
 | `registerNls(locale, messages)` | v2 | 插件隔离字典，`%key%` 解析 |
 | `registerTurnReminderProvider(provider)` | v2 | 每轮提醒注入 |
 | `registerWorkspaceProvider(factory)` | v2 | 自定义工作区协议 |

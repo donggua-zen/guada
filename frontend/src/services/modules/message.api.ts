@@ -65,7 +65,12 @@ function blockToContent(
   blockRef?: { index: number; messageId: string },
 ): MessageContent {
   // 剔除消息级冗余平铺字段（toolCalls/toolCallsResponse 只应来自块本身）
-  const { toolCalls: _msgToolCalls, toolCallsResponse: _msgToolResponses, ...restMeta } = msgMeta || {};
+  const {
+    toolCalls: _msgToolCalls,
+    toolCallsResponse: _msgToolResponses,
+    noticeSources: _noticeSources,
+    ...restMeta
+  } = msgMeta || {};
   const content: MessageContent = {
     id: blockRef ? `${blockRef.messageId}-${blockRef.index}` : "",
     content:
@@ -155,16 +160,27 @@ export function messageToTurnContent(
     ? new Date(msg.createdAt).toISOString()
     : undefined;
   const role = msg.role || "user";
-  // 来源透传：source.kind 是"是否人类输入"的单一真相，下游据此过滤注入消息
+  // 来源透传：source.kind 是"是否人类输入"的单一真相，下游据此过滤注入消息。
+  // 通知批次可携带块级 noticeSources[]：每个 block 优先用自己的 source，
+  // 历史消息没有该字段时回退 message-level source。
   const source = msg.source;
   const kind = msg.kind;
-  return (msg.content || []).map((b, index) => ({
-    ...blockToContent(b, msgMeta, undefined, createdAtIso, { index, messageId: msg.id }),
-    role,
-    messageId: msg.id,
-    ...(source ? { source } : {}),
-    ...(kind ? { kind } : {}),
-  }));
+  const noticeSources = Array.isArray(msgMeta?.noticeSources)
+    ? (msgMeta.noticeSources as Array<{ [key: string]: unknown; kind: string }>)
+    : [];
+  return (msg.content || []).map((b, index) => {
+    const blockSource = noticeSources[index] ?? source;
+    return {
+      ...blockToContent(b, msgMeta, undefined, createdAtIso, {
+        index,
+        messageId: msg.id,
+      }),
+      role,
+      messageId: msg.id,
+      ...(blockSource ? { source: blockSource } : {}),
+      ...(kind ? { kind } : {}),
+    };
+  });
 }
 
 export interface MessageApi {

@@ -44,7 +44,7 @@ export const VISION_IMAGE_MIME_TYPES = [
 const RASTER_IMAGE_EXTENSION_SET = new Set<string>(RASTER_IMAGE_EXTENSIONS);
 const VISION_IMAGE_MIME_SET = new Set<string>(VISION_IMAGE_MIME_TYPES);
 
-/** 上传响应的扩展名 → MIME 映射（与 llm-core guessMediaType 对齐并归一 jpg→jpeg） */
+/** 上传响应的扩展名 → MIME 映射（统一 jpg→jpeg） */
 const EXT_TO_MIME: Record<string, string> = {
   png: 'image/png',
   jpg: 'image/jpeg',

@@ -70,7 +70,7 @@ import { claudeImportApi, type ClaudeImportApi } from "./modules/claude-import.a
 
 export type { FileChangeEvent };
 export type { SessionEvent, SessionEventType };
-export type { UiJobInfo, UiJobOutput } from "./modules/session.api";
+export type { UiJobInfo, UiJobKind, UiWorkInfo, UiWorkOutput } from "./modules/session.api";
 
 /**
  * JSON body 解析器（axios transformResponse）：JSON.parse 失败返回标记对象（含 body

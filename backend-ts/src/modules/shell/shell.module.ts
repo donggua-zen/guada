@@ -7,8 +7,8 @@ import { SharedModule } from "../../common/services/shared.module";
 import { PluginsModule } from "../plugins";
 import { ChatModule } from "../chat/chat.module";
 import { RemoteWorkspaceModule } from "../remote-workspace/remote-workspace.module";
-import { JobsModule } from "../jobs/jobs.module";
-import { JobsPlugin } from "../jobs/jobs.plugin";
+import { WorkModule } from "../work/work.module";
+import { WorkPlugin } from "../work/work.plugin";
 
 /**
  * Shell 命令行模块
@@ -18,19 +18,19 @@ import { JobsPlugin } from "../jobs/jobs.plugin";
  * - ProcessManagerService: 管理后台进程的生命周期、文件输出、静默监控
  */
 @Module({
-  imports: [SharedModule, PluginsModule, ChatModule, RemoteWorkspaceModule, JobsModule],
+  imports: [SharedModule, PluginsModule, ChatModule, RemoteWorkspaceModule, WorkModule],
   providers: [ShellPlugin, ProcessManagerService],
 })
 export class ShellModule implements OnModuleInit {
   constructor(
     private readonly pluginManager: PluginManager,
     private readonly moduleRef: ModuleRef,
-    private readonly jobsPlugin: JobsPlugin,
+    private readonly workPlugin: WorkPlugin,
   ) {}
 
   async onModuleInit() {
-    // jobs 先注册：shell 提示词里会引导模型用 job_read/job_list/job_stop/job_send。
-    await this.pluginManager.registerPlugin(this.jobsPlugin);
+    // work 先注册：shell 提示词里会引导模型用 work_read/work_list/work_stop/work_send。
+    await this.pluginManager.registerPlugin(this.workPlugin);
     await this.pluginManager.registerPlugin(
       this.moduleRef.get(ShellPlugin),
     );

@@ -13,7 +13,7 @@ import langEn from "./sub-agent.lang.en.json";
 /**
  * 子代理跳转信息：前端据此在工具行 / 结果通知上提供"打开子代理面板"入口。
  * meta 是 UI 专用通道（不进 LLM 上下文），故可对模型隐藏 Session ID 的同时仍让用户点进会话
- * ——完成分支刻意不把 ID 写进 content：模型继续交互统一走 job_send，不必记住会话标识。
+ * ——完成分支刻意不把 ID 写进 content：模型继续交互统一走 work_send，不必记住会话标识。
  */
 function subAgentLinkMeta(subSessionId: string, name?: string) {
   return {
@@ -109,7 +109,7 @@ export class SubAgentPlugin extends PluginBase {
 Use it when answering means sweeping multiple files, directories, or naming conventions and you only need the conclusion, not the file dumps; also for independent sub-tasks that can run concurrently.
 The sub-agent has its own independent conversation context and tool capabilities. Once you delegate a search, do not also run it yourself — wait for the result.
 In plan mode, keep every delegated task read-only: ask sub-agents to research and report findings, never to edit files or run state-changing commands. Sub-agents do not inherit plan mode, so state this restriction in the task itself.
-Foreground (default) blocks until done and returns the result. Background mode returns a Job ID immediately; track it with job_read / job_stop, continue the conversation with job_send, and you will be notified when it finishes.`,
+Foreground (default) blocks until done and returns the result. Background mode returns the sub-agent session id immediately (its work address); track it with work_read / work_stop, continue the conversation with work_send, and you will be notified when it finishes.`,
       inputSchema: z.object({
         name: z
           .string()
@@ -159,15 +159,15 @@ Foreground (default) blocks until done and returns the result. Background mode r
         const linkMeta = subAgentLinkMeta(result.subSessionId, args.name);
         if (result.status === "running") {
           const reason = result.error ? ` (${result.error})` : "";
-          const jobHint = ` Use job_read ${result.jobId} to read the result, job_send to continue its conversation, or job_stop to cancel.`;
+          const jobHint = ` Use work_read ${result.jobId} to read the result, work_send to continue its conversation, or work_stop to cancel.`;
           return {
-            content: `[Sub-agent running. Job ID: ${result.jobId}${reason}.${jobHint}]`,
+            content: `[Sub-agent running. Session ID: ${result.jobId}${reason}.${jobHint}]`,
             meta: { ...linkMeta, jobId: result.jobId },
           };
         }
         const parts: string[] = [];
         if (result.content) parts.push(result.content);
-        // 一次运行结束，会话保留可用（回放）；继续交互走 job_send。
+        // 一次运行结束，会话保留可用（回放）；继续交互走 work_send。
         // 隐藏只针对模型：meta.link 是 UI 通道，用户仍可点开该会话回放。
         // stopReason 只进 meta（UI 通道）：主动停止时工具行显示「已停止」而不是失败红脸。
         const tag =
@@ -274,8 +274,8 @@ Foreground (default) blocks until done and returns the result. Background mode r
           "",
           "### 5. Critical Operational Guidelines (Cautions)",
           "   - Boundary isolation: When splitting tasks, the boundaries must be absolutely clear. It is strictly forbidden to assign the same file to multiple sub-agents for modification, or to have overlapping responsibilities among different sub-agents.",
-          "   - Resource release: nothing to release. A sub-agent's run simply ends once its result is delivered to you — there is no close call and no session to dispose. The session and its files stay available for replay, and job_send resumes it with full context. To interact with a background sub-agent, use job_send on its Job ID: while it is running, the message starts a new visible turn once its current tool batch ends (it does not interrupt the current tool); when it has finished, it resumes automatically with a new turn. The completion notification fires only after all queued follow-ups are processed.",
-          "   - Steering timing: job_send to a running sub-agent takes effect at the tool-batch boundary — a message cannot unstick a sub-agent blocked inside one long tool call; use job_stop only if you want to end it.",
+          "   - Resource release: nothing to release. A sub-agent's run simply ends once its result is delivered to you — there is no close call and no session to dispose. The session and its files stay available for replay, and work_send resumes it with full context. To interact with a background sub-agent, use work_send on its session id: while it is running, the message starts a new visible turn once its current tool batch ends (it does not interrupt the current tool); when it has finished, it resumes automatically with a new turn. The completion notification fires only after all queued follow-ups are processed.",
+          "   - Steering timing: work_send to a running sub-agent takes effect at the tool-batch boundary — a message cannot unstick a sub-agent blocked inside one long tool call; use work_stop only if you want to end it.",
           "   - Transparency management: You must not assume that users are aware of execution details. Ultimately, you must summarize and distill the results of sub-tasks and present them to the user in a clear, structured form.",
         ];
 

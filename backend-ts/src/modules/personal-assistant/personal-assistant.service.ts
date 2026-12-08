@@ -22,6 +22,7 @@ import {
   ASSISTANT_PROMPT_VERSION,
   ASSISTANT_SYSTEM_PROMPT,
 } from './personal-assistant.prompt';
+import { applyAssistantCapabilityDefaults } from './personal-assistant.capability-defaults';
 
 export interface AssistantSnapshot {
   session: any;
@@ -163,18 +164,19 @@ export class PersonalAssistantService {
   private async ensureAssistantAgent(): Promise<AgentDefinition> {
     let agent = await this.agentStore.findById(ASSISTANT_AGENT_ID);
     if (!agent) {
+      const { settings } = applyAssistantCapabilityDefaults({
+        hidden: true,
+        __personalAssistant: true,
+        systemPrompt: ASSISTANT_SYSTEM_PROMPT,
+        assistantPromptVersion: ASSISTANT_PROMPT_VERSION,
+        memory: { summaryMode: 'memory_sync' },
+        agents: { __default: false, generic: true },
+      });
       agent = await this.agentStore.create({
         id: ASSISTANT_AGENT_ID,
         name: ASSISTANT_TITLE,
         description: '常驻的个人助理：支持桌面、微信与飞书对话。',
-        settings: {
-          hidden: true,
-          __personalAssistant: true,
-          systemPrompt: ASSISTANT_SYSTEM_PROMPT,
-          assistantPromptVersion: ASSISTANT_PROMPT_VERSION,
-          memory: { summaryMode: 'memory_sync' },
-          agents: { __default: false, generic: true },
-        },
+        settings,
       });
       this.logger.log(`已创建个人助理智能体: ${ASSISTANT_AGENT_ID}`);
       return agent;
@@ -182,28 +184,37 @@ export class PersonalAssistantService {
 
     // 防误伤：id 是系统保留命名空间，但仍要确认它确实是本模块创建的，
     // 绝不覆盖一个同 id 的用户智能体的提示词/名称。
-    // 兼容早期版本：当时没有 __personalAssistant 标记，但已有 hidden + 版本号。
+    // 兼容早期版本：当时没有 __personalAssistant 标记，但已有 hidden + 版本号；
+    // 提示词版本会随升级递增，所以这里只要求存在数值版本号。
     const settings = agent.settings ?? {};
     const ownedByAssistant =
       settings.__personalAssistant === true ||
       (settings.hidden === true &&
-        settings.assistantPromptVersion === ASSISTANT_PROMPT_VERSION);
+        typeof settings.assistantPromptVersion === 'number');
     if (!ownedByAssistant) {
       throw new Error(
         `智能体 id「${ASSISTANT_AGENT_ID}」已被占用且不是个人助理，请移除该智能体后重试`,
       );
     }
+    // 能力包默认值只迁移一次；用户显式关闭（deny_nonsystem / deny_all / skills:false）时保持原样。
+    const capability = applyAssistantCapabilityDefaults(settings);
     const needsPromptRefresh =
       settings.systemPrompt !== ASSISTANT_SYSTEM_PROMPT ||
       settings.assistantPromptVersion !== ASSISTANT_PROMPT_VERSION;
     const needsHiddenFlag = settings.hidden !== true;
     const needsMarker = settings.__personalAssistant !== true;
-    if (needsPromptRefresh || needsHiddenFlag || needsMarker) {
+    const needsCapabilityDefaults = capability.changed;
+    if (
+      needsPromptRefresh ||
+      needsHiddenFlag ||
+      needsMarker ||
+      needsCapabilityDefaults
+    ) {
       agent =
         (await this.agentStore.update(ASSISTANT_AGENT_ID, {
           name: ASSISTANT_TITLE,
           settings: {
-            ...settings,
+            ...capability.settings,
             hidden: true,
             __personalAssistant: true,
             systemPrompt: ASSISTANT_SYSTEM_PROMPT,

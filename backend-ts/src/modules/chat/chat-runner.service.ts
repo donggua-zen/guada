@@ -45,6 +45,14 @@ export type QueueSource =
   | { kind: "sub_agent"; subSessionId?: string; agentName?: string; [key: string]: any }
   | { kind: "scheduler"; schedulerId?: string; dryRun?: boolean; [key: string]: any }
   | { kind: "process_monitor"; processId?: string; event?: string; [key: string]: any }
+  | {
+      kind: "session_work";
+      targetSessionId?: string;
+      address?: string;
+      title?: string;
+      jobId?: string;
+      [key: string]: any;
+    }
   /**
    * 计划审批反馈（工具转交的用户输入）：submit_plan 被拒且用户留下文字时，
    * 引擎终止本轮并把文字随 run() 返回值交回，这里作为**真实用户消息**入队开启新轮次。
@@ -101,6 +109,14 @@ export function toMessageSource(
         processId: source.processId,
         ...(source.jobId ? { jobId: source.jobId } : {}),
       };
+    case "session_work":
+      return {
+        kind: "session_work",
+        targetSessionId: source.targetSessionId,
+        address: source.address,
+        ...(source.title ? { title: source.title } : {}),
+        ...(source.jobId ? { jobId: source.jobId } : {}),
+      };
     case "goal":
       // 目标续跑：模型可见但前端隐藏（metadata.hidden 由 startStream 合并 source 时写入）
       return { kind: "plugin", plugin: "goal" };
@@ -128,6 +144,8 @@ export interface QueueItem {
   source: QueueSource;
   createdAt: Date;
   callbacks?: StreamCallbacks;
+  /** 附加到 user message 的 metadata（通知类消息用 noticeSources 等） */
+  metadata?: Record<string, unknown>;
   /** 有效性检查：返回 false 时 processQueue 丢弃此消息 */
   isValid?: () => boolean;
   /** 消息被消费后回调（startStream 成功后调用） */
@@ -401,8 +419,9 @@ export class ChatRunnerService {
     callbacks?: StreamCallbacks;
     isValid?: () => boolean;
     onConsumed?: () => void;
+    metadata?: Record<string, unknown>;
   }): Promise<void> {
-    const { sessionId, blocks, source, callbacks, isValid, onConsumed } = params;
+    const { sessionId, blocks, source, callbacks, isValid, onConsumed, metadata } = params;
 
     const queueItem: QueueItem = {
       id: randomUUID(),
@@ -413,6 +432,7 @@ export class ChatRunnerService {
       callbacks,
       isValid,
       onConsumed,
+      metadata,
     };
 
     const queueState = this.getOrCreateQueueState(sessionId);
@@ -796,10 +816,28 @@ export class ChatRunnerService {
       );
     }
 
-    // 合并内容块：扁平拼接 + 相邻 text 块合并（保持原"多条消息换行分隔"语义）
-    const mergedBlocks = mergeAdjacentTextBlocks(
-      items.flatMap((item) => item.blocks),
+    // 合并内容块：扁平拼接 + 相邻 text 块合并（保持原"多条消息换行分隔"语义）。
+    // 通知类消息带 noticeSources 时必须保留块边界，否则块级 source 会错位。
+    const noticeSources = items.flatMap((item) =>
+      Array.isArray(item.metadata?.noticeSources)
+        ? (item.metadata!.noticeSources as unknown[])
+        : [],
     );
+    const mergedBlocks =
+      noticeSources.length > 0
+        ? items.flatMap((item) => item.blocks.map((block) => ({ ...block })))
+        : mergeAdjacentTextBlocks(items.flatMap((item) => item.blocks));
+    const mergedMetadata: Record<string, unknown> = {
+      ...(firstItem.metadata ?? {}),
+      ...(noticeSources.length > 0 ? { noticeSources } : {}),
+    };
+    // 块数与 source 数必须一一对应；对不上时宁可丢掉块级 source，也不能错位。
+    if (
+      noticeSources.length > 0 &&
+      noticeSources.length !== mergedBlocks.length
+    ) {
+      delete mergedMetadata.noticeSources;
+    }
 
     // 合并 source：其他字段保留第一条（P5：systemPayload 已移除，业务数据统一在 blocks）
     // 队列消息由后端构造、不含命令标记，无注入块；parseResult 通道已废除
@@ -858,6 +896,12 @@ export class ChatRunnerService {
               },
             };
 
+    const userMetadata: Record<string, unknown> = {
+      ...mergedMetadata,
+      ...((mergedSource as Record<string, unknown>).hidden === true
+        ? { hidden: true }
+        : {}),
+    };
     try {
       await this.startStream(
         {
@@ -865,9 +909,8 @@ export class ChatRunnerService {
           userMessage: {
             blocks: mergedBlocks,
             ...(messageSource ? { source: messageSource } : {}),
-            // goal 续跑消息用户不可见：hidden 随 source 合并进 metadata
-            ...((mergedSource as Record<string, unknown>).hidden === true
-              ? { metadata: { hidden: true } }
+            ...(Object.keys(userMetadata).length > 0
+              ? { metadata: userMetadata }
               : {}),
           },
           regenerationMode: "overwrite",

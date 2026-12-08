@@ -1,9 +1,9 @@
 /**
  * 时间读数（time-context）每轮提醒。
  *
- * 参考 deepseek-harness 的 dsh-time-context：在每个 LLM 迭代的请求准备阶段，
- * 按固定间隔向会话追加一条持久化的 <system_reminder> 时间读数——当前时间
- * （ISO 形，带数字偏移与 IANA 时区）+ 距上一条消息/读数的耗时。
+ * 在每个 LLM 迭代的请求准备阶段，按固定间隔向会话追加一条持久化的
+ * <system_reminder> 时间读数——当前时间（ISO 形，带数字偏移与 IANA 时区）
+ * + 距上一条消息/读数的耗时。
  *
  * 设计要点：
  * - 落库为隐藏 user 消息（role='user' + kind='model' + source.kind='plugin'），

@@ -18,7 +18,8 @@ import {
   buildLogFileName,
   ProcessManagerService,
 } from '../../src/modules/shell/process-manager.service';
-import { JobRegistryService } from '../../src/modules/jobs/job-registry.service';
+import { WorkRegistryService } from '../../src/modules/work/work-registry.service';
+import { WorkSourceRegistry, registerCoreWorkSources } from '../../src/modules/work/work-source.registry';
 
 describe('ProcessManagerService UI methods', () => {
   let svc: ProcessManagerService;
@@ -48,7 +49,13 @@ describe('ProcessManagerService UI methods', () => {
     emitted = [];
     const mockRunner: any = { enqueueMessage };
     const mockEmitter: any = { emit: (name: string, payload: any) => { emitted.push({ name, payload }); } };
-    svc = new ProcessManagerService(mockRunner, mockEmitter, new JobRegistryService({ emit: () => {} } as any));
+    const sources = new WorkSourceRegistry();
+    registerCoreWorkSources(sources);
+    svc = new ProcessManagerService(
+      mockRunner,
+      mockEmitter,
+      new WorkRegistryService({ emit: () => {} } as any, sources),
+    );
   });
 
   afterEach(async () => {

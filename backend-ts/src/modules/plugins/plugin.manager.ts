@@ -33,7 +33,9 @@ import { ProviderContributionCoordinator } from "../llm-core/provider-contributi
 import { PluginPathsService } from "./paths/plugin-paths.service";
 import { PluginHookRegistry } from "./hooks/plugin-hook.registry";
 import { LocalSlashCommandRegistry } from "../chat/commands/local-slash-command.registry";
-import { JobRegistryService } from "../jobs/job-registry.service";
+import { WorkRegistryService } from "../work/work-registry.service";
+import { WorkSourceRegistry } from "../work/work-source.registry";
+import type { WorkSource } from "../work/work.types";
 import { PluginHttpRegistry } from "./http/plugin-http.registry";
 import { PluginLlmService } from "./llm/plugin-llm.service";
 
@@ -95,9 +97,12 @@ export class PluginManager {
     /** v2：动作型本地命令注册表（测试可省略） */
     @Optional()
     private readonly localCommandRegistry?: LocalSlashCommandRegistry,
-    /** v2.1：后台作业注册表（测试可省略） */
+    /** v2.1：后台 work 控制面（测试可省略） */
     @Optional()
-    private readonly jobRegistry?: JobRegistryService,
+    private readonly workRegistry?: WorkRegistryService,
+    /** v2.1：插件 work source 注册表（测试可省略） */
+    @Optional()
+    private readonly workSources?: WorkSourceRegistry,
     /** v3：插件 HTTP 路由注册表（测试可省略） */
     @Optional()
     private readonly httpRegistry?: PluginHttpRegistry,
@@ -165,7 +170,8 @@ export class PluginManager {
       { pluginDir: plugin.manifest.pluginPath, dataDir },
       this.localCommandRegistry,
       this.hookRegistry,
-      this.jobRegistry,
+      this.workRegistry,
+      this.workSources,
       this.httpRegistry,
       this.pluginLlm,
     );
@@ -284,6 +290,8 @@ export class PluginManager {
     this.localCommandRegistry?.unregisterByPlugin(pluginId);
     this.turnReminderRegistry?.unregisterByPlugin(pluginId);
     this.httpRegistry?.unregisterPlugin(pluginId);
+    // 已接受的插件 work 不撤销；只阻止新 start。
+    this.workSources?.unregisterByPlugin(pluginId);
     // 插件注册过的技能由宿主代清：外部插件拿不到 SkillRegistry 实例，
     // 不清会留下「同 id 重新安装后旧技能复活」的幽灵能力
     // （技能可见性靠 isPluginEnabled 判定，但插件重新启用后它就又可见了）。

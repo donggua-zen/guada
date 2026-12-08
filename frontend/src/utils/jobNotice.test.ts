@@ -13,9 +13,10 @@ import {
 } from "./jobNotice";
 
 describe("isJobNoticeSource", () => {
-  it("process_monitor / sub_agent 命中（后端 buildSource 的两个 kind）", () => {
+  it("process_monitor / sub_agent / session_work 命中（后端 buildSource 的三个 kind）", () => {
     expect(isJobNoticeSource("process_monitor")).toBe(true);
     expect(isJobNoticeSource("sub_agent")).toBe(true);
+    expect(isJobNoticeSource("session_work")).toBe(true);
   });
 
   it("人类输入与其它 source.kind 不命中", () => {
@@ -29,7 +30,11 @@ describe("isJobNoticeSource", () => {
   });
 
   it("词表与后端契约一致（新增 kind 必须同步这里与 buildSource）", () => {
-    expect([...JOB_NOTICE_SOURCE_KINDS]).toEqual(["process_monitor", "sub_agent"]);
+    expect([...JOB_NOTICE_SOURCE_KINDS]).toEqual([
+      "process_monitor",
+      "sub_agent",
+      "session_work",
+    ]);
   });
 });
 
@@ -45,6 +50,9 @@ describe("resolveNoticeEventType", () => {
       "job-notice",
     );
     expect(resolveNoticeEventType({ sourceKind: "sub_agent" })).toBe("job-notice");
+    expect(resolveNoticeEventType({ sourceKind: "session_work" })).toBe(
+      "job-notice",
+    );
   });
 
   it("普通消息不是事件卡", () => {

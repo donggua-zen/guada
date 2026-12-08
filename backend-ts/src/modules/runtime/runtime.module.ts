@@ -1,6 +1,6 @@
 import { Module } from "@nestjs/common";
 import { ChatModule } from "../chat/chat.module";
-import { JobsModule } from "../jobs/jobs.module";
+import { WorkModule } from "../work/work.module";
 import { KeepAwakeService } from "./keep-awake.service";
 
 /**
@@ -8,7 +8,7 @@ import { KeepAwakeService } from "./keep-awake.service";
  * BridgeModule 是全局模块，BridgeClient 无需在此 import。
  */
 @Module({
-  imports: [ChatModule, JobsModule],
+  imports: [ChatModule, WorkModule],
   providers: [KeepAwakeService],
   exports: [KeepAwakeService],
 })

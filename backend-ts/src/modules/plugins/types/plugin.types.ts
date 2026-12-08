@@ -461,7 +461,7 @@ export interface ToolKitDef {
    * 由本工具包的 handler 依据 PluginContext.pluginsConfig 自行决定 loadMode。
    *
    * 用于"有自己管理界面"的能力包（MCP 每服务器、skills、sub_agent），以及
-   * 生命周期由生产者决定的基础设施包（jobs：跟随 shell/sub_agent/workflow 可用性）：
+   * 生命周期由生产者决定的基础设施包（work：跟随 shell/sub_agent/assistant/插件生产者可用性）：
    * 运行时过滤机制不变，只是过滤输入由自有界面写入、裁决权在该工具包自己手里。
    */
   governance?: "self";
@@ -616,13 +616,13 @@ export interface LLMResponseEvent {
 // ==================== 后台作业（v2.1） ====================
 
 /**
- * 插件声明的后台作业。
+ * 插件声明的后台工作。
  *
- * 宿主用 JobRegistry 统一登记：模型可用现成的 job_read / job_list / job_stop 读取、
- * 轮询与取消，无需插件自己造轮子。
+ * 宿主用 WorkRegistry 统一登记：模型可用现成的 work_read / work_list / work_stop
+ * 读取、轮询与取消，无需插件自己造轮子。
  *
- * 语义说明：插件作业按 `kind: "shell"` 登记（字节日志 + 默认完成通知），
- * 因此 read 的 offset/nextOffset 必须是稳定的字节偏移。
+ * source 由插件通过 registerWorkSource 声明，宿主会加上 `plugin:<pluginId>:` 命名空间；
+ * v1 插件 source 固定 job 地址、只允许 byte-log / snapshot。
  */
 export interface PluginJobReadResult {
   text: string;
@@ -640,12 +640,21 @@ export interface PluginJobOutcome {
   exitCode?: number | null;
 }
 
+export interface PluginWorkSourceDef {
+  /** 插件内相对名；宿主拼成 plugin:<pluginId>:<name> */
+  name: string;
+  label: string;
+  readModel?: "byte-log" | "snapshot";
+  defaultNotify?: boolean;
+  uiGroup?: "process" | "plugin";
+}
+
 export interface PluginJobDef {
-  /** 作业标签（job_list 里显示） */
+  /** 作业标签（work_list 里显示） */
   label: string;
   /** 是否投递完成通知；默认 true */
   notify?: boolean;
-  /** 日志文件路径（可选；给了 job_read 就能增量读） */
+  /** 日志文件路径（可选；给了 work_read 就能增量读） */
   logFilePath?: string;
   read: (opts: { offset?: number; maxBytes?: number }) => Promise<PluginJobReadResult>;
   cancel: (reason?: string) => void | Promise<void>;
@@ -653,6 +662,12 @@ export interface PluginJobDef {
   send?: (input: string) => Promise<void>;
   /** 结算（进程结束时 resolve） */
   done: Promise<PluginJobOutcome>;
+}
+
+export interface PluginWorkDef extends PluginJobDef {
+  /** registerWorkSource 注册的相对名；缺省 "job" */
+  source?: string;
+  readModel?: "byte-log" | "snapshot";
 }
 
 // ==================== 插件配置（v2.1） ====================

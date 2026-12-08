@@ -8,7 +8,13 @@ describe("PluginApi.startJob", () => {
     PluginRegistry.clearPlugin(id);
   });
 
-  function makeApi(jobRegistry?: any) {
+  function makeApi(workRegistry?: any) {
+    const workSources = {
+      registerForPlugin: (pluginId: string, input: { name: string }) => ({
+        id: `plugin:${pluginId}:${input.name}`,
+      }),
+      resolve: (id: string) => ({ id }),
+    };
     return new PluginApiImpl(
       id,
       "Job Plugin",
@@ -19,7 +25,8 @@ describe("PluginApi.startJob", () => {
       { pluginDir: "/tmp/plugin", dataDir: "/tmp/data" },
       undefined,
       undefined,
-      jobRegistry,
+      workRegistry,
+      workSources,
     );
   }
 
@@ -44,29 +51,29 @@ describe("PluginApi.startJob", () => {
     const api = makeApi({
       start: (spec: any) => {
         calls.push(spec);
-        return "job-1";
+        return { address: "job-1" };
       },
     });
 
     const jobId = api.startJob(jobDef(), "session-1");
     expect(jobId).toBe("job-1");
     expect(calls).toHaveLength(1);
-    expect(calls[0].kind).toBe("shell");
-    expect(calls[0].sessionId).toBe("session-1");
+    expect(calls[0].source).toBe("plugin:job-plugin:job");
+    expect(calls[0].ownerSessionId).toBe("session-1");
     expect(calls[0].label).toBe("render frames");
     expect(calls[0].logFilePath).toBe("/tmp/data/jobs/x.log");
   });
 
   it("falls back to the injected session when no argument is given", () => {
     const calls: any[] = [];
-    const api = makeApi({ start: (spec: any) => calls.push(spec) && "job-2" });
+    const api = makeApi({ start: (spec: any) => (calls.push(spec), { address: "job-2" }) });
     api.setJobSession("session-2");
     api.startJob(jobDef());
-    expect(calls[0].sessionId).toBe("session-2");
+    expect(calls[0].ownerSessionId).toBe("session-2");
   });
 
   it("rejects without any session context", () => {
-    const api = makeApi({ start: () => "job-3" });
+    const api = makeApi({ start: () => ({ address: "job-3" }) });
     expect(() => api.startJob(jobDef())).toThrow(/session context/);
   });
 
@@ -76,7 +83,7 @@ describe("PluginApi.startJob", () => {
   });
 
   it("validates the job definition", () => {
-    const api = makeApi({ start: () => "job-4" });
+    const api = makeApi({ start: () => ({ address: "job-4" }) });
     expect(() =>
       api.startJob({ label: "x", read: undefined as any, cancel: () => undefined, done: Promise.resolve({ status: "completed" }) } as any, "s"),
     ).toThrow(/read and cancel/);

@@ -1,10 +1,10 @@
 import {
-  JOB_READ_DEFAULT_MAX_BYTES,
-  JOB_READ_MAX_MAX_BYTES,
-  JOB_READ_MIN_MAX_BYTES,
-  type JobOutputRead,
-  type JobReadOptions,
-} from "./job.types";
+  WORK_READ_DEFAULT_MAX_BYTES,
+  WORK_READ_MAX_MAX_BYTES,
+  WORK_READ_MIN_MAX_BYTES,
+  type WorkOutputRead,
+  type WorkReadOptions,
+} from "./work.types";
 
 /**
  * 把一段完整文本按 UTF-8 字节切成 job_read 需要的 tail/offset 片段。
@@ -14,8 +14,8 @@ import {
  */
 export function sliceJobText(
   text: string,
-  options: JobReadOptions = {},
-): JobOutputRead {
+  options: WorkReadOptions = {},
+): WorkOutputRead {
   const buf = Buffer.from(text ?? "", "utf8");
   const maxBytes = clampMaxBytes(options.maxBytes);
   const requested =
@@ -39,11 +39,11 @@ export function sliceJobText(
 
 function clampMaxBytes(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) {
-    return JOB_READ_DEFAULT_MAX_BYTES;
+    return WORK_READ_DEFAULT_MAX_BYTES;
   }
   return Math.min(
-    JOB_READ_MAX_MAX_BYTES,
-    Math.max(JOB_READ_MIN_MAX_BYTES, Math.floor(value)),
+    WORK_READ_MAX_MAX_BYTES,
+    Math.max(WORK_READ_MIN_MAX_BYTES, Math.floor(value)),
   );
 }
 

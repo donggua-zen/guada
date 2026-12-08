@@ -3,8 +3,9 @@
  *
  * 后端 JobNotifierService.buildSource 会把"作业完成"注入成一条 role='user' 的消息，
  * 唯一分流依据是 source.kind：
- * - process_monitor：shell / remote-shell / pty
+ * - process_monitor：shell / remote-shell / pty / transfer / 插件 job
  * - sub_agent：子代理
+ * - session_work：助手委派的 web 会话
  *
  * 前端据此刻意**不占用户气泡**（TurnItem）并渲染成 EventCard 的 job-notice 折叠卡。
  * 词表写错（例如后端改成 job_notice）会让消息静默退化成"用户气泡里一段
@@ -12,7 +13,11 @@
  */
 
 /** 通知类消息的 source.kind 词表（与后端 buildSource 一一对应） */
-export const JOB_NOTICE_SOURCE_KINDS = ["process_monitor", "sub_agent"] as const;
+export const JOB_NOTICE_SOURCE_KINDS = [
+  "process_monitor",
+  "sub_agent",
+  "session_work",
+] as const;
 
 export type JobNoticeSourceKind = (typeof JOB_NOTICE_SOURCE_KINDS)[number];
 

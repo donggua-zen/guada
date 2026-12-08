@@ -1,17 +1,17 @@
 ---
 status: current
-verified: 2026-12-03
+verified: 2026-12-08
 verified-at: 04e14b33
-covers: backend-ts/src/modules/sub-agent/, backend-ts/src/modules/jobs/
+covers: backend-ts/src/modules/sub-agent/, backend-ts/src/modules/work/
 ---
 
 # 子 Agent 系统
 
 分层 Agent 体系：主 Agent 可把复杂任务拆给子 Agent 独立执行。子 Agent 有专属会话上下文、工具权限与模型配置，结果归集回主 Agent。
 
-> 读这份之前先知道一件事：**子 Agent 的生命周期由「后台作业（job）」承载，不由 Agent 自己管理**。
-> 继续交互、读取输出、取消，走的都是通用 `job_*` 工具，与本地 shell 进程、workflow 共用一套控制面。
-> 控制面细节见 [guada-job-registry-roadmap.md](guada-job-registry-roadmap.md)。
+> 读这份之前先知道一件事：**子 Agent 的生命周期由「后台 Work」承载，不由 Agent 自己管理**。
+> 继续交互、读取输出、取消，走的都是通用 `work_*` 工具，与本地 shell 进程、委派会话共用一套控制面。
+> 控制面细节见 `backend-ts/src/modules/work/`。
 
 ## 架构
 
@@ -19,7 +19,7 @@ covers: backend-ts/src/modules/sub-agent/, backend-ts/src/modules/jobs/
 SubAgentManager (sub-agent.manager.ts)
 ├── spawn()                → 创建子 Agent + 启动执行
 │   ├── foreground 模式    → 阻塞等待，直接返回结果
-│   └── background 模式    → 立即返回 running + jobId，结果经 Job 通知交付
+│   └── background 模式    → 立即返回 running + work 地址，结果经 work 通知交付
 ├── sendMessage()          → 向已存在的子 Agent 发送消息
 ├── deliver()              → 投递（含注入/续跑语义）
 ├── spawnForWorkflow()     → workflow 专用创建路径（跳过每父会话 10 个上限）
@@ -29,7 +29,7 @@ SubAgentManager (sub-agent.manager.ts)
     └── stream:   subagent_link / sub_agent_finish
 ```
 
-Agent 侧工具：`subagent_spawn`（创建）。之后通过 `job_list` / `job_read` / `job_send` / `job_stop` 观测和续聊。
+Agent 侧工具：`subagent_spawn`（创建）。之后通过 `work_list` / `work_read` / `work_send` / `work_stop` 观测和续聊。
 
 ## 创建 `spawn()`
 
@@ -44,7 +44,7 @@ spawn({ parentContext, name, task, agentId?, toolCallId? }, mode = "foreground")
     │      否则使用 SUB_AGENT_DEFAULT_PROMPT
     ├─ 4. 创建子会话（sessionType = "sub_agent"，parentId 指向父会话）
     ├─ 5. 广播 subagent.created
-    └─ 6. 启动流 → foreground 返回结果 / background 返回 jobId
+    └─ 6. 启动流 → foreground 返回结果 / background 返回 work 地址（子会话 id）
 ```
 
 **权限不逃逸**：父会话在计划模式时，子会话强制 `sandboxMode = read-only` + `planEnabled = true`；其余情况继承父会话沙箱档位（Windows 上归一为 `workspace-write`）。父会话绑定的远程连接（如 ssh-connection）经 `attachments` 传给子会话复用。
@@ -54,18 +54,19 @@ spawn({ parentContext, name, task, agentId?, toolCallId? }, mode = "foreground")
 生命周期**只有一个概念：一次运行**。
 
 - 运行结束即记录结束时间（前台 = 结果返回时；后台 = 结果被消费时），事件 `subagent.run_ended`。
-- 之后再要让子 Agent 干活，用 `job_send` **直接开一个新回合**——模型面没有 "lifecycle / freeze / thaw"，也不需要先"确认结束"。
+- 之后再要让子 Agent 干活，用 `work_send` **直接开一个新回合**——模型面没有 "lifecycle / freeze / thaw"，也不需要先"确认结束"。
+- `work_send` 是 accept-only：忙碌回 `queued`，空闲回 `started` 并立即返回；回复通过完成通知或 `work_read` 获取，不在发送调用里等待。每次续聊都注册一个新的 work run（同地址、新 runId）。
 - **没有 `closeSubAgent()`**。旧文档里的「关闭子 Agent 会话」语义已删除；会话删除走通用的会话删除接口（与普通会话一致，整目录回收）。
 - `subagent.closed` 事件已废弃，不要再监听。
 
-## 后台作业集成
+## 后台 Work 集成
 
 | 项 | 说明 |
 |---|---|
-| jobId | 确定性地址 `job-<subSessionId>`（仅后台/超时路径注册） |
-| 通知 | 完成时由 `JobNotifierService` 统一投递，`reported` 去重；执行器不再各自 `enqueueMessage` |
-| 恢复 | job 记录被 TTL / 重启清掉后，`JobRecoveryService` 按 `job-<subSessionId>` 读子会话 JSONL 恢复「读取」与「续聊」 |
-| 输出 | `job_read` 分页读取，`JOB_NOTICE_MAX_BYTES` 控制单次通知体积，超出丢弃最早段落并说明 |
+| 地址 | 子会话 id（session 类地址；仅后台/超时/续聊路径注册 run） |
+| 通知 | 完成时由 `WorkNotifierService` 统一投递，带块级 source；执行器不再各自 `enqueueMessage` |
+| 恢复 | work 记录被 TTL / 重启清掉后，`WorkRecoveryService` 按子会话 id 读子会话 JSONL 恢复「读取」与「续聊」 |
+| 输出 | `work_read` 按轮次增量读取，`WORK_NOTICE_MAX_BYTES` 控制单次通知体积，超出丢弃最早段落并说明 |
 
 ## 等待 `waitForComplete()`
 
@@ -76,18 +77,18 @@ waitForComplete(parentSessionId, { timeout?, abortSignal? })
     └─ resolve / reject（超时 → "等待子Agent完成超时"）
 ```
 
-注意：`completed` 取走后不会复活——这是 job 体系介入的原因（job 通知 + `job_read` 提供幂等读取面）。
+注意：`completed` 取走后不会复活——这是 work 体系介入的原因（work 通知 + `work_read` 提供幂等读取面）。
 
 ## 状态管理
 
 ```ts
 interface ParentSessionState {
   running: Set<string>;            // 正在运行的子会话 id（executeSubAgentStream 维护）
-  completed: {                     // 已完成的子 Agent（带完整结果与 jobId）
+  completed: {                     // 已完成的子 Agent（带完整结果与 work 地址）
     subSessionId: string;
     name: string;
     result: SubAgentResult;
-    jobId?: JobId;
+    jobId?: WorkAddress;
   }[];
   completers: SubAgentCompleter[]; // 等待中的 completer
 }

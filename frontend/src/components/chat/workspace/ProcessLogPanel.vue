@@ -43,7 +43,7 @@ import { useI18n } from 'vue-i18n';
 
 import { ArrowClockwise16Regular, Dismiss16Filled } from '@vicons/fluent';
 import { toast } from '@/components/ui/toastService';
-import { apiService, type UiJobOutput } from '@/services/ApiService';
+import { apiService, type UiWorkOutput } from '@/services/ApiService';
 import { useJobsStore } from '@/stores/jobs';
 import { getApiErrorStatus } from '@/utils/errorMessage';
 
@@ -157,10 +157,10 @@ function settleOnTerminal(): void {
     }, 1500);
 }
 
-function applyOutput(res: UiJobOutput, mode: 'initial' | 'incremental' | 'settle'): void {
+function applyOutput(res: UiWorkOutput, mode: 'initial' | 'incremental' | 'settle'): void {
     if (mode === 'initial' || log.value === null) {
         log.value = {
-            jobId: res.jobId,
+            jobId: res.jobId ?? res.address,
             command: job.value?.label || props.command,
             status: res.status,
             exitCode: res.exitCode,
@@ -205,9 +205,11 @@ async function fetchLog(mode: 'initial' | 'incremental' | 'settle' = 'incrementa
     if (!sessionId || !jobId) return;
     if (mode === 'initial') loading.value = true;
     try {
-        const res = mode === 'initial' || nextOffset.value === null || isProgressJob.value
-            ? await apiService.getSessionJobOutput(sessionId, jobId)
-            : await apiService.getSessionJobOutput(sessionId, jobId, { offset: nextOffset.value });
+        const opts = mode === 'initial' || nextOffset.value === null || isProgressJob.value
+            ? undefined
+            : { offset: nextOffset.value };
+        const work = await apiService.getSessionWorkOutput(sessionId, jobId, opts);
+        const res = { ...work, jobId: props.jobId };
         if (generation !== reloadGeneration) return;
         applyOutput(res, mode);
     } catch (e) {
@@ -262,7 +264,7 @@ watch(
 
 async function killProcess(): Promise<void> {
     try {
-        await apiService.killSessionJob(props.sessionId, props.jobId);
+        await apiService.killSessionWork(props.sessionId, props.jobId);
         toast.success(t('chat.workspace.processKilledToast'));
         await fetchLog('incremental');
     } catch (e) {
@@ -290,8 +292,8 @@ let offSnapshot: (() => void) | null = null;
 let offConnected: (() => void) | null = null;
 
 onMounted(() => {
-    offSnapshot = apiService.onSessionEvent('jobs_snapshot', (event) => {
-        if (event.sessionId === props.sessionId) jobsStore.applySnapshot(event);
+    offSnapshot = apiService.onSessionEvent('work_snapshot', (event) => {
+        if (event.sessionId === props.sessionId) jobsStore.applyWorkSnapshot(event);
     });
     offConnected = apiService.onConnected(() => {
         void jobsStore.ensureLoaded(props.sessionId, true);

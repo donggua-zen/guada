@@ -29,7 +29,7 @@ export type SessionEventType =
   | "sub_agent_ended"
   | "todo_updated"
   | "goal_updated"
-  | "jobs_snapshot"
+  | "work_snapshot"
   | "plugins_changed"
   | "queue_updated"
   | "queues_snapshot"

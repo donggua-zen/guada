@@ -132,6 +132,11 @@ export class AgentService {
             ...(existing.settings ?? {}),
             ...(data.settings ?? {}),
             systemPrompt: existing.settings?.systemPrompt,
+            // 版本号是迁移游标：设置页表单不携带它们，若在此丢失，
+            // 下一次 ensureAssistant 会重跑能力迁移，把用户手动关闭的能力包重新打开。
+            assistantPromptVersion: existing.settings?.assistantPromptVersion,
+            assistantCapabilityVersion:
+              existing.settings?.assistantCapabilityVersion,
             hidden: true,
             __personalAssistant: true,
           }

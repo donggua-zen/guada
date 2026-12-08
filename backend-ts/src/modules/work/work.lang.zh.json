@@ -1,0 +1,13 @@
+{
+  "work.name": "后台工作",
+  "work.description": "按地址查看、读取、输入与停止后台工作",
+  "work.toolkitDescription": "按 job 地址或会话 id 管理后台工作",
+  "work_read.executing": "正在读取工作输出",
+  "work_read.completed": "已读取工作输出",
+  "work_list.executing": "正在列出后台工作",
+  "work_list.completed": "已列出后台工作",
+  "work_stop.executing": "正在停止后台工作",
+  "work_stop.completed": "已请求停止后台工作",
+  "work_send.executing": "正在向工作写入输入",
+  "work_send.completed": "已向工作写入输入"
+}

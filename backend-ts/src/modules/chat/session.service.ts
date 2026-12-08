@@ -51,7 +51,7 @@ import {
 import { SessionContextFactory } from "./session-context.factory";
 import { WorkspaceWatcherService } from "../../common/services/workspace-watcher.service";
 import { SessionStreamManager } from "./session-stream.manager";
-import { JobRegistryService } from "../jobs/job-registry.service";
+import { WorkRegistryService } from "../work/work-registry.service";
 import { EventBusService } from "../../common/events/event-bus.service";
 import { StreamStatusChangedEvent } from "../../common/events/stream.events";
 import { SessionReplayService } from "./session-replay.service";
@@ -118,8 +118,8 @@ export class SessionService {
     private sessionReplayService: SessionReplayService,
     private contentSearch: SessionContentSearchService,
     private sessionGroupService: SessionGroupService,
-    // 允许直接 new 的测试/嵌入场景不挂 Registry；生产由 ChatModule imports JobsModule 注入。
-    @Optional() private readonly jobRegistry?: JobRegistryService,
+    // 允许直接 new 的测试/嵌入场景不挂 Registry；生产由 ChatModule imports WorkModule 注入。
+    @Optional() private readonly workRegistry?: WorkRegistryService,
     // 工具截图裁剪：纯 JSONL 写入 + 快照重建，无外部依赖；测试可省略。
     @Optional() private readonly toolImagePruneService?: ToolImagePruneService,
     // 侧栏修订号：自动标题目前不发事件，需要通知其它端对账；测试可省略。
@@ -1314,11 +1314,11 @@ export class SessionService {
     // 子会话（子代理 / workflow 成员，含已结束的）随主会话一并删除：
     // 子会话通过 parentId 关联；只删主会话会让它们变成孤儿，因此一并清理。
     // 先取消并清理父/子会话的后台作业，避免删除后 job 仍尝试投递到不存在的会话。
-    if (this.jobRegistry) {
+    if (this.workRegistry) {
       try {
         await Promise.all(
           [sessionId, ...children.map((child) => child.id)].map((id) =>
-            this.jobRegistry!.disposeSession(id),
+            this.workRegistry!.disposeSession(id),
           ),
         );
       } catch (err: any) {

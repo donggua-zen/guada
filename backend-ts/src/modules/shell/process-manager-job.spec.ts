@@ -3,28 +3,33 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { ProcessManagerService } from "./process-manager.service";
-import { JobRegistryService } from "../jobs/job-registry.service";
+import { WorkRegistryService } from "../work/work-registry.service";
+import { WorkSourceRegistry, registerCoreWorkSources } from "../work/work-source.registry";
 import type { ChatRunnerService } from "../chat/chat-runner.service";
-import type { JobId, JobSettledEvent } from "../jobs/job.types";
+import type { WorkAddress, WorkSettledEvent } from "../work/work.types";
 
 /// <reference types="jest" />
 
 const SESSION_ID = "test-session-job-registry";
 
 function makeRegistry(): {
-  registry: JobRegistryService;
+  registry: WorkRegistryService;
   eventBus: { emit: jest.Mock };
 } {
   const eventBus = { emit: jest.fn() };
   return {
-    registry: new JobRegistryService(eventBus as any),
+    registry: (() => {
+      const sources = new WorkSourceRegistry();
+      registerCoreWorkSources(sources);
+      return new WorkRegistryService(eventBus as any, sources);
+    })(),
     eventBus,
   };
 }
 
-describe("ProcessManagerService × JobRegistry", () => {
+describe("ProcessManagerService × WorkRegistry", () => {
   let service: ProcessManagerService;
-  let registry: JobRegistryService;
+  let registry: WorkRegistryService;
   let eventBus: { emit: jest.Mock };
   let chatRunner: { enqueueMessage: jest.Mock };
   let tmpDir: string;
@@ -74,14 +79,14 @@ describe("ProcessManagerService × JobRegistry", () => {
     );
 
     expect(started.kind).toBe("backgrounded");
-    const jobId = (started as { jobId: JobId }).jobId;
+    const jobId = (started as { jobId: WorkAddress }).jobId;
     expect(jobId).toMatch(/^job-/);
 
     const listed = registry.list(SESSION_ID);
     expect(listed).toEqual([
       expect.objectContaining({
-        id: jobId,
-        kind: "shell",
+        address: jobId,
+        source: "shell",
         status: "running",
         handle: (started as { processId: string }).processId,
       }),
@@ -99,12 +104,12 @@ describe("ProcessManagerService × JobRegistry", () => {
     expect(read.output.text).toContain("job-output");
 
     const settleEvents = eventBus.emit.mock.calls
-      .filter((call: any[]) => call[0] === "job.settled")
-      .map((call: any[]) => call[1] as JobSettledEvent);
+      .filter((call: any[]) => call[0] === "work.settled")
+      .map((call: any[]) => call[1] as WorkSettledEvent);
     expect(settleEvents).toEqual([
       expect.objectContaining({
-        sessionId: SESSION_ID,
-        job: expect.objectContaining({ id: jobId, status: "completed" }),
+        ownerSessionId: SESSION_ID,
+        work: expect.objectContaining({ address: jobId, status: "completed" }),
         notify: true,
       }),
     ]);
@@ -120,7 +125,7 @@ describe("ProcessManagerService × JobRegistry", () => {
       SESSION_ID,
       { timeout: 60_000, background: true },
     );
-    const jobId = (started as { jobId: JobId }).jobId;
+    const jobId = (started as { jobId: WorkAddress }).jobId;
     expect(jobId).toMatch(/^job-/);
 
     expect(registry.kill(jobId, SESSION_ID, "test")).toBe("requested");

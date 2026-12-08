@@ -5,18 +5,19 @@
  * 回合结束拦截器（turn.stopping → drainCompleted）仍能读到完整输出；
  * 模型侧读取（job_read → registry.read）消费结果后 drain 不重复投递。
  *
- * 通知权归 JobRegistry（job.settled → JobNotifier）；enqueueSystemMessageFromEntry
+ * 通知权归 JobRegistry（work.settled → JobNotifier）；enqueueSystemMessageFromEntry
  * 旧信箱路径只服务 Registry 未注入的测试/嵌入场景，本套件走真实 Registry。
  */
-import { JobRegistryService } from '../../src/modules/jobs/job-registry.service';
+import { WorkRegistryService } from '../../src/modules/work/work-registry.service';
+import { WorkSourceRegistry, registerCoreWorkSources } from '../../src/modules/work/work-source.registry';
 import { ProcessManagerService } from '../../src/modules/shell/process-manager.service';
-import type { JobId, JobSettledEvent } from '../../src/modules/jobs/job.types';
+import type { WorkAddress, WorkSettledEvent } from '../../src/modules/work/work.types';
 
 describe('ProcessManagerService completion & drain', () => {
   let svc: ProcessManagerService;
   let enqueueMessage: jest.Mock;
-  let registry: JobRegistryService;
-  let settledEvents: JobSettledEvent[];
+  let registry: WorkRegistryService;
+  let settledEvents: WorkSettledEvent[];
   /** 测试期间创建的后台进程（sessionId/processId），供 afterEach 清理 */
   const created: Array<{ sessionId: string; processId: string }> = [];
 
@@ -40,10 +41,12 @@ describe('ProcessManagerService completion & drain', () => {
     const mockRunner: any = { enqueueMessage };
     const registryEmitter: any = {
       emit: (name: string, payload: any) => {
-        if (name === 'job.settled') settledEvents.push(payload);
+        if (name === 'work.settled') settledEvents.push(payload);
       },
     };
-    registry = new JobRegistryService(registryEmitter);
+    const sources = new WorkSourceRegistry();
+    registerCoreWorkSources(sources);
+    registry = new WorkRegistryService(registryEmitter, sources);
     svc = new ProcessManagerService(
       mockRunner,
       { emit: () => true } as any,
@@ -63,21 +66,21 @@ describe('ProcessManagerService completion & drain', () => {
   async function runBackground(
     sessionId: string,
     command: string,
-  ): Promise<{ processId: string; jobId: JobId }> {
+  ): Promise<{ processId: string; jobId: WorkAddress }> {
     const res = await svc.execute(command, process.cwd(), 'utf-8', sessionId, {
       timeout: 1000,
       background: true,
     });
     expect(res.kind).toBe('backgrounded');
     const processId = (res as any).processId as string;
-    const jobId = (res as any).jobId as JobId;
+    const jobId = (res as any).jobId as WorkAddress;
     created.push({ sessionId, processId });
     return { processId, jobId };
   }
 
-  /** 等待 job 结算（job.settled 事件已发出、终态可读） */
+  /** 等待 job 结算（work.settled 事件已发出、终态可读） */
   async function waitForSettled(
-    jobId: JobId,
+    jobId: WorkAddress,
     sessionId: string,
   ): Promise<void> {
     await waitFor(
@@ -92,9 +95,9 @@ describe('ProcessManagerService completion & drain', () => {
       'node -e "console.log(\'drain-marker-1\'); process.exit(0)"',
     );
 
-    // 进程结束 → job.settled 精确一次（通知权归 Registry，不再直接 enqueue）
+    // 进程结束 → work.settled 精确一次（通知权归 Registry，不再直接 enqueue）
     await waitForSettled(jobId, 'sess-drain');
-    const drainEvents = settledEvents.filter((e) => e.job.id === jobId);
+    const drainEvents = settledEvents.filter((e) => e.work.address === jobId);
     expect(drainEvents).toHaveLength(1);
     expect(drainEvents[0].notify).toBe(true);
     expect(enqueueMessage).not.toHaveBeenCalled();
@@ -117,7 +120,7 @@ describe('ProcessManagerService completion & drain', () => {
     );
 
     await waitForSettled(jobId, 'sess-poll');
-    expect(settledEvents.filter((e) => e.job.id === jobId)).toHaveLength(1);
+    expect(settledEvents.filter((e) => e.work.address === jobId)).toHaveLength(1);
 
     const result = await svc.poll(processId, 0, 'sess-poll');
     expect(result).not.toBeNull();
@@ -135,7 +138,7 @@ describe('ProcessManagerService completion & drain', () => {
     );
 
     await waitForSettled(jobId, 'sess-fallback');
-    expect(settledEvents.filter((e) => e.job.id === jobId)).toHaveLength(1);
+    expect(settledEvents.filter((e) => e.work.address === jobId)).toHaveLength(1);
 
     // 未被读取：job 未 reported（通知仍待投递）、entry 与日志可读
     expect(registry.get(jobId, 'sess-fallback')?.reported).toBe(false);
