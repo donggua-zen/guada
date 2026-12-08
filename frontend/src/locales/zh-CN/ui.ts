@@ -285,6 +285,13 @@ export default {
     logoutTitle: '提示',
     logoutConfirm: '确定要退出登录吗？',
     defaultUserName: '用户',
+    lastActive: {
+      justNow: '刚刚',
+      minutes: '{n}分',
+      hours: '{n}小时',
+      days: '{n}天',
+      weeks: '{n}周',
+    },
     earlier: '更早',
   },
 

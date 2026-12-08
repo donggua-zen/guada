@@ -155,16 +155,14 @@
                 </div>
 
                 <div class="session-info flex-1 min-w-0 flex items-center">
-                  <!-- 标题：渐变遮罩 + 整个 item hover 时滚动显示全文（含 more 按钮区） -->
+                  <!-- 标题：尾部渐变遮罩 + 整个 item hover 时滚动显示全文 -->
                   <SessionTitle :title="session.title"
-                    :actions-visible="session.id === currentSessionId || hoveredSessionId === session.id"
                     :scroll-active="hoveredSessionId === session.id" />
                 </div>
-                <!-- 状态胶囊：排队数 + 待批。当前会话且窗口可见时卡片/抽屉已在输入区，不重复提醒。
-                     mr-6 为右侧「更多」按钮预留（icon 16px + padding 8px + right 2px）→ hover 无跳动 -->
+                <!-- 状态胶囊：排队数 + 待批。当前会话且窗口可见时卡片/抽屉已在输入区，不重复提醒。 -->
                 <div
                   v-if="(getSessionQueuedCount(session.id) > 0 || getSessionAwaiting(session.id)) && (session.id !== currentSessionId || windowHidden)"
-                  class="shrink-0 mr-6 flex items-center gap-1">
+                  class="shrink-0 flex items-center gap-1">
                   <span v-if="getSessionQueuedCount(session.id) > 0" v-tooltip:right="t('ui.sidebar.queuedTooltip', { n: getSessionQueuedCount(session.id) })"
                       class="inline-flex items-center rounded-full border border-blue-500/35 bg-blue-500/15 px-1.5 text-[11px] leading-4 text-blue-600 dark:text-blue-400">
                       {{ t('ui.sidebar.queuedCount', { n: getSessionQueuedCount(session.id) }) }}
@@ -174,11 +172,13 @@
                       {{ getSessionAwaitingLabel(session.id) }}
                     </span>
                 </div>
-                <!-- 操作菜单：绝对定位悬浮于右缘，不占 flex 空间，标题可占满整行 -->
-                <div class="session-actions absolute right-0.5 top-1/2 -translate-y-1/2 flex items-center"
-                  :class="session.id === currentSessionId
-                    ? 'opacity-100 pointer-events-auto'
-                    : 'opacity-0 group-hover:opacity-100 group-hover:pointer-events-auto pointer-events-none'">
+                <!-- 最后活跃：内容宽度常显；hover 时与 more 在流内切换（不预留固定槽，避免空带） -->
+                <span
+                  class="session-time shrink-0 whitespace-nowrap text-xs leading-4 tabular-nums text-(--gd-color-text-subtle)"
+                  :title="formatAbsoluteTime(session)"
+                >{{ formatLastActive(session) }}</span>
+                <!-- 操作菜单：与时间互斥的流内项；桌面 hover / 触屏选中行时显示 -->
+                <div class="session-actions shrink-0 items-center">
                   <DropdownMenu @command="(cmd: string) => handleDropdownSelect(cmd, session)">
                     <div class="session-action-trigger">
                       
@@ -364,6 +364,7 @@ import { resolveProjectBucketId } from '@/utils/projectGroupBucket'
 import { resolveGroupWorkspacePath } from '@/utils/newSessionEntry'
 import { ASSISTANT_SESSION_ID, NEW_SESSION_ID, SIDEBAR_PINNED_SECTION_LIMIT, SIDEBAR_GROUP_COUNT_STORAGE_KEY } from '@/constants'
 import { resolveSidebarPageSize } from '@/utils/sidebarPaging'
+import { relativeTimeParts } from '@/utils/relativeTime'
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, markRaw, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter, useRoute } from 'vue-router'
@@ -462,7 +463,7 @@ onBeforeUnmount(() => {
 const workflowRunsStore = useWorkflowRunsStore()
 const { themeMode, setTheme } = useTheme()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 /**
  * 置顶分区虚拟分组 ID（不对应后端实体，仅用于侧边栏顶部「已置顶」分区渲染）。
@@ -1260,6 +1261,11 @@ const stateSync = new SidebarStateSync({
 
 onMounted(() => {
   stateSync.start()
+  // 相对时间每 30s 刷新；回前台立即补一次，避免后台 timer 被节流后显示旧值
+  nowTickTimer = setInterval(refreshNowTick, 30_000)
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleNowVisibility)
+  }
 })
 
 /**
@@ -1298,6 +1304,13 @@ watch(
 
 onBeforeUnmount(() => {
   stateSync.stop()
+  if (nowTickTimer) {
+    clearInterval(nowTickTimer)
+    nowTickTimer = null
+  }
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleNowVisibility)
+  }
 })
 
 // 为指定分组加载更多会话
@@ -1366,8 +1379,53 @@ const loadMoreForGroup = async (groupId: string) => {
 }
 
 // 侧边栏状态辅助方法
-// 当前 hover 的会话 id（用于控制标题渐隐区扩大，给更多按钮腾空间）
+// 当前 hover 的会话 id（驱动标题滚动查看全文；时间/more 显隐由 CSS 处理）
 const hoveredSessionId = ref<string | null>(null)
+
+/** 相对时间刷新时钟：30s 一跳，跨分钟/小时后侧栏时间自动更新 */
+const nowTick = ref(Date.now())
+
+/** 侧栏最后活跃文案（紧凑单位）；空值返回空字符串，尾部槽位仍保留宽度 */
+function formatLastActive(session: Session): string {
+  const parts = relativeTimeParts(
+    session.lastActiveAt || session.updatedAt,
+    nowTick.value,
+  )
+  if (!parts) return ''
+  if (parts.kind === 'justNow') return t('ui.sidebar.lastActive.justNow')
+  if (parts.kind === 'date') {
+    const sameYear =
+      parts.date.getFullYear() === new Date(nowTick.value).getFullYear()
+    return sameYear
+      ? parts.date.toLocaleDateString(locale.value, {
+          month: 'numeric',
+          day: 'numeric',
+        })
+      : parts.date.toLocaleDateString(locale.value, {
+          // 跨年用两位年份，避免完整年份把右侧时间拉得过宽
+          year: '2-digit',
+          month: 'numeric',
+          day: 'numeric',
+        })
+  }
+  return t(`ui.sidebar.lastActive.${parts.kind}`, { n: parts.value })
+}
+
+/** 时间槽 title：本地化绝对时间，hover 前可看到精确值 */
+function formatAbsoluteTime(session: Session): string {
+  const value = session.lastActiveAt || session.updatedAt
+  if (!value) return ''
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(locale.value)
+}
+
+let nowTickTimer: ReturnType<typeof setInterval> | null = null
+const refreshNowTick = (): void => {
+  nowTick.value = Date.now()
+}
+const handleNowVisibility = (): void => {
+  if (!document.hidden) refreshNowTick()
+}
 
 const getSessionUnread = (sessionId: string): boolean => {
   return sessionStore.getSidebarFlag(sessionId, 'unread')
@@ -1954,8 +2012,45 @@ watch(() => authStore.isAuthenticated, (isAuth) => {
   color: var(--gd-color-sidebar-text-active);
 }
 
+/* 时间与 more 是互斥的流内项：切换用 display，不预留固定宽度。
+   触屏 / 无 hover：选中行 more 常显、时间隐藏；其它行时间常显。 */
+.session-time {
+  display: inline-block;
+}
+
 .session-actions {
-  margin-left: auto;
+  display: none;
+  /* 锁到标题行高（20px）：more 的点击区是 24px（16px 图标 + 8px padding），
+     不锁高会在 hover 时把行撑高 4px。溢出部分落在行的 py-1.5 内。 */
+  height: 1.25rem;
+  align-items: center;
+}
+
+.session-item-active .session-time {
+  display: none;
+}
+
+.session-item-active .session-actions {
+  display: flex;
+}
+
+/* 有 hover（桌面）：所有行时间常显，hover 时时间隐藏、more 出现 */
+@media (hover: hover) {
+  .session-item-active .session-time {
+    display: inline-block;
+  }
+
+  .session-item-active .session-actions {
+    display: none;
+  }
+
+  .session-item:hover .session-time {
+    display: none;
+  }
+
+  .session-item:hover .session-actions {
+    display: flex;
+  }
 }
 
 .session-action-trigger {

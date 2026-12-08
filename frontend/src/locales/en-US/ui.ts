@@ -285,6 +285,13 @@
     logoutTitle: 'Notice',
     logoutConfirm: 'Are you sure you want to log out?',
     defaultUserName: 'User',
+    lastActive: {
+      justNow: 'now',
+      minutes: '{n}m',
+      hours: '{n}h',
+      days: '{n}d',
+      weeks: '{n}w',
+    },
     earlier: 'Earlier',
   },
 

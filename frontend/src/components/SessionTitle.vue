@@ -2,10 +2,8 @@
   <div
     ref="wrapEl"
     class="session-title-wrap"
-    :class="{
-      'actions-visible': actionsVisible,
-      'is-scrolling': isScrolling,
-    }"
+    :class="{ 'is-scrolling': isScrolling }"
+    :style="{ '--title-reserve': `${reserveRightPx}px` }"
   >
     <div ref="textEl" class="session-title-text" :style="scrollStyle">
       {{ title }}
@@ -18,18 +16,14 @@ import { ref, computed, watch, onBeforeUnmount } from 'vue'
 
 const props = defineProps<{
   title: string
-  /** 右侧是否显示更多按钮（hover/当前会话时为 true）→ 标题渐隐区扩大，给按钮腾出空间 */
-  actionsVisible?: boolean
+  /** 标题右侧预留宽度（px）：尾部渐隐 + 滚动停止位置 */
+  reserveRightPx?: number
   /** 是否处于滚动查看全文状态（由父级 item 的 hover 驱动，覆盖整个 item 含更多按钮区） */
   scrollActive?: boolean
 }>()
 
-/**
- * 滚动避让宽度：取 mask 渐隐区宽度（36px，actions-visible 时右缘渐隐区），
- * 同时覆盖 more 按钮遮盖（26px）。滚动停止时末尾停在渐隐区之前，
- * 既不被按钮遮挡、也不落入 mask 透明区。
- */
-const ACTIONS_OFFSET = 36
+/** 右侧预留宽度：默认 10px（标题自身尾部渐隐），不覆盖行尾时间/more 槽 */
+const reserveRightPx = computed(() => Math.max(0, props.reserveRightPx ?? 10))
 
 /** 恒定滚动速度（px/s），与标题长度无关；时长 = 滚动距离 / 速度 */
 const SCROLL_SPEED = 20
@@ -43,11 +37,11 @@ const isScrolling = ref(false)
 const scrollDist = ref(0)
 let scrollTimer: ReturnType<typeof setTimeout> | null = null
 
-/** 有效可视宽度 = 容器宽度 - more 按钮遮盖区（被按钮遮挡的文字也算被截断） */
+/** 有效可视宽度 = 容器宽度 - 右侧预留（标题尾部渐隐区） */
 function visibleWidth(): number {
   const wrap = wrapEl.value
   if (!wrap) return 0
-  return Math.max(0, wrap.clientWidth - ACTIONS_OFFSET)
+  return Math.max(0, wrap.clientWidth - reserveRightPx.value)
 }
 
 /** 标题文本是否超出有效可视区（需要滚动） */
@@ -67,7 +61,7 @@ const scrollStyle = computed(() => {
   }
 })
 
-/** 测量滚动距离：末尾停在 more 按钮左缘（mask 渐隐区之前），避免被遮挡 */
+/** 测量滚动距离：末尾停在右侧渐隐区之前，避免文字落入 mask 透明区 */
 function measure() {
   const text = textEl.value
   if (!text) return
@@ -121,31 +115,18 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  /* 渐变遮罩自然淡出：mask 作用于自身 alpha，不依赖背景色，兼容壁纸/毛玻璃背景 */
+  /* 尾部渐隐宽度由父级通过 --title-reserve 控制；默认 10px 只做标题自身收边。
+     行尾时间/more 槽在 flex 流里，不再需要为覆盖式按钮预留 36px。 */
   -webkit-mask-image: linear-gradient(to right,
     black 0%,
-    black calc(100% - 10px),
-    rgba(0, 0, 0, 0.5) calc(100% - 7px),
-    transparent calc(100% - 3px));
+    black calc(100% - var(--title-reserve, 10px)),
+    rgba(0, 0, 0, 0.5) calc(100% - var(--title-reserve, 10px) + 3px),
+    transparent calc(100% - var(--title-reserve, 10px) + 7px));
   mask-image: linear-gradient(to right,
     black 0%,
-    black calc(100% - 10px),
-    rgba(0, 0, 0, 0.5) calc(100% - 7px),
-    transparent calc(100% - 3px));
-}
-
-/* 右侧显示更多按钮时：渐隐区扩大且快速归零，标题文字在按钮左侧完全消失，避免重叠 */
-.session-title-wrap.actions-visible {
-  -webkit-mask-image: linear-gradient(to right,
-    black 0%,
-    black calc(100% - 36px),
-    rgba(0, 0, 0, 0.5) calc(100% - 32px),
-    transparent calc(100% - 26px));
-  mask-image: linear-gradient(to right,
-    black 0%,
-    black calc(100% - 36px),
-    rgba(0, 0, 0, 0.5) calc(100% - 32px),
-    transparent calc(100% - 26px));
+    black calc(100% - var(--title-reserve, 10px)),
+    rgba(0, 0, 0, 0.5) calc(100% - var(--title-reserve, 10px) + 3px),
+    transparent calc(100% - var(--title-reserve, 10px) + 7px));
 }
 
 .session-title-text {
