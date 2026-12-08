@@ -169,6 +169,36 @@ describe("MobileAccessService 公网配置校验", () => {
     expect(result.publicEnabled).toBe(true);
   });
 
+  /**
+   * 前端「公网访问」开关的回归用例。
+   *
+   * 开关必须带上表单里的 SSH 配置一起提交：只发 publicEnabled 时后端会用磁盘上
+   * 的空 host 校验并返回 400（线上症状：填了服务器地址仍然保存失败，界面只显示
+   * "Bad Request"）。这里锁定「开关 + 表单」这条载荷路径必须成功。
+   */
+  it("公网开关携带表单里的 SSH 配置时保存成功", async () => {
+    const { service, state } = createService({ passwordSet: true });
+    const result = await service.updateConfig({
+      publicEnabled: true,
+      ssh: {
+        host: "1.2.3.4",
+        username: "root",
+        authMethod: "privateKey",
+        privateKeyPath: "/home/user/.ssh/id_ed25519",
+      },
+    });
+    expect(result.publicEnabled).toBe(true);
+    expect(state.stored.ssh.host).toBe("1.2.3.4");
+    expect(state.stored.ssh.privateKeyPath).toBe("/home/user/.ssh/id_ed25519");
+  });
+
+  it("只发 publicEnabled（表单未随行）时按空 host 拒绝——前端必须带 ssh 载荷", async () => {
+    const { service } = createService({ passwordSet: true });
+    await expect(service.updateConfig({ publicEnabled: true })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+  });
+
   it("开启公网但缺少主机被拒绝", async () => {
     const { service } = createService({ passwordSet: true });
     await expect(
