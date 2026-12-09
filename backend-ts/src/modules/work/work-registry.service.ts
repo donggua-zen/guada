@@ -714,6 +714,15 @@ export class WorkRegistryService
    *
    * 与旧 takePendingNotices 的区别：claim 时保留记录、捕获游标、启动 claim watchdog；
    * 投递成功 ack(delivered)，失败 ack(retry) 恢复 pending + 游标。
+   *
+   * 【`record.run.observed` 过滤 === "已读即不投"，这是唯一的去重闸门】
+   *
+   * 模型用 work_read 读到终态时 markObserved 会置 observed=true，这里直接跳过，
+   * 所以"同一批工具里先读、批次结束再投递"不会重复通知。**不需要再加锁或读取
+   * 租约**：claim 与"正在进行中的 work_read"在真实时序下互斥（三个投递时机都要求
+   * 回合空闲/工具批次结束/回合收尾，而 work_read 只存在于同一回合的进行中），
+   * 详见 markObserved 上的说明。审计时若在 API 层构造出 claim 与 read 的并发，
+   * 那只是"接口可组合"，不是系统里可达的时序。
    */
   claimPendingNotices(
     ownerSessionId: string,
@@ -962,7 +971,28 @@ export class WorkRegistryService
     return count;
   }
 
-  /** 标记模型已看到终态：抑制通知、触发 onReported、重排 TTL。 */
+  /**
+   * 标记模型已看到终态：抑制通知、触发 onReported、重排 TTL。
+   *
+   * 【为什么 claimed 时不改成 suppressed —— 这不是缺陷，请勿"修复"】
+   *
+   * 看起来像漏洞：这里观察到 `claimed` 就不覆盖状态，于是"模型已经读到了，
+   * 但通知仍在投递中"会同时成立，好像会产生"读后重复通知"。**在真实调用时序
+   * 下这个组合不可达**，原因见 claimPendingNotices 的注释：
+   *
+   * - 通知的三个投递时机（work.settled 且会话空闲 / STEP_HANDOFF 且工具批次
+   *   全部结束 / chat.turn_finished 且回合收尾）都与"同一回合内的 work_read
+   *   仍在 await"互斥；
+   * - work_read 又受 ownerSessionId 校验，只能读本会话的 work。
+   *
+   * 因此 claim 之后不可能再出现"读取成功"，也就没有"读到之后还要撤销投递"的
+   * 时序。真正会发生的正向场景是：模型在同一批工具里读完终态 → 批次结束 →
+   * 下次 claim 时该记录 `observed=true`，被 claimPendingNotices 的过滤直接跳过。
+   *
+   * 如果未来出现跨回合/跨会话的旁路读取（例如 bot 直读、外部管理面），上面的
+   * 互斥前提会被打破；到那时**不要**用"读取租约 + TTL"这类新状态兜底，应显式
+   * 指定线性化点（谁先提交算数），并为此写可达性测试。
+   */
   private markObserved(record: WorkRecord): void {
     if (record.run.observed) return;
     record.run.observed = true;

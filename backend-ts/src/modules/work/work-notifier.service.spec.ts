@@ -228,6 +228,118 @@ describe("WorkNotifierService", () => {
     expect(registry.get(started.address, "s1")!.noticeStatus).toBe("pending");
   });
 
+  it("多通知批次构建中被中止：已构建的 claim 也一并退回 pending", async () => {
+    const controller = new AbortController();
+    const read = jest.fn(async () => {
+      // 第一条构建读取期间用户按停止：read 内部复查 abort 后抛 AbortError
+      controller.abort();
+      return {
+        text: "late output",
+        offset: 0,
+        nextOffset: 11,
+        size: 11,
+        truncated: false,
+      };
+    });
+    const first = makeSpec({ read });
+    const second = makeSpec({ read });
+    const a = registry.start(first.spec);
+    const b = registry.start(second.spec);
+    first.done.resolve({ status: "completed" });
+    second.done.resolve({ status: "completed" });
+    await flushAsync();
+    registry.markNoticePending(a.address);
+    registry.markNoticePending(b.address);
+
+    const appendMessages = jest.fn(async () => undefined);
+    await notifier.handleStepHandoffBoundary({
+      sessionContext: {
+        sessionId: "s1",
+        generateMessageId: () => "m-abort-batch",
+        appendMessages,
+        publishStream: jest.fn(async () => undefined),
+      },
+      abortSignal: controller.signal,
+      iterationCount: 1,
+      completedToolBatch: true,
+    } as any);
+
+    expect(appendMessages).not.toHaveBeenCalled();
+    // 关键：不能只退还没开始构建的那条，已进 built 的也必须退回
+    expect(registry.get(a.address, "s1")!.noticeStatus).toBe("pending");
+    expect(registry.get(b.address, "s1")!.noticeStatus).toBe("pending");
+  });
+
+  it("边界落库失败：整批退回 pending", async () => {
+    const first = makeSpec();
+    const second = makeSpec();
+    const a = registry.start(first.spec);
+    const b = registry.start(second.spec);
+    first.done.resolve({ status: "completed" });
+    second.done.resolve({ status: "completed" });
+    await flushAsync();
+    registry.markNoticePending(a.address);
+    registry.markNoticePending(b.address);
+
+    await notifier.handleStepHandoffBoundary({
+      sessionContext: {
+        sessionId: "s1",
+        generateMessageId: () => "m-append-fail",
+        appendMessages: async () => {
+          throw new Error("disk full");
+        },
+        publishStream: jest.fn(async () => undefined),
+      },
+      iterationCount: 1,
+      completedToolBatch: true,
+    } as any);
+
+    expect(registry.get(a.address, "s1")!.noticeStatus).toBe("pending");
+    expect(registry.get(b.address, "s1")!.noticeStatus).toBe("pending");
+  });
+
+  it("单条读取失败（非中止）：降级为纯状态正文，仍整批投递（不丢通知）", async () => {
+    const read = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("read boom"))
+      .mockResolvedValue({
+        text: "ok output",
+        offset: 0,
+        nextOffset: 9,
+        size: 9,
+        truncated: false,
+      });
+    const first = makeSpec({ read });
+    const second = makeSpec({ read });
+    const a = registry.start(first.spec);
+    const b = registry.start(second.spec);
+    first.done.resolve({ status: "completed" });
+    second.done.resolve({ status: "completed" });
+    await flushAsync();
+    registry.markNoticePending(a.address);
+    registry.markNoticePending(b.address);
+
+    const appended: any[] = [];
+    await notifier.handleStepHandoffBoundary({
+      sessionContext: {
+        sessionId: "s1",
+        generateMessageId: () => "m-degraded",
+        appendMessages: async (messages: any[]) => {
+          appended.push(...messages);
+        },
+        publishStream: jest.fn(async () => undefined),
+      },
+      iterationCount: 1,
+      completedToolBatch: true,
+    } as any);
+
+    // 读取失败只降级正文（附日志/重读指引），不阻止投递
+    expect(appended).toHaveLength(1);
+    expect(appended[0].content).toHaveLength(2);
+    expect(registry.get(a.address, "s1")!.noticeStatus).toBe("delivered");
+    expect(registry.get(b.address, "s1")!.noticeStatus).toBe("delivered");
+  });
+
   it("混合批次（3 session + 1 shell）每个 block 保留自己的 source", async () => {
     const sessionWorks = ["s-a", "s-b", "s-c"].map((address, index) => {
       const { spec, done } = makeSpec({

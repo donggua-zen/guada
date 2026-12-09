@@ -40,6 +40,19 @@ interface BuiltNotice {
  * claim 时捕获游标；落库/入队成功后才 ack(delivered)，失败 ack(retry) 恢复游标。
  *
  * 去重：claim/ack 是唯一真相；同一批次合并成一条消息、多个 text block。
+ *
+ * 【为什么 claim 不会与"正在进行中的 work_read"并发 —— 审计时请勿误判】
+ *
+ * 上面的三个时机都与"同一回合内的 work_read 仍在 await"互斥：
+ * - 空闲投递要求 `!hasActiveStream(owner)`，而 work_read 是工具调用，必有活跃流；
+ * - STEP_HANDOFF 只在**整批工具执行完**、即将发起下一次请求时发出
+ *   （agent-engine 的 atToolBoundary），批次没结束就不会发；
+ * - chat.turn_finished 只在本回合收尾时发出。
+ * 再加上 work_read 受 ownerSessionId 校验（只能读本会话），所以"模型读到终态"与
+ * "通知仍在 claim→构建中"不会同时成立。真正的去重闸门是 claimPendingNotices 里
+ * 对 `observed` 的过滤：模型在同一批工具里读完 → 批次结束 → claim 直接跳过。
+ * 若在 API 层（直接调 registry.claim + registry.read）构造出并发，那只是接口可
+ * 组合，不是系统可达时序；要改的话必须按"显式线性化点"设计，不要加锁+TTL。
  */
 @Injectable()
 export class WorkNotifierService {
@@ -105,79 +118,76 @@ export class WorkNotifierService {
     const claims = this.registry.claimPendingNotices(ownerSessionId, "work-notifier");
     if (claims.length === 0) return;
 
-    const built: BuiltNotice[] = [];
-    for (let i = 0; i < claims.length; i++) {
-      const claim = claims[i]!;
-      if (payload.abortSignal?.aborted) {
-        this.ackRetry(claims.slice(i), "turn aborted");
-        return;
-      }
-      try {
-        built.push({
-          claim,
-          notice: await this.buildNotice(claim.snapshot, payload.abortSignal),
-        });
-      } catch (error: any) {
-        const aborted = error?.name === "AbortError";
-        if (!aborted) {
+    // 账本：只有"已落库成功"的 claim 才移出，finally 把剩余的一律退回 pending。
+    //
+    // 曾经的实现按循环下标释放（slice(i) / slice(i+1) / built.map(...)），任何
+    // 提前 return 都会漏掉"已构建正文但尚未落库"的前几条 claim：它们停在
+    // claimed，直到 30s claim watchdog 才回到 pending，而 watchdog 只恢复状态
+    // 与游标、不触发重投 —— 表现为通知被延迟到下一个投递时机。
+    const uncommitted = new Map<string, WorkNoticeClaim>(
+      claims.map((claim) => [claim.claimId, claim]),
+    );
+
+    try {
+      const built: BuiltNotice[] = [];
+      for (const claim of claims) {
+        if (payload.abortSignal?.aborted) return; // 中止：整批交给 finally 退回
+        try {
+          built.push({
+            claim,
+            notice: await this.buildNotice(claim.snapshot, payload.abortSignal),
+          });
+        } catch (error: any) {
+          // 中止不是"构建成功"：用户刚按了停止，往队列里投半条通知会开启新回合。
+          if (error?.name === "AbortError") return;
+          // 单条构建失败（读取器异常等）：留在账本里，finally 退回后重试。
           this.logger.error(
             `边界注入构建 work 完成通知失败 (${claim.address}): ${error?.message ?? error}`,
           );
         }
-        this.registry.ackNotice(claim.claimId, {
-          delivered: false,
-          retry: true,
-          error: String(error?.message ?? error),
-        });
-        // 用户已停止：不再继续构建后续通知，未处理的 claim 全部回 pending。
-        if (aborted) {
-          this.ackRetry(claims.slice(i + 1), "turn aborted");
-          return;
-        }
       }
-    }
-    if (payload.abortSignal?.aborted) {
-      this.ackRetry(built.map((b) => b.claim), "turn aborted");
-      return;
-    }
-    if (built.length === 0) return;
+      if (built.length === 0 || payload.abortSignal?.aborted) return;
 
-    const message = this.composeBatchMessage(
-      payload.sessionContext.generateMessageId(),
-      built,
-    );
-    try {
+      const message = this.composeBatchMessage(
+        payload.sessionContext.generateMessageId(),
+        built,
+      );
+      // 落库失败会抛出 → 外层 catch 记录 → finally 把整批退回 pending。
       await payload.sessionContext.appendMessages([message]);
+
+      // 落库成功才算交付：先 ack delivered，再把账本里的条目移除（顺序不可倒）。
+      for (const { claim } of built) {
+        this.registry.ackNotice(claim.claimId, { delivered: true });
+        uncommitted.delete(claim.claimId);
+      }
+
+      // 实时广播：turnId 归属当前回合（与落库的回合括号一致，刷新重放同位）。
+      // 广播失败不回滚：消息已落库，重投只会重复。
+      try {
+        await payload.sessionContext.publishStream({
+          type: "user_message",
+          messageId: message.id,
+          turnId: payload.turnId ?? message.id,
+          userMessage: message,
+        });
+      } catch (error: any) {
+        this.logger.warn(
+          `边界注入实时广播失败 (${message.id}): ${error?.message ?? error}`,
+        );
+      }
     } catch (error: any) {
-      // 落库失败：ack(retry) 恢复 pending + 游标，回合收尾重试。
       this.logger.error(
         `边界注入落库失败 (session=${ownerSessionId}): ${error?.message ?? error}`,
       );
-      for (const { claim } of built) {
-        this.registry.ackNotice(claim.claimId, {
-          delivered: false,
-          retry: true,
-          error: String(error?.message ?? error),
-        });
+    } finally {
+      if (uncommitted.size > 0) {
+        this.ackRetry(
+          [...uncommitted.values()],
+          payload.abortSignal?.aborted
+            ? "turn aborted"
+            : "boundary injection not committed",
+        );
       }
-      return;
-    }
-    for (const { claim } of built) {
-      this.registry.ackNotice(claim.claimId, { delivered: true });
-    }
-
-    // 实时广播：turnId 归属当前回合（与落库的回合括号一致，刷新重放同位）。
-    try {
-      await payload.sessionContext.publishStream({
-        type: "user_message",
-        messageId: message.id,
-        turnId: payload.turnId ?? message.id,
-        userMessage: message,
-      });
-    } catch (error: any) {
-      this.logger.warn(
-        `边界注入实时广播失败 (${message.id}): ${error?.message ?? error}`,
-      );
     }
   }
 
@@ -375,6 +385,10 @@ export class WorkNotifierService {
         outputSection = `\n--- output ---\n${text}\n--- end of output ---`;
       }
     } catch (error: any) {
+      // 中止不是"构建成功"：降级成纯状态正文会让调用方把它当成已构建的通知
+      // 继续落库/入队，等于在用户刚按停止之后又开启一个新回合。必须上抛，
+      // 由调用方整批放弃并把 claim 退回 pending。
+      if (error?.name === "AbortError") throw error;
       this.logger.warn(
         `通知读取 work 输出失败，降级为纯状态 (${work.address}): ${error?.message ?? error}`,
       );
