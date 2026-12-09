@@ -107,7 +107,7 @@ export class SubAgentPlugin extends PluginBase {
       name: "subagent_spawn",
       description: `Create a sub-agent to execute an independent task, or to research/explore the codebase in parallel.
 Use it when answering means sweeping multiple files, directories, or naming conventions and you only need the conclusion, not the file dumps; also for independent sub-tasks that can run concurrently.
-The sub-agent has its own independent conversation context and tool capabilities. Once you delegate a search, do not also run it yourself — wait for the result.
+The sub-agent has its own independent conversation context and tool capabilities — it cannot see this conversation. Put everything it needs into \`task\`: background, relevant file paths, constraints, and the expected output. Once you delegate a search, do not also run it yourself — wait for the result.
 In plan mode, keep every delegated task read-only: ask sub-agents to research and report findings, never to edit files or run state-changing commands. Sub-agents do not inherit plan mode, so state this restriction in the task itself.
 Foreground (default) blocks until done and returns the result. Background mode returns the sub-agent session id immediately (its work address); track it with work_read / work_stop, continue the conversation with work_send, and you will be notified when it finishes.`,
       inputSchema: z.object({
@@ -118,7 +118,9 @@ Foreground (default) blocks until done and returns the result. Background mode r
           ),
         task: z
           .string()
-          .describe("Specific task description for the sub-agent to complete"),
+          .describe(
+            "Self-contained task for the sub-agent: background, relevant file paths, constraints, and the expected output. The sub-agent cannot see this conversation.",
+          ),
         agentId: z
           .string()
           .optional()
@@ -263,6 +265,10 @@ Foreground (default) blocks until done and returns the result. Background mode r
           "### 2b. Plan Mode",
           "   - In plan mode, delegate read-only analysis only. Sub-agents do not inherit plan mode, so put the restriction in the task itself: tell the sub-agent to research and report findings without editing files or running state-changing commands.",
           "",
+          "### 2c. Writing the Task",
+          "   - The sub-agent starts a fresh conversation and cannot see this dialogue. Write a self-contained task: the background it needs, relevant file paths, constraints, and the expected output.",
+          "   - For a preset Agent you don't need to teach its workflow — its built-in instructions cover how to work — but the task itself must still carry this context.",
+          "",
           "### 3. Priority for Selecting a Sub-Agent",
           "   When you decide that a sub-task is needed, determine which agent to use strictly in the following priority:",
           "   1) User explicitly specifies (highest priority): If the user @mentions or clearly provides an agentId, you must unconditionally use that agent.",
@@ -290,7 +296,7 @@ Foreground (default) blocks until done and returns the result. Background mode r
             "",
             "## Available Agents",
             "",
-            "These preset Agents have built-in system instructions and dedicated working methods. Scan their descriptions to see if they match the user's requirements. If so, use subagent_spawn with the corresponding agentId to create a sub-agent. When using a preset Agent, you only need to specify requirements and deliverables; no additional workflow instructions are required.",
+            "These preset Agents have built-in system instructions and dedicated working methods. Scan their descriptions to see if they match the user's requirements. If so, use subagent_spawn with the corresponding agentId to create a sub-agent. When using a preset Agent, you only need to specify requirements and deliverables — its built-in instructions cover how to work — but the task must still be self-contained: the sub-agent cannot see this conversation.",
             "",
             "<agents>",
             agentXml,
