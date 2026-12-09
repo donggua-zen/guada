@@ -35,6 +35,8 @@ interface OpenLane {
   toolCallId?: string;
   name?: string;
   arguments?: string;
+  /** Gemini functionCall 的 thought signature（与该工具块绑定） */
+  thoughtSignature?: string;
   /** 已补发 block_end 闭合（通道切换时前置闭块；closeAll 跳过防止重复） */
   closed?: boolean;
   /**
@@ -179,10 +181,15 @@ export class StreamBlockTracker {
     return chunks;
   }
 
-  /** 工具调用增量：按 wire index 分通道；toolCallId/name 首次或回填时携带 */
+  /** 工具调用增量：按 wire index 分通道；toolCallId/name/thoughtSignature 首次或回填时携带 */
   toolCallDelta(
     wireIndex: number,
-    delta: { toolCallId?: string; name?: string; argumentsDelta?: string },
+    delta: {
+      toolCallId?: string;
+      name?: string;
+      argumentsDelta?: string;
+      thoughtSignature?: string;
+    },
   ): StreamChunk[] {
     const key = `tool:${wireIndex}`;
     const lane = this.ensure(key, "tool-call");
@@ -203,6 +210,10 @@ export class StreamBlockTracker {
     if (delta.name && !lane.name) {
       lane.name = delta.name;
       first.name = delta.name;
+    }
+    if (delta.thoughtSignature && !lane.thoughtSignature) {
+      lane.thoughtSignature = delta.thoughtSignature;
+      first.thoughtSignature = delta.thoughtSignature;
     }
     if (delta.argumentsDelta) lane.arguments = (lane.arguments || "") + delta.argumentsDelta;
     chunks.push({
@@ -250,6 +261,9 @@ export class StreamBlockTracker {
           name: lane.name || "",
           arguments: lane.arguments || "",
           argumentsComplete: lane.finalized === true,
+          ...(lane.thoughtSignature
+            ? { thoughtSignature: lane.thoughtSignature }
+            : {}),
         };
         chunks.push({ type: "block_end", index: lane.index, block });
         continue;

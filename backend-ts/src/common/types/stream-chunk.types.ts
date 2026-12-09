@@ -9,7 +9,12 @@
  *   由 agent 层的 Core Stream Recovery 决定丢弃/结算/终止；不再把失败伪装成 finish
  */
 
-import type { ContentBlock, ContentBlockType } from "./conversation.types";
+import type {
+  ContentBlock,
+  ContentBlockType,
+  ReasoningReplayItem,
+  ReasoningReplayReset,
+} from "./conversation.types";
 
 /** 流式 usage（各供应商缓存明细为私有扩展，非所有供应商都有） */
 export interface StreamUsage {
@@ -43,6 +48,8 @@ export type StreamChunk =
       toolCallId?: string;
       name?: string;
       argumentsDelta: string;
+      /** Gemini functionCall part 的 thought signature（仅首块携带） */
+      thoughtSignature?: string;
     }
   | { type: "block_end"; index: number; block: ContentBlock }
   | { type: "usage"; usage: StreamUsage }
@@ -53,6 +60,12 @@ export type StreamChunk =
       signature?: string;
       /** Anthropic redacted thinking data（display=omitted 时的加密思考内容） */
       redactedData?: string;
+      /** OpenAI Responses 加密推理回放载荷（同模型多轮回传） */
+      reasoningItems?: ReasoningReplayItem[];
+      /** 本请求发生过“去掉签名/密文”的修复重试，后续历史需永久降级 */
+      reasoningReplayReset?: ReasoningReplayReset;
+      /** Anthropic 请求前缀摘要（写入 assistant metadata，供下一轮校验） */
+      anthropicPrefixDigest?: string;
     };
 
 export type StreamChunkType = StreamChunk["type"];

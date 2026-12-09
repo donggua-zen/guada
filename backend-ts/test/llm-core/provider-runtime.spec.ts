@@ -114,11 +114,11 @@ describe('运行时供应商配置契约', () => {
     expect(model.thinkingEfforts).toEqual([]);
   });
 
-  it('自定义供应商 + 命中 preset 的型号名 → 用 preset 档位，wire 仍是通用 openai', async () => {
+  it('自定义供应商 + 命中 preset 的型号名 → 用 preset 档位与 wire 形态', async () => {
     // 用户实际场景：用「自定义/Custom」模板建供应商，加一个 deepseek-v4-flash。
-    // custom.yaml 无模型卡片、无 compat，所以：
-    // - 档位：名字命中 preset(/deepseek.*v4/) → [none, high, max]
-    // - 拼法：无 compat → 默认 openai（扁平 reasoning_effort），不发 thinking 对象
+    // custom.yaml 无模型卡片、无 compat，但 preset 会同时补齐档位与 wire 形态：
+    // - 档位：名字命中 preset → [high, max]（V4 Flash 不可关）
+    // - 拼法：preset compat → deepseek（thinking.type + reasoning_effort）
     await writeInstance([
       'id: inst1',
       'type: custom',
@@ -130,9 +130,9 @@ describe('运行时供应商配置契约', () => {
     ]);
 
     const model = store.findModel('inst1:deepseek-v4-flash')!;
-    expect(model.thinkingEfforts).toEqual(['none', 'high', 'max']);
+    expect(model.thinkingEfforts).toEqual(['high', 'max']);
     expect(model.provider.compat).toMatchObject({
-      thinkingFormat: 'openai',
+      thinkingFormat: 'deepseek',
       supportsReasoningEffort: true,
     });
     // 命中 preset ≠ 合成关闭值：关闭仍走 openai 原生"参数缺席"

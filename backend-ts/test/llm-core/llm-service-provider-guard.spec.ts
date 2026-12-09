@@ -24,8 +24,8 @@ function makeService(): LLMService {
   const registry = new AdapterRegistry();
   registry.registerBuiltin(new OpenAIAdapter(capability));
   registry.registerBuiltin(new OpenAIResponseAdapter(capability));
-  registry.registerBuiltin(new AnthropicAdapter());
-  registry.registerBuiltin(new GeminiAdapter());
+  registry.registerBuiltin(new AnthropicAdapter({} as any));
+  registry.registerBuiltin(new GeminiAdapter({} as any));
   registry.registerBuiltin(new MockAdapter());
   const settings = { getSettingValue: jest.fn(async () => null) } as any;
   // 本套件只验证 providerConfig 守卫：usage 观测替身即可（守卫在写 usage 之前抛错）

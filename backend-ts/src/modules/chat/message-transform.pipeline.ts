@@ -269,6 +269,9 @@ export const filePathBridgeStep: TransformStep = {
  *     · 同模型 → 原样保留（含 signature/redactedData，保真回放）；
  *     · 跨模型/来源未知 → 保留 reasoning 文本，剥离 signature/redactedData
  *       （降级回放：chat 发 reasoning_content，anthropic 改走可见文本）。
+ * - 修复复位标记（metadata.reasoningReplayReset）：标记之前的历史推理一律
+ *   降级（保留文本、剥离签名/密文），标记及之后按正常策略——签名/密文被
+ *   上游判定失效后无法恢复，只能让旧前缀永久降级。
  *
  * 注意：思考能力存在但用户把档位选成 none 时不再剥离历史（thinking disabled
  * 只影响请求参数）。空字段回填（requiresReasoningContentOnAssistantMessages）
@@ -277,26 +280,81 @@ export const filePathBridgeStep: TransformStep = {
  * 剥离私有元数据的原因：signature/redactedData 是产生该思考的模型私有凭证，
  * 仅对其来源模型有效；残留会让 anthropic.adapter 继续注入 thinking/redacted_thinking。
  */
+/**
+ * 复位标记是否作用于当前协议。
+ *
+ * - legacy `true`：无协议信息，按全局复位处理；
+ * - 对象：`protocol` 与当前供应商协议一致才生效；协议未知时不做门控。
+ */
+function matchesReasoningReplayReset(
+  marker: unknown,
+  protocol: string | undefined,
+): boolean {
+  if (marker === true) return true;
+  if (!marker || typeof marker !== 'object') return false;
+  const markerProtocol = (marker as { protocol?: unknown }).protocol;
+  if (typeof markerProtocol !== 'string' || !protocol) return true;
+  return markerProtocol === protocol;
+}
+
 export const reasoningPolicyStep: TransformStep = {
   name: 'reasoning-policy',
   apply(messages, ctx) {
+    /** 清除工具块上的模型绑定签名（Gemini thoughtSignature） */
+    const stripToolSignatures = (
+      content: Message['content'],
+    ): Message['content'] =>
+      content.map((block) => {
+        if (block.type !== 'tool-call' || !block.thoughtSignature) return block;
+        const { thoughtSignature, ...rest } = block;
+        return rest;
+      });
+    const hasToolSignature = (msg: Message): boolean =>
+      msg.content.some(
+        (block) => block.type === 'tool-call' && !!block.thoughtSignature,
+      );
     // 剥离 = content 块 + 思考私有元数据一并清理；无思考元数据时不复制 metadata
     const stripReasoning = (msg: Message): Message => {
-      const { signature, redactedData, ...restMetadata } = msg.metadata ?? {};
+      const {
+        signature,
+        redactedData,
+        reasoningItems,
+        ...restMetadata
+      } = msg.metadata ?? {};
+      const metadataClean =
+        signature === undefined &&
+        redactedData === undefined &&
+        reasoningItems === undefined;
       return {
         ...msg,
-        metadata:
-          signature === undefined && redactedData === undefined
-            ? msg.metadata
-            : restMetadata,
-        content: msg.content.filter((b) => b.type !== 'reasoning'),
+        metadata: metadataClean ? msg.metadata : restMetadata,
+        content: stripToolSignatures(
+          msg.content.filter((b) => b.type !== 'reasoning'),
+        ),
       };
     };
     // 降级 = 保留思考文本，只清理模型私有的签名/加密元数据
     const degradeReasoning = (msg: Message): Message => {
-      const { signature, redactedData, ...restMetadata } = msg.metadata ?? {};
-      if (signature === undefined && redactedData === undefined) return msg;
-      return { ...msg, metadata: restMetadata };
+      const {
+        signature,
+        redactedData,
+        reasoningItems,
+        ...restMetadata
+      } = msg.metadata ?? {};
+      const toolSig = hasToolSignature(msg);
+      if (
+        signature === undefined &&
+        redactedData === undefined &&
+        reasoningItems === undefined &&
+        !toolSig
+      ) {
+        return msg;
+      }
+      return {
+        ...msg,
+        metadata: restMetadata,
+        content: toolSig ? stripToolSignatures(msg.content) : msg.content,
+      };
     };
     const isCurrentTurn = (msg: Message): boolean => {
       if (ctx.currentTurnId == null) return true;
@@ -304,12 +362,32 @@ export const reasoningPolicyStep: TransformStep = {
       return turnId === ctx.currentTurnId;
     };
 
-    return messages.map((msg) => {
+    // 修复复位水位：取最后一个与当前协议匹配的标记，其之前的历史推理
+    // 不再保真回放（签名/密文被上游判定为失效后无法恢复）。
+    let resetIndex = -1;
+    for (let i = 0; i < messages.length; i++) {
+      const msg = messages[i];
+      if (msg.role !== 'assistant') continue;
+      if (
+        matchesReasoningReplayReset(
+          msg.metadata?.reasoningReplayReset,
+          ctx.providerProtocol,
+        )
+      ) {
+        resetIndex = i;
+      }
+    }
+
+    return messages.map((msg, index) => {
       if (msg.role !== 'assistant') return msg;
       if (!ctx.reasoningCapable) return stripReasoning(msg);
-      if (ctx.replayReasoningHistory === false) {
-        return isCurrentTurn(msg) ? msg : stripReasoning(msg);
+      // replayLast：非当前轮整体剥离（比复位降级更强）
+      if (ctx.replayReasoningHistory === false && !isCurrentTurn(msg)) {
+        return stripReasoning(msg);
       }
+      // 复位边界优先于“当前轮保留”：同一轮内修复前产生的推理也必须降级
+      if (index < resetIndex) return degradeReasoning(msg);
+      if (ctx.replayReasoningHistory === false) return msg;
       return isSameReasoningModel(msg, ctx.modelName)
         ? msg
         : degradeReasoning(msg);

@@ -10,3 +10,118 @@ apiKeyUrl: https://console.groq.com/keys
 avatarUrl: groq.svg
 protocol: openai
 defaultApiUrl: https://api.groq.com/openai/v1/
+models:
+  - modelName: llama-3.1-8b-instant
+    modelType: text
+    supportsThinking: false
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131072
+      maxOutputTokens: 131072
+  - modelName: llama-3.3-70b-versatile
+    modelType: text
+    supportsThinking: false
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131072
+      maxOutputTokens: 32768
+  - modelName: openai/gpt-oss-120b
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131072
+      maxOutputTokens: 65536
+  - modelName: openai/gpt-oss-20b
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131072
+      maxOutputTokens: 65536
+  - modelName: openai/gpt-oss-safeguard-20b
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131072
+      maxOutputTokens: 65536
+  - modelName: qwen/qwen3.6-27b
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - high
+    thinkingEffortsMap:
+      none: none
+      high: default
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131072
+      maxOutputTokens: 16384
+  - modelName: qwen/qwen3.8-27b
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131042
+      maxOutputTokens: 16384

@@ -13,13 +13,53 @@ defaultApiUrl: https://api.deepseek.com/v1/
 compat:
   thinkingFormat: deepseek
 models:
-  - modelName: deepseek-v4-flash
-    supportsThinking: true
-    thinkingEfforts: [none, high, max]
+  - modelName: deepseek-flash
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - high
+      - max
     config:
       inputCapabilities:
         - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 384000
+  - modelName: deepseek-v4-flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - high
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 384000
+  - modelName: deepseek-v4.1-flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - high
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
       outputCapabilities:
         - text
       features:
@@ -27,9 +67,12 @@ models:
       contextWindow: 1000000
       maxOutputTokens: 384000
   - modelName: deepseek-v4-pro
-    supportsThinking: true
-    thinkingEfforts: [none, high, max]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - high
+      - max
     config:
       inputCapabilities:
         - text
@@ -39,3 +82,32 @@ models:
         - tools
       contextWindow: 1000000
       maxOutputTokens: 384000
+  - modelName: deepseek-chat
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 128000
+      maxOutputTokens: 8192
+  - modelName: deepseek-reasoner
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 128000
+      maxOutputTokens: 128000

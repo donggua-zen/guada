@@ -68,7 +68,7 @@ describe('预设库：顺序（具体模式必须先于 catch-all）', () => {
     ['voxtral-small-latest', 'mistral-general'],
     // Grok：4.5 有真档位，其余走 general
     ['grok-4.5', 'grok-4.5'],
-    ['grok-4.6', 'grok-general'],
+    ['grok-4.6', 'grok-4.6'],
     ['grok-build-0.1', 'grok-general'],
     // MiniMax
     ['MiniMax-M3', 'minimax-m3'],
@@ -136,7 +136,26 @@ describe('预设库：顺序（具体模式必须先于 catch-all）', () => {
     // 编码专用：for-coding 已升级到 K3 级（1M），须与 k2.7-code（256K）区分
     ['kimi-for-coding', 'kimi-for-coding'],
     ['kimi-for-coding-highspeed', 'kimi-for-coding'],
-    ['kimi-k2.7-code', 'kimi-code'],
+    ['kimi-k2.7-code', 'kimi-k2.7-code'],
+    // 新代际
+    ['gpt-6-astra', 'gpt-6-astra'],
+    ['gpt-6.1-terra', 'gpt-6.1-terra'],
+    ['gpt-5.5-pro', 'gpt-5.5-pro'],
+    ['gpt-5.4-mini', 'gpt-5.4-mini'],
+    ['claude-opus-5-5', 'claude-opus-5-5'],
+    ['claude-opus-4-5', 'claude-opus-4-5'],
+    ['claude-sonnet-4-5-20250929', 'claude-sonnet-4-5'],
+    ['gemini-4-argon', 'gemini-4'],
+    ['gemini-3.8-flash', 'gemini-3.7-3.8-flash'],
+    ['gemini-3.1-flash-lite-image', 'gemini-3.1-flash-lite-image'],
+    ['qwen3.8-max', 'qwen3.8'],
+    ['qwen3.7-plus', 'qwen3.7'],
+    ['kimi-k3.1-pro', 'kimi-k3.1'],
+    ['kimi-k2.7', 'kimi-k2.7'],
+    ['minimax-m3.1-flash', 'minimax-m3.1'],
+    ['mimo-v2.6-pro', 'mimo-v2.6'],
+    ['grok-4.7', 'grok-4.7'],
+    ['deepseek-flash', 'deepseek-v4.1-flash'],
   ];
 
   for (const [model, expected] of cases) {
@@ -222,12 +241,19 @@ describe('预设库：档位与兜底的边界', () => {
     expect(p.thinkingEfforts).toEqual(['low', 'medium', 'high']);
   });
 
-  it('grok 4.3/4.6 为纯开关型（强度值上不了 wire）', () => {
-    for (const m of ['grok-4.6', 'grok-4.3']) {
-      const p = findModelPreset(m)!;
-      expect(p.supportsThinking).toBe(true);
-      expect(p.thinkingEfforts).toEqual(['none', 'on']);
-    }
+  it('grok 4.3/4.6 使用真实档位菜单', () => {
+    expect(findModelPreset('grok-4.3')!.thinkingEfforts).toEqual([
+      'none',
+      'low',
+      'medium',
+      'high',
+    ]);
+    expect(findModelPreset('grok-4.6')!.thinkingEfforts).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ]);
   });
 
   it('gemma-4 只声明 minimal/high（官方低中档显式不支持）', () => {
@@ -243,8 +269,13 @@ describe('预设库：档位与兜底的边界', () => {
     expect(menu).not.toContain('none');
   });
 
-  it('MiniMax 与 Ling 系按既有约定声明不可思考', () => {
-    expect(specOf('MiniMax-M3')!.menu).toEqual([]);
+  it('MiniMax M3 可思考；Ling 不可思考', () => {
+    expect(specOf('MiniMax-M3')!.menu).toEqual([
+      'none',
+      'low',
+      'medium',
+      'high',
+    ]);
     expect(specOf('Ling-2.6-1T')!.menu).toEqual([]);
   });
 });

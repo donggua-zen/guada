@@ -342,9 +342,14 @@ export function foldEvent(
         if (tb) tb.text = data.newContent;
       } else if (data.strategy === PRUNE_STRATEGY_THINKING_STRIP) {
         // 思考剥离：reasoning 块保留、summary 置空（不删块——读取管线按思考模式决定
-        // 填充 ' ' 还是整块剥离，块缺失会破坏该策略的判定依据）
+        // 填充 ' ' 还是整块剥离，块缺失会破坏该策略的判定依据）；
+        // 同时清掉加密推理回放载荷，避免摘要已空仍回传 encrypted_content。
         for (const b of m.content) {
           if (b.type === 'reasoning') b.summary = data.newContent;
+        }
+        if (m.metadata && 'reasoningItems' in m.metadata) {
+          const { reasoningItems, ...rest } = m.metadata as Record<string, unknown>;
+          m.metadata = rest;
         }
       } else {
         // 工具结果裁剪：tool-result 块（回退到 text 块）

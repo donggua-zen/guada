@@ -12,23 +12,137 @@ protocol: anthropic
 defaultApiUrl: https://api.anthropic.com
 models:
   - modelName: claude-fable-5
-    supportsThinking: false
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
     config:
       inputCapabilities:
         - text
+        - image
       outputCapabilities:
         - text
       features:
         - tools
       contextWindow: 1000000
       maxOutputTokens: 128000
-  - modelName: claude-mythos-5
-    supportsThinking: false
+  - modelName: claude-fable-5-1
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
     config:
       inputCapabilities:
         - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000
+  - modelName: claude-mythos-5-1
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000
+  - modelName: claude-opus-4-5
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+    compat:
+      anthropicThinkingMode: enabled-budget
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 200000
+      maxOutputTokens: 64000
+  - modelName: claude-opus-4-5-20251101
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+    compat:
+      anthropicThinkingMode: enabled-budget
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 200000
+      maxOutputTokens: 64000
+  - modelName: claude-opus-4-6
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000
+  - modelName: claude-opus-4-7
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    compat:
+      supportsTemperature: false
+    config:
+      inputCapabilities:
+        - text
+        - image
       outputCapabilities:
         - text
       features:
@@ -36,38 +150,229 @@ models:
       contextWindow: 1000000
       maxOutputTokens: 128000
   - modelName: claude-opus-4-8
-    supportsThinking: false
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    compat:
+      supportsTemperature: false
     config:
       inputCapabilities:
         - text
+        - image
       outputCapabilities:
         - text
       features:
         - tools
       contextWindow: 1000000
       maxOutputTokens: 128000
-  - modelName: claude-sonnet-4-6
-    supportsThinking: false
+  - modelName: claude-opus-5
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    compat:
+      supportsTemperature: false
     config:
       inputCapabilities:
         - text
+        - image
       outputCapabilities:
         - text
       features:
         - tools
       contextWindow: 1000000
-      maxOutputTokens: 66000
-  - modelName: claude-haiku-4-5
-    supportsThinking: false
+      maxOutputTokens: 128000
+  - modelName: claude-opus-5-5
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    compat:
+      supportsTemperature: false
     config:
       inputCapabilities:
         - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000
+  - modelName: claude-sonnet-4-5
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+    compat:
+      anthropicThinkingMode: enabled-budget
+    config:
+      inputCapabilities:
+        - text
+        - image
       outputCapabilities:
         - text
       features:
         - tools
       contextWindow: 200000
-      maxOutputTokens: 66000
+      maxOutputTokens: 64000
+  - modelName: claude-sonnet-4-5-20250929
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+    compat:
+      anthropicThinkingMode: enabled-budget
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 200000
+      maxOutputTokens: 64000
+  - modelName: claude-sonnet-4-6
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000
+  - modelName: claude-sonnet-5
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000
+  - modelName: claude-sonnet-5-5
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    compat:
+      supportsTemperature: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000
+  - modelName: claude-haiku-4-5
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+    compat:
+      anthropicThinkingMode: enabled-budget
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 200000
+      maxOutputTokens: 64000
+  - modelName: claude-haiku-4-5-20251001
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+    compat:
+      anthropicThinkingMode: enabled-budget
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 200000
+      maxOutputTokens: 64000
+  - modelName: claude-haiku-5-5
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    compat:
+      supportsTemperature: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000

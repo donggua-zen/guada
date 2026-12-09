@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
+import { THINKING_EFFORTS } from '../../src/modules/llm-core/thinking/thinking-vocabulary';
 
 /**
  * 目录 lint：类型卡的每个模型条目必须显式声明思考能力 + compat 值域合法
@@ -41,7 +42,11 @@ interface CardModel {
   thinkingEffortsMap?: unknown;
   thinking?: { style?: unknown };
   compat?: { thinkingFormat?: unknown };
-  config?: { features?: string[] };
+  config?: {
+    features?: string[];
+    contextWindow?: number;
+    maxOutputTokens?: number;
+  };
 }
 
 interface Card {
@@ -71,13 +76,18 @@ const SWITCH_FORMATS = new Set([
 ]);
 
 const menuOf = (m: CardModel): string[] | undefined => {
-  if (m.thinkingEffortsMap && typeof m.thinkingEffortsMap === 'object') {
-    return Object.entries(m.thinkingEffortsMap as Record<string, unknown>)
-      .filter(([, v]) => typeof v === 'string' && v)
-      .map(([k]) => k);
+  const menu = new Set<string>();
+  if (Array.isArray(m.thinkingEfforts)) {
+    for (const effort of m.thinkingEfforts) menu.add(String(effort));
   }
-  if (Array.isArray(m.thinkingEfforts)) return m.thinkingEfforts.map(String);
-  return undefined;
+  if (m.thinkingEffortsMap && typeof m.thinkingEffortsMap === 'object') {
+    for (const [key, value] of Object.entries(
+      m.thinkingEffortsMap as Record<string, unknown>,
+    )) {
+      if (typeof value === 'string' && value) menu.add(key);
+    }
+  }
+  return menu.size > 0 ? [...menu] : undefined;
 };
 
 describe('类型卡目录 lint', () => {
@@ -108,6 +118,90 @@ describe('类型卡目录 lint', () => {
         const offenders = models
           .filter((m) => m.supportsThinking === false && Array.isArray(m.thinkingEfforts))
           .map((m) => m.modelName);
+        expect(offenders).toEqual([]);
+      });
+
+      it('卡片内 modelName 唯一', () => {
+        const seen = new Set<string>();
+        const duplicates: string[] = [];
+        for (const m of models) {
+          const name = m.modelName;
+          if (!name) continue;
+          if (seen.has(name)) duplicates.push(name);
+          seen.add(name);
+        }
+        expect(duplicates).toEqual([]);
+      });
+
+      it('thinkingEfforts 必须是合法档位、无重复、按规范序排列', () => {
+        const offenders: string[] = [];
+        for (const m of models) {
+          if (!Array.isArray(m.thinkingEfforts)) continue;
+          const raw = m.thinkingEfforts.map(String);
+          const normalized = raw.map((v) => (v === 'off' ? 'none' : v));
+          const unknown = normalized.filter(
+            (v) => !(THINKING_EFFORTS as readonly string[]).includes(v),
+          );
+          const deduped = Array.from(new Set(normalized));
+          const order = normalized.map((v) => THINKING_EFFORTS.indexOf(v as any));
+          const sorted = order.every((v, i) => i === 0 || v >= order[i - 1]);
+          if (
+            unknown.length > 0 ||
+            deduped.length !== normalized.length ||
+            !sorted
+          ) {
+            offenders.push(m.modelName || '(unknown)');
+          }
+        }
+        expect(offenders).toEqual([]);
+      });
+
+      it('supportsThinking: true 必须有至少一个非 none 档位', () => {
+        const offenders = models
+          .filter((m) => m.supportsThinking === true)
+          .filter((m) => {
+            const menu = menuOf(m) ?? [];
+            const nonOff = menu.filter((v) => v !== 'none' && v !== 'off');
+            return nonOff.length === 0;
+          })
+          .map((m) => m.modelName);
+        expect(offenders).toEqual([]);
+      });
+
+      it('thinkingEffortsMap 的键必须合法（不含 on），值必须是非空字符串或 null', () => {
+        const offenders: string[] = [];
+        for (const m of models) {
+          const map = m.thinkingEffortsMap;
+          if (!map || typeof map !== 'object') continue;
+          for (const [key, value] of Object.entries(map as Record<string, unknown>)) {
+            const normalized = key === 'off' ? 'none' : key;
+            const keyOk =
+              (THINKING_EFFORTS as readonly string[]).includes(normalized) &&
+              normalized !== 'on';
+            const valueOk =
+              value === null ||
+              (typeof value === 'string' && value.length > 0);
+            if (!keyOk || !valueOk) {
+              offenders.push(`${m.modelName}:${key}`);
+            }
+          }
+        }
+        expect(offenders).toEqual([]);
+      });
+
+      it('maxOutputTokens 不得超过 contextWindow', () => {
+        const offenders: string[] = [];
+        for (const m of models) {
+          const ctx = m.config?.contextWindow;
+          const maxOut = m.config?.maxOutputTokens;
+          if (
+            typeof ctx === 'number' &&
+            typeof maxOut === 'number' &&
+            maxOut > ctx
+          ) {
+            offenders.push(`${m.modelName}:${maxOut}>${ctx}`);
+          }
+        }
         expect(offenders).toEqual([]);
       });
 

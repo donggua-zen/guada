@@ -306,6 +306,21 @@ describe('ProviderFileStore', () => {
     expect(reread).not.toContain('thinkingEffortsPatch');
   });
 
+  it('custom 模型未声明思考字段时由 preset 补齐 menu/map/compat/config', async () => {
+    await store.addModel('openai', {
+      modelName: 'kimi-k3.1-pro',
+      modelType: 'text',
+      config: {},
+    });
+    const model = store.findModel('openai:kimi-k3.1-pro')!;
+    // provider 级 defaultEfforts 优先于 preset menu，但 preset 的 config/compat 仍生效
+    expect(model.thinkingEfforts).toEqual(['low', 'medium', 'high']);
+    expect(model.thinkingCompat.thinkingFormat).toBe('openai');
+    expect(model.thinkingCompat.supportsReasoningEffort).toBe(true);
+    expect(model.config.contextWindow).toBe(1000000);
+    expect(model.config.maxOutputTokens).toBe(131000);
+  });
+
   it('deleteProvider 移除文件', async () => {
     expect(await store.deleteProvider('deepseek-toggle')).toBe(true);
     expect(store.getProvider('deepseek-toggle')).toBeUndefined();

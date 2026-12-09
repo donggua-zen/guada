@@ -21,6 +21,7 @@ import {
 import { resolveThinkingMenu } from './thinking/resolve-thinking-efforts';
 import type { ThinkingAwareModelEntry } from './thinking/resolve-thinking-efforts';
 import { BundledCatalogService } from './bundled-catalog.service';
+import { findModelPreset } from './model-preset-library';
 import { atomicWriteFile } from '../../common/persistence/file-store-kit';
 
 /** 单个供应商实例配置（providers/*.yaml 的 schema） */
@@ -440,60 +441,124 @@ export class ProviderFileStore {
     for (const cat of catalog) {
       const override = byName.get(cat.modelName);
       if (override?.deleted) continue; // 用户删除的继承模型
-      out.push({
-        modelName: cat.modelName,
-        modelType: override?.modelType ?? cat.modelType,
-        name: override?.name ?? cat.name,
-        config: { ...(cat.config || {}), ...(override?.config || {}) },
-        // 能力声明：实例条目覆盖目录条目（缺省 = 未声明，fail-safe 不能思考）
-        ...(override?.supportsThinking !== undefined || cat.supportsThinking !== undefined
-          ? {
-              supportsThinking:
-                override?.supportsThinking ?? cat.supportsThinking,
-            }
-          : {}),
-        ...(override?.thinkingEfforts !== undefined || cat.thinkingEfforts !== undefined
-          ? {
-              thinkingEfforts:
-                override?.thinkingEfforts ?? (cat.thinkingEfforts as any),
-            }
-          : {}),
-        ...(override?.thinkingEffortsMap !== undefined || cat.thinkingEffortsMap !== undefined
-          ? {
-              thinkingEffortsMap:
-                override?.thinkingEffortsMap ?? cat.thinkingEffortsMap,
-            }
-          : {}),
-        ...(override?.thinkingEffortsPatch !== undefined || cat.thinkingEffortsPatch !== undefined
-          ? {
-              thinkingEffortsPatch:
-                override?.thinkingEffortsPatch ?? cat.thinkingEffortsPatch,
-            }
-          : {}),
-        ...(override?.thinkingPatchExpr !== undefined || cat.thinkingPatchExpr !== undefined
-          ? {
-              thinkingPatchExpr:
-                override?.thinkingPatchExpr ?? cat.thinkingPatchExpr,
-            }
-          : {}),
-        // wire 兼容开关：实例条目 compat 逐字段覆盖目录条目 compat
-        //（此前 thinking 整体替换曾把模型级覆盖静默吃掉，故逐字段合并）
-        ...(mergeThinkingCompat(cat.compat, override?.compat)
-          ? { compat: mergeThinkingCompat(cat.compat, override?.compat) }
-          : {}),
-        isFavorite: override?.isFavorite ?? false,
-        isActive: override?.isActive ?? true,
-      });
+      out.push(
+        this.applyPresetBaseline(
+          {
+            modelName: cat.modelName,
+          modelType: override?.modelType ?? cat.modelType,
+          name: override?.name ?? cat.name,
+          config: { ...(cat.config || {}), ...(override?.config || {}) },
+          // 能力声明：实例条目覆盖目录条目（缺省 = 未声明，fail-safe 不能思考）
+          ...(override?.supportsThinking !== undefined || cat.supportsThinking !== undefined
+            ? {
+                supportsThinking:
+                  override?.supportsThinking ?? cat.supportsThinking,
+              }
+            : {}),
+          ...(override?.thinkingEfforts !== undefined || cat.thinkingEfforts !== undefined
+            ? {
+                thinkingEfforts:
+                  override?.thinkingEfforts ?? (cat.thinkingEfforts as any),
+              }
+            : {}),
+          ...(override?.thinkingEffortsMap !== undefined || cat.thinkingEffortsMap !== undefined
+            ? {
+                thinkingEffortsMap:
+                  override?.thinkingEffortsMap ?? cat.thinkingEffortsMap,
+              }
+            : {}),
+          ...(override?.thinkingEffortsPatch !== undefined || cat.thinkingEffortsPatch !== undefined
+            ? {
+                thinkingEffortsPatch:
+                  override?.thinkingEffortsPatch ?? cat.thinkingEffortsPatch,
+              }
+            : {}),
+          ...(override?.thinkingPatchExpr !== undefined || cat.thinkingPatchExpr !== undefined
+            ? {
+                thinkingPatchExpr:
+                  override?.thinkingPatchExpr ?? cat.thinkingPatchExpr,
+              }
+            : {}),
+          // wire 兼容开关：实例条目 compat 逐字段覆盖目录条目 compat
+          //（此前 thinking 整体替换曾把模型级覆盖静默吃掉，故逐字段合并）
+          ...(mergeThinkingCompat(cat.compat, override?.compat)
+            ? { compat: mergeThinkingCompat(cat.compat, override?.compat) }
+            : {}),
+          isFavorite: override?.isFavorite ?? false,
+          isActive: override?.isActive ?? true,
+          },
+          provider,
+        ),
+      );
     }
 
     // 用户自建模型（目录没有的条目）
     const catalogNames = new Set(catalog.map((c) => c.modelName));
     for (const e of entries) {
       if (!catalogNames.has(e.modelName) && !e.deleted) {
-        out.push(e);
+        out.push(this.applyPresetBaseline(e, provider));
       }
     }
     return out;
+  }
+
+  /**
+   * preset 作为最低优先级的兜底：目录/实例/模型条目未声明的 config、
+   * 思考菜单、wire 映射与 compat 由模型名 preset 补齐。custom 供应商
+   * 无法枚举模型时，这是它们拿到新模型正确形态的主要来源。
+   */
+  private applyPresetBaseline(
+    model: ProviderFileModel,
+    provider: ProviderFileConfig,
+  ): ProviderFileModel {
+    const preset = findModelPreset(model.modelName);
+    if (!preset) return model;
+    // 实例 provider 级 defaultEfforts 的优先级高于 preset：存在时不要把
+    // preset 的 supportsThinking/menu 注入模型条目，否则会短路实例兜底。
+    const providerHasDefault =
+      (provider.thinking?.defaultEfforts?.length ?? 0) > 0;
+    return {
+      ...model,
+      config: { ...(preset.config || {}), ...(model.config || {}) },
+      ...(!providerHasDefault &&
+      (model.supportsThinking !== undefined ||
+        preset.supportsThinking !== undefined)
+        ? {
+            supportsThinking:
+              model.supportsThinking ?? preset.supportsThinking,
+          }
+        : {}),
+      ...(!providerHasDefault &&
+      (model.thinkingEfforts !== undefined ||
+        preset.thinkingEfforts !== undefined)
+        ? {
+            thinkingEfforts:
+              model.thinkingEfforts ??
+              (preset.thinkingEfforts as AnyThinkingEffort[] | false | undefined),
+          }
+        : {}),
+      ...(model.thinkingEffortsMap !== undefined ||
+      preset.thinkingEffortsMap !== undefined
+        ? {
+            thinkingEffortsMap:
+              model.thinkingEffortsMap ?? preset.thinkingEffortsMap,
+          }
+        : {}),
+      ...(model.thinkingEffortsPatch !== undefined ||
+      preset.thinkingEffortsPatch !== undefined
+        ? {
+            thinkingEffortsPatch:
+              model.thinkingEffortsPatch ?? preset.thinkingEffortsPatch,
+          }
+        : {}),
+      ...(model.thinkingPatchExpr !== undefined ||
+      preset.thinkingPatchExpr !== undefined
+        ? {
+            thinkingPatchExpr:
+              model.thinkingPatchExpr ?? preset.thinkingPatchExpr,
+          }
+        : {}),
+    };
   }
 
   /**
@@ -582,7 +647,9 @@ export class ProviderFileStore {
     model: ProviderFileModel,
   ): ResolvedThinkingCompat {
     const card = this.bundledCatalog.getType(provider.type);
+    const preset = findModelPreset(model.modelName);
     const merged = mergeThinkingCompat(
+      preset?.compat,
       card?.compat,
       provider.compat,
       model.compat,

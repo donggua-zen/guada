@@ -13,88 +13,289 @@ defaultApiUrl: https://dashscope.aliyuncs.com/compatible-mode/v1/
 compat:
   thinkingFormat: qwen
 models:
+  - modelName: qwen3.8-max
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - xhigh
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+        - image
+        - video
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 131072
+  - modelName: qwen3.8-flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - xhigh
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+        - image
+        - video
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 131072
+  - modelName: qwen3.8-omni-flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - minimal
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    thinkingEffortsMap:
+      none: none
+      minimal: minimal
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+        - image
+        - video
+        - audio
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 65536
+      maxOutputTokens: 16384
+  - modelName: qwen3.7-max
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 131072
+  - modelName: qwen3.7-plus
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+        - video
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 131072
+  - modelName: qwen3.7-flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+        - video
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 131072
   - modelName: qwen3.6-plus
-    supportsThinking: true
-    thinkingEfforts: [none, on]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
     config:
       inputCapabilities:
         - text
         - image
+        - video
       outputCapabilities:
         - text
       features:
         - tools
       contextWindow: 1000000
-  - modelName: qwen3.6-plus-2026-04-02
-    supportsThinking: true
-    thinkingEfforts: [none, on]
+      maxOutputTokens: 65536
+  - modelName: qwen3.6-flash
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
     config:
       inputCapabilities:
         - text
         - image
+        - video
       outputCapabilities:
         - text
       features:
         - tools
       contextWindow: 1000000
-  - modelName: qwen3.5-397b-a17b
-    supportsThinking: true
-    thinkingEfforts: [none, low, medium, high, xhigh]
+      maxOutputTokens: 65536
+  - modelName: qwen3.5-plus
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
     config:
       inputCapabilities:
         - text
         - image
+        - video
       outputCapabilities:
         - text
       features:
         - tools
-      contextWindow: 256000
-  - modelName: qwen3.5-122b-a10b
-    supportsThinking: true
-    thinkingEfforts: [none, low, medium, high, xhigh]
+      contextWindow: 1000000
+      maxOutputTokens: 65536
+  - modelName: qwen3.5-flash
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
     config:
       inputCapabilities:
         - text
         - image
+        - video
       outputCapabilities:
         - text
       features:
         - tools
-      contextWindow: 256000
-  - modelName: qwen3.5-27b
-    supportsThinking: true
-    thinkingEfforts: [none, low, medium, high, xhigh]
+      contextWindow: 1000000
+      maxOutputTokens: 65536
+  - modelName: qwen3-max
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 262144
+      maxOutputTokens: 65536
+  - modelName: qwen-plus
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 32768
+  - modelName: qwen-flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 32768
+  - modelName: qwen3-vl-plus
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
     config:
       inputCapabilities:
         - text
         - image
+        - video
       outputCapabilities:
         - text
       features:
         - tools
-      contextWindow: 256000
-  - modelName: qwen3.5-35b-a3b
-    supportsThinking: true
-    thinkingEfforts: [none, low, medium, high, xhigh]
-    modelType: text
-    config:
-      inputCapabilities:
-        - text
-        - image
-      outputCapabilities:
-        - text
-      features:
-        - tools
-      contextWindow: 256000
+      contextWindow: 262144
+      maxOutputTokens: 32768
   - modelName: deepseek-v3.2
-    supportsThinking: true
-    thinkingEfforts: [none, on]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
     config:
       inputCapabilities:
         - text
@@ -102,11 +303,17 @@ models:
         - text
       features:
         - tools
-      contextWindow: 128000
+      contextWindow: 131072
+      maxOutputTokens: 65536
   - modelName: deepseek-v3.1
-    supportsThinking: true
-    thinkingEfforts: [none, low, medium, high, xhigh]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
     config:
       inputCapabilities:
         - text
@@ -116,9 +323,8 @@ models:
         - tools
       contextWindow: 128000
   - modelName: deepseek-r1-0528
-    # R1 强制思考：无法关闭、无档位 → 空档（不发参数、不回传推理，与官方建议一致）
-    supportsThinking: false
     modelType: text
+    supportsThinking: false
     config:
       inputCapabilities:
         - text
@@ -128,9 +334,14 @@ models:
         - tools
       contextWindow: 128000
   - modelName: deepseek-v3
-    supportsThinking: true
-    thinkingEfforts: [none, low, medium, high, xhigh]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
     config:
       inputCapabilities:
         - text
@@ -139,10 +350,16 @@ models:
       features:
         - tools
       contextWindow: 64000
-  - modelName: kimi-k2.5
-    supportsThinking: true
-    thinkingEfforts: [none, on]
+  - modelName: deepseek-v4.1-flash
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - high
+      - max
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
     config:
       inputCapabilities:
         - text
@@ -151,11 +368,17 @@ models:
         - text
       features:
         - tools
-      contextWindow: 256000
-  - modelName: glm-5
+      contextWindow: 1000000
+      maxOutputTokens: 384000
+  - modelName: deepseek-v4-flash
+    modelType: text
     supportsThinking: true
-    thinkingEfforts: [none, low, medium, high, xhigh]
-    modelType: text
+    thinkingEfforts:
+      - high
+      - max
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
     config:
       inputCapabilities:
         - text
@@ -163,10 +386,157 @@ models:
         - text
       features:
         - tools
-      contextWindow: 198000
-  - modelName: minimax-m2.5
+      contextWindow: 1000000
+      maxOutputTokens: 384000
+  - modelName: deepseek-v4-pro
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - high
+      - max
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 384000
+  - modelName: glm-5
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - high
+      - max
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 202752
+      maxOutputTokens: 16384
+  - modelName: glm-5.1
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - high
+      - max
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 202752
+      maxOutputTokens: 128000
+  - modelName: glm-5.2
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - high
+      - max
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 131072
+  - modelName: glm-5.3
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - high
+      - max
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 131072
+  - modelName: kimi-k2.5
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 262144
+      maxOutputTokens: 98304
+  - modelName: kimi-k2.6
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 262144
+      maxOutputTokens: 262144
+  - modelName: kimi-k2.7-code
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 262144
+      maxOutputTokens: 262144
+  - modelName: MiniMax-M2.5
+    modelType: text
     supportsThinking: false
-    modelType: text
     config:
       inputCapabilities:
         - text
@@ -174,10 +544,10 @@ models:
         - text
       features:
         - tools
-      contextWindow: 200000
+      contextWindow: 196608
+      maxOutputTokens: 32768
   - modelName: text-embedding-v4
     modelType: embedding
-    supportsThinking: false
     config:
       contextWindow: 32000
       vectorDimensions: 1024

@@ -36,39 +36,52 @@ models:               # 可选；缺省时回退类型内置目录
       maxOutputTokens: 384000
       features: [tools]
       inputCapabilities: [text]
-    thinkingEfforts: [none, high, max]  # 该模型档位菜单；false=不能思考；**未声明 = 不能思考**
-    thinking: { style: reasoning-effort }  # 可选，模型级拼法覆盖（同供应商不同模型不同参数时用）
+    supportsThinking: true       # 必填（类型卡）；false = 不能思考
+    thinkingEfforts: [none, high, max]  # 档位菜单；与 supportsThinking 配对
+    compat: { thinkingFormat: deepseek }  # 可选，模型级 wire 覆盖（同名 provider 内不同模型不同拼法时用）
     isFavorite: false
     isActive: true    # false = 从选择器隐藏但保留配置
 ```
 
-> **能力 = 档位声明**：一个模型能不能思考，由它声明的档位唯一表达。
-> 空菜单 / 未声明即不能思考——不发思考参数、不回传推理内容、UI 不显示档位控件。
-> 实例文件也可以在 provider 级写 `thinking.defaultEfforts`（显式声明，供整组
-> 未单独声明的模型继承）；类型卡**不再**预置这种兜底，避免任意模型白得档位。
-> 档位声明链：模型条目 > 实例 provider 级 > preset 目录（按模型名的内置目录）。
-> `catalog-lint.spec.ts` 会拦截漏声明的条目。
+> **能力与档位分离**：`supportsThinking` 表达能不能思考；`thinkingEfforts`
+> 表达档位菜单。类型卡的每个非 embedding 条目必须显式声明
+> `supportsThinking`（`catalog-lint.spec.ts` 会拦截漏声明）。
+> 实例条目可显式覆盖；未声明时按「实例 `thinking.defaultEfforts` → preset
+> 目录（按模型名）」回退，而不是简单视为不能思考。
+> `supportsThinking: false` 与档位数组不得并存。
+> 档位声明链：模型条目 > 实例 provider 级 > preset 目录。
 
-## thinking.style（wire 拼法）
+## compat.thinkingFormat（wire 拼法）
 
-style 只表达**供应商方言**（三种）；报文信封（chat completions vs responses）
-由实例的 `protocol` 决定——声明 `thinking-toggle` 的实例在 Responses 协议下
-自动升级为 `reasoning.effort` + `thinking:{type}` 拼法，无需单独声明。
+`thinkingFormat` 只表达 **OpenAI-compatible chat 的思考字段拼法**；报文信封
+（chat completions vs responses）由实例的 `protocol` 决定。Responses 协议
+直接用 `reasoning.effort`，Anthropic/Gemini 由各自协议的 compat 字段控制。
 
-| style | wire 行为 | 典型供应商 |
+| format | wire 行为 | 典型供应商 |
 |---|---|---|
-| `reasoning-effort`（协议默认） | 档位直传 `reasoning_effort`；`none` → `thinking:{type:disabled}` | OpenAI、Azure、智谱、自定义网关 |
-| `thinking-toggle` | `none`/`on` → `thinking:{type:disabled/enabled}`；强度 → `reasoning_effort` | DeepSeek、火山引擎（Responses 协议自动升级） |
-| `enable-thinking` | `enable_thinking: 档位≠none` | 百炼、Moonshot、百度千帆、硅基流动 |
+| `openai`（默认） | 档位直传 `reasoning_effort`；关闭按映射值或不发 | OpenAI、Azure、自定义网关 |
+| `deepseek` | `thinking:{type:enabled}` + 可选 `reasoning_effort` | DeepSeek、Moonshot K2.x、MiMo |
+| `zai` | `thinking:{type:enabled, clear_thinking:false}` + 可选 `reasoning_effort` | 智谱 |
+| `qwen` | `enable_thinking: boolean` + 可选 `reasoning_effort` | 百炼、硅基、千帆 |
+| `openrouter` | 嵌套 `reasoning:{effort}` | OpenRouter |
+| `together` | `reasoning:{enabled}` + 扁平 `reasoning_effort` | Together |
+| `baseten` | `chat_template_args` + `reasoning_effort` | Baseten |
+| `ant-ling` | 仅嵌套 `reasoning:{effort}`，无映射不发 | Ant Ling |
+| `string-thinking` | `thinking:"<wire 值>"` | 少数网关 |
+| `qwen-chat-template` | `chat_template_kwargs:{enable_thinking,preserve_thinking}` | 自建 Qwen |
+| `chat-template` | `chat_template_kwargs` 由数据声明 | 自建模板 |
 
-> 历史遗留：曾存在 `thinking-toggle-response`（Responses 变体）与
-> `reasoning-split`（MiniMax 自家 `reasoning_split` 参数）两种拼法。前者语义与
-> `thinking-toggle` 在 Responses 侧完全一致，后者随 MiniMax 切到 Anthropic 兼容
-> 端点（`api.minimax.io/anthropic`）而废弃。均已删除——旧文件
-> 若含这些值按未知风格处理，回退协议默认。
+Anthropic 协议用模型级 `compat.anthropicThinkingMode`：
+`adaptive`（默认）/ `enabled-effort` / `enabled-budget` / `effort-only`。
+Gemini 协议用模型级 `compat.geminiThinkingParam`：`level` / `budget`。
+`compat.supportsTemperature:false` 表示任何情况都不发送 temperature。
+
+> 历史遗留：`thinking.style`（`reasoning-effort` / `thinking-toggle` /
+> `enable-thinking`）仍可读，但新数据请写 `compat.thinkingFormat`。
 
 档位中立词表：`none | minimal | low | medium | high | xhigh | max`
-（`off` 为兼容别名，加载时归一为 `none`；`on` 为存量兼容档位，新配置请勿使用。）
+（`off` 为兼容别名，加载时归一为 `none`；`on` 是“纯开关”档位，只对
+deepseek/zai/qwen/together/baseten/string-thinking 等有开关字段的 format 使用。）
 
 ## thinkingEffortsMap（显示与 wire 值解耦）
 
@@ -95,8 +108,8 @@ models:
   `thinking:{type:disabled}`、`enable_thinking:false`）；map 的字符串值只对
   非 none/on 档生效
 - `enable-thinking`（布尔承载）忽略 map 的字符串值，map 只影响菜单
-- 与 `thinkingEfforts` 数组的关系：`false` > `map` > 数组；三者并存时高优先者
-  生效并告警。数组是「wire 值=档位名」的缩写
+- 与 `thinkingEfforts` 数组的关系：`false`（不能思考）最强；否则 map 优先于数组。
+  数组是「wire 值=档位名」的缩写；map 未声明的档位不提供。
 
 ## 常见操作
 

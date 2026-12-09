@@ -35,6 +35,17 @@ import { ProviderConfig, ConnectionTestResult, RemoteModel } from "../types/prov
 import { insecureFetch } from "../utils/tls.util";
 import { withRequestBodyCompression } from "../utils/compression.util";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
+import { ModelCapabilityService } from "../model-capability.service";
+import { resolveEffectiveThinkingCompat } from "./openai.adapter";
+import {
+  composeAnthropicThinkingFields,
+  shouldSendAnthropicTemperature,
+} from "../thinking/anthropic-thinking";
+import {
+  computeAnthropicPrefixDigests,
+  hasSignedAnthropicThinking,
+} from "../thinking/anthropic-prefix";
+import type { AnthropicThinkingMode } from "../thinking/thinking-vocabulary";
 
 import {
   UpstreamRateLimitError,
@@ -44,7 +55,10 @@ import {
   UpstreamTimeoutError,
 } from "../utils/upstream-errors";
 import { getRetryAfterFromError } from "../utils/retry.util";
-import { normalizeTransportError } from "../utils/retry-on-error.util";
+import {
+  isInvalidThinkingSignatureError,
+  normalizeTransportError,
+} from "../utils/retry-on-error.util";
 
 /**
  * Anthropic 协议适配器
@@ -68,6 +82,8 @@ export class AnthropicAdapter implements IProtocolAdapter {
     promptCaching: true,
   };
   private readonly logger = new Logger(AnthropicAdapter.name);
+
+  constructor(private readonly capability: ModelCapabilityService) {}
 
   async testConnection(config: ProviderConfig): Promise<ConnectionTestResult> {
     try {
@@ -156,8 +172,177 @@ export class AnthropicAdapter implements IProtocolAdapter {
       throw new Error("Anthropic API Key is missing");
     }
 
-    const client = new Anthropic({
-      apiKey,
+    const client = this.createClient(providerConfig);
+
+    const providerId = providerConfig.id;
+    const compat = resolveEffectiveThinkingCompat(providerConfig);
+    const effort = params.thinkingEffort;
+    const thinkingMode: AnthropicThinkingMode =
+      compat.anthropicThinkingMode ?? "adaptive";
+    const maxTokens = params.maxTokens || 8192;
+
+    // Anthropic thinking signature 绑定生成时的请求前缀：每次请求计算链式摘要，
+    // 逐条 assistant 比较 metadata 中记录的摘要；失配/缺失即降级签名。
+    const prefix = computeAnthropicPrefixDigests({
+      providerId,
+      model: params.model,
+      system: params.system,
+      tools: params.tools,
+      messages: params.messages,
+    });
+
+    /**
+     * 构建一次请求体。
+     *
+     * replaySignatures=false 用于签名被上游拒绝后的修复重试：历史 reasoning
+     * 降级为可见文本，不再发送 thinking/redacted_thinking。
+     */
+    const buildRequest = async (replaySignatures: boolean) => {
+      // system 为请求 envelope 独立字段（Anthropic 顶层 system 槽）
+      const anthropicMessages = await this.formatMessages(params.messages, {
+        prefixDigests: prefix.digests,
+        replaySignatures,
+      });
+
+      const requestParams: Anthropic.MessageCreateParams = {
+        model: params.model,
+        max_tokens: maxTokens,
+        messages: anthropicMessages,
+        ...(params.system
+          ? {
+              system: [
+                {
+                  type: "text" as const,
+                  text: params.system,
+                  cache_control: { type: "ephemeral" as const },
+                },
+              ],
+            }
+          : {}),
+        // 思考开启时不修改 temperature（Anthropic 语义）；compat 可整体禁用
+        ...(params.temperature !== undefined &&
+        shouldSendAnthropicTemperature({ effort, compatible: compat })
+          ? { temperature: params.temperature }
+          : {}),
+        ...(params.topP !== undefined ? { top_p: params.topP } : {}),
+        // 转换工具定义：Anthropic 格式为 {name, description, input_schema}
+        ...(params.tools?.length
+          ? { tools: this.convertTools(params.tools) }
+          : {}),
+      };
+
+      // 处理思考功能：按模型形态写 thinking / output_config
+      // - adaptive：Claude 5+/MiniMax M3
+      // - enabled-effort：GLM-5.3 / Qwen3.8 等
+      // - enabled-budget：老 Claude / Haiku 4.5
+      // - effort-only：Kimi K3 / StepFun（不写 thinking）
+      // 拼法表达式接管时（thinkingPatchReplacesFormat）跳过内置写入，完全由表达式输出决定
+      if (!params.thinkingPatchReplacesFormat) {
+        const mappedValue = this.capability.resolveThinkingWireValue(
+          providerId,
+          params.model,
+          effort,
+        );
+        const fields = composeAnthropicThinkingFields({
+          effort,
+          mappedValue,
+          mode: thinkingMode,
+          maxTokens,
+        });
+        if (fields.thinking) {
+          requestParams.thinking = fields.thinking as any;
+        }
+        if (fields.output_config) {
+          requestParams.output_config = fields.output_config as any;
+        }
+      }
+
+      // 条目 thinkingEffortsPatch：拼装完成后整体打 patch（RFC 7386，patch 优先）
+      return params.thinkingPatch
+        ? (applyJsonMergePatch(
+            requestParams as any,
+            params.thinkingPatch,
+          ) as Anthropic.MessageCreateParams)
+        : requestParams;
+    };
+
+    let finalRequestParams = await buildRequest(true);
+    let repaired = false;
+    let emitted = false;
+
+    /** finish 统一补前缀摘要；发生修复重试时补持久化复位标记。 */
+    const decorate = (chunk: StreamChunk): StreamChunk => {
+      if (chunk.type !== "finish") return chunk;
+      return {
+        ...chunk,
+        anthropicPrefixDigest: prefix.finalDigest,
+        ...(repaired
+          ? {
+              reasoningReplayReset: {
+                protocol: this.protocol,
+                reason: "invalid_signature",
+              },
+            }
+          : {}),
+      };
+    };
+
+    while (true) {
+      try {
+        if (params.stream) {
+          const stream = await client.messages.create(
+            {
+              ...finalRequestParams,
+              stream: true,
+            },
+            { signal: params.abortSignal },
+          );
+
+          for await (const chunk of this.handleStreamResponse(stream as any)) {
+            emitted = true;
+            yield decorate(chunk);
+          }
+        } else {
+          const message = (await client.messages.create(
+            {
+              ...finalRequestParams,
+              stream: false,
+            },
+            { signal: params.abortSignal },
+          )) as Anthropic.Messages.Message;
+
+          for await (const chunk of this.handleNonStreamResponse(message)) {
+            emitted = true;
+            yield decorate(chunk);
+          }
+        }
+        return;
+      } catch (error) {
+        // 只修复“历史确有签名 thinking、尚未产出任何 chunk”的签名拒绝，且只修一次
+        if (
+          !repaired &&
+          !emitted &&
+          hasSignedAnthropicThinking(params.messages) &&
+          isInvalidThinkingSignatureError(error)
+        ) {
+          repaired = true;
+          this.logger.warn(
+            `Anthropic thinking signature rejected by upstream; retrying once without signatures: ${(error as any)?.message ?? error}`,
+          );
+          finalRequestParams = await buildRequest(false);
+          continue;
+        }
+        this.handleError(error, !!params.stream);
+      }
+    }
+  }
+
+  /**
+   * 创建 Anthropic SDK 客户端（抽方法便于测试注入/覆写）。
+   */
+  protected createClient(providerConfig: any) {
+    return new Anthropic({
+      apiKey: providerConfig.apiKey || process.env.ANTHROPIC_API_KEY,
       baseURL: providerConfig.apiUrl || undefined,
       // 请求体压缩（通用传输能力，按供应商配置启用：实例 > 类型卡）
       fetch: providerConfig.requestCompression
@@ -165,73 +350,6 @@ export class AnthropicAdapter implements IProtocolAdapter {
         : insecureFetch,
       maxRetries: 0, // 禁用 SDK 内置重试，由 AgentEngine 统一处理重试
     });
-
-    // system 为请求 envelope 独立字段（Anthropic 顶层 system 槽）
-    const anthropicMessages = await this.formatMessages(params.messages);
-
-    // 构建请求参数
-    const requestParams: Anthropic.MessageCreateParams = {
-      model: params.model,
-      max_tokens: params.maxTokens || 8192,
-      messages: anthropicMessages,
-      ...(params.system
-        ? {
-            system: [
-              {
-                type: "text" as const,
-                text: params.system,
-                cache_control: { type: "ephemeral" as const },
-              },
-            ],
-          }
-        : {}),
-      ...(params.temperature !== undefined
-        ? { temperature: params.temperature }
-        : {}),
-      ...(params.topP !== undefined ? { top_p: params.topP } : {}),
-      // 转换工具定义：Anthropic 格式为 {name, description, input_schema}
-      ...(params.tools?.length ? { tools: this.convertTools(params.tools) } : {}),
-    };
-
-    // 处理思考功能：使用自适应模式 + effort 参数
-    // 官方推荐使用 thinking: {type: "adaptive"}，废弃手动 budget_tokens
-    // effort 通过 output_config 透传，控制思考深度
-    // 拼法表达式接管时（thinkingPatchReplacesFormat）跳过内置写入，完全由表达式输出决定
-    const effort = params.thinkingEffort;
-    if (!params.thinkingPatchReplacesFormat && effort && effort !== 'none') {
-      requestParams.thinking = { type: "adaptive" };
-      requestParams.output_config = { effort: effort as any };
-    }
-    // 注意：不传 thinking 参数 = 模型默认行为（Claude 4+ 默认启用思考）
-    // 不传 output_config = 默认 effort
-
-    // 条目 thinkingEffortsPatch：拼装完成后整体打 patch（RFC 7386，patch 优先）
-    const finalRequestParams = params.thinkingPatch
-      ? applyJsonMergePatch(
-          requestParams as any,
-          params.thinkingPatch,
-        ) as Anthropic.MessageCreateParams
-      : requestParams;
-
-    try {
-      if (params.stream) {
-        // 单次尝试，重试由 AgentEngine 统一处理
-        const stream = await client.messages.create({
-          ...finalRequestParams,
-          stream: true,
-        }, { signal: params.abortSignal });
-
-        yield* this.handleStreamResponse(stream as any);
-      } else {
-        const message = await client.messages.create({
-          ...finalRequestParams,
-          stream: false,
-        }, { signal: params.abortSignal }) as Anthropic.Messages.Message;
-        yield* this.handleNonStreamResponse(message);
-      }
-    } catch (error) {
-      this.handleError(error, !!params.stream);
-    }
   }
 
   /**
@@ -538,6 +656,12 @@ export class AnthropicAdapter implements IProtocolAdapter {
    */
   private async formatMessages(
     messages: Message[],
+    opts?: {
+      /** 每条消息之前的请求前缀摘要（缺省 = 不做前缀绑定，保持旧行为） */
+      prefixDigests?: string[];
+      /** false = 本次修复重试强制不发送任何签名 thinking */
+      replaySignatures?: boolean;
+    },
   ): Promise<Anthropic.Messages.MessageParam[]> {
     const result: Anthropic.Messages.MessageParam[] = [];
 
@@ -573,11 +697,40 @@ export class AnthropicAdapter implements IProtocolAdapter {
       if (msg.role === "assistant") {
         const blocks: any[] = [];
 
-        // reasoning：有签名回传 thinking；无签名（跨模型降级/流中断）降级为可见文本。
-        // thinking/redacted_thinking 能否回传由 L1 reasoning 管线决定：被剥离的消息
-        // 此处理应已无 reasoning 块、metadata 中也无 signature/redactedData。
-        const signature = msg.metadata?.signature;
-        const redactedData = msg.metadata?.redactedData;
+        // reasoning：有签名回传 thinking；无签名（跨模型降级/流中断/前缀失配）降级为可见文本。
+        // thinking/redacted_thinking 能否回传由 L1 reasoning 管线与前缀摘要共同决定：
+        // 前缀失配（含存量消息无摘要）时签名已失效，必须丢弃并降级，否则上游 400。
+        const rawSignature = msg.metadata?.signature;
+        const rawRedactedData = msg.metadata?.redactedData;
+        const storedDigest =
+          typeof msg.metadata?.anthropicPrefixDigest === "string"
+            ? msg.metadata.anthropicPrefixDigest
+            : undefined;
+        const expectedDigest = opts?.prefixDigests?.[i];
+        const prefixBound = opts?.prefixDigests
+          ? storedDigest !== undefined && storedDigest === expectedDigest
+          : true;
+        const replaySignatures =
+          opts?.replaySignatures !== false && prefixBound;
+        const signature =
+          replaySignatures &&
+          typeof rawSignature === "string" &&
+          rawSignature.length > 0
+            ? rawSignature
+            : undefined;
+        const redactedData =
+          replaySignatures && typeof rawRedactedData === "string"
+            ? rawRedactedData
+            : undefined;
+        const droppedSignedReasoning =
+          !replaySignatures &&
+          ((typeof rawSignature === "string" && rawSignature.length > 0) ||
+            typeof rawRedactedData === "string");
+        // L1 可能已经把 redactedData 摘掉，adapter 看不到“丢掉过签名”；
+        // 空 reasoning 块同样需要占位，避免空 assistant 被上游拒绝。
+        const hadReasoningBlock = msg.content.some(
+          (b) => b.type === "reasoning",
+        );
         const reasoningText = msg.content
           .filter(
             (b): b is Extract<ContentBlock, { type: "reasoning" }> =>
@@ -630,6 +783,13 @@ export class AnthropicAdapter implements IProtocolAdapter {
         // 只有在有实际内容块时才返回
         if (blocks.length > 0) {
           result.push({ role: "assistant", content: blocks });
+        } else if (droppedSignedReasoning || hadReasoningBlock) {
+          // 只剩被丢弃的签名/redacted thinking（或空 reasoning）：补占位文本，
+          // 避免空 assistant 被拒
+          result.push({
+            role: "assistant",
+            content: [{ type: "text", text: "[Thinking removed]" }],
+          });
         } else {
           // 没有内容块则降级为空文本
           result.push({ role: "assistant", content: "" });

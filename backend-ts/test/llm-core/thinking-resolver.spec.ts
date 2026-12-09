@@ -6,7 +6,7 @@ import {
 import { normalizeThinkingEffort } from '../../src/modules/llm-core/thinking/thinking-vocabulary';
 
 describe('normalizeThinkingEffort', () => {
-  it('off 归一为 none（pi-ai 拼写宽容）', () => {
+  it('off 归一为 none（兼容拼写宽容）', () => {
     expect(normalizeThinkingEffort('off')).toBe('none');
     expect(normalizeThinkingEffort('OFF')).toBe('none');
   });

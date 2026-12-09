@@ -31,6 +31,12 @@ import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { StreamBlockTracker } from "../utils/block-lifecycle.util";
 import { ProviderConfig, ConnectionTestResult, RemoteModel } from "../types/provider.types";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
+import { ModelCapabilityService } from "../model-capability.service";
+import { resolveEffectiveThinkingCompat } from "./openai.adapter";
+import {
+  composeGeminiThinkingConfig,
+  resolveGeminiThinkingParam,
+} from "../thinking/gemini-thinking";
 
 import {
   UpstreamRateLimitError,
@@ -56,6 +62,8 @@ export class GeminiAdapter implements IProtocolAdapter {
     reasoning: true,
   };
   private readonly logger = new Logger(GeminiAdapter.name);
+
+  constructor(private readonly capability: ModelCapabilityService) {}
 
   /**
    * 测试 Gemini API 连接
@@ -143,18 +151,17 @@ export class GeminiAdapter implements IProtocolAdapter {
       : modelConfig;
     const model = genAI.getGenerativeModel(patchedModelConfig as any);
 
-    const chatHistory = await this.formatMessages(params.messages.slice(0, -1));
-    const chat = model.startChat({ history: chatHistory });
+    // 历史与当前输入统一走 formatMessages：最后一条消息可能是 tool 结果，
+    // 必须转换成 functionResponse 而不是原样透传给 SDK。
+    const contents = await this.formatMessages(params.messages);
+    const chat = model.startChat({ history: contents.slice(0, -1) });
 
     try {
-      // 获取最后一条用户消息作为当前输入
-      const lastMessage = params.messages[params.messages.length - 1];
-      // Gemini SDK 对 content 类型要求严格，需确保格式兼容
-      const contentToSend = Array.isArray(lastMessage?.content)
-        ? lastMessage.content.map((p) =>
-            p.type === "text" ? { text: p.text } : (p as any),
-          )
-        : lastMessage?.content || "";
+      // 最后一条消息的 parts 作为当前输入（无消息时发空串）
+      const lastContent = contents[contents.length - 1];
+      const contentToSend: any = Array.isArray(lastContent?.parts)
+        ? lastContent.parts
+        : (lastContent?.parts ?? "");
 
       // 单次尝试，重试由 AgentEngine 统一处理
       const result = await chat.sendMessageStream(contentToSend);
@@ -238,24 +245,31 @@ export class GeminiAdapter implements IProtocolAdapter {
         finishReason = candidateFinish;
       }
 
-      // 处理文本内容
-      const text = chunk.text();
-      if (text) {
-        for (const c of tracker.textDelta(text)) yield c;
-      }
-
-      // 处理工具调用 (Gemini 通常在流结束时提供完整的函数调用)
-      const functionCalls = chunk.functionCalls();
-      if (functionCalls && functionCalls.length > 0) {
-        for (let index = 0; index < functionCalls.length; index++) {
-          const fc = functionCalls[index];
-          for (const c of tracker.toolCallDelta(index, {
-            toolCallId: fc.name, // Gemini 默认不提供唯一 ID，用名称代替
-            name: fc.name,
-            argumentsDelta: JSON.stringify(fc.args),
+      // 逐 part 处理：thought part 进 reasoning，普通文本进 text，
+      // functionCall 带 thoughtSignature。
+      // 不能用 chunk.text()/chunk.functionCalls()：前者会把 thought 混进正文，
+      // 后者只抽 name/args 并丢掉 part 上的签名。
+      const parts = chunk.candidates?.[0]?.content?.parts ?? [];
+      let toolIndex = 0;
+      for (const part of parts) {
+        if (typeof part?.text === "string" && part.text) {
+          if ((part as any).thought === true) {
+            for (const c of tracker.reasoningDelta(part.text)) yield c;
+          } else {
+            for (const c of tracker.textDelta(part.text)) yield c;
+          }
+        }
+        const functionCall = (part as any).functionCall;
+        if (functionCall) {
+          for (const c of tracker.toolCallDelta(toolIndex, {
+            toolCallId: functionCall.name, // Gemini 默认不提供唯一 ID，用名称代替
+            name: functionCall.name,
+            argumentsDelta: JSON.stringify(functionCall.args ?? {}),
+            thoughtSignature: (part as any).thoughtSignature,
           })) {
             yield c;
           }
+          toolIndex++;
         }
       }
     }
@@ -331,15 +345,30 @@ export class GeminiAdapter implements IProtocolAdapter {
     //   TODO: 从供应商实例获取私有配置
     // }
 
-    // Gemini 思考功能配置
-    // undefined 视为 'none'，禁用思考功能
+    // Gemini 思考功能配置：
+    // - 2.5/1.5 → thinkingBudget（token 预算）
+    // - 3+/4 → thinkingLevel（离散档位；wire 大小写由 thinkingEffortsMap 决定）
     // 拼法表达式接管时（thinkingPatchReplacesFormat）跳过内置写入，完全由表达式输出决定
-    const effort = params.thinkingEffort || 'none';
-    if (!params.thinkingPatchReplacesFormat && effort !== 'none') {
-      // Gemini API 使用 thinkingConfig.thinking_level 参数
-      config.thinkingConfig = {
-        thinkingLevel: effort, // 'minimal', 'low', 'medium', 'high'
-      };
+    if (!params.thinkingPatchReplacesFormat) {
+      const compat = resolveEffectiveThinkingCompat(params.providerConfig);
+      const param = resolveGeminiThinkingParam(
+        params.model,
+        compat.geminiThinkingParam,
+      );
+      const mappedValue = this.capability.resolveThinkingWireValue(
+        params.providerConfig?.id,
+        params.model,
+        params.thinkingEffort,
+      );
+      const fields = composeGeminiThinkingConfig({
+        effort: params.thinkingEffort,
+        mappedValue,
+        param,
+        maxTokens: params.maxTokens,
+      });
+      if (fields.thinkingConfig) {
+        config.thinkingConfig = fields.thinkingConfig;
+      }
     }
 
     return config;
@@ -347,28 +376,34 @@ export class GeminiAdapter implements IProtocolAdapter {
 
   private async formatMessages(messages: Message[]): Promise<any[]> {
     const result: any[] = [];
-    for (const msg of messages) {
-      // tool 结果消息（source.kind === 'tool'）→ user part（functionResponse 由流式响应处理时另行装配）
-      let parts: any[] = [];
+    for (let i = 0; i < messages.length; i++) {
+      const msg = messages[i];
+
+      // 连续 tool 结果合并为一条 user content 的多个 functionResponse parts
+      // （Gemini 要求同一 functionCall turn 的结果在同一 Content 中）。
       if (msg.source.kind === "tool") {
-        const tr = msg.content.find(
-          (b): b is Extract<ContentBlock, { type: "tool-result" }> =>
-            b.type === "tool-result",
-        );
-        parts = [
-          {
+        const parts: any[] = [];
+        while (i < messages.length && messages[i].source.kind === "tool") {
+          const toolMsg = messages[i];
+          const tr = toolMsg.content.find(
+            (b): b is Extract<ContentBlock, { type: "tool-result" }> =>
+              b.type === "tool-result",
+          );
+          parts.push({
             functionResponse: {
               name: tr?.name ?? "",
               response: { output: tr?.content ?? "" },
             },
-          },
-        ];
+          });
+          i++;
+        }
+        i--; // 外层 for 会自增，退回最后一条 tool 消息
         result.push({ role: "user", parts });
         continue;
       }
 
       // 普通消息：按 ContentBlock 块拆分 parts
-      parts = [];
+      const parts: any[] = [];
       for (const block of msg.content) {
         if (block.type === "text") {
           if (block.text) parts.push({ text: block.text });
@@ -393,12 +428,17 @@ export class GeminiAdapter implements IProtocolAdapter {
         } else if (block.type === "file") {
           parts.push({ text: fileBlockToText(block.attachment) });
         } else if (block.type === "tool-call") {
-          parts.push({
+          const part: any = {
             functionCall: {
               name: block.name,
               args: block.arguments ? JSON.parse(block.arguments) : {},
             },
-          });
+          };
+          // Gemini 3+/4 的签名与 functionCall part 绑定，必须原样回传
+          if (block.thoughtSignature) {
+            part.thoughtSignature = block.thoughtSignature;
+          }
+          parts.push(part);
         }
       }
 

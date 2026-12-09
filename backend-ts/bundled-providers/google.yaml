@@ -11,12 +11,174 @@ avatarUrl: google.svg
 protocol: gemini
 defaultApiUrl: https://generativelanguage.googleapis.com/
 models:
+  - modelName: gemini-2.5-flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: budget
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-2.5-flash-lite
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: budget
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-2.5-pro
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: budget
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-2.5-computer-use-preview-10-2025
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: budget
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 128000
+      maxOutputTokens: 64000
+  - modelName: gemini-3-flash-preview
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: level
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-3.1-flash-lite
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: level
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-3.1-flash-lite-preview
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: level
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-3.1-flash-lite-image
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - high
+    compat:
+      geminiThinkingParam: level
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+        - image
+      features:
+        - tools
+      contextWindow: 65536
+      maxOutputTokens: 4096
   - modelName: gemini-3.1-pro-preview
     modelType: text
+    supportsThinking: true
     thinkingEfforts:
       - low
       - medium
       - high
+    compat:
+      geminiThinkingParam: level
     config:
       inputCapabilities:
         - text
@@ -25,12 +187,17 @@ models:
         - text
       features:
         - tools
-      contextWindow: 1000000
-      maxOutputTokens: 66000
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-3.1-pro-preview-customtools
+    modelType: text
     supportsThinking: true
-  - modelName: gemini-3-flash-preview
-    modelType: text
-    supportsThinking: false
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: level
     config:
       inputCapabilities:
         - text
@@ -39,11 +206,18 @@ models:
         - text
       features:
         - tools
-      contextWindow: 1000000
-      maxOutputTokens: 66000
-  - modelName: gemini-2.5-flash
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-3.5-flash
     modelType: text
-    supportsThinking: false
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: level
     config:
       inputCapabilities:
         - text
@@ -52,11 +226,18 @@ models:
         - text
       features:
         - tools
-      contextWindow: 1000000
-      maxOutputTokens: 66000
-  - modelName: gemini-2.5-pro
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-3.5-flash-lite
     modelType: text
-    supportsThinking: false
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: level
     config:
       inputCapabilities:
         - text
@@ -65,19 +246,158 @@ models:
         - text
       features:
         - tools
-      contextWindow: 1000000
-      maxOutputTokens: 66000
-  - modelName: gemini-2.5-flash-image
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-3.6-flash
     modelType: text
-    supportsThinking: false
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: level
     config:
       inputCapabilities:
         - text
         - image
       outputCapabilities:
         - text
-        - image
       features:
         - tools
-      contextWindow: 33000
-      maxOutputTokens: 33000
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-3.7-flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: level
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-3.8-flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: level
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-4-argon
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: level
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 32768
+  - modelName: gemini-flash-latest
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: level
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemini-flash-lite-latest
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+    compat:
+      geminiThinkingParam: level
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 65536
+  - modelName: gemma-4-26b-a4b-it
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - high
+    compat:
+      geminiThinkingParam: level
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 262144
+      maxOutputTokens: 32768
+  - modelName: gemma-4-31b-it
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - high
+    compat:
+      geminiThinkingParam: level
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 262144
+      maxOutputTokens: 32768

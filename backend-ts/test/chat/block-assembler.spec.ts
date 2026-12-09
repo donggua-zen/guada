@@ -75,6 +75,31 @@ describe('BlockAssembler', () => {
       ]);
     });
 
+    it('tool_call_delta 携带 thoughtSignature 时保留到工具块', () => {
+      const assembler = new BlockAssembler();
+      feed(assembler, [
+        {
+          type: 'tool_call_delta',
+          index: 0,
+          toolCallId: 'read',
+          name: 'read',
+          argumentsDelta: '{"path":"a"}',
+          thoughtSignature: 'sig_1',
+        },
+      ]);
+
+      expect(stripTiming(assembler.blocks())).toEqual([
+        {
+          type: 'tool-call',
+          toolCallId: 'read',
+          name: 'read',
+          arguments: '{"path":"a"}',
+          argumentsComplete: false,
+          thoughtSignature: 'sig_1',
+        },
+      ]);
+    });
+
     it('空 text/reasoning 不成块', () => {
       const assembler = new BlockAssembler();
       feed(assembler, [
@@ -156,6 +181,56 @@ describe('BlockAssembler', () => {
       expect(snap.usage).toEqual({ promptTokens: 10, completionTokens: 5, totalTokens: 15 });
       expect(snap.finishReason).toBe('stop');
       expect(snap.signature).toBe('sig-abc');
+    });
+
+    it('finish.reasoningItems 进入 snapshot 与 message.metadata', () => {
+      const assembler = new BlockAssembler();
+      feed(assembler, [
+        { type: 'text_delta', index: 0, text: 'answer' },
+        {
+          type: 'finish',
+          finishReason: 'stop',
+          reasoningItems: [
+            { itemId: 'rs_1', encryptedContent: 'enc_1', summary: '想' },
+          ],
+        },
+      ]);
+
+      expect(assembler.snapshot().reasoningItems).toEqual([
+        { itemId: 'rs_1', encryptedContent: 'enc_1', summary: '想' },
+      ]);
+      const message = assembler.toMessage({ id: 'msg-2' });
+      expect(message?.metadata.reasoningItems).toEqual([
+        { itemId: 'rs_1', encryptedContent: 'enc_1', summary: '想' },
+      ]);
+    });
+
+    it('finish.reasoningReplayReset / anthropicPrefixDigest 进入 snapshot 与 metadata', () => {
+      const assembler = new BlockAssembler();
+      feed(assembler, [
+        { type: 'text_delta', index: 0, text: 'answer' },
+        {
+          type: 'finish',
+          finishReason: 'stop',
+          reasoningReplayReset: {
+            protocol: 'anthropic',
+            reason: 'invalid_signature',
+          },
+          anthropicPrefixDigest: 'digest-1',
+        },
+      ]);
+
+      expect(assembler.snapshot().reasoningReplayReset).toEqual({
+        protocol: 'anthropic',
+        reason: 'invalid_signature',
+      });
+      expect(assembler.snapshot().anthropicPrefixDigest).toBe('digest-1');
+      const message = assembler.toMessage({ id: 'msg-3' });
+      expect(message?.metadata.reasoningReplayReset).toEqual({
+        protocol: 'anthropic',
+        reason: 'invalid_signature',
+      });
+      expect(message?.metadata.anthropicPrefixDigest).toBe('digest-1');
     });
 
     it('toMessage 组装三层 assistant Message（含元数据浅合并）', () => {

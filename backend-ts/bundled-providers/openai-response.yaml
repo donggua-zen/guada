@@ -13,23 +13,21 @@ defaultApiUrl: https://api.openai.com/v1/
 compat:
   includeEncryptedReasoning: true
 models:
-  - modelName: gpt-5-codex
-    supportsThinking: true
-    thinkingEfforts: [low, medium, high]
+  - modelName: gpt-4
     modelType: text
+    supportsThinking: false
     config:
       inputCapabilities:
         - text
-        - image
       outputCapabilities:
         - text
       features:
         - tools
-      contextWindow: 1100000
-  - modelName: computer-use-preview
-    supportsThinking: true
-    thinkingEfforts: [low, medium, high]
+      contextWindow: 8192
+      maxOutputTokens: 8192
+  - modelName: gpt-4-turbo
     modelType: text
+    supportsThinking: false
     config:
       inputCapabilities:
         - text
@@ -39,10 +37,10 @@ models:
       features:
         - tools
       contextWindow: 128000
-  - modelName: o4-mini
-    supportsThinking: true
-    thinkingEfforts: [low, medium, high]
+      maxOutputTokens: 4096
+  - modelName: gpt-4o
     modelType: text
+    supportsThinking: false
     config:
       inputCapabilities:
         - text
@@ -51,11 +49,11 @@ models:
         - text
       features:
         - tools
-      contextWindow: 200000
-  - modelName: o3-pro
-    supportsThinking: true
-    thinkingEfforts: [low, medium, high]
+      contextWindow: 128000
+      maxOutputTokens: 16384
+  - modelName: gpt-4o-2024-05-13
     modelType: text
+    supportsThinking: false
     config:
       inputCapabilities:
         - text
@@ -64,11 +62,11 @@ models:
         - text
       features:
         - tools
-      contextWindow: 200000
-  - modelName: o3-mini
-    supportsThinking: true
-    thinkingEfforts: [low, medium, high]
+      contextWindow: 128000
+      maxOutputTokens: 4096
+  - modelName: gpt-4o-2024-08-06
     modelType: text
+    supportsThinking: false
     config:
       inputCapabilities:
         - text
@@ -77,11 +75,80 @@ models:
         - text
       features:
         - tools
-      contextWindow: 200000
+      contextWindow: 128000
+      maxOutputTokens: 16384
+  - modelName: gpt-4o-2024-11-20
+    modelType: text
+    supportsThinking: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 128000
+      maxOutputTokens: 16384
+  - modelName: gpt-4o-mini
+    modelType: text
+    supportsThinking: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 128000
+      maxOutputTokens: 16384
+  - modelName: gpt-4.1
+    modelType: text
+    supportsThinking: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1047576
+      maxOutputTokens: 32768
+  - modelName: gpt-4.1-mini
+    modelType: text
+    supportsThinking: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1047576
+      maxOutputTokens: 32768
+  - modelName: gpt-4.1-nano
+    modelType: text
+    supportsThinking: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1047576
+      maxOutputTokens: 32768
   - modelName: o1
-    supportsThinking: true
-    thinkingEfforts: [low, medium, high]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
     config:
       inputCapabilities:
         - text
@@ -91,10 +158,14 @@ models:
       features:
         - tools
       contextWindow: 200000
-  - modelName: gpt-5.4
-    supportsThinking: true
-    thinkingEfforts: [low, medium, high]
+      maxOutputTokens: 100000
+  - modelName: o1-pro
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
     config:
       inputCapabilities:
         - text
@@ -103,11 +174,83 @@ models:
         - text
       features:
         - tools
-      contextWindow: 1100000
-  - modelName: gpt-5-mini
-    supportsThinking: true
-    thinkingEfforts: [low, medium, high]
+      contextWindow: 200000
+      maxOutputTokens: 100000
+  - modelName: o3
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 200000
+      maxOutputTokens: 100000
+  - modelName: o3-mini
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 200000
+      maxOutputTokens: 100000
+  - modelName: o3-pro
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 200000
+      maxOutputTokens: 100000
+  - modelName: o4-mini
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 200000
+      maxOutputTokens: 100000
+  - modelName: gpt-5
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
     config:
       inputCapabilities:
         - text
@@ -117,10 +260,587 @@ models:
       features:
         - tools
       contextWindow: 400000
+      maxOutputTokens: 128000
+  - modelName: gpt-5-chat-latest
+    modelType: text
+    supportsThinking: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 128000
+      maxOutputTokens: 16384
+  - modelName: gpt-5-mini
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 400000
+      maxOutputTokens: 128000
+  - modelName: gpt-5-nano
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 400000
+      maxOutputTokens: 128000
   - modelName: gpt-5-pro
-    supportsThinking: true
-    thinkingEfforts: [low, medium, high]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - high
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 400000
+      maxOutputTokens: 128000
+  - modelName: gpt-5.1
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 400000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+  - modelName: gpt-5.2
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 400000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+  - modelName: gpt-5.2-chat-latest
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - medium
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 128000
+      maxOutputTokens: 16384
+  - modelName: gpt-5.2-pro
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 400000
+      maxOutputTokens: 128000
+  - modelName: gpt-5.3-chat-latest
+    modelType: text
+    supportsThinking: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 128000
+      maxOutputTokens: 16384
+  - modelName: gpt-5.4
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 272000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+  - modelName: gpt-5.4-mini
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 400000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+  - modelName: gpt-5.4-nano
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 400000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+  - modelName: gpt-5.4-pro
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+  - modelName: gpt-5.5
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 272000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+  - modelName: gpt-5.5-pro
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+  - modelName: gpt-5.6
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+  - modelName: gpt-5.6-sol
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+  - modelName: gpt-5.6-terra
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+  - modelName: gpt-5.6-luna
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+  - modelName: gpt-6-astra
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+  - modelName: gpt-6-luna
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+  - modelName: gpt-6-sol
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+  - modelName: gpt-6.1-sol
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+  - modelName: gpt-6.1-terra
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+  - modelName: gpt-daybreak-blue-latest
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+  - modelName: gpt-daybreak-red-latest
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 400000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+  - modelName: gpt-5-codex
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
     config:
       inputCapabilities:
         - text
@@ -130,10 +850,16 @@ models:
       features:
         - tools
       contextWindow: 1100000
-  - modelName: gpt-5
-    supportsThinking: true
-    thinkingEfforts: [low, medium, high]
+      maxOutputTokens: 128000
+  - modelName: gpt-5.3-codex
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
     config:
       inputCapabilities:
         - text
@@ -142,4 +868,46 @@ models:
         - text
       features:
         - tools
-      contextWindow: 1100000
+      contextWindow: 400000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+  - modelName: gpt-5.3-codex-spark
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 128000
+      maxOutputTokens: 32000
+  - modelName: computer-use-preview
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 128000
+      maxOutputTokens: 32768

@@ -110,7 +110,7 @@ describe('Chat Completions 终止契约', () => {
 
 describe('Anthropic 终止契约', () => {
   it('message_delta(max_tokens) → length；content_block_stop 工具 complete=true', async () => {
-    const adapter = new AnthropicAdapter();
+    const adapter = new AnthropicAdapter({} as any);
     const { chunks, error } = await collect(
       (adapter as any).handleStreamResponse(
         stream([
@@ -146,7 +146,7 @@ describe('Anthropic 终止契约', () => {
   });
 
   it('没有 message_delta：抛截断，未闭合工具 false', async () => {
-    const adapter = new AnthropicAdapter();
+    const adapter = new AnthropicAdapter({} as any);
     const { chunks, error } = await collect(
       (adapter as any).handleStreamResponse(
         stream([
@@ -178,17 +178,19 @@ describe('Gemini 终止契约', () => {
     calls?: any[];
     finishReason?: string;
   }) {
-    return {
-      text: () => input.text ?? '',
-      functionCalls: () => input.calls,
-      candidates: input.finishReason
-        ? [{ finishReason: input.finishReason }]
-        : undefined,
-    };
+    const parts: any[] = [];
+    if (input.text) parts.push({ text: input.text });
+    for (const call of input.calls ?? []) {
+      parts.push({ functionCall: call });
+    }
+    const candidate: any = {};
+    if (parts.length) candidate.content = { parts };
+    if (input.finishReason) candidate.finishReason = input.finishReason;
+    return { candidates: [candidate] };
   }
 
   it('MAX_TOKENS → length；functionCall complete=true', async () => {
-    const adapter = new GeminiAdapter();
+    const adapter = new GeminiAdapter({} as any);
     const { chunks, error } = await collect(
       (adapter as any).handleGeminiStream({
         stream: stream([
@@ -211,7 +213,7 @@ describe('Gemini 终止契约', () => {
   });
 
   it('流和聚合结果都没有 finishReason：抛截断', async () => {
-    const adapter = new GeminiAdapter();
+    const adapter = new GeminiAdapter({} as any);
     const { chunks, error } = await collect(
       (adapter as any).handleGeminiStream({
         stream: stream([

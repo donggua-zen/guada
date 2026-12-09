@@ -409,6 +409,66 @@ describe('JsonlSessionContext 读取层直通', () => {
     expect(messageStore.loadContext).toHaveBeenCalledTimes(1);
   });
 
+  it('追加带复位标记的 assistant → 快照作废，旧消息签名立即降级', async () => {
+    const { ctx, messageStore } = createContext({
+      session: {
+        model: {
+          ...makeSession().model,
+          provider: { id: 'p1', provider: 'test', protocol: 'anthropic' },
+          thinkingEfforts: ['low', 'high'],
+          config: {
+            contextWindow: 8000,
+            features: ['tools'],
+            inputCapabilities: [],
+          },
+        },
+        settings: { systemPrompt: 'sys', thinkingEffort: 'medium' },
+      },
+    });
+    await ctx.initialize();
+
+    const oldAssistant = makeMsg('a1', 'assistant', {
+      metadata: { signature: 'sig-old' },
+      content: [
+        { type: 'reasoning', contentId: 'r1', summary: 'old think' },
+        { type: 'text', contentId: 't1', text: 'old answer' },
+      ],
+    });
+    let seq = 0;
+    (messageStore.getLastProcessedSeq as jest.Mock).mockImplementation(
+      async () => seq,
+    );
+    messageStore.loadContext.mockResolvedValueOnce([oldAssistant]);
+    const first = await ctx.getHistory();
+    expect(first[0].metadata.signature).toBe('sig-old');
+
+    const marker = makeMsg('a2', 'assistant', {
+      metadata: {
+        reasoningReplayReset: {
+          protocol: 'anthropic',
+          reason: 'invalid_signature',
+        },
+      },
+      content: [{ type: 'text', contentId: 't2', text: 'new answer' }],
+    });
+    (messageStore.appendMessages as jest.Mock).mockImplementationOnce(
+      async () => {
+        seq = 1;
+        return { added: [marker], revision: seq };
+      },
+    );
+    // 快照作废后会重新 loadContext；store 此时返回旧消息 + 新标记
+    messageStore.loadContext.mockResolvedValueOnce([oldAssistant, marker]);
+    await ctx.appendMessages([marker]);
+    const second = await ctx.getHistory();
+
+    // 旧快照必须作废并全量重建，旧消息的签名才会立即降级
+    expect(messageStore.loadContext).toHaveBeenCalledTimes(2);
+    const old = second.find((m) => m.id === 'a1')!;
+    expect(old.metadata.signature).toBeUndefined();
+    expect(old.content.some((b) => b.type === 'reasoning')).toBe(true);
+  });
+
   it('transformKey 变化（思考模式切换）→ 快照强制重建', async () => {
     const { ctx, messageStore } = createContext(); // 默认 features=['tools'] → 非思考
     await ctx.initialize();

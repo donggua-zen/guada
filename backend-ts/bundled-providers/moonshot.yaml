@@ -14,9 +14,13 @@ compat:
   thinkingFormat: deepseek
 models:
   - modelName: kimi-k2.5
-    supportsThinking: true
-    thinkingEfforts: [none, on]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
     config:
       inputCapabilities:
         - text
@@ -25,4 +29,143 @@ models:
         - text
       features:
         - tools
-      contextWindow: 256000
+      contextWindow: 262144
+      maxOutputTokens: 98304
+  - modelName: kimi-k2.6
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 262144
+      maxOutputTokens: 262144
+  - modelName: kimi-k2.7-code
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 262144
+      maxOutputTokens: 262144
+  - modelName: kimi-k2.7-code-highspeed
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 262144
+      maxOutputTokens: 262144
+  - modelName: kimi-k3
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - high
+      - max
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
+      requiresReasoningContentOnAssistantMessages: true
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 1048576
+  - modelName: kimi-k3-256k
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - high
+      - max
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
+      requiresReasoningContentOnAssistantMessages: true
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 262144
+      maxOutputTokens: 131072
+  - modelName: kimi-k3.1-pro
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - high
+      - max
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
+      requiresReasoningContentOnAssistantMessages: true
+    config:
+      inputCapabilities:
+        - text
+        - image
+        - video
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 131072
+  - modelName: kimi-k3.1-pro-highspeed
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - high
+      - max
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
+      requiresReasoningContentOnAssistantMessages: true
+    config:
+      inputCapabilities:
+        - text
+        - image
+        - video
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 131072

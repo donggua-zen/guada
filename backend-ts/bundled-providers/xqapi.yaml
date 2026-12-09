@@ -13,11 +13,13 @@ defaultApiUrl: https://xqapi.com/v1/
 models:
   - modelName: gpt-5.4
     modelType: text
+    supportsThinking: true
     thinkingEfforts:
       - none
       - low
       - medium
       - high
+      - xhigh
     config:
       inputCapabilities:
         - text
@@ -26,16 +28,90 @@ models:
         - text
       features:
         - tools
-      contextWindow: 1100000
+      contextWindow: 272000
       maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+  - modelName: gpt-5.4-pro
+    modelType: text
     supportsThinking: true
+    thinkingEfforts:
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+  - modelName: gpt-5.4-mini
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 400000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+  - modelName: gpt-5.4-nano
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 400000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
   - modelName: gpt-5.5
     modelType: text
+    supportsThinking: true
     thinkingEfforts:
       - none
       - low
       - medium
       - high
+      - xhigh
     config:
       inputCapabilities:
         - text
@@ -44,16 +120,24 @@ models:
         - text
       features:
         - tools
-      contextWindow: 1000000
+      contextWindow: 272000
       maxOutputTokens: 128000
-    supportsThinking: true
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
   - modelName: gpt-5.6
     modelType: text
+    supportsThinking: true
     thinkingEfforts:
       - none
       - low
       - medium
       - high
+      - xhigh
+      - max
     config:
       inputCapabilities:
         - text
@@ -62,16 +146,25 @@ models:
         - text
       features:
         - tools
-      contextWindow: 1100000
+      contextWindow: 1050000
       maxOutputTokens: 128000
-    supportsThinking: true
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
   - modelName: gpt-5.6-sol
     modelType: text
+    supportsThinking: true
     thinkingEfforts:
       - none
       - low
       - medium
       - high
+      - xhigh
+      - max
     config:
       inputCapabilities:
         - text
@@ -80,34 +173,25 @@ models:
         - text
       features:
         - tools
-      contextWindow: 1100000
+      contextWindow: 1050000
       maxOutputTokens: 128000
-    supportsThinking: true
-  - modelName: gpt-5.6-luna
-    modelType: text
-    thinkingEfforts:
-      - none
-      - low
-      - medium
-      - high
-    config:
-      inputCapabilities:
-        - text
-        - image
-      outputCapabilities:
-        - text
-      features:
-        - tools
-      contextWindow: 1100000
-      maxOutputTokens: 128000
-    supportsThinking: true
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
   - modelName: gpt-5.6-terra
     modelType: text
+    supportsThinking: true
     thinkingEfforts:
       - none
       - low
       - medium
       - high
+      - xhigh
+      - max
     config:
       inputCapabilities:
         - text
@@ -116,6 +200,158 @@ models:
         - text
       features:
         - tools
-      contextWindow: 1100000
+      contextWindow: 1050000
       maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+  - modelName: gpt-5.6-luna
+    modelType: text
     supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+  - modelName: gpt-6-astra
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+  - modelName: gpt-6-luna
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+  - modelName: gpt-6-sol
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max
+  - modelName: gpt-6.1-sol
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+  - modelName: gpt-6.1-terra
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
+    thinkingEffortsMap:
+      none: none
+      low: low
+      medium: medium
+      high: high
+      xhigh: xhigh
+      max: max

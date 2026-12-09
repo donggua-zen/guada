@@ -1,0 +1,126 @@
+# Meta 类型目录（bundled 预置，随应用版本分发）
+# 此文件是「可添加供应商」模板与模型目录的权威数据；
+# 实例文件按 modelName 条目级继承并覆盖，目录更新自动流到未覆盖的实例
+type: meta
+name: Meta
+description: Meta 的 Muse 系列模型（实验性 Responses 端点）。
+avatarUrl: meta.svg
+protocol: openai-response
+defaultApiUrl: https://api.meta.ai/v1/
+models:
+  - modelName: muse-spark-1.1
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 131072
+  - modelName: muse-spark-1.2
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 131072
+  - modelName: muse-spark-1.2-contributor
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 131072
+  - modelName: muse-spark-1.3
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 131072
+  - modelName: muse-spark-1.3-contributor
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 131072
+  - modelName: muse-wonder-1.0
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - minimal
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 131072

@@ -16,6 +16,8 @@ import type {
   BlockTiming,
   ContentBlock,
   Message,
+  ReasoningReplayItem,
+  ReasoningReplayReset,
 } from "../../common/types/conversation.types";
 import type { StreamChunk, StreamUsage } from "../../common/types/stream-chunk.types";
 
@@ -29,6 +31,8 @@ interface PartialBlock {
   toolCallId?: string;
   name?: string;
   arguments?: string;
+  /** Gemini functionCall 的 thought signature（与该工具块绑定） */
+  thoughtSignature?: string;
   /** 块生命周期计时：ensure 首见打点，闭合/组装时收口 */
   startedAt?: number;
   finishedAt?: number;
@@ -42,6 +46,9 @@ export interface AssembledResult {
   finishReason?: string;
   signature?: string;
   redactedData?: string;
+  reasoningItems?: ReasoningReplayItem[];
+  reasoningReplayReset?: ReasoningReplayReset;
+  anthropicPrefixDigest?: string;
 }
 
 export class BlockAssembler {
@@ -59,6 +66,9 @@ export class BlockAssembler {
   private finishReason?: string;
   private signature?: string;
   private redactedData?: string;
+  private reasoningItems?: ReasoningReplayItem[];
+  private reasoningReplayReset?: ReasoningReplayReset;
+  private anthropicPrefixDigest?: string;
 
   /**
    * 重试场景：清空当前尝试的累积，恢复到 seed 后的初始态。
@@ -73,6 +83,9 @@ export class BlockAssembler {
     this.finishReason = undefined;
     this.signature = undefined;
     this.redactedData = undefined;
+    this.reasoningItems = undefined;
+    this.reasoningReplayReset = undefined;
+    this.anthropicPrefixDigest = undefined;
     if (this.seededBlocks) {
       this.seed(this.seededBlocks);
     }
@@ -137,6 +150,9 @@ export class BlockAssembler {
         if (partial.block) return;
         if (chunk.toolCallId && !partial.toolCallId) partial.toolCallId = chunk.toolCallId;
         if (chunk.name && !partial.name) partial.name = chunk.name;
+        if (chunk.thoughtSignature && !partial.thoughtSignature) {
+          partial.thoughtSignature = chunk.thoughtSignature;
+        }
         partial.arguments = (partial.arguments || "") + chunk.argumentsDelta;
         return;
       }
@@ -161,6 +177,13 @@ export class BlockAssembler {
         this.finishReason = chunk.finishReason;
         if (chunk.signature) this.signature = chunk.signature;
         if (chunk.redactedData) this.redactedData = chunk.redactedData;
+        if (chunk.reasoningItems?.length) this.reasoningItems = chunk.reasoningItems;
+        if (chunk.reasoningReplayReset) {
+          this.reasoningReplayReset = chunk.reasoningReplayReset;
+        }
+        if (chunk.anthropicPrefixDigest) {
+          this.anthropicPrefixDigest = chunk.anthropicPrefixDigest;
+        }
         return;
     }
   }
@@ -257,6 +280,9 @@ export class BlockAssembler {
                     toolCallId: partial.toolCallId,
                     name: partial.name,
                   }),
+              ...(partial.thoughtSignature
+                ? { thoughtSignature: partial.thoughtSignature }
+                : {}),
               // 走到这里 = 流结束前没有收到权威 block_end。所有 adapter 现在都会在
               // 正常终止时显式 finalize 并携带 argumentsComplete=true；未闭合的
               // 工具参数一律视为不完整，恢复层/执行层据此拒绝执行。
@@ -292,6 +318,9 @@ export class BlockAssembler {
       finishReason: this.finishReason,
       signature: this.signature,
       redactedData: this.redactedData,
+      reasoningItems: this.reasoningItems,
+      reasoningReplayReset: this.reasoningReplayReset,
+      anthropicPrefixDigest: this.anthropicPrefixDigest,
     };
   }
 
@@ -323,6 +352,15 @@ export class BlockAssembler {
     if (this.usage) metadata.usage = this.usage;
     if (this.signature) metadata.signature = this.signature;
     if (this.redactedData) metadata.redactedData = this.redactedData;
+    if (this.reasoningItems?.length) {
+      metadata.reasoningItems = this.reasoningItems;
+    }
+    if (this.reasoningReplayReset) {
+      metadata.reasoningReplayReset = this.reasoningReplayReset;
+    }
+    if (this.anthropicPrefixDigest) {
+      metadata.anthropicPrefixDigest = this.anthropicPrefixDigest;
+    }
     if (this.finishReason) metadata.finishReason = this.finishReason;
 
     return {

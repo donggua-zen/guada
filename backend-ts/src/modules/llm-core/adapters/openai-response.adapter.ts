@@ -11,7 +11,11 @@ import {
   StreamChunk,
   StreamUsage,
 } from "../types/llm.types";
-import type { Message, ContentBlock } from "../../../common/types/conversation.types";
+import type {
+  Message,
+  ContentBlock,
+  ReasoningReplayItem,
+} from "../../../common/types/conversation.types";
 import { logPreview } from "../../../common/utils/log-preview.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { insecureFetch } from "../utils/tls.util";
@@ -42,6 +46,60 @@ import {
   RemoteModel,
 } from "../types/provider.types";
 import { resolveEffectiveThinkingCompat } from "./openai.adapter";
+
+/**
+ * 判断是否为“历史加密推理失效”类 400。
+ *
+ * 官方 OpenAI 在组织/账号变化、密文过期或跨实例回放时返回
+ * `invalid_encrypted_content`；部分兼容网关用更宽泛的文案。这里是
+ * 唯一需要“去掉密文再试一次”的错误族。
+ */
+function isInvalidEncryptedContentError(error: any): boolean {
+  const code = String(error?.code ?? error?.error?.code ?? "");
+  const type = String(error?.type ?? error?.error?.type ?? "");
+  const param = String(error?.param ?? error?.error?.param ?? "");
+  const message = String(error?.message ?? "");
+  const haystack = `${code} ${type} ${param} ${message}`;
+  return (
+    /invalid_encrypted_content/i.test(haystack) ||
+    /could not be verified|could not be decrypted/i.test(haystack) ||
+    /encrypted (?:reasoning )?content[\s\S]{0,80}(?:expired|invalid)/i.test(
+      haystack,
+    )
+  );
+}
+
+/** 读取消息上可回放的加密推理条目（只保留有密文的） */
+function readEncryptedReasoningItems(msg: Message): ReasoningReplayItem[] {
+  const raw = (msg.metadata as any)?.reasoningItems;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is ReasoningReplayItem =>
+      !!item &&
+      typeof item === "object" &&
+      typeof (item as ReasoningReplayItem).encryptedContent === "string" &&
+      (item as ReasoningReplayItem).encryptedContent!.length > 0,
+  );
+}
+
+/** summary 字段可能是字符串或 summary_text 数组 */
+function reasoningSummaryText(value: any): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((part) =>
+        typeof part?.text === "string"
+          ? part.text
+          : typeof part?.summary_text?.text === "string"
+            ? part.summary_text.text
+            : "",
+      )
+      .filter(Boolean)
+      .join("");
+  }
+  if (typeof value?.text === "string") return value.text;
+  return "";
+}
 
 /**
  * OpenAI Responses API 适配器
@@ -138,48 +196,93 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     );
 
     const client = this.createClient(params.providerConfig);
-    // 思考历史回传：逐条 assistant 消息比较产出模型与当前模型——
-    // 同模型走 reasoning item（保真）；跨模型/来源未知降级为可见文本，避免
-    // summary-only reasoning item 被官方 OpenAI 拒绝。官方加密模式
-    // （includeEncryptedReasoning=true）当前不存 encrypted_content，同样走文本降级。
     const compat = resolveEffectiveThinkingCompat(params.providerConfig);
-    const formattedInput = await this.formatInput(
-      params.messages,
-      params.system,
-      params.model,
-      compat.includeEncryptedReasoning === true,
-    );
-    const requestParams = this.buildRequestParam(params, formattedInput);
 
-    // 条目 thinkingEffortsPatch：拼装完成后整体打 patch（RFC 7386，patch 优先）
-    const finalRequestParams = params.thinkingPatch
-      ? applyJsonMergePatch(requestParams, params.thinkingPatch)
-      : requestParams;
+    /**
+     * 构建一次请求体。
+     *
+     * replayEncrypted=false 用于加密内容被上游拒绝后的修复重试：把历史
+     * reasoning 降级为可见文本，丢弃 encrypted_content。
+     */
+    const buildRequest = async (replayEncrypted: boolean) => {
+      const formattedInput = await this.formatInput(
+        params.messages,
+        params.system,
+        params.model,
+        replayEncrypted,
+      );
+      const requestParams = this.buildRequestParam(params, formattedInput);
+      // 条目 thinkingEffortsPatch：拼装完成后整体打 patch（RFC 7386，patch 优先）
+      const patched = params.thinkingPatch
+        ? applyJsonMergePatch(requestParams, params.thinkingPatch)
+        : requestParams;
+      // Responses 统一无状态：不落服务端存储。放在 patch 之后强制写回，
+      // 防止 extraBody / thinkingPatch 覆盖隐私语义。
+      (patched as any).store = false;
+      return patched;
+    };
 
     const requestTimeout = params.timeout ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    let finalRequestParams = await buildRequest(true);
+    let repaired = false;
+    let emitted = false;
 
-    let response: any = null;
+    /** 修复重试成功时，在 finish 上标记“该点之前的历史密文永久降级”。 */
+    const decorate = (chunk: StreamChunk): StreamChunk => {
+      if (!repaired || chunk.type !== "finish") return chunk;
+      return {
+        ...chunk,
+        reasoningReplayReset: {
+          protocol: this.protocol,
+          reason: "invalid_encrypted_content",
+        },
+      };
+    };
 
-    try {
-      // 单次尝试，重试由 AgentEngine 统一处理
-      response = await client.responses.create(finalRequestParams, {
-        signal: params.abortSignal,
-        timeout: requestTimeout,
-      });
+    while (true) {
+      let response: any = null;
+      try {
+        // 单次尝试，传输重试由 AgentEngine 统一处理；本循环只负责
+        // 加密推理被拒后的一次语义修复。
+        response = await client.responses.create(finalRequestParams, {
+          signal: params.abortSignal,
+          timeout: requestTimeout,
+        });
 
-      if (params.stream) {
-        yield* this.handleStreamResponse(response, params.abortSignal);
-      } else {
-        yield* this.handleNonStreamResponse(response);
+        if (params.stream) {
+          for await (const chunk of this.handleStreamResponse(
+            response,
+            params.abortSignal,
+          )) {
+            emitted = true;
+            yield decorate(chunk);
+          }
+        } else {
+          for await (const chunk of this.handleNonStreamResponse(response)) {
+            emitted = true;
+            yield decorate(chunk);
+          }
+        }
+        return;
+      } catch (error) {
+        // 只修复“尚未产出任何 chunk”的，且只修一次；流中失败已越过可见输出
+        // 边界，交给 AgentEngine 的恢复策略。
+        if (!repaired && !emitted && isInvalidEncryptedContentError(error)) {
+          repaired = true;
+          this.logger.warn(
+            `Responses encrypted reasoning rejected by upstream; retrying once without encrypted_content: ${(error as any)?.message ?? error}`,
+          );
+          finalRequestParams = await buildRequest(false);
+          continue;
+        }
+        this.logger.error(
+          `LLM Responses API error (${params.stream ? "stream" : "non-stream"}):`,
+          error,
+        );
+        this.handleError(error, params.stream);
+      } finally {
+        this.cleanup(response);
       }
-    } catch (error) {
-      this.logger.error(
-        `LLM Responses API error (${params.stream ? "stream" : "non-stream"}):`,
-        error,
-      );
-      this.handleError(error, params.stream);
-    } finally {
-      this.cleanup(response);
     }
   }
 
@@ -211,15 +314,16 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
    * 多模态内容（文本、图片）统一映射为 input_text 和 input_image 类型。
    *
    * currentModel：当前请求模型。逐条 assistant 消息比较产出模型：
-   * - 同模型且非官方加密模式 → 在该消息前插入 reasoning item（保真回放）；
-   * - 跨模型/来源未知/官方加密模式（当前不存 encrypted_content）→ 降级为
-   *   output_text 可见文本，避免 summary-only reasoning item 被官方 OpenAI 拒绝。
+   * - 同模型且存有 encrypted reasoning items → 原样插入带 encrypted_content
+   *   的 reasoning item（store:false 下的无状态回放）；
+   * - 同模型但无密文 / 跨模型 / 来源未知 / replayEncrypted=false → 降级为
+   *   output_text 可见文本（summary-only reasoning item 被官方 OpenAI 拒绝）。
    */
   private async formatInput(
     messages: Message[],
     system: string | undefined,
     currentModel: string | undefined,
-    degradeReasoningToText: boolean,
+    replayEncrypted: boolean,
   ): Promise<any[]> {
     const items: any[] = [];
     // Responses API：system 以首条 message item 形式出现（无 system 时不插）
@@ -242,9 +346,9 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
         continue;
       }
 
-      // 思考历史：同模型 → 独立 reasoning item（必须排在该 assistant 的
-      // message / function_call item 之前）；跨模型/来源未知/官方加密模式 →
-      // 降级为可见文本 part。空 summary 跳过。
+      // 思考历史：同模型 + 有加密 payload → 独立 reasoning item（必须排在该
+      // assistant 的 message / function_call item 之前）；其余情况降级为可见
+      // 文本 part。空 summary 跳过。
       const reasoningTexts =
         msg.role === "assistant"
           ? msg.content
@@ -256,13 +360,22 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
               .filter((s) => typeof s === "string" && s.length > 0)
           : [];
       const sameModel = isSameReasoningModel(msg, currentModel);
-      const replayAsReasoningItem =
-        reasoningTexts.length > 0 && sameModel && !degradeReasoningToText;
+      const encryptedItems =
+        sameModel && replayEncrypted ? readEncryptedReasoningItems(msg) : [];
+      const replayAsReasoningItem = encryptedItems.length > 0;
       if (replayAsReasoningItem) {
-        for (const text of reasoningTexts) {
+        for (const item of encryptedItems) {
+          // 单条时用 reasoning 块文本兜底摘要；多条时避免每一条都重复同一段摘要
+          const summaryText =
+            item.summary ||
+            (encryptedItems.length === 1 ? reasoningTexts.join("\n") : "");
           items.push({
             type: "reasoning",
-            summary: [{ type: "summary_text", text }],
+            ...(item.itemId ? { id: item.itemId } : {}),
+            encrypted_content: item.encryptedContent,
+            ...(summaryText
+              ? { summary: [{ type: "summary_text", text: summaryText }] }
+              : {}),
           });
         }
       }
@@ -370,6 +483,8 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     };
 
     Object.assign(requestParams, params.extraBody || {});
+    // 无状态响应：不落服务端存储（与 encrypted reasoning 回放配套）
+    requestParams.store = false;
 
     if (params.temperature !== undefined && params.temperature !== null) {
       requestParams.temperature = params.temperature;
@@ -413,7 +528,8 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
         params.thinkingEffort !== 'on'
       ) {
         // OpenAI Responses API 使用 reasoning.effort 参数；
-        // wire 值向能力服务查（缺省=档位名）
+        // wire 值向能力服务查（缺省=档位名）；summary=auto 让上游返回
+        // 可展示的思考摘要（同时是排查空 reasoning 的依据）。
         requestParams.reasoning = {
           effort:
             this.capability.resolveThinkingWireValue(
@@ -421,11 +537,19 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
               params.model,
               params.thinkingEffort,
             ) ?? params.thinkingEffort,
+          summary: "auto",
         };
       }
-      if (compat.includeEncryptedReasoning) {
-        requestParams.include = ["reasoning.encrypted_content"];
-      }
+    }
+
+    // include 与拼法 patch 正交：只要本次确实启用思考且类型声明要捕获密文，
+    // 就必须请求 encrypted_content（否则下一轮没有可回放的载荷）。
+    if (
+      compat.includeEncryptedReasoning &&
+      params.thinkingEffort &&
+      params.thinkingEffort !== "none"
+    ) {
+      requestParams.include = ["reasoning.encrypted_content"];
     }
 
     return requestParams;
@@ -469,6 +593,65 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     /** 最后一个「内容事件」类型：忽略 created/in_progress/metadata 这类信封事件。
      * 用于区分「内容已收齐只是缺 completed」与「真截断」。 */
     let lastContentEventType = "";
+
+    /**
+     * 加密推理回放载荷：按 reasoning item 收集 id/encrypted_content/summary。
+     * store:false 下，只有回传 encrypted_content 才能让下一轮保留推理上下文。
+     */
+    type ReasoningLane = {
+      itemId?: string;
+      encryptedContent?: string;
+      summary: string;
+    };
+    const reasoningLanes = new Map<string, ReasoningLane>();
+    let lastReasoningKey: string | undefined;
+    let anonymousReasoningSeq = 0;
+
+    const ensureReasoningLane = (itemId?: string): ReasoningLane => {
+      const key = itemId
+        ? `id:${itemId}`
+        : (lastReasoningKey ?? `anon:${anonymousReasoningSeq++}`);
+      let lane = reasoningLanes.get(key);
+      if (!lane) {
+        lane = { summary: "" };
+        reasoningLanes.set(key, lane);
+      }
+      if (itemId) lane.itemId = itemId;
+      lastReasoningKey = key;
+      return lane;
+    };
+
+    /** 从 item 上捕获完整密文/摘要（added/done/completed 都可能携带） */
+    const captureReasoningItem = (item: any): void => {
+      if (!item || item.type !== "reasoning") return;
+      const lane = ensureReasoningLane(
+        typeof item.id === "string" ? item.id : undefined,
+      );
+      if (
+        typeof item.encrypted_content === "string" &&
+        item.encrypted_content
+      ) {
+        lane.encryptedContent = item.encrypted_content;
+      }
+      const summary =
+        reasoningSummaryText(item.summary) ||
+        reasoningSummaryText(item.content);
+      if (summary) lane.summary = summary;
+    };
+
+    /** 收集可回放条目（只保留有密文的；summary 可为空） */
+    const collectedReasoningItems = (): ReasoningReplayItem[] =>
+      [...reasoningLanes.values()]
+        .filter(
+          (lane): lane is ReasoningLane & { encryptedContent: string } =>
+            typeof lane.encryptedContent === "string" &&
+            lane.encryptedContent.length > 0,
+        )
+        .map((lane) => ({
+          ...(lane.itemId ? { itemId: lane.itemId } : {}),
+          encryptedContent: lane.encryptedContent,
+          ...(lane.summary ? { summary: lane.summary } : {}),
+        }));
 
     // 每工具一条 lane。并发 function_call 不能共用一个“当前工具”指针：
     // output_index 是 Responses 流里 added/done/delta 都稳定携带的关联键
@@ -765,11 +948,21 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
           continue;
 
         case "response.reasoning_text.delta":
-        case "response.reasoning_summary_text.delta":
+          // 原始推理文本：仅驱动 UI 的 reasoning 块，不作为回放 summary
           for (const c of tracker.reasoningDelta(event.delta)) yield c;
           continue;
 
+        case "response.reasoning_summary_text.delta": {
+          const lane = ensureReasoningLane(
+            typeof event.item_id === "string" ? event.item_id : undefined,
+          );
+          if (typeof event.delta === "string") lane.summary += event.delta;
+          for (const c of tracker.reasoningDelta(event.delta)) yield c;
+          continue;
+        }
+
         case "response.output_item.added":
+          captureReasoningItem(event.item);
           for (const c of handleAdded(event.item, event.output_index)) yield c;
           continue;
 
@@ -790,6 +983,10 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
           continue;
 
         case "response.output_item.done":
+          if (event.item?.type === "reasoning") {
+            captureReasoningItem(event.item);
+            continue;
+          }
           if (event.item?.type === "function_call") {
             for (const c of handleFinal(
               typeof event.item.id === "string" ? event.item.id : undefined,
@@ -806,6 +1003,10 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
         case "response.completed":
         case "response.incomplete": {
           sawTerminal = true;
+          // completed 的 output[] 通常是加密 reasoning 的唯一完整来源
+          for (const item of event.response?.output ?? []) {
+            captureReasoningItem(item);
+          }
           for (const c of handleOutputArray(event.response?.output)) yield c;
           const incompleteReason = event.response?.incomplete_details?.reason;
           // 输出上限的统一语义是 length；model_context_window_exceeded 属于
@@ -950,7 +1151,14 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
         if (pendingUsage) {
           yield { type: "usage", usage: pendingUsage };
         }
-        yield { type: "finish", finishReason: "stop" };
+        {
+          const reasoningItems = collectedReasoningItems();
+          yield {
+            type: "finish",
+            finishReason: "stop",
+            ...(reasoningItems.length ? { reasoningItems } : {}),
+          };
+        }
         return;
       }
 
@@ -988,7 +1196,14 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     if (pendingUsage) {
       yield { type: "usage", usage: pendingUsage };
     }
-    yield { type: "finish", finishReason: pendingFinish || "stop" };
+    {
+      const reasoningItems = collectedReasoningItems();
+      yield {
+        type: "finish",
+        finishReason: pendingFinish || "stop",
+        ...(reasoningItems.length ? { reasoningItems } : {}),
+      };
+    }
   }
 
   /**
@@ -1023,6 +1238,7 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
 
     let index = 0;
     const outputs = response.output || [];
+    const reasoningItems: ReasoningReplayItem[] = [];
     for (const output of outputs) {
       if (output.type === "message") {
         const content = output.content?.[0];
@@ -1046,18 +1262,23 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
           },
         };
       } else if (output.type === "reasoning") {
-        const summary =
-          typeof output.summary === "string"
-            ? output.summary
-            : Array.isArray(output.summary)
-              ? output.summary.map((s: any) => s?.text || "").join("")
-              : output.summary;
+        const summary = reasoningSummaryText(output.summary);
         if (summary) {
           yield {
             type: "block_end",
             index: index++,
             block: { type: "reasoning", summary },
           };
+        }
+        if (
+          typeof output.encrypted_content === "string" &&
+          output.encrypted_content
+        ) {
+          reasoningItems.push({
+            ...(typeof output.id === "string" ? { itemId: output.id } : {}),
+            encryptedContent: output.encrypted_content,
+            ...(summary ? { summary } : {}),
+          });
         }
       }
     }
@@ -1082,6 +1303,7 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
           incompleteReason === "model_context_window_exceeded")
           ? "length"
           : "stop",
+      ...(reasoningItems.length ? { reasoningItems } : {}),
     };
   }
 

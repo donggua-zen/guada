@@ -1,6 +1,6 @@
 /**
  * thinkingFormat wire 断言：11 种 format × 开启/关闭/强度/门控 全量矩阵。
- * 行为逐行对齐 pi-ai openai-completions 的 thinkingFormat 分派。
+ * 行为覆盖 OpenAI-compatible 各家 thinkingFormat 的 wire 分派。
  */
 
 // 直接实例化适配器，绕过 Nest DI
@@ -228,7 +228,7 @@ describe('openai adapter thinkingFormat → wire 矩阵', () => {
         effort: 'high',
       });
     });
-    it('无映射 → 不发（对齐 pi-ai：`map[level]` 是 string 才发）', () => {
+    it('无映射 → 不发（仅当 map[level] 是非空字符串才发）', () => {
       const cap = makeCapabilityStub({ menu: ['none', 'high'] });
       const p = buildParams({ level: 'high', format: 'ant-ling', capability: cap });
       expect(p.reasoning).toBeUndefined();
@@ -316,21 +316,30 @@ describe('openai adapter thinkingFormat → wire 矩阵', () => {
       return req;
     }
 
-    it('强度档 → reasoning:{effort}', () => {
-      expect(buildResponseParams('high').reasoning).toEqual({ effort: 'high' });
+    it('强度档 → reasoning:{effort, summary:auto}', () => {
+      expect(buildResponseParams('high').reasoning).toEqual({
+        effort: 'high',
+        summary: 'auto',
+      });
     });
     it('关闭且可关 → reasoning:{effort: none}（Responses 协议无独立开关）', () => {
       expect(buildResponseParams('none').reasoning).toEqual({ effort: 'none' });
     });
     it('关闭但不可关 → 不发', () => {
       const p = buildResponseParams('high', { menu: ['low', 'high'] });
-      expect(p.reasoning).toEqual({ effort: 'high' });
+      expect(p.reasoning).toEqual({ effort: 'high', summary: 'auto' });
     });
-    it('includeEncryptedReasoning=true → include 加密推理内容', () => {
+    it('includeEncryptedReasoning=true 且本次启用思考 → include 加密推理内容', () => {
       expect(buildResponseParams('high', { includeEncrypted: true }).include).toEqual([
         'reasoning.encrypted_content',
       ]);
       expect(buildResponseParams('high').include).toBeUndefined();
+      // 关闭思考时不 include（非推理请求不需要密文）
+      expect(buildResponseParams('none', { includeEncrypted: true }).include).toBeUndefined();
+    });
+    it('所有 Responses 请求强制 store:false', () => {
+      expect(buildResponseParams('high').store).toBe(false);
+      expect(buildResponseParams(undefined).store).toBe(false);
     });
   });
 });

@@ -14,9 +14,14 @@ compat:
   thinkingFormat: qwen
 models:
   - modelName: deepseek-ai/DeepSeek-V3.2
-    supportsThinking: true
-    thinkingEfforts: [none, low, medium, high, xhigh]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
     config:
       inputCapabilities:
         - text
@@ -26,9 +31,14 @@ models:
         - tools
       contextWindow: 160000
   - modelName: deepseek-ai/DeepSeek-V3.1-Terminus
-    supportsThinking: true
-    thinkingEfforts: [none, low, medium, high, xhigh]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
     config:
       inputCapabilities:
         - text
@@ -38,8 +48,8 @@ models:
         - tools
       contextWindow: 160000
   - modelName: deepseek-ai/DeepSeek-R1
-    supportsThinking: false
     modelType: text
+    supportsThinking: false
     config:
       inputCapabilities:
         - text
@@ -48,10 +58,66 @@ models:
       features:
         - tools
       contextWindow: 160000
-  - modelName: Qwen/Qwen3.5-397B-A17B
-    supportsThinking: true
-    thinkingEfforts: [none, low, medium, high, xhigh]
+  - modelName: deepseek-ai/DeepSeek-V4-Flash
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - high
+      - max
+    compat:
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 393216
+  - modelName: zai-org/GLM-5.3
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 128000
+  - modelName: moonshotai/Kimi-K2.7-Code
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 262144
+      maxOutputTokens: 98304
+  - modelName: Qwen/Qwen3.5-397B-A17B
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
     config:
       inputCapabilities:
         - text
@@ -62,9 +128,14 @@ models:
         - tools
       contextWindow: 256000
   - modelName: Qwen/Qwen3.5-122B-A10B
-    supportsThinking: true
-    thinkingEfforts: [none, low, medium, high, xhigh]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
     config:
       inputCapabilities:
         - text
@@ -75,8 +146,8 @@ models:
         - tools
       contextWindow: 256000
   - modelName: Qwen/Qwen3-VL-32B-Instruct
-    supportsThinking: false
     modelType: text
+    supportsThinking: false
     config:
       inputCapabilities:
         - text
@@ -87,9 +158,14 @@ models:
         - tools
       contextWindow: 128000
   - modelName: Qwen/Qwen3-VL-235B-A22B-Thinking
-    supportsThinking: true
-    thinkingEfforts: [none, low, medium, high, xhigh]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+      - xhigh
     config:
       inputCapabilities:
         - text
@@ -100,8 +176,13 @@ models:
         - tools
       contextWindow: 256000
   - modelName: moonshotai/Kimi-K2-Thinking
-    supportsThinking: false
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    compat:
+      supportsReasoningEffort: false
     config:
       inputCapabilities:
         - text
@@ -112,7 +193,6 @@ models:
       contextWindow: 200000
   - modelName: Qwen/Qwen3-Embedding-8B
     modelType: embedding
-    supportsThinking: false
     config:
       contextWindow: 32000
       vectorDimensions: 4096

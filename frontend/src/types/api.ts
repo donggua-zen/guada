@@ -21,6 +21,12 @@ export interface ThinkingCompatConfig {
     chatTemplateKwargs?: Record<string, unknown>
     /** Responses 协议是否请求加密推理内容回传 */
     includeEncryptedReasoning?: boolean
+    /** Anthropic 思考字段形态；缺省 adaptive */
+    anthropicThinkingMode?: 'adaptive' | 'enabled-effort' | 'enabled-budget' | 'effort-only'
+    /** false = 任何情况都不发送 temperature */
+    supportsTemperature?: boolean
+    /** Gemini thinking 参数形态；缺省按模型名判定 */
+    geminiThinkingParam?: 'level' | 'budget'
 }
 
 /** 协议能力标记（与后端 ProtocolCapabilities 同构） */

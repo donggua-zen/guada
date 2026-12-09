@@ -1,0 +1,84 @@
+# xAI 类型目录（bundled 预置，随应用版本分发）
+# 此文件是「可添加供应商」模板与模型目录的权威数据；
+# 实例文件按 modelName 条目级继承并覆盖，目录更新自动流到未覆盖的实例
+type: xai
+name: xAI
+description: xAI 的 Grok 系列模型，支持 Responses 协议与加密推理回传。
+apiKeyUrl: https://console.x.ai/
+avatarUrl: xai.svg
+protocol: openai-response
+defaultApiUrl: https://api.x.ai/v1/
+compat:
+  includeEncryptedReasoning: true
+models:
+  - modelName: grok-4.3
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - low
+      - medium
+      - high
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 30000
+  - modelName: grok-4.5
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 500000
+      maxOutputTokens: 500000
+  - modelName: grok-4.6
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 500000
+      maxOutputTokens: 500000
+  - modelName: grok-4.7
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 500000
+      maxOutputTokens: 500000

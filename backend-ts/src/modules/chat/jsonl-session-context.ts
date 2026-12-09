@@ -486,6 +486,17 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
     revision: number,
   ): Promise<void> {
     if (!this.snapshot || added.length === 0) return;
+    // 修复复位标记会改变“标记之前的历史消息”的 L1 视图（签名/密文立即降级）。
+    // 增量只变换新增消息，无法回头改写旧视图 → 作废快照，下次全量重建。
+    if (
+      added.some(
+        (msg) =>
+          msg.role === 'assistant' && msg.metadata?.reasoningReplayReset,
+      )
+    ) {
+      this.snapshot = null;
+      return;
+    }
     // if (this.snapshot.transformKey !== this.transformKey()) {
     //   this.snapshot = null;
     //   return;

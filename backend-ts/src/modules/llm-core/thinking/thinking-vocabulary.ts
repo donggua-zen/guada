@@ -53,7 +53,7 @@ export const ALL_THINKING_EFFORTS: readonly ThinkingEffort[] = [
 /** 禁用档位（wire 语义：关闭思考） */
 export const THINKING_EFFORT_NONE: ThinkingEffort = 'none';
 
-/** 输入宽容归一：`off`（pi-ai 拼写）→ `none`；其余原样通过 */
+/** 输入宽容归一：`off`（兼容拼写）→ `none`；其余原样通过 */
 export function normalizeThinkingEffort(
   value: string,
 ): ThinkingEffort | undefined {
@@ -154,6 +154,16 @@ export function defaultSupportsReasoningEffort(format: ThinkingFormat): boolean 
   return FORMAT_SUPPORTS_REASONING_EFFORT[format];
 }
 
+/** Anthropic 思考字段形态（按模型声明，缺省 adaptive） */
+export type AnthropicThinkingMode =
+  | 'adaptive'
+  | 'enabled-effort'
+  | 'enabled-budget'
+  | 'effort-only';
+
+/** Gemini thinking 参数形态（缺省按模型名判定） */
+export type GeminiThinkingParam = 'level' | 'budget';
+
 /**
  * wire 兼容开关（即 `compat` 块；provider 级与模型条目级均可声明，
  * 模型条目 > 实例 provider > 类型卡）。只收思考域开关，非思考 compat
@@ -181,11 +191,26 @@ export interface ThinkingCompatConfig {
   /** chat-template 的 chat_template_kwargs（原样写入请求体） */
   chatTemplateKwargs?: Record<string, unknown>;
   /**
-   * Responses 协议是否请求 `include: ['reasoning.encrypted_content']`
-   * （无条件 include；默认关，OpenAI 官方系开启，第三方
-   * responses 端点可能不认该字段）。
+   * Responses 协议是否请求 `include: ['reasoning.encrypted_content']`。
+   * 默认关；开启后仅在本次确实启用思考时 include（见 adapter）。
    */
   includeEncryptedReasoning?: boolean;
+  /**
+   * Anthropic 思考字段形态：adaptive（默认）/ enabled+effort /
+   * enabled+budget / 只发 effort。用于不同 Anthropic-compatible 模型
+   * 对 thinking 字段的差异。
+   */
+  anthropicThinkingMode?: AnthropicThinkingMode;
+  /**
+   * 模型是否接受 temperature。false 时任何情况都不发送；
+   * 缺省 true（思考开启时仍会按 Anthropic 语义抑制，见 adapter）。
+   */
+  supportsTemperature?: boolean;
+  /**
+   * Gemini thinking 参数形态：level（Gemini 3+/4）或 budget（2.5/1.5）。
+   * 缺省按模型名判定。
+   */
+  geminiThinkingParam?: GeminiThinkingParam;
 }
 
 /** 合并后的生效 compat（resolveThinkingCompat 的输出） */
@@ -223,6 +248,16 @@ export function parseThinkingCompat(
     typeof src.includeEncryptedReasoning === 'boolean'
       ? src.includeEncryptedReasoning
       : undefined;
+  const anthropicThinkingMode = normalizeAnthropicThinkingMode(
+    src.anthropicThinkingMode,
+  );
+  const supportsTemperature =
+    typeof src.supportsTemperature === 'boolean'
+      ? src.supportsTemperature
+      : undefined;
+  const geminiThinkingParam = normalizeGeminiThinkingParam(
+    src.geminiThinkingParam,
+  );
   if (
     thinkingFormat === undefined &&
     supportsReasoningEffort === undefined &&
@@ -230,7 +265,10 @@ export function parseThinkingCompat(
     replayReasoningHistory === undefined &&
     chatTemplateKwargs === undefined &&
     chatTemplateArgs === undefined &&
-    includeEncryptedReasoning === undefined
+    includeEncryptedReasoning === undefined &&
+    anthropicThinkingMode === undefined &&
+    supportsTemperature === undefined &&
+    geminiThinkingParam === undefined
   ) {
     return undefined;
   }
@@ -250,7 +288,36 @@ export function parseThinkingCompat(
     ...(includeEncryptedReasoning !== undefined
       ? { includeEncryptedReasoning }
       : {}),
+    ...(anthropicThinkingMode !== undefined ? { anthropicThinkingMode } : {}),
+    ...(supportsTemperature !== undefined ? { supportsTemperature } : {}),
+    ...(geminiThinkingParam !== undefined ? { geminiThinkingParam } : {}),
   };
+}
+
+const ANTHROPIC_THINKING_MODES: readonly AnthropicThinkingMode[] = [
+  'adaptive',
+  'enabled-effort',
+  'enabled-budget',
+  'effort-only',
+];
+
+const GEMINI_THINKING_PARAMS: readonly GeminiThinkingParam[] = [
+  'level',
+  'budget',
+];
+
+function normalizeAnthropicThinkingMode(
+  value: unknown,
+): AnthropicThinkingMode | undefined {
+  if (typeof value !== 'string') return undefined;
+  return ANTHROPIC_THINKING_MODES.find((mode) => mode === value);
+}
+
+function normalizeGeminiThinkingParam(
+  value: unknown,
+): GeminiThinkingParam | undefined {
+  if (typeof value !== 'string') return undefined;
+  return GEMINI_THINKING_PARAMS.find((param) => param === value);
 }
 
 function parseTemplateValues(raw: unknown): Record<string, unknown> | undefined {

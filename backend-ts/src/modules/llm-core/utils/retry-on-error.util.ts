@@ -507,3 +507,65 @@ export async function executeWithRetry<T>(
   // Should not reach here, but just in case
   throw lastError;
 }
+
+/**
+ * 检测 Anthropic thinking signature 被上游拒绝的错误。
+ *
+ * 触发条件：HTTP 400 + 窄化的文案匹配。典型文案：
+ * - "Invalid `signature` in `thinking` block. The block is bound to a different conversation."
+ * - "This thinking block was not created in this conversation."
+ * - "thinking block cannot be modified" / "redacted_thinking ... invalid signature"
+ *
+ * 这类错误退避重试无用：必须去掉历史签名后重建请求（adapter 内一次性修复）。
+ * 刻意不把任意 400 / thinking budget 错误当作可修复，避免误删历史。
+ */
+export function isInvalidThinkingSignatureError(error: any): boolean {
+  if (!error) return false;
+  if (readErrorHttpStatus(error) !== 400) return false;
+
+  const text = collectErrorText(error).toLowerCase();
+  if (!text) return false;
+  const plain = text.replaceAll("`", "");
+
+  if (plain.includes("signature in thinking block")) return true;
+  if (text.includes("bound to a different conversation")) return true;
+  if (text.includes("not created in this conversation")) return true;
+
+  const namesThinking =
+    plain.includes("thinking block") ||
+    text.includes("`thinking`") ||
+    text.includes("redacted_thinking");
+  const namesSignature =
+    plain.includes("cannot be modified") || plain.includes("invalid signature");
+  return namesThinking && namesSignature;
+}
+
+function readErrorHttpStatus(error: any): number | undefined {
+  let cursor: any = error;
+  for (let depth = 0; cursor && depth < 4; depth++) {
+    const status =
+      cursor.status ?? cursor.statusCode ?? cursor.response?.status;
+    if (typeof status === "number") return status;
+    cursor = cursor.cause;
+  }
+  return undefined;
+}
+
+function collectErrorText(error: any): string {
+  const parts: string[] = [];
+  let cursor: any = error;
+  for (let depth = 0; cursor && depth < 4; depth++) {
+    if (typeof cursor === "string") {
+      parts.push(cursor);
+      break;
+    }
+    if (typeof cursor.message === "string") parts.push(cursor.message);
+    if (typeof cursor.error?.message === "string") {
+      parts.push(cursor.error.message);
+    }
+    const responseMessage = cursor.response?.data?.error?.message;
+    if (typeof responseMessage === "string") parts.push(responseMessage);
+    cursor = cursor.cause;
+  }
+  return parts.join(" ");
+}

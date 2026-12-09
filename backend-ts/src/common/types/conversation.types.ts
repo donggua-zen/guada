@@ -111,6 +111,36 @@ export interface ReasoningBlock {
   timing?: BlockTiming;
 }
 
+/**
+ * 推理回放载荷（OpenAI Responses `reasoning` item）。
+ *
+ * `encryptedContent` 是上游签发的、与当前模型/账号绑定的不透明密文；只有
+ * 同模型回放时才可原样带回，跨模型必须在 L1 管线清理（见
+ * message-transform.pipeline 的 stripReasoning/degradeReasoning）。
+ */
+export interface ReasoningReplayItem {
+  /** 上游 reasoning item id（部分兼容网关省略） */
+  itemId?: string;
+  /** OpenAI Responses 加密推理内容 */
+  encryptedContent?: string;
+  /** 可展示的推理摘要（回放时作为 summary_text 附带） */
+  summary?: string;
+}
+
+/**
+ * 推理回放复位标记。
+ *
+ * 写在“去掉签名/密文后修复重试成功”的那条 assistant 消息 metadata 上，
+ * 语义：该消息之前的历史推理不再保真回放（签名/密文与生成时的前缀绑定，
+ * 前缀被上游拒绝后只能永久降级，避免每轮重复失败）。
+ */
+export interface ReasoningReplayReset {
+  /** 触发复位的协议（anthropic / openai-response） */
+  protocol: string;
+  /** 诊断原因（invalid_signature / invalid_encrypted_content 等） */
+  reason: string;
+}
+
 /** 模型请求的工具调用 */
 export interface ToolCallBlock {
   type: 'tool-call';
@@ -127,6 +157,11 @@ export interface ToolCallBlock {
    * （非流式路径与历史数据没有该字段）。false 时工具一律不执行。
    */
   argumentsComplete?: boolean;
+  /**
+   * Gemini 3+/4 的 thought signature：与 functionCall part 绑定，
+   * 多轮工具调用必须原样回传。跨模型时由 L1 管线清理。
+   */
+  thoughtSignature?: string;
   timing?: BlockTiming;
 }
 

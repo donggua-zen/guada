@@ -3,6 +3,11 @@ import {
   ConfigFragments,
   mergeConfig,
 } from './utils/model-config.helper';
+import type {
+  ThinkingCompatConfig,
+  ThinkingEffortMap,
+  ThinkingEffortPatch,
+} from './thinking/thinking-vocabulary';
 
 /**
  * 模型预设定义
@@ -20,6 +25,14 @@ export interface ModelPreset {
   supportsThinking?: boolean;
   /** 强度档位菜单（仅 supportsThinking: true 时有意义；可含 on，可不含 none=不可关） */
   thinkingEfforts?: string[];
+  /** 档位→wire 值映射（与模型条目 thinkingEffortsMap 同语义） */
+  thinkingEffortsMap?: ThinkingEffortMap;
+  /** 档位→JSON merge patch（与模型条目 thinkingEffortsPatch 同语义） */
+  thinkingEffortsPatch?: ThinkingEffortPatch;
+  /** 拼法表达式（CEL，存在时接管思考字段写入） */
+  thinkingPatchExpr?: string;
+  /** wire 兼容开关（preset 为最低优先级，模型/实例/类型卡可覆盖） */
+  compat?: ThinkingCompatConfig;
 }
 
 // ── 内联配置片段（ConfigFragments 中缺失的值） ──────────
@@ -37,9 +50,11 @@ const Out128K = ConfigFragments.MaxOutput._128K;
 const Out131K = ConfigFragments.MaxOutput._131K;
 const Out384K = ConfigFragments.MaxOutput._384K;
 const C131K = { contextWindow: 131072 };
+const C65K = { contextWindow: 65536 };
 const C204K = { contextWindow: 204800 };
 const C262K = { contextWindow: 262144 };
 const C300K = { contextWindow: 300000 };
+const C272K = { contextWindow: 272000 };
 const C500K = { contextWindow: 500000 };
 const C128K = ConfigFragments.ContextWindow._128K;
 const Out65K = { maxOutputTokens: 65536 };
@@ -66,8 +81,7 @@ const Dim3072 = { vectorDimensions: 3072 };
  *   supportsThinking: false = 不能思考（无需档位字段）。
  *
  * 数据截至 2026-10，覆盖各供应商最新在售模型系列。
- * V4.1 / GLM-5.3 / Step 5 系的数据取自 @earendil-works/pi-ai
- * 模型目录与阶跃星辰官方文档。
+ * V4.1 / GLM-5.3 / Step 5 系的数据来自公开模型目录与厂商官方文档。
  */
 export const MODEL_PRESETS: ModelPreset[] = [
   // ════════════════════════════════════════════════════════
@@ -76,6 +90,69 @@ export const MODEL_PRESETS: ModelPreset[] = [
   //  GPT-4o 仍在 API 中可用（ChatGPT 端 2026-02 退役）
   //  o3/o4-mini API 仍可用
   // ════════════════════════════════════════════════════════
+  {
+    id: 'gpt-6.1-terra',
+    label: 'GPT-6.1 Terra',
+    patterns: [/^gpt-6\.1-terra/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    thinkingEffortsMap: { none: 'none', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+  },
+  {
+    id: 'gpt-6.1-sol',
+    label: 'GPT-6.1 Sol',
+    patterns: [/^gpt-6\.1-sol/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+  },
+  {
+    id: 'gpt-6-astra',
+    label: 'GPT-6 Astra',
+    patterns: [/^gpt-6-astra/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+  },
+  {
+    id: 'gpt-6-luna',
+    label: 'GPT-6 Luna',
+    patterns: [/^gpt-6-luna/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    thinkingEffortsMap: { none: 'none', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+  },
+  {
+    id: 'gpt-6-sol',
+    label: 'GPT-6 Sol',
+    patterns: [/^gpt-6-sol/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    thinkingEffortsMap: { none: 'none', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+  },
   {
     id: 'gpt-5.6',
     label: 'GPT-5.6',
@@ -86,7 +163,20 @@ export const MODEL_PRESETS: ModelPreset[] = [
       ConfigFragments.WithTools, C1M, Out128K,
     ),
     supportsThinking: true,
-    thinkingEfforts: ['low', 'medium', 'high'],
+    thinkingEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    thinkingEffortsMap: { none: 'none', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+  },
+  {
+    id: 'gpt-5.5-pro',
+    label: 'GPT-5.5 Pro',
+    patterns: [/^gpt-5\.5-pro/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['medium', 'high', 'xhigh'],
   },
   {
     id: 'gpt-5.5',
@@ -95,10 +185,37 @@ export const MODEL_PRESETS: ModelPreset[] = [
     modeType: 'text',
     config: mergeConfig(
       ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C272K, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
+    thinkingEffortsMap: { none: 'none', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' },
+  },
+  {
+    id: 'gpt-5.4-pro',
+    label: 'GPT-5.4 Pro',
+    patterns: [/^gpt-5\.4-pro/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, Out128K,
     ),
     supportsThinking: true,
-    thinkingEfforts: ['low', 'medium', 'high'],
+    thinkingEfforts: ['medium', 'high', 'xhigh'],
+  },
+  {
+    id: 'gpt-5.4-mini',
+    label: 'GPT-5.4 mini/nano',
+    patterns: [/^gpt-5\.4-(mini|nano)/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools,
+      ConfigFragments.ContextWindow._400K, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
+    thinkingEffortsMap: { none: 'none', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' },
   },
   {
     id: 'gpt-5.4',
@@ -107,10 +224,11 @@ export const MODEL_PRESETS: ModelPreset[] = [
     modeType: 'text',
     config: mergeConfig(
       ConfigFragments.Multimodal, ConfigFragments.TextOutput,
-      ConfigFragments.WithTools, C1M, Out128K,
+      ConfigFragments.WithTools, C272K, Out128K,
     ),
     supportsThinking: true,
-    thinkingEfforts: ['low', 'medium', 'high'],
+    thinkingEfforts: ['none', 'low', 'medium', 'high', 'xhigh'],
+    thinkingEffortsMap: { none: 'none', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh' },
   },
   {
     id: 'gpt-5-mini',
@@ -123,7 +241,45 @@ export const MODEL_PRESETS: ModelPreset[] = [
       ConfigFragments.ContextWindow._400K, Out64K,
     ),
     supportsThinking: true,
-    thinkingEfforts: ['low', 'medium', 'high'],
+    thinkingEfforts: ['minimal', 'low', 'medium', 'high'],
+  },
+  {
+    id: 'gpt-5-chat-latest',
+    label: 'GPT-5 chat-latest',
+    patterns: [/^gpt-5-chat-latest/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools,
+      ConfigFragments.ContextWindow._128K, Out16K,
+    ),
+    supportsThinking: false,
+  },
+  {
+    id: 'gpt-5-pro',
+    label: 'GPT-5 Pro',
+    patterns: [/^gpt-5-pro/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools,
+      ConfigFragments.ContextWindow._400K, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['high'],
+  },
+  {
+    id: 'gpt-5',
+    label: 'GPT-5',
+    patterns: [/^gpt-5$/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools,
+      ConfigFragments.ContextWindow._400K, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['minimal', 'low', 'medium', 'high'],
   },
   {
     id: 'gpt-5-general',
@@ -135,7 +291,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
       ConfigFragments.WithTools, C1M, Out128K,
     ),
     supportsThinking: true,
-    thinkingEfforts: ['low', 'medium', 'high'],
+    thinkingEfforts: ['minimal', 'low', 'medium', 'high'],
   },
   {
     id: 'o-series',
@@ -236,7 +392,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
       ConfigFragments.WithTools, C1M, Out128K,
     ),
     supportsThinking: true,
-    thinkingEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    thinkingEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   },
   {
     id: 'claude-mythos',
@@ -248,7 +404,72 @@ export const MODEL_PRESETS: ModelPreset[] = [
       ConfigFragments.WithTools, C1M, Out128K,
     ),
     supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+  },
+  {
+    id: 'claude-opus-4-5',
+    label: 'Claude Opus 4.5',
+    patterns: [/claude.*opus[-_.]?4[-_.]5/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C200K, Out64K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'low', 'medium', 'high'],
+    compat: { anthropicThinkingMode: 'enabled-budget' },
+  },
+  {
+    id: 'claude-sonnet-4-5',
+    label: 'Claude Sonnet 4.5',
+    patterns: [/claude.*sonnet[-_.]?4[-_.]5/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C200K, Out64K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'low', 'medium', 'high'],
+    compat: { anthropicThinkingMode: 'enabled-budget' },
+  },
+  {
+    id: 'claude-opus-5-5',
+    label: 'Claude Opus 5.5',
+    patterns: [/claude.*opus[-_.]?5[-_.]5/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    compat: { supportsTemperature: false },
+  },
+  {
+    id: 'claude-sonnet-5-5',
+    label: 'Claude Sonnet 5.5',
+    patterns: [/claude.*sonnet[-_.]?5[-_.]5/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    compat: { supportsTemperature: false },
+  },
+  {
+    id: 'claude-haiku-5-5',
+    label: 'Claude Haiku 5.5',
+    patterns: [/claude.*haiku[-_.]?5[-_.]5/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out128K,
+    ),
+    supportsThinking: true,
     thinkingEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+    compat: { supportsTemperature: false },
   },
   {
     id: 'claude-opus-5',
@@ -340,6 +561,43 @@ export const MODEL_PRESETS: ModelPreset[] = [
   //  3.1+ 支持 thinkingLevel；2.5 及以下不支持
   // ════════════════════════════════════════════════════════
   {
+    id: 'gemini-4',
+    label: 'Gemini 4',
+    patterns: [/^gemini-?4/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out32K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'high'],
+  },
+  {
+    id: 'gemini-3.1-flash-lite-image',
+    label: 'Gemini 3.1 Flash Lite Image',
+    patterns: [/gemini.*3\.1.*flash-lite-image/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal,
+      { outputCapabilities: ['text', 'image'] },
+      ConfigFragments.WithTools, C65K, { maxOutputTokens: 4096 },
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['minimal', 'high'],
+  },
+  {
+    id: 'gemini-3.7-3.8-flash',
+    label: 'Gemini 3.7/3.8 Flash',
+    patterns: [/gemini.*3\.[78].*flash/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out64K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'high'],
+  },
+  {
     id: 'gemini-3-pro',
     label: 'Gemini 3.x Pro',
     patterns: [/gemini-3.*pro/, /gemini.*3\.1.*pro/],
@@ -365,14 +623,16 @@ export const MODEL_PRESETS: ModelPreset[] = [
   },
   {
     id: 'gemini-2.5',
-    label: 'Gemini 2.5 (no thinking)',
+    label: 'Gemini 2.5',
     patterns: [/gemini.*2\.5/],
     modeType: 'text',
     config: mergeConfig(
       ConfigFragments.Multimodal, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, Out64K,
     ),
-    supportsThinking: false,
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'low', 'medium', 'high'],
+    compat: { geminiThinkingParam: 'budget' },
   },
   {
     id: 'gemma-4',
@@ -420,14 +680,15 @@ export const MODEL_PRESETS: ModelPreset[] = [
   {
     id: 'deepseek-v4.1-flash',
     label: 'DeepSeek V4.1 Flash',
-    patterns: [/deepseek.*4\.1/, /deepseek-flash/],
+    patterns: [/deepseek.*4\.1.*flash/, /deepseek-flash/],
     modeType: 'text',
+    compat: { thinkingFormat: 'deepseek' },
     config: mergeConfig(
       ConfigFragments.Multimodal, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, Out384K,
     ),
     supportsThinking: true,
-    // V4.1 起思考档位无 off（pi-ai thinkingLevelMap）→ 推理常开
+    // V4.1 起思考档位无 off（公开模型目录的档位映射）→ 推理常开
     thinkingEfforts: ['low', 'high', 'max'],
   },
   {
@@ -435,8 +696,22 @@ export const MODEL_PRESETS: ModelPreset[] = [
     label: 'DeepSeek V4 Pro',
     patterns: [/deepseek.*v4.*pro/],
     modeType: 'text',
+    compat: { thinkingFormat: 'deepseek' },
     config: mergeConfig(
       ConfigFragments.TextOnly, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out384K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'high', 'max'],
+  },
+  {
+    id: 'deepseek-v4-flash',
+    label: 'DeepSeek V4 Flash (alias)',
+    patterns: [/deepseek.*v4.*flash/],
+    modeType: 'text',
+    compat: { thinkingFormat: 'deepseek' },
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, Out384K,
     ),
     supportsThinking: true,
@@ -447,6 +722,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     label: 'DeepSeek V4',
     patterns: [/deepseek.*v4/],
     modeType: 'text',
+    compat: { thinkingFormat: 'deepseek' },
     config: mergeConfig(
       ConfigFragments.TextOnly, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, Out384K,
@@ -459,6 +735,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     label: 'DeepSeek R1 / Reasoner',
     patterns: [/deepseek.*r1/, /deepseek-reasoner/],
     modeType: 'text',
+    compat: { thinkingFormat: 'deepseek' },
     config: mergeConfig(
       ConfigFragments.TextOnly, ConfigFragments.TextOutput,
       ConfigFragments.WithTools,
@@ -472,6 +749,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     label: 'DeepSeek Chat (V3+)',
     patterns: [/deepseek-chat/, /deepseek.*v3/],
     modeType: 'text',
+    compat: { thinkingFormat: 'deepseek' },
     config: mergeConfig(
       ConfigFragments.TextOnly, ConfigFragments.TextOutput,
       ConfigFragments.WithTools,
@@ -500,10 +778,91 @@ export const MODEL_PRESETS: ModelPreset[] = [
   //  稳定别名: qwen-plus / qwen-turbo (1M context)
   // ════════════════════════════════════════════════════════
   {
+    id: 'qwen3.8-omni-flash',
+    label: 'Qwen3.8 Omni Flash',
+    patterns: [/qwen3\.8.*omni/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C65K,
+      { maxOutputTokens: 16384 },
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    thinkingEffortsMap: { none: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    compat: { thinkingFormat: 'openai', supportsReasoningEffort: true },
+  },
+  {
+    id: 'qwen3.8',
+    label: 'Qwen3.8 Max/Flash',
+    patterns: [/qwen3\.8/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out131K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'xhigh'],
+    compat: { thinkingFormat: 'openai', supportsReasoningEffort: true },
+  },
+  {
+    id: 'qwen3.7',
+    label: 'Qwen3.7',
+    patterns: [/qwen3\.7/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out131K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'on'],
+    compat: { thinkingFormat: 'qwen', supportsReasoningEffort: false },
+  },
+  {
+    id: 'qwen3.6-3.5',
+    label: 'Qwen3.6/3.5 Plus/Flash',
+    patterns: [/qwen3\.[56]-(plus|flash)/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out65K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'on'],
+    compat: { thinkingFormat: 'qwen', supportsReasoningEffort: false },
+  },
+  {
+    id: 'qwen3-max',
+    label: 'Qwen3 Max',
+    patterns: [/^qwen3-max/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.TextOnly, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C262K, Out65K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'on'],
+    compat: { thinkingFormat: 'qwen', supportsReasoningEffort: false },
+  },
+  {
+    id: 'qwen3-vl-plus',
+    label: 'Qwen3 VL Plus',
+    patterns: [/qwen3.*vl/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C262K, Out32K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'on'],
+    compat: { thinkingFormat: 'qwen', supportsReasoningEffort: false },
+  },
+  {
     id: 'qwen-max',
     label: 'Qwen Max',
     patterns: [/qwen.*max/, /qwen3.*max/],
     modeType: 'text',
+    compat: { thinkingFormat: 'qwen', supportsReasoningEffort: false },
     config: mergeConfig(
       ConfigFragments.TextOnly, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C256K, Out8K,
@@ -516,6 +875,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     label: 'Qwen Plus',
     patterns: [/qwen.*plus/, /qwen3.*plus/],
     modeType: 'text',
+    compat: { thinkingFormat: 'qwen', supportsReasoningEffort: false },
     config: mergeConfig(
       ConfigFragments.Multimodal, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, Out8K,
@@ -539,6 +899,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     label: 'Qwen VL (multimodal)',
     patterns: [/qwen.*vl/, /qwen3.*vl/],
     modeType: 'text',
+    compat: { thinkingFormat: 'qwen', supportsReasoningEffort: false },
     config: mergeConfig(
       ConfigFragments.Multimodal, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C256K, Out8K,
@@ -565,6 +926,62 @@ export const MODEL_PRESETS: ModelPreset[] = [
   //  K2.7-Code (2026-06) 编码专用, 强制思考模式不可调节
   //  K2 系列已于 2026-05 退役
   // ════════════════════════════════════════════════════════
+  {
+    id: 'kimi-k3.1',
+    label: 'Kimi K3.1',
+    patterns: [/kimi.*k3\.1/, /^k3\.1/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out131K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'high', 'max'],
+    compat: {
+      thinkingFormat: 'openai',
+      supportsReasoningEffort: true,
+      requiresReasoningContentOnAssistantMessages: true,
+    },
+  },
+  {
+    id: 'kimi-k2.7-code',
+    label: 'Kimi K2.7 Code',
+    patterns: [/kimi.*k2\.7.*code/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C262K, { maxOutputTokens: 262144 },
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['on'],
+    compat: { thinkingFormat: 'deepseek', supportsReasoningEffort: false },
+  },
+  {
+    id: 'kimi-k2.7',
+    label: 'Kimi K2.7',
+    patterns: [/kimi.*k2\.7/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C262K, { maxOutputTokens: 262144 },
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'on'],
+    compat: { thinkingFormat: 'deepseek', supportsReasoningEffort: false },
+  },
+  {
+    id: 'kimi-k2.6',
+    label: 'Kimi K2.6',
+    patterns: [/kimi.*k2\.6/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C262K, { maxOutputTokens: 262144 },
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'on'],
+    compat: { thinkingFormat: 'deepseek', supportsReasoningEffort: false },
+  },
   {
     id: 'kimi-k3-256k',
     label: 'Kimi K3 (256K)',
@@ -647,6 +1064,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     ),
     supportsThinking: true,
     thinkingEfforts: ['low', 'high', 'max'],
+    compat: { thinkingFormat: 'zai', supportsReasoningEffort: true },
   },
   {
     id: 'glm-5.3',
@@ -660,6 +1078,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     ),
     supportsThinking: true,
     thinkingEfforts: ['low', 'high', 'max'],
+    compat: { thinkingFormat: 'zai', supportsReasoningEffort: true },
   },
   {
     id: 'glm-5.2',
@@ -673,43 +1092,59 @@ export const MODEL_PRESETS: ModelPreset[] = [
     ),
     supportsThinking: true,
     thinkingEfforts: ['none', 'high', 'max'],
+    compat: { thinkingFormat: 'zai', supportsReasoningEffort: true },
+  },
+  {
+    id: 'glm-5.1',
+    label: 'GLM-5.1',
+    patterns: [/glm-?5\.1/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.TextOnly, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C200K, Out64K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'on'],
   },
   {
     id: 'glm-5',
     label: 'GLM-5',
     patterns: [/glm-?5/],
     modeType: 'text',
+    compat: { thinkingFormat: 'zai', supportsReasoningEffort: false },
     config: mergeConfig(
       ConfigFragments.Multimodal, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C200K, Out8K,
     ),
     supportsThinking: true,
-    thinkingEfforts: ['none', 'low', 'medium', 'high'],
+    thinkingEfforts: ['none', 'on'],
   },
   {
     id: 'glm-4.7',
     label: 'GLM-4.7',
     patterns: [/glm-?4\.7/],
     modeType: 'text',
+    compat: { thinkingFormat: 'zai', supportsReasoningEffort: false },
     config: mergeConfig(
       ConfigFragments.Multimodal, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C200K, Out8K,
     ),
     supportsThinking: true,
-    thinkingEfforts: ['none', 'low', 'medium', 'high'],
+    thinkingEfforts: ['none', 'on'],
   },
   {
     id: 'glm-4.5',
     label: 'GLM-4.5',
     patterns: [/glm-?4\.5/],
     modeType: 'text',
+    compat: { thinkingFormat: 'zai', supportsReasoningEffort: false },
     config: mergeConfig(
       ConfigFragments.Multimodal, ConfigFragments.TextOutput,
       ConfigFragments.WithTools,
       ConfigFragments.ContextWindow._128K, Out8K,
     ),
     supportsThinking: true,
-    thinkingEfforts: ['none', 'low', 'medium', 'high'],
+    thinkingEfforts: ['none', 'on'],
   },
   {
     id: 'glm-4-general',
@@ -730,6 +1165,43 @@ export const MODEL_PRESETS: ModelPreset[] = [
   //  grok-4.5 走 Responses 协议并声明低/中/高三档；4.3/4.6 为纯开关型
   //  （supportsReasoningEffort: false），本库统一按开关型处理
   // ════════════════════════════════════════════════════════
+  {
+    id: 'grok-4.7',
+    label: 'Grok 4.7',
+    patterns: [/grok-?4\.7/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C500K, Out500K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'high', 'xhigh'],
+  },
+  {
+    id: 'grok-4.6',
+    label: 'Grok 4.6',
+    patterns: [/grok-?4\.6/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C500K, Out500K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'high', 'xhigh'],
+  },
+  {
+    id: 'grok-4.3',
+    label: 'Grok 4.3',
+    patterns: [/grok-?4\.3/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M,
+      { maxOutputTokens: 30000 },
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'low', 'medium', 'high'],
+  },
   {
     id: 'grok-4.5',
     label: 'Grok 4.5',
@@ -760,10 +1232,21 @@ export const MODEL_PRESETS: ModelPreset[] = [
 
   // ════════════════════════════════════════════════════════
   //  MiniMax
-  //  M3 (1M, 多模态) → M2.7 (205K, 纯文本) → M2.5/M2.1/M2
-  //  走 Anthropic 协议。思考声明沿用卡片既有约定：M 系默认始终思考、
-  //  无档位可调 → supportsThinking: false（不发参数、不回传推理）。
+  //  M3.1 (1M, 多模态) → M3 (1M) → M2.7 (205K, 纯文本) → M2.5/M2.1/M2
+  //  走 Anthropic 协议：M3.x 用 adaptive，M2.x 用 budget。
   // ════════════════════════════════════════════════════════
+  {
+    id: 'minimax-m3.1',
+    label: 'MiniMax M3.1',
+    patterns: [/minimax.*m3\.1/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, { maxOutputTokens: 524288 },
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+  },
   {
     id: 'minimax-m3',
     label: 'MiniMax M3',
@@ -771,9 +1254,10 @@ export const MODEL_PRESETS: ModelPreset[] = [
     modeType: 'text',
     config: mergeConfig(
       ConfigFragments.Multimodal, ConfigFragments.TextOutput,
-      ConfigFragments.WithTools, C1M, Out128K,
+      ConfigFragments.WithTools, C1M, { maxOutputTokens: 512000 },
     ),
-    supportsThinking: false,
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'low', 'medium', 'high'],
   },
   {
     id: 'minimax-m2.7',
@@ -784,7 +1268,9 @@ export const MODEL_PRESETS: ModelPreset[] = [
       ConfigFragments.TextOnly, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C204K, Out131K,
     ),
-    supportsThinking: false,
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'low', 'medium', 'high'],
+    compat: { anthropicThinkingMode: 'enabled-budget' },
   },
   {
     id: 'minimax-general',
@@ -804,6 +1290,19 @@ export const MODEL_PRESETS: ModelPreset[] = [
   //  compat 走 deepseek 拼法（requiresReasoningContentOnAssistantMessages）
   // ════════════════════════════════════════════════════════
   {
+    id: 'mimo-v2.6',
+    label: 'MiMo v2.6',
+    patterns: [/mimo.*v2\.6/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out131K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['none', 'high'],
+    compat: { thinkingFormat: 'deepseek', supportsReasoningEffort: false },
+  },
+  {
     id: 'mimo-v2.5',
     label: 'MiMo v2.5',
     patterns: [/mimo.*v2\.5/],
@@ -813,7 +1312,8 @@ export const MODEL_PRESETS: ModelPreset[] = [
       ConfigFragments.WithTools, C1M, Out131K,
     ),
     supportsThinking: true,
-    thinkingEfforts: ['none', 'on'],
+    thinkingEfforts: ['none', 'high'],
+    compat: { thinkingFormat: 'deepseek', supportsReasoningEffort: false },
   },
   {
     id: 'mimo-v2',
@@ -1262,5 +1762,11 @@ export function getAllPresets() {
     config: p.config,
     supportsThinking: p.supportsThinking,
     thinkingEfforts: p.thinkingEfforts ?? [],
+    ...(p.thinkingEffortsMap ? { thinkingEffortsMap: p.thinkingEffortsMap } : {}),
+    ...(p.thinkingEffortsPatch
+      ? { thinkingEffortsPatch: p.thinkingEffortsPatch }
+      : {}),
+    ...(p.thinkingPatchExpr ? { thinkingPatchExpr: p.thinkingPatchExpr } : {}),
+    ...(p.compat ? { compat: p.compat } : {}),
   }));
 }

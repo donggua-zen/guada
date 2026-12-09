@@ -13,10 +13,155 @@ defaultApiUrl: https://open.bigmodel.cn/api/paas/v4/
 compat:
   thinkingFormat: zai
 models:
+  - modelName: GLM-5.3
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - high
+      - max
+    compat:
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000
+  - modelName: GLM-5.3-Flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - high
+      - max
+    compat:
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+        - image
+        - video
+        - pdf
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000
+  - modelName: GLM-5.3-FlashX
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - high
+      - max
+    compat:
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+        - image
+        - video
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000
+  - modelName: GLM-5.3-Highspeed
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - high
+      - max
+    compat:
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000
+  - modelName: GLM-5.2
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - high
+      - max
+    compat:
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000
+  - modelName: GLM-5.2-Highspeed
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - high
+      - max
+    compat:
+      supportsReasoningEffort: true
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1000000
+      maxOutputTokens: 128000
+  - modelName: GLM-5.1
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 200000
+      maxOutputTokens: 64000
+  - modelName: GLM-5.1-Highspeed
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 200000
+      maxOutputTokens: 64000
   - modelName: GLM-5
-    supportsThinking: true
-    thinkingEfforts: [none, on]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
     config:
       inputCapabilities:
         - text
@@ -25,11 +170,13 @@ models:
       features:
         - tools
       contextWindow: 200000
-      maxOutputTokens: 128000
+      maxOutputTokens: 64000
   - modelName: GLM-5-Turbo
-    supportsThinking: true
-    thinkingEfforts: [none, on]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
     config:
       inputCapabilities:
         - text
@@ -38,24 +185,30 @@ models:
       features:
         - tools
       contextWindow: 200000
-      maxOutputTokens: 128000
-  - modelName: GLM-4-Plus
-    supportsThinking: true
-    thinkingEfforts: [none, on]
+      maxOutputTokens: 64000
+  - modelName: GLM-5V-Turbo
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
     config:
       inputCapabilities:
         - text
+        - image
+        - video
       outputCapabilities:
         - text
       features:
         - tools
       contextWindow: 200000
-      maxOutputTokens: 128000
+      maxOutputTokens: 131072
   - modelName: GLM-4.7
-    supportsThinking: true
-    thinkingEfforts: [none, on]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
     config:
       inputCapabilities:
         - text
@@ -64,11 +217,28 @@ models:
       features:
         - tools
       contextWindow: 200000
-      maxOutputTokens: 128000
+      maxOutputTokens: 131072
+  - modelName: GLM-4.7-Flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 200000
+      maxOutputTokens: 131072
   - modelName: GLM-4.7-FlashX
-    supportsThinking: true
-    thinkingEfforts: [none, on]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
     config:
       inputCapabilities:
         - text
@@ -77,11 +247,106 @@ models:
       features:
         - tools
       contextWindow: 200000
-      maxOutputTokens: 128000
+      maxOutputTokens: 131072
   - modelName: GLM-4.6
-    supportsThinking: true
-    thinkingEfforts: [none, on]
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 200000
+      maxOutputTokens: 131072
+  - modelName: GLM-4.6V
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131072
+      maxOutputTokens: 32768
+  - modelName: GLM-4.6V-Flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131072
+      maxOutputTokens: 32768
+  - modelName: GLM-4.6V-FlashX
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131072
+      maxOutputTokens: 32768
+  - modelName: GLM-4.5
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131072
+      maxOutputTokens: 98304
+  - modelName: GLM-4.5-Air
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131072
+      maxOutputTokens: 98304
+  - modelName: GLM-4-Plus
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
     config:
       inputCapabilities:
         - text
@@ -91,10 +356,12 @@ models:
         - tools
       contextWindow: 200000
       maxOutputTokens: 128000
-  - modelName: GLM-4.5
-    supportsThinking: true
-    thinkingEfforts: [none, on]
+  - modelName: GLM-4-Flash-250414
     modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
     config:
       inputCapabilities:
         - text
@@ -102,5 +369,104 @@ models:
         - text
       features:
         - tools
-      contextWindow: 128000
-      maxOutputTokens: 96000
+      contextWindow: 131072
+      maxOutputTokens: 16384
+  - modelName: GLM-4-FlashX-250414
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131072
+      maxOutputTokens: 16384
+  - modelName: GLM-4V-Flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 16384
+      maxOutputTokens: 1024
+  - modelName: GLM-4.1V-Thinking-Flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 65536
+      maxOutputTokens: 32768
+  - modelName: GLM-4.1V-Thinking-FlashX
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - none
+      - 'on'
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 65536
+      maxOutputTokens: 32768
+  - modelName: codegeex-4
+    modelType: text
+    supportsThinking: false
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 131072
+      maxOutputTokens: 32768
+  - modelName: charglm-4
+    modelType: text
+    supportsThinking: false
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 8192
+      maxOutputTokens: 4096
+  - modelName: emohaa
+    modelType: text
+    supportsThinking: false
+    config:
+      inputCapabilities:
+        - text
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 8192
+      maxOutputTokens: 4096
