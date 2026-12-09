@@ -14,6 +14,7 @@ import { defineComponent, h, type PropType, type VNode } from 'vue'
 import type { RootContent } from 'mdast'
 import MarkdownCode from './MarkdownCode.vue'
 import MarkdownImageCard from './MarkdownImageCard.vue'
+import MarkdownMath from './MarkdownMath.vue'
 
 /** 渲染上下文：随树下沉，避免每个组件各自算一遍 */
 export interface MarkdownRenderContext {
@@ -124,8 +125,16 @@ const MarkdownNode = defineComponent({
           // 不透传原始 HTML：与旧实现保持一致（escapeHtml 后当文本）
           return h('span', node.value)
 
-        case 'code':
+        case 'code': {
+          // ```math 围栏：结算后按块级公式渲染。流式中保持代码块，
+          // 避免半截 TeX 每来一个 chunk 就重排一次。
+          const lang = (node.lang ?? '').trim().toLowerCase()
+          if (lang === 'math' && !ctx.streaming) {
+            // 围栏内容补一个换行，保持块级 TeX 源文本的行尾语义。
+            return h(MarkdownMath, { value: `${node.value}\n`, displayMode: true })
+          }
           return h(MarkdownCode, { node })
+        }
 
         case 'list':
           // start=1 是浏览器默认，显式输出会让 DOM 与旧 marked 产出不一致
@@ -183,11 +192,10 @@ const MarkdownNode = defineComponent({
           })
 
         case 'math':
-          // 数学渲染统一走 KaTeX 的 v-html 分支（见 MarkdownText 的 mathRenderer 注入）
-          return h('div', { class: 'markdown-math-block', 'data-math': node.value })
+          return h(MarkdownMath, { value: node.value, displayMode: true })
 
         case 'inlineMath':
-          return h('span', { class: 'markdown-math-inline', 'data-math': node.value })
+          return h(MarkdownMath, { value: node.value, displayMode: false })
 
         case 'definition':
         case 'footnoteDefinition':

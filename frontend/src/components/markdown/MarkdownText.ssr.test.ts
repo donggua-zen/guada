@@ -142,6 +142,64 @@ describe('MarkdownText 图片', () => {
   })
 })
 
+describe('MarkdownText 数学公式（KaTeX）', () => {
+  it('行内 $...$ 渲染成 KaTeX', async () => {
+    const html = await render('质能方程 $E=mc^2$')
+    expect(html).toContain('markdown-math-inline')
+    expect(html).toContain('class="katex"')
+    expect(html).toContain('katex-mathml')
+  })
+
+  it('行内 \\(...\\) 渲染成 KaTeX', async () => {
+    const html = await render('\\(a^2+b^2=c^2\\)')
+    expect(html).toContain('markdown-math-inline')
+    expect(html).toContain('class="katex"')
+  })
+
+  it('块级 $$...$$ 渲染成 KaTeX display', async () => {
+    const html = await render('$$\nx=1\n$$')
+    expect(html).toContain('markdown-math-block')
+    expect(html).toContain('katex-display')
+  })
+
+  it('单行 $$...$$ 渲染成 KaTeX display', async () => {
+    const html = await render('$$x=1$$')
+    expect(html).toContain('markdown-math-block')
+    expect(html).toContain('katex-display')
+  })
+
+  it('块级 \\[...\\] 渲染成 KaTeX display', async () => {
+    const html = await render('\\[\nx=1\n\\]')
+    expect(html).toContain('markdown-math-block')
+    expect(html).toContain('katex-display')
+  })
+
+  it('```math 围栏结算后按块级公式渲染', async () => {
+    const html = await render('```math\n\\frac{1}{2}\n```')
+    expect(html).toContain('markdown-math-block')
+    expect(html).toContain('katex-display')
+    expect(html).not.toContain('custom-code-block')
+  })
+
+  it('```math 围栏流式中保持代码块，结算后才排版', async () => {
+    const html = await render('```math\n\\frac{1}{2}\n```', true)
+    expect(html).toContain('custom-code-block')
+    expect(html).not.toContain('katex')
+  })
+
+  it('非法 TeX 以红色错误文本降级而不是抛异常', async () => {
+    const html = await render('$\\notacommand{x}$')
+    // KaTeX 在 throwOnError:false 下把未知命令渲染成红色文本（不是 katex-error 类）
+    expect(html).toContain('#cc0000')
+    expect(html).toContain('\\notacommand')
+  })
+
+  it('KaTeX 不信任 \\href 的 javascript: 目标', async () => {
+    const html = await render('$\\href{javascript:alert(1)}{x}$')
+    expect(html).not.toContain('href="javascript:')
+  })
+})
+
 describe('MarkdownText 流式行为', () => {
   it('追加文本只新增节点，已有节点结构不变', async () => {
     const first = await render('第一段', true)
@@ -156,6 +214,9 @@ describe('MarkdownText 流式行为', () => {
     const streaming = await render('$$\nx=1\n$$', true)
     const settled = await render('$$\nx=1\n$$', false)
     expect(streaming).not.toContain('markdown-math-block')
+    expect(streaming).not.toContain('class="katex"')
     expect(settled).toContain('markdown-math-block')
+    expect(settled).toContain('class="katex"')
+    expect(settled).toContain('katex-display')
   })
 })

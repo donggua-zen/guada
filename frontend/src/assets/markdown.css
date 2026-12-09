@@ -208,6 +208,28 @@
   word-break: normal;
 }
 
+/* ---------- 数学公式（KaTeX） ---------- */
+/* 垂直间距交给 KaTeX 的 .katex-display（1em）；这里只处理超宽公式的横向滚动。 */
+.markdown-math-block {
+  margin: 0;
+}
+
+.markdown-math-inline {
+  display: inline;
+}
+
+.markdown-math-block .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* 正文的 0.025em 字距会把公式里的文字/符号拉散，公式内恢复默认 */
+.markdown-math-block .katex,
+.markdown-math-inline .katex {
+  letter-spacing: normal;
+}
+
 .markdown-text blockquote {
   margin: 0;
   padding-left: 12px;

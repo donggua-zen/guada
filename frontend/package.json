@@ -59,6 +59,7 @@
     "diff": "^9.0.0",
     "diff-dom": "^5.2.1",
     "highlight.js": "^11.11.1",
+    "katex": "^0.16.47",
     "marked": "^16.4.2",
     "marked-highlight": "^2.2.3",
     "mdast-util-from-markdown": "^2.1.0",

@@ -13,6 +13,9 @@ import NProgress from "nprogress";
 
 import "./tailwind.css";
 import "./style.css";
+// KaTeX 公式样式（含字体 @font-face）。排在 markdown.css 之前，
+// 让本项目的排版规则可以覆盖 KaTeX 的默认间距。
+import "katex/dist/katex.min.css";
 // markdown 排版全局样式：对话流、插件文档、知识库详情等所有 v-html markdown 消费方共用。
 // 必须排在 style.css 之后（token 定义在 style.css），且排在 highlight.js 主题之前，
 // 与历史注入顺序一致（同优先级选择器由后者胜出，我们依赖更高优先级而非顺序，保持不动）。
