@@ -127,6 +127,94 @@ describe('SessionStreamManager 最后入库 seq（终态墓碑用）', () => {
   });
 });
 
+describe('SessionStreamManager stopStream 身份校验', () => {
+  let mgr: SessionStreamManager;
+
+  beforeEach(() => {
+    mgr = new SessionStreamManager();
+  });
+
+  it('kind 不匹配时不停别人的流', () => {
+    const controller = new AbortController();
+    expect(mgr.startStream('s1', controller, 'chat')).toBe(true);
+
+    mgr.stopStream('s1', 'completed', { kind: 'maintenance' });
+    expect(mgr.hasActiveStream('s1')).toBe(true);
+
+    mgr.stopStream('s1', 'completed', { kind: 'chat' });
+    expect(mgr.hasActiveStream('s1')).toBe(false);
+  });
+
+  it('abortController 不匹配时不停新回合的流', () => {
+    const controller = new AbortController();
+    expect(mgr.startStream('s1', controller, 'chat')).toBe(true);
+
+    mgr.stopStream('s1', 'completed', {
+      kind: 'chat',
+      abortController: new AbortController(),
+    });
+    expect(mgr.hasActiveStream('s1')).toBe(true);
+
+    mgr.stopStream('s1', 'completed', {
+      kind: 'chat',
+      abortController: controller,
+    });
+    expect(mgr.hasActiveStream('s1')).toBe(false);
+  });
+});
+
+describe('SessionStreamManager 回合占位与删除封闭', () => {
+  let mgr: SessionStreamManager;
+
+  beforeEach(() => {
+    mgr = new SessionStreamManager();
+  });
+
+  it('beginTurn/endTurn：token 不匹配时不释放新回合的占位', () => {
+    const oldToken = new AbortController();
+    const newToken = new AbortController();
+
+    mgr.beginTurn('s1', oldToken);
+    expect(mgr.hasActiveTurn('s1')).toBe(true);
+
+    // 旧回合迟到的 finally：不能释放（此时已是新回合）
+    mgr.beginTurn('s1', newToken);
+    mgr.endTurn('s1', oldToken);
+    expect(mgr.hasActiveTurn('s1')).toBe(true);
+
+    mgr.endTurn('s1', newToken);
+    expect(mgr.hasActiveTurn('s1')).toBe(false);
+    // 幂等：重复释放不抛错
+    expect(() => mgr.endTurn('s1', newToken)).not.toThrow();
+  });
+
+  it('hasActiveTurnIn 覆盖父子级联范围', () => {
+    mgr.beginTurn('child-1', {});
+    expect(mgr.hasActiveTurnIn(['main', 'child-1'])).toBe(true);
+    expect(mgr.hasActiveTurnIn(['main', 'child-2'])).toBe(false);
+  });
+
+  it('markClosing/unmarkClosing：封闭后可见，解除后放行', () => {
+    expect(mgr.isClosing('s1')).toBe(false);
+    mgr.markClosing('s1');
+    expect(mgr.isClosing('s1')).toBe(true);
+    mgr.unmarkClosing('s1');
+    expect(mgr.isClosing('s1')).toBe(false);
+  });
+
+  it('closing 标记在 TTL 到期后自动清除（不永久占用 Map）', () => {
+    jest.useFakeTimers();
+    try {
+      mgr.markClosing('s1');
+      expect(mgr.isClosing('s1')).toBe(true);
+      jest.advanceTimersByTime(61_000);
+      expect(mgr.isClosing('s1')).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
 describe('SessionStreamManager 在飞尾部（带内 snapshot 用）', () => {
   let mgr: SessionStreamManager;
 

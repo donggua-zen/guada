@@ -154,12 +154,14 @@ export class RemoteTransferService {
       if (input.background) {
         const jobId = this.promote(input, task, controller, done);
         if (jobId) return this.describeBackground(jobId, task, "moved to background");
-        // 没有 job 体系：退化为阻塞（宁可不返回，也不能把任务丢在空中）
-        return this.awaitForeground(settled);
+        // 没有 job 体系：退化为阻塞（宁可不返回，也不能把任务丢在空中）。
+        // 必须 await：否则 finally 会先移除 abort 转发，传输仍在跑却再也收不到取消。
+        return await this.awaitForeground(settled);
       }
 
       const thresholdMs = input.thresholdMs ?? getTransferBackgroundThresholdMs();
-      if (thresholdMs <= 0) return this.awaitForeground(settled);
+      // 同上：await 才能保证 abort 转发存活到传输真正结束
+      if (thresholdMs <= 0) return await this.awaitForeground(settled);
 
       let timer: NodeJS.Timeout | undefined;
       let timedOut = false;
@@ -201,7 +203,8 @@ export class RemoteTransferService {
       this.logger.warn(
         `remote_transfer ${input.action} could not be backgrounded; continuing in foreground`,
       );
-      return this.awaitForeground(settled);
+      // 同上：前台继续阻塞期间，用户取消必须仍能转发到内部 controller
+      return await this.awaitForeground(settled);
     } finally {
       input.signal?.removeEventListener("abort", forwardAbort);
     }

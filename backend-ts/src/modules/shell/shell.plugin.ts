@@ -1,11 +1,15 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { OnEvent } from "@nestjs/event-emitter";
 import { PluginBase } from "../plugins/base-plugin";
-import { PluginApi } from "../plugins/api/plugin-api";
+import {
+  PluginApi,
+  type ToolResultObject,
+} from "../plugins/api/plugin-api";
 import { z } from "zod";
 import {
   ProcessManagerService,
   SandboxOptions,
+  type ExecuteResult,
 } from "./process-manager.service";
 import { StreamingSanitizer } from "./stream-sanitizer";
 import { PluginContext } from "../plugins/types/plugin.types";
@@ -31,6 +35,7 @@ import { writeApprovalMemory } from "../../common/services/write-approval-memory
 import {
   WorkspaceToolRouter,
   workspaceParamField,
+  RemoteBackgroundAdmissionError,
   type RemoteToolTarget,
 } from "../remote-workspace/workspace-router";
 import {
@@ -570,13 +575,13 @@ export class ShellPlugin extends PluginBase {
     },
     ctx: PluginContext,
     abortSignal?: AbortSignal,
-  ): Promise<string | import("../plugins/api/plugin-api").ToolResultObject> {
+  ): Promise<string | ToolResultObject> {
     if (abortSignal?.aborted) throw new Error("Request was aborted");
     this.logger.log(
       `Running remote command: ${args.command}, workspace: ${target.connectionName}`,
     );
 
-    let execResult: import("./process-manager.service").ExecuteResult;
+    let execResult: ExecuteResult;
     try {
       execResult = await target.provider.execute(
         args.command,
@@ -627,6 +632,7 @@ export class ShellPlugin extends PluginBase {
 
     const pid = execResult.processId || "";
     let jobId = execResult.jobId;
+    let admissionFailure: RemoteBackgroundAdmissionError | undefined;
     if (pid && ctx?.session.sessionId) {
       // 旧 agent（<0.7）没有 process_done/readProcess：只登记 processId 供
       // turn.stopping 收割，不注册一个永远不会结算的 job。
@@ -634,32 +640,60 @@ export class ShellPlugin extends PluginBase {
       // 入参 jobId 的原样回显，而当前后端并未下发 jobId（恒为空）。能力只由
       // agent 版本决定，否则 0.7+ agent 也永远不会注册，work_read 必然 unknown job。
       const canRegisterJob = target.provider.supportsRemoteJobs;
-      jobId = this.workspaceRouter.registerRemoteProcess(
-        ctx.session.sessionId,
-        pid,
-        target.connectionName,
-        args.encoding,
-        canRegisterJob
-          ? {
-              command: args.command,
-              logFilePath: execResult.logFilePath,
-              provider: target.provider,
-              // agent 侧 jobId：process_done 推送按它匹配（与本地 job-* 不同源）
-              agentJobId: execResult.jobId,
-            }
-          : undefined,
-      );
+      try {
+        jobId = this.workspaceRouter.registerRemoteProcess(
+          ctx.session.sessionId,
+          pid,
+          target.connectionName,
+          args.encoding,
+          canRegisterJob
+            ? {
+                command: args.command,
+                logFilePath: execResult.logFilePath,
+                provider: target.provider,
+                // agent 侧 jobId：process_done 推送按它匹配（与本地 job-* 不同源）
+                agentJobId: execResult.jobId,
+              }
+            : undefined,
+        );
+      } catch (error) {
+        // 只有"准入被拒"是可预期的业务失败；其它错误照常抛给工具层。
+        if (!(error instanceof RemoteBackgroundAdmissionError)) throw error;
+        admissionFailure = error;
+        jobId = undefined;
+      }
     }
+    const outputText = execResult.output
+      ? this.sanitize(execResult.output)
+      : "(no output)";
+    const logPath = execResult.logFilePath || "(unknown)";
+
+    // 准入失败：命令确实在远端跑起来了，但没有可寻址的 Work —— 绝不能谎报
+    // "已转后台"，否则模型会拿一个不存在的地址去 work_read/work_stop。
+    if (admissionFailure) {
+      const reason = admissionFailure.message;
+      const content =
+        `${outputText}${truncatedNote}\n` +
+        `[Command exceeded ${this.BACKGROUND_THRESHOLD_MS / 1000}s on the remote server but could not be moved to a managed background job: ${reason}. ` +
+        `A termination request was sent to processId ${pid}, but exit is NOT confirmed. ` +
+        `It cannot be read with work_read or stopped with work_stop. ` +
+        `Output (if any) is written on the remote host to: ${logPath} — inspect it with the read tool (workspace="${target.connectionName}").]`;
+      meta.backgrounded = false;
+      meta.processId = pid;
+      meta.uptimeMs = execResult.uptimeMs;
+      return { content, meta };
+    }
+
     const jobHint = jobId
       ? ` Use work_read ${jobId} to read the output or work_stop to stop it.`
-      : "";
+      : ` This host or agent cannot manage background jobs, so it is not addressable via work_read/work_stop.`;
     // 只有真正注册成功的 job 才配叫 Job ID；否则退回旧的 processId 文案。
     // 把 r:<连接>:<pid> 冒充 Job ID 会让模型拿它去 work_read，必然 unknown job。
     const jobRef = jobId ? `Job ID: ${jobId}` : `processId: ${pid}`;
     const moved = args.background === true
       ? `[Process moved to background. ${jobRef}.`
       : `[Command exceeded ${this.BACKGROUND_THRESHOLD_MS / 1000}s on the remote server, switched to background. ${jobRef}.`;
-    const content = `${execResult.output ? this.sanitize(execResult.output) : "(no output)"}${truncatedNote}\n${moved}${jobHint} Output is written to the remote log file: ${execResult.logFilePath || "(unknown)"} — read it with the read tool (workspace="${target.connectionName}").]`;
+    const content = `${outputText}${truncatedNote}\n${moved}${jobHint} Output is written to the remote log file: ${logPath} — read it with the read tool (workspace="${target.connectionName}").]`;
     meta.backgrounded = true;
     meta.processId = pid;
     if (jobId) meta.jobId = jobId;

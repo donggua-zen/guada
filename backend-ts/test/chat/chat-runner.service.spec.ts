@@ -19,6 +19,8 @@ function buildRunner(overrides?: {
   runImpl?: () => Promise<any>;
   session?: any;
 }) {
+  const turnTokens = new Map<string, object>();
+  const closing = new Set<string>();
   const streamManager = {
     hasActiveStream: jest.fn(() => false),
     startStream: jest.fn(() => true),
@@ -26,6 +28,14 @@ function buildRunner(overrides?: {
     stopStream: jest.fn(),
     subscribe: jest.fn(() => () => {}),
     abortStream: jest.fn(),
+    beginTurn: jest.fn((id: string, token: object) => {
+      turnTokens.set(id, token);
+    }),
+    endTurn: jest.fn((id: string, token: object) => {
+      if (turnTokens.get(id) === token) turnTokens.delete(id);
+    }),
+    hasActiveTurn: jest.fn((id: string) => turnTokens.has(id)),
+    isClosing: jest.fn((id: string) => closing.has(id)),
   };
   const sessionService = {
     getSessionById: jest.fn(async () => overrides?.session ?? { id: 's1' }),
@@ -67,6 +77,8 @@ function buildRunner(overrides?: {
     agentEngine,
     eventBus,
     sessionContextFactory,
+    turnTokens,
+    closing,
   };
 }
 
@@ -104,7 +116,11 @@ describe('ChatRunnerService（supervisor：直发模式下的流生命周期收�
       'web',
       ACTIVE_AT,
     );
-    expect(streamManager.stopStream).toHaveBeenCalledWith('s1', 'completed');
+    expect(streamManager.stopStream).toHaveBeenCalledWith(
+      's1',
+      'completed',
+      expect.objectContaining({ kind: 'chat', abortController: expect.any(AbortController) }),
+    );
     expect(statusesOf(eventBus)).toEqual(['running', 'completed']);
     expect((service as any).processQueue).toHaveBeenCalledWith('s1');
   });
@@ -120,7 +136,11 @@ describe('ChatRunnerService（supervisor：直发模式下的流生命周期收�
     await service.startStream(startParams);
     await flushAsync();
 
-    expect(streamManager.stopStream).toHaveBeenCalledWith('s1', 'completed');
+    expect(streamManager.stopStream).toHaveBeenCalledWith(
+      's1',
+      'completed',
+      expect.objectContaining({ kind: 'chat', abortController: expect.any(AbortController) }),
+    );
     expect((service as any).processQueue).not.toHaveBeenCalled();
     expect(scheduleSpy).toHaveBeenCalledWith('s1', 'error');
   });
@@ -140,6 +160,21 @@ describe('ChatRunnerService（supervisor：直发模式下的流生命周期收�
     expect(scheduleSpy).toHaveBeenCalledWith('s1', 'user_cancel');
   });
 
+  it('hasActiveTurn 覆盖整个回合：引擎运行中为 true，turn_finished 后为 false', async () => {
+    let resolveRun!: (value: any) => void;
+    const { service } = buildRunner({
+      runImpl: () => new Promise((resolve) => (resolveRun = resolve)),
+    });
+
+    await service.startStream(startParams);
+    expect(service.hasActiveTurn('s1')).toBe(true);
+
+    resolveRun({ finishReason: 'stop' });
+    await flushAsync();
+
+    expect(service.hasActiveTurn('s1')).toBe(false);
+  });
+
   it('引擎 reject → 兜底 publish error 事件 + stopStream(error) + error 状态事件', async () => {
     const { service, streamManager, eventBus } = buildRunner({
       runImpl: async () => {
@@ -154,7 +189,11 @@ describe('ChatRunnerService（supervisor：直发模式下的流生命周期收�
       's1',
       expect.objectContaining({ type: 'error' }),
     );
-    expect(streamManager.stopStream).toHaveBeenCalledWith('s1', 'error');
+    expect(streamManager.stopStream).toHaveBeenCalledWith(
+      's1',
+      'error',
+      expect.objectContaining({ kind: 'chat', abortController: expect.any(AbortController) }),
+    );
     expect(statusesOf(eventBus)).toContain('error');
   });
 
@@ -371,5 +410,74 @@ describe('ChatRunnerService（supervisor：直发模式下的流生命周期收�
 
       expect(sessionContextFactory.createFromSession.mock.calls[0][0]).toBe(session);
     });
+  });
+});
+
+describe('ChatRunnerService（回合占位与删除封闭）', () => {
+  function responseOf(error: any): any {
+    return typeof error?.getResponse === 'function' ? error.getResponse() : error;
+  }
+
+  it('准备阶段（createFromSession 未返回）即占用回合，引擎结束后释放', async () => {
+    const { service, sessionContextFactory, turnTokens } = buildRunner();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    sessionContextFactory.createFromSession.mockImplementation(async () => {
+      await gate;
+      return { sessionId: 's1', sessionType: 'web', workspacePath: '/tmp/ws' };
+    });
+
+    const started = service.startStream(startParams);
+    await flushAsync(2);
+    // 还没有 ActiveStream，但回合已经占用：删除/归档护栏必须能看到
+    expect(turnTokens.has('s1')).toBe(true);
+
+    release();
+    await started;
+    await flushAsync();
+    expect(turnTokens.has('s1')).toBe(false);
+  });
+
+  it('准备阶段失败释放占位（不把会话永久判成回合进行中）', async () => {
+    const { service, sessionContextFactory, turnTokens, streamManager } = buildRunner();
+    sessionContextFactory.createFromSession.mockRejectedValueOnce(
+      new Error('MODEL_NOT_RESOLVED'),
+    );
+
+    await expect(service.startStream(startParams)).rejects.toThrow(
+      'MODEL_NOT_RESOLVED',
+    );
+    expect(turnTokens.has('s1')).toBe(false);
+    expect(streamManager.startStream).not.toHaveBeenCalled();
+  });
+
+  it('会话删除中：拒绝启动（不建流、不占回合）', async () => {
+    const { service, closing, streamManager, turnTokens } = buildRunner();
+    closing.add('s1');
+
+    let caught: any;
+    try {
+      await service.startStream(startParams);
+    } catch (error) {
+      caught = error;
+    }
+    expect(responseOf(caught)).toMatchObject({ code: 'SESSION_CLOSING' });
+    expect(streamManager.startStream).not.toHaveBeenCalled();
+    expect(turnTokens.has('s1')).toBe(false);
+  });
+
+  it('已有回合未结束（无活跃流）也拒绝并发启动', async () => {
+    const { service, turnTokens } = buildRunner();
+    turnTokens.set('s1', {});
+
+    let caught: any;
+    try {
+      await service.startStream(startParams);
+    } catch (error) {
+      caught = error;
+    }
+    expect(responseOf(caught)).toMatchObject({ code: 'SESSION_BUSY' });
   });
 });

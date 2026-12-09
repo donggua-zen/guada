@@ -169,6 +169,12 @@ interface ActiveStream {
 export class SessionStreamManager {
   private readonly logger = new Logger(SessionStreamManager.name);
   private readonly activeStreams = new Map<string, ActiveStream>();
+  /** 会话 → 回合占位 token（覆盖准备/执行/收尾，比流更长；见 beginTurn） */
+  private readonly turnTokens = new Map<string, object>();
+  /** 会话 → 删除封闭到期定时器（删除中/刚删除的短窗口内拒绝启动） */
+  private readonly closingSessions = new Map<string, NodeJS.Timeout>();
+  /** 删除封闭的保留时长：挡住删除后迟到的 preloadedSession 启动 */
+  private static readonly CLOSING_TTL_MS = 60_000;
   private readonly DEFAULT_MAX_BUFFER_SIZE = 2000;
   /**
    * 进程启动标识：随每条事件下发（streamBootId）。进程重启后传输位置重置
@@ -739,15 +745,40 @@ export class SessionStreamManager {
   /**
    * 停止流式任务
    *
+   * expected 用于身份校验：只停止调用方自己启动的那一类流/那个 controller。
+   * 防止陈旧回合或维护任务按 sessionId 误停当前对话流（实测出现过 turn 仍在
+   * 运行时 chat stream 被 completed 关闭，导致上层把 run 提前结算）。
+   *
    * @param sessionId 会话 ID
    * @param reason 停止原因
+   * @param expected 可选的流身份（kind / abortController）
    */
   stopStream(
     sessionId: string,
     reason: "user_cancel" | "completed" | "error",
+    expected?: {
+      kind?: "chat" | "maintenance";
+      abortController?: AbortController;
+    },
   ): void {
     const stream = this.activeStreams.get(sessionId);
     if (!stream) {
+      return;
+    }
+
+    if (expected?.kind && stream.kind !== expected.kind) {
+      this.logger.warn(
+        `Refusing to stop ${stream.kind} stream for session ${sessionId} with expected kind ${expected.kind}`,
+      );
+      return;
+    }
+    if (
+      expected?.abortController &&
+      stream.abortController !== expected.abortController
+    ) {
+      this.logger.warn(
+        `Refusing to stop stale stream for session ${sessionId} (abortController mismatch, kind: ${stream.kind})`,
+      );
       return;
     }
 
@@ -775,7 +806,7 @@ export class SessionStreamManager {
 
     this.activeStreams.delete(sessionId);
     this.logger.log(
-      `Stream stopped for session ${sessionId}, reason: ${reason}, had ${stream.subscribers.size} subscribers`,
+      `Stream stopped for session ${sessionId}, kind: ${stream.kind}, sessionType: ${stream.sessionType}, reason: ${reason}, had ${stream.subscribers.size} subscribers, uptime: ${Date.now() - stream.startedAt.getTime()}ms`,
     );
   }
 
@@ -825,6 +856,66 @@ export class SessionStreamManager {
   hasActiveStream(sessionId: string): boolean {
     const stream = this.activeStreams.get(sessionId);
     return stream !== undefined && stream.isRunning;
+  }
+
+  // ─── 回合占位（比"流"更长的生命周期）───
+
+  /**
+   * 标记一个回合开始。
+   *
+   * 与 activeStreams 的区别：回合覆盖"启动准备 → 引擎执行 → 收尾"整段，
+   * 而流只覆盖中间一段（准备阶段尚未建流、收尾阶段流已关闭）。删除/归档
+   * 这类破坏性操作必须看回合，不能只看流。
+   *
+   * token 用于身份校验：旧回合迟到的 finally 不能释放新回合的占位。
+   */
+  beginTurn(sessionId: string, token: object): void {
+    this.turnTokens.set(sessionId, token);
+  }
+
+  /** 释放回合占位；token 不匹配（已换新回合）时忽略。幂等。 */
+  endTurn(sessionId: string, token: object): void {
+    if (this.turnTokens.get(sessionId) !== token) return;
+    this.turnTokens.delete(sessionId);
+  }
+
+  hasActiveTurn(sessionId: string): boolean {
+    return this.turnTokens.has(sessionId);
+  }
+
+  hasActiveTurnIn(sessionIds: Iterable<string>): boolean {
+    for (const id of sessionIds) {
+      if (this.turnTokens.has(id)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 封闭会话入口（删除中）。
+   *
+   * 保留 CLOSING_TTL_MS 而不是删除即清：删除完成后数据已不存在，但 Bot 等路径
+   * 可能拿着 `preloadedSession` 迟到启动，短窗口内继续拒绝它们。TTL 到期自动清理，
+   * 避免 Map 泄漏。
+   */
+  markClosing(sessionId: string): void {
+    const existing = this.closingSessions.get(sessionId);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      this.closingSessions.delete(sessionId);
+    }, SessionStreamManager.CLOSING_TTL_MS);
+    timer.unref?.();
+    this.closingSessions.set(sessionId, timer);
+  }
+
+  /** 解除封闭（删除失败、会话仍在时用）。 */
+  unmarkClosing(sessionId: string): void {
+    const timer = this.closingSessions.get(sessionId);
+    if (timer) clearTimeout(timer);
+    this.closingSessions.delete(sessionId);
+  }
+
+  isClosing(sessionId: string): boolean {
+    return this.closingSessions.has(sessionId);
   }
 
   /**

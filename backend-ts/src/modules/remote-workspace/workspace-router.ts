@@ -46,6 +46,30 @@ export interface RemoteToolTarget {
 /** 主工作目录标识（本地）：这些取值不启用远程分支 */
 export const MAIN_WORKSPACE_VALUES = new Set(["", "main", "local"]);
 
+/**
+ * 远程后台准入失败：进程已在远端启动，但 Work 登记被拒（典型是配额满）。
+ *
+ * 抛出前已向远端发出终止请求并从本地登记表移除；但 provider.kill 是
+ * fire-and-forget，无法确认进程树是否退出，因此 cleanupConfirmed 恒为 false，
+ * 调用方必须如实告诉模型"不可 work_read/work_stop，且退出未确认"。
+ */
+export class RemoteBackgroundAdmissionError extends Error {
+  readonly cleanupConfirmed = false;
+  constructor(
+    readonly processId: string,
+    readonly connectionName: string,
+    readonly logFilePath: string | undefined,
+    readonly cause: unknown,
+  ) {
+    super(
+      `remote background work could not be registered (${String(
+        (cause as any)?.message ?? cause,
+      )}); a termination request was sent but exit is not confirmed`,
+    );
+    this.name = "RemoteBackgroundAdmissionError";
+  }
+}
+
 /** 远程后台进程登记（供 turn.stopping 续跑钩子 + WorkRegistry 使用） */
 interface TrackedRemoteProcess {
   sessionId: string;
@@ -207,9 +231,25 @@ export class WorkspaceToolRouter {
       return jobId.address;
     } catch (error: any) {
       this.logger.warn(
-        `注册远程后台作业失败 (${prefixedProcessId})，继续用 process/turn.stopping: ${error?.message ?? error}`,
+        `注册远程后台作业失败 (${prefixedProcessId})，终止远端进程并报错: ${error?.message ?? error}`,
       );
-      return undefined;
+      // 不注册就不允许无人管理地跑在后台：先请求终止，再从登记表移除。
+      // provider.kill 只发 RPC（fire-and-forget），拿不到"已退出"的证据，
+      // 因此抛出的错误明确标注 cleanupConfirmed=false。
+      try {
+        options.provider.kill(prefixedProcessId);
+      } catch (killError: any) {
+        this.logger.warn(
+          `终止未注册的远程进程失败 (${prefixedProcessId}): ${killError?.message ?? killError}`,
+        );
+      }
+      this.trackedProcesses.delete(prefixedProcessId);
+      throw new RemoteBackgroundAdmissionError(
+        prefixedProcessId,
+        connectionName,
+        options.logFilePath,
+        error,
+      );
     }
   }
 

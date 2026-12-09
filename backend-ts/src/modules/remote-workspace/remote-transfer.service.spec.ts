@@ -68,6 +68,59 @@ describe("RemoteTransferService", () => {
     expect(registry.list("s1")).toHaveLength(0);
   });
 
+  it("thresholdMs=0 的前台路径：外部 abort 仍能传到内部 controller", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const upload = jest.fn(
+      (_l: string, _r: string, signal: AbortSignal) =>
+        new Promise<string>((_resolve, reject) => {
+          capturedSignal = signal;
+          signal.addEventListener(
+            "abort",
+            () => reject(new Error("aborted by user")),
+            { once: true },
+          );
+        }),
+    );
+    const service = new RemoteTransferService(makeManager({ upload }), registry);
+
+    const controller = new AbortController();
+    const running = service.run(
+      input({ thresholdMs: 0, signal: controller.signal }),
+    );
+    await waitFor(() => !!capturedSignal);
+    controller.abort();
+
+    await expect(running).rejects.toThrow(/aborted by user/);
+    expect(capturedSignal!.aborted).toBe(true);
+  });
+
+  it("显式后台但无法注册（无 registry）：前台阻塞期间仍可取消", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const upload = jest.fn(
+      (_l: string, _r: string, signal: AbortSignal) =>
+        new Promise<string>((_resolve, reject) => {
+          capturedSignal = signal;
+          signal.addEventListener(
+            "abort",
+            () => reject(new Error("aborted by user")),
+            { once: true },
+          );
+        }),
+    );
+    // 不注入 registry → promote 返回 undefined → 退化为前台阻塞
+    const service = new RemoteTransferService(makeManager({ upload }));
+
+    const controller = new AbortController();
+    const running = service.run(
+      input({ background: true, signal: controller.signal }),
+    );
+    await waitFor(() => !!capturedSignal);
+    controller.abort();
+
+    await expect(running).rejects.toThrow(/aborted by user/);
+    expect(capturedSignal!.aborted).toBe(true);
+  });
+
   it("超过阈值转后台：返回 job id，work_read 能读到百分比/速率/耗时，完成后结算", async () => {
     let release!: (text: string) => void;
     const upload = jest.fn(

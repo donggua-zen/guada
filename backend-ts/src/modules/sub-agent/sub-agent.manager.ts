@@ -194,6 +194,15 @@ interface SubAgentRunLifecycle {
   stopped: boolean;
   done: Promise<void>;
   resolveDone: () => void;
+  /** 本 run 开始前的消息数；settle 时只读此 floor 之后的正文 */
+  runFloor?: number;
+}
+
+interface SubAgentTurnFinishedEvent {
+  sessionId: string;
+  sessionType?: string;
+  reason?: string;
+  normalFinish?: boolean;
 }
 
 /**
@@ -256,6 +265,16 @@ export class SubAgentManager implements OnModuleInit {
     Set<{ resolve: () => void; settled: boolean }>
   >();
   /**
+   * 子会话 → 等待当前回合真正结束（chat.turn_finished）的 run。
+   *
+   * stream 的 onComplete 只表示流关闭；stream recovery/transport retry 会中途停流，
+   * 回合仍在继续。run 的最终结果与正文必须等 turn_finished 后才推导。
+   */
+  private readonly turnFinishedWaiters = new Map<
+    string,
+    Set<(event: SubAgentTurnFinishedEvent) => void>
+  >();
+  /**
    * 子会话 → 最近一次回合的结束原因（`chat.turn_finished` 的 reason）。
    *
    * 用来以「最后一轮」裁决整次运行的成败：`runSubAgentStream` 的首轮 Promise 在
@@ -302,7 +321,17 @@ export class SubAgentManager implements OnModuleInit {
     if (state?.paused) return true;
     if (this.userInputQueue.getCount(subSessionId) > 0) return false;
     if (this.userInputQueue.isProcessing(subSessionId)) return false;
+    // 流可能因 transport retry/recovery 暂时关闭；activeTurn 覆盖整个回合。
+    if (this.chatRunnerService.hasActiveTurn?.(subSessionId)) return false;
     return !this.chatRunnerService.hasActiveStream(subSessionId);
+  }
+
+  /** 回合是否仍在推进（activeTurn 覆盖 retry 停流间隙；stream 兜底旧 ChatRunner）。 */
+  private hasActiveTurnOrStream(subSessionId: string): boolean {
+    return (
+      this.chatRunnerService.hasActiveTurn?.(subSessionId) === true ||
+      this.chatRunnerService.hasActiveStream(subSessionId)
+    );
   }
 
   /**
@@ -326,24 +355,39 @@ export class SubAgentManager implements OnModuleInit {
       return;
     }
 
-    const deadline = Date.now() + SubAgentManager.JOB_SETTLE_QUIESCE_TIMEOUT_MS;
+    const timeoutMs = SubAgentManager.JOB_SETTLE_QUIESCE_TIMEOUT_MS;
     await new Promise<void>((resolve) => {
       const waiter = { resolve, settled: false };
       const waiters = this.quiesceWaiters.get(subSessionId) ?? new Set();
       waiters.add(waiter);
       this.quiesceWaiters.set(subSessionId, waiters);
-      const timer = setTimeout(() => {
-        if (waiter.settled) return;
-        waiter.settled = true;
-        waiters.delete(waiter);
-        this.logger.warn(
-          `子 Agent 结算等待超时(${SubAgentManager.JOB_SETTLE_QUIESCE_TIMEOUT_MS}ms)，按当前内容强制结算: ${subSessionId}`,
-        );
-        resolve();
-      }, Math.max(1, deadline - Date.now()));
+      let timer: NodeJS.Timeout | undefined;
+
+      const arm = (delayMs: number): void => {
+        timer = setTimeout(() => {
+          if (waiter.settled) return;
+          // 超时只处理“队列卡死但已无回合”的场景。回合仍在运行（含 transport
+          // retry 的停流间隙）时延长等待，绝不把进行中的回合强制结算成终态。
+          if (this.hasActiveTurnOrStream(subSessionId)) {
+            this.logger.warn(
+              `子 Agent 结算等待超时(${timeoutMs}ms)但回合仍在运行，延长等待: ${subSessionId}`,
+            );
+            arm(timeoutMs);
+            return;
+          }
+          waiter.settled = true;
+          waiters.delete(waiter);
+          this.logger.warn(
+            `子 Agent 结算等待超时(${timeoutMs}ms)，按当前内容强制结算: ${subSessionId}`,
+          );
+          resolve();
+        }, Math.max(1, delayMs));
+      };
+      arm(timeoutMs);
+
       // 兜底防泄漏：正常 resolve 时清掉超时定时器
       waiter.resolve = () => {
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         resolve();
       };
     });
@@ -363,15 +407,18 @@ export class SubAgentManager implements OnModuleInit {
 
   /** 子会话回合正常收尾：复查静默条件，就绪则触发挂起结算 */
   @OnEvent("chat.turn_finished")
-  handleSubAgentTurnFinished(event: {
-    sessionId: string;
-    sessionType?: string;
-    reason?: string;
-  }): void {
+  handleSubAgentTurnFinished(event: SubAgentTurnFinishedEvent): void {
     if (event.sessionType !== "sub_agent") return;
     // 先记末轮原因、再判静默：唤醒后 settle 在同一微任务里就会读这张表定裁决，
     // 顺序颠倒会让结算读到上一轮（甚至读不到）的结束原因。
     this.lastTurnReason.set(event.sessionId, event.reason);
+
+    const turnWaiters = this.turnFinishedWaiters.get(event.sessionId);
+    if (turnWaiters) {
+      this.turnFinishedWaiters.delete(event.sessionId);
+      for (const waiter of [...turnWaiters]) waiter(event);
+    }
+
     if (!this.quiesceWaiters.has(event.sessionId)) return;
     if (this.isSubAgentQuiescent(event.sessionId)) {
       this.releaseQuiesceWaiters(event.sessionId);
@@ -536,6 +583,15 @@ export class SubAgentManager implements OnModuleInit {
     avatarUrl: string | undefined,
   ): Promise<SubAgentResult> {
     const parentSessionId = parentContext.sessionId;
+
+    // 父会话正在删除：不再创建子会话，否则级联删除枚举之后新建的 child
+    // 会变成孤儿（父行已删、子行还在写）。chatRunner 的封闭状态与
+    // SessionService.deleteSession 是同一份（SessionStreamManager）。
+    if (this.chatRunnerService.isSessionClosing?.(parentSessionId)) {
+      throw new Error(
+        "Parent session is being deleted; refusing to create a sub-agent session.",
+      );
+    }
 
     const subSession = await this.sessionStore.create({
       parentId: parentSessionId,
@@ -1183,6 +1239,7 @@ export class SubAgentManager implements OnModuleInit {
       firstContent,
       parentSessionId,
       abortSignal,
+      lifecycle,
     );
     // 与 deliver 的同步检查互斥：置位必须在同一同步段内（无 await 间隔）
     lifecycle.finishing = true;
@@ -1910,6 +1967,22 @@ export class SubAgentManager implements OnModuleInit {
     const jobId = this.jobIds.get(subSessionId);
     if (jobId) result.jobId = jobId;
 
+    // quiesce 之后重新从日志推导本轮最终正文：runSubAgentStream 的 result 可能
+    // 停留在首轮/中途（handoff、transport retry 停流），不能作为最终答案。
+    const finalAnswer = await this.readSubAgentResult(
+      subSessionId,
+      lifecycle.runFloor ?? 0,
+    );
+    if (
+      lifecycle.stopped ||
+      this.lifecycles.get(subSessionId) !== lifecycle ||
+      !state.running.has(subSessionId)
+    ) return;
+    if (finalAnswer.content) result.content = finalAnswer.content;
+    if (finalAnswer.reasoningContent) {
+      result.reasoningContent = finalAnswer.reasoningContent;
+    }
+
     // 结算前按末轮校正裁决（quiesce 已排空后续轮次，此刻末轮原因才是最终事实）
     const verdict = this.resolveFinalVerdict(subSessionId, result);
 
@@ -2197,9 +2270,11 @@ export class SubAgentManager implements OnModuleInit {
     task: string,
     parentSessionId: string,
     abortSignal?: AbortSignal,
+    lifecycle?: SubAgentRunLifecycle,
   ): Promise<SubAgentResult> {
     // 本次 run 的消息 floor：读取结果时不得跨到上一轮（避免把旧回复当本轮 reply）。
     const runFloor = await this.messageCount(subSessionId);
+    if (lifecycle) lifecycle.runFloor = runFloor;
     return new Promise<SubAgentResult>((resolve, reject) => {
       // 结算态：流回调更新；settle() 统一从日志重放推导内容后 resolve（幂等）
       let status: "completed" | "error" = "completed";
@@ -2209,10 +2284,38 @@ export class SubAgentManager implements OnModuleInit {
       // 兜底文本：重放失败/中止竞态时回退（仅作降级，非主路径）
       let fallbackContent = "";
       let settled = false;
+      let turnWaiter: ((event: SubAgentTurnFinishedEvent) => void) | undefined;
 
-      const settle = async (): Promise<void> => {
+      const removeTurnWaiter = (): void => {
+        if (!turnWaiter) return;
+        const waiters = this.turnFinishedWaiters.get(subSessionId);
+        if (waiters) {
+          waiters.delete(turnWaiter);
+          if (waiters.size === 0) this.turnFinishedWaiters.delete(subSessionId);
+        }
+        turnWaiter = undefined;
+      };
+
+      const settle = async (event?: SubAgentTurnFinishedEvent): Promise<void> => {
         if (settled) return;
         settled = true;
+        removeTurnWaiter();
+        // turn_finished 是回合真正的终态；若 onComplete 早于它（stream recovery
+        // 停流），用事件原因补齐状态，避免把失败回合报成 completed。
+        if (event) {
+          if (event.reason === "user_cancel") {
+            status = "error";
+            stopReason = "aborted";
+            errorMsg = errorMsg || "User cancelled";
+            finishReason = finishReason || event.reason;
+          } else if (event.normalFinish === false && !stopReason) {
+            status = "error";
+            stopReason = "error";
+            errorMsg = errorMsg || `Turn finished abnormally: ${event.reason ?? "unknown"}`;
+            finishReason = finishReason || event.reason;
+          }
+        }
+        // 最后一轮结束后再重放日志，拿到本轮最终正文（runFloor 不跨旧回合）。
         const derived = await this.readSubAgentResult(subSessionId, runFloor);
         resolve({
           subSessionId,
@@ -2249,6 +2352,16 @@ export class SubAgentManager implements OnModuleInit {
         );
       }
 
+      // 回合结束才是 run 的终态。stream onComplete 只能说明流关闭（transport
+      // retry/recovery 会中途停流），不能用来 resolve run。
+      turnWaiter = (event) => {
+        void settle(event);
+      };
+      const waiters =
+        this.turnFinishedWaiters.get(subSessionId) ?? new Set();
+      waiters.add(turnWaiter);
+      this.turnFinishedWaiters.set(subSessionId, waiters);
+
       this.chatRunnerService
         .startStream(
           {
@@ -2283,17 +2396,25 @@ export class SubAgentManager implements OnModuleInit {
                     : "Stream ended with error";
                 finishReason = finishReason || reason;
               }
-              void settle();
+              // 流关闭不等于回合结束；只有确认没有 active turn 时才直接结算
+              // （防御 stream 事件丢失导致 run 永久挂起）。
+              if (!this.chatRunnerService.hasActiveTurn?.(subSessionId)) {
+                void settle();
+              }
             },
             onError: (err: any) => {
               status = "error";
               stopReason = "error";
               errorMsg = err instanceof Error ? err.message : String(err);
-              void settle();
+              if (!this.chatRunnerService.hasActiveTurn?.(subSessionId)) {
+                void settle();
+              }
             },
           },
         )
         .catch((err) => {
+          removeTurnWaiter();
+          settled = true;
           // startStream 本身抛出异常（如会话不存在）
           const errorMsg2 = err instanceof Error ? err.message : String(err);
           reject(new Error(`Failed to start sub-agent stream: ${errorMsg2}`));

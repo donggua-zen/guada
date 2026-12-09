@@ -184,6 +184,7 @@ export class RemoteAgentManager
 
   /** 停止空闲扫描并关闭所有缓存连接 */
   dispose(): void {
+    this.disposed = true;
     if (this.scanTimer) {
       clearInterval(this.scanTimer);
       this.scanTimer = null;
@@ -194,10 +195,21 @@ export class RemoteAgentManager
       } catch {}
     }
     this.cache.clear();
+    this.creating.clear();
     this.logger.log("RemoteAgentManager disposed: all cached connections closed");
   }
 
   private readonly logger = new Logger(RemoteAgentManager.name);
+  /**
+   * 同一 cacheKey 的在建连接（single-flight）。
+   *
+   * 没有它时，并发两个 getAgent 都会 cache miss 并各自 deployAndConnect，
+   * 后写入的 cache 覆盖先前的连接，先前的 agent 就此失联（既不参与
+   * idle 回收，也不参与 shutdown killAllProcesses），形成进程/连接泄漏。
+   */
+  private readonly creating = new Map<string, Promise<CachedAgent>>();
+  /** dispose 后不再把迟到的连接写回缓存 */
+  private disposed = false;
 
   /**
    * Get or create an agent connection for the given session + connection name.
@@ -267,9 +279,51 @@ export class RemoteAgentManager
       }
     }
 
-    // Deploy + connect
+    // Deploy + connect（同一 cacheKey 只允许一个在建连接：并发调用共享同一个
+    // pending，避免各建一条连接后互相覆盖缓存造成泄漏）
+    const inflight = this.creating.get(cacheKey);
+    if (inflight) {
+      const shared = await inflight;
+      return new RemoteAgent(
+        shared.rpc,
+        conn.config,
+        shared.version,
+        shared.askpassHandlers,
+      );
+    }
+
+    const pending = this.connectAndPublish(
+      conn,
+      cacheKey,
+      sessionId,
+      connectionName,
+    );
+    this.creating.set(cacheKey, pending);
+    try {
+      const created = await pending;
+      return new RemoteAgent(
+        created.rpc,
+        conn.config,
+        created.version,
+        created.askpassHandlers,
+      );
+    } finally {
+      // 只清理自己那条：失败后允许下次重试，成功时也已无意义
+      if (this.creating.get(cacheKey) === pending) {
+        this.creating.delete(cacheKey);
+      }
+    }
+  }
+
+  /** 建立连接、安装推送回调并写入缓存（single-flight 的唯一执行体）。 */
+  private async connectAndPublish(
+    conn: any,
+    cacheKey: string,
+    sessionId: string,
+    connectionName: string,
+  ): Promise<CachedAgent> {
     const connInfo = await this.deployAndConnect(conn);
-    const cached2: CachedAgent = {
+    const cached: CachedAgent = {
       rpc: connInfo.rpc,
       version: connInfo.version || "",
       isOpen: connInfo.isOpen,
@@ -278,7 +332,18 @@ export class RemoteAgentManager
       lastActive: Date.now(),
       askpassHandlers: new Map(),
     };
-    this.cache.set(cacheKey, cached2);
+
+    // manager 已 dispose：迟到连接不能复活缓存，直接释放
+    if (this.disposed) {
+      try {
+        cached.dispose();
+      } catch {}
+      throw new Error(
+        `Agent connection '${cacheKey}' was disposed while connecting`,
+      );
+    }
+
+    this.cache.set(cacheKey, cached);
     // 后台进程完成推送：按 jobId 映射回 WorkspaceToolRouter 的 JobRegistry。
     connInfo.rpc.onPush("process_done", (data) => {
       this.eventBus?.emit("remote.process.done", {
@@ -290,11 +355,11 @@ export class RemoteAgentManager
     // sudo 密码 askpass：按 execId 路由回发起该次 execute 的工具调用。
     // 密码只经 RPC 应答回 agent，绝不落日志/事件总线。
     connInfo.rpc.onPush("askpass", (data) => {
-      void this.dispatchAskpass(connInfo.rpc, cached2.askpassHandlers, data);
+      void this.dispatchAskpass(connInfo.rpc, cached.askpassHandlers, data);
     });
     // 断线时自动清理该缓存,使下次调用走重建路径(自动恢复)
     connInfo.rpc.onDisconnect(() => {
-      if (this.cache.get(cacheKey) === cached2) {
+      if (this.cache.get(cacheKey) === cached) {
         this.logger.warn(
           `Agent connection '${cacheKey}' disconnected, removing from cache`,
         );
@@ -305,7 +370,7 @@ export class RemoteAgentManager
         connectionName,
       });
     });
-    return new RemoteAgent(cached2.rpc, conn.config, cached2.version, cached2.askpassHandlers);
+    return cached;
   }
 
   /**

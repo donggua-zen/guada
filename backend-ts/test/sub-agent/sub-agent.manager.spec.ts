@@ -422,6 +422,33 @@ describe("SubAgentManager", () => {
       expect(result.content).toBe("流里的草稿");
     });
 
+    it("stream onComplete 但回合仍 active：等 turn_finished 才结算", async () => {
+      const { manager, chatRunner } = setup();
+      (chatRunner as any).hasActiveTurn = jest.fn(() => true);
+      completesImmediately(chatRunner);
+
+      const pending = manager.spawn({
+        parentContext: createFakeParentContext(),
+        name: "x",
+        task: "t",
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      // 流已关闭，但 activeTurn 仍 true：不能提前 resolve
+      expect(chatRunner.hasActiveStream("sub-1")).toBe(false);
+
+      manager.handleSubAgentTurnFinished({
+        sessionId: "sub-1",
+        sessionType: "sub_agent",
+        reason: "stop",
+        normalFinish: true,
+      });
+
+      await expect(pending).resolves.toMatchObject({
+        status: "completed",
+        stopReason: "completed",
+      });
+    });
+
     it("只看最后一条非空 assistant 消息（跳过空转的中间消息）", async () => {
       const { manager, chatRunner, messageStore } = setup();
       chatRunner.startStreamImpl = (p, cb) => {
@@ -1399,6 +1426,40 @@ describe("SubAgentManager", () => {
       const waitPromise = ctx.registry!.wait(result.jobId!, "parent-1", 15 * 60_000);
       await jest.advanceTimersByTimeAsync(15 * 60_000 + 1000);
       const settled = await waitPromise;
+      jest.useRealTimers();
+
+      expect(settled.status).toBe("completed");
+    });
+
+    it("静默超时但回合仍 active：延长等待，不强制结算", async () => {
+      const ctx = setup({ withRegistry: true });
+      completesImmediately(ctx.chatRunner);
+      ctx.messageStore.messages.set("sub-1", [assistantMessage("回合最终正文")]);
+      jest.useFakeTimers();
+      setQueueState(ctx.userInputQueue, "sub-1", { count: 1 });
+
+      const result = await ctx.manager.spawn(
+        { parentContext: createFakeParentContext(), name: "bg", task: "t" },
+        "background",
+      );
+      const jobId = result.jobId!;
+
+      // 10 分钟超时到来时回合仍在运行：run 必须保持 running
+      (ctx.chatRunner as any).hasActiveTurn = jest.fn(() => true);
+      await jest.advanceTimersByTimeAsync(10 * 60_000 + 1000);
+      expect(ctx.registry!.get(jobId, "parent-1")?.status).toBe("running");
+
+      // 回合真正结束 + 队列排空后才结算
+      (ctx.chatRunner as any).hasActiveTurn = jest.fn(() => false);
+      setQueueState(ctx.userInputQueue, "sub-1", { count: 0 });
+      ctx.manager.handleSubAgentTurnFinished({
+        sessionId: "sub-1",
+        sessionType: "sub_agent",
+        reason: "stop",
+        normalFinish: true,
+      });
+      await jest.advanceTimersByTimeAsync(0);
+      const settled = await ctx.registry!.wait(jobId, "parent-1", 2000);
       jest.useRealTimers();
 
       expect(settled.status).toBe("completed");

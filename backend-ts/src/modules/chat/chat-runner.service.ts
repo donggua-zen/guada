@@ -150,6 +150,13 @@ export interface QueueItem {
   isValid?: () => boolean;
   /** 消息被消费后回调（startStream 成功后调用） */
   onConsumed?: () => void;
+  /**
+   * 启动失败且不会重试（非忙碌错误）时回调。
+   *
+   * 供需要"确认交付"的投递方回滚已置的标记（如 Work 完成通知从 delivered
+   * 退回 pending）。忙碌重排不算失败，不会触发本回调。
+   */
+  onFailed?: (error: unknown) => void;
 }
 
 /**
@@ -197,6 +204,35 @@ function toSidebarSessionProjection(
   };
 }
 
+/** startStream 的入参契约（对外不变；内部拆成"回合占位 + 实际执行"两段）。 */
+export interface StartStreamParams {
+  sessionId: string;
+  userMessage?: {
+    id?: string;
+    content?: string;
+    /** 原生内容块（S2：结构化入站消息，存在时优先于 content 构造） */
+    blocks?: ContentBlock[];
+    /** 命令标记解析产物注入块（TagParserPipeline 产出，origin='system'，随消息落库） */
+    injectedBlocks?: ContentBlock[];
+    /** 三层消息来源（P4b：队列投递显式写入；缺省按 kind 推导） */
+    source?: import("../../common/types/conversation.types").MessageSource;
+    files?: import("../../common/types/conversation.types").FileRef[];
+    replaceTurnId?: string;
+    knowledgeBaseIds?: string[];
+    metadata?: Record<string, any>;
+  };
+  regenerationMode?: string;
+  resumeData?: any;
+  source?: Record<string, any>;
+  /** 预解析的会话对象（跳过 DB 重查，保留内存挂载的 model/agent） */
+  preloadedSession?: any;
+  /**
+   * 回合级设置覆盖（排队消息补发）：只影响本回合上下文，不写回会话设置。
+   * 见 types/turn-settings-override.ts。
+   */
+  settingsOverride?: TurnSettingsOverride;
+}
+
 /**
  * Chat 运行器服务
  *
@@ -241,34 +277,42 @@ export class ChatRunnerService {
    * @warning 该方法只为发起流/订阅流，本身不会阻塞到流结束
    */
   async startStream(
-    params: {
-      sessionId: string;
-      userMessage?: {
-        id?: string;
-        content?: string;
-        /** 原生内容块（S2：结构化入站消息，存在时优先于 content 构造） */
-        blocks?: ContentBlock[];
-        /** 命令标记解析产物注入块（TagParserPipeline 产出，origin='system'，随消息落库） */
-        injectedBlocks?: ContentBlock[];
-        /** 三层消息来源（P4b：队列投递显式写入；缺省按 kind 推导） */
-        source?: import("../../common/types/conversation.types").MessageSource;
-        files?: import("../../common/types/conversation.types").FileRef[];
-        replaceTurnId?: string;
-        knowledgeBaseIds?: string[];
-        metadata?: Record<string, any>;
-      };
-      regenerationMode?: string;
-      resumeData?: any;
-      source?: Record<string, any>;
-      /** 预解析的会话对象（跳过 DB 重查，保留内存挂载的 model/agent） */
-      preloadedSession?: any;
-      /**
-       * 回合级设置覆盖（排队消息补发）：只影响本回合上下文，不写回会话设置。
-       * 见 types/turn-settings-override.ts。
-       */
-      settingsOverride?: TurnSettingsOverride;
-    },
+    params: StartStreamParams,
     callbacks?: StreamCallbacks,
+  ): Promise<() => void> {
+    const { sessionId } = params;
+
+    // 回合占位必须在第一个 await 之前登记：准备阶段（getSessionById /
+    // createFromSession）还没有 ActiveStream，删除/归档护栏若只看"流"就会
+    // 把这一段当成空闲而放行删除。
+    const abortController = new AbortController();
+    if (this.streamManager.isClosing(sessionId)) {
+      throw new HttpException(
+        { error: "会话正在删除中", code: "SESSION_CLOSING" },
+        HttpStatus.CONFLICT,
+      );
+    }
+    if (this.streamManager.hasActiveTurn(sessionId)) {
+      throw new HttpException(
+        { error: "当前已有任务正在进行，请等待结束", code: "SESSION_BUSY" },
+        HttpStatus.CONFLICT,
+      );
+    }
+    this.streamManager.beginTurn(sessionId, abortController);
+
+    try {
+      return await this.startStreamInner(params, callbacks, abortController);
+    } catch (error) {
+      // 未交给引擎就失败：释放占位，避免会话被永久判成"回合进行中"。
+      this.streamManager.endTurn(sessionId, abortController);
+      throw error;
+    }
+  }
+
+  private async startStreamInner(
+    params: StartStreamParams,
+    callbacks: StreamCallbacks | undefined,
+    abortController: AbortController,
   ): Promise<() => void> {
     const {
       sessionId,
@@ -335,9 +379,7 @@ export class ChatRunnerService {
     const sessionContext =
       await this.sessionContextFactory.createFromSession(effectiveSession);
 
-    // 启动新流
-    const abortController = new AbortController();
-
+    // 启动新流（abortController 由外层 startStream 创建并持有回合占位）
     const started = this.streamManager.startStream(
       sessionId,
       abortController,
@@ -394,12 +436,18 @@ export class ChatRunnerService {
           type: "error",
           error: error.message,
         } as any);
-        this.streamManager.stopStream(sessionId, "error");
+        this.streamManager.stopStream(sessionId, "error", {
+          kind: "chat",
+          abortController,
+        });
       });
 
       return unsubscribe || (() => {});
     } catch (error) {
-      this.streamManager.stopStream(sessionId, "error");
+      this.streamManager.stopStream(sessionId, "error", {
+        kind: "chat",
+        abortController,
+      });
       throw error;
     }
   }
@@ -409,6 +457,9 @@ export class ChatRunnerService {
    *
    * 供定时任务、子Agent等异步任务调用。
    * 根据会话Agent状态决定立即执行或排队等待。
+   *
+   * 投递方若需要"确认交付"，用 `onFailed` 处理"入队后启动失败且不会重试"的
+   * 情况——那是唯一会静默丢弃消息的路径。
    */
   async enqueueMessage(params: {
     sessionId: string;
@@ -419,9 +470,20 @@ export class ChatRunnerService {
     callbacks?: StreamCallbacks;
     isValid?: () => boolean;
     onConsumed?: () => void;
+    /** 启动失败且不会重试时回调（详见 QueueItem.onFailed） */
+    onFailed?: (error: unknown) => void;
     metadata?: Record<string, unknown>;
   }): Promise<void> {
-    const { sessionId, blocks, source, callbacks, isValid, onConsumed, metadata } = params;
+    const {
+      sessionId,
+      blocks,
+      source,
+      callbacks,
+      isValid,
+      onConsumed,
+      onFailed,
+      metadata,
+    } = params;
 
     const queueItem: QueueItem = {
       id: randomUUID(),
@@ -432,6 +494,7 @@ export class ChatRunnerService {
       callbacks,
       isValid,
       onConsumed,
+      onFailed,
       metadata,
     };
 
@@ -792,10 +855,26 @@ export class ChatRunnerService {
   }
 
   /**
+   * 是否处于一个尚未结束的回合（从启动准备到收尾完成）。
+   *
+   * 与 hasActiveStream 的区别：准备阶段还没建流、收尾阶段流已关闭，两段都
+   * 不属于"有活跃流"。真实状态登记在 SessionStreamManager（删除/归档护栏也读
+   * 同一份），这里只做委托，避免出现两份"回合真相"。
+   */
+  hasActiveTurn(sessionId: string): boolean {
+    return this.streamManager.hasActiveTurn(sessionId);
+  }
+
+  /** 会话是否处于删除中/刚删除的封闭窗口（创建子会话等入口据此拒绝）。 */
+  isSessionClosing(sessionId: string): boolean {
+    return this.streamManager.isClosing(sessionId);
+  }
+
+  /**
    * 取消指定会话的活跃流（用于子 Agent 在父 Agent 中止时同步停止）
    */
   cancelStream(sessionId: string): void {
-    this.streamManager.stopStream(sessionId, "user_cancel");
+    this.streamManager.stopStream(sessionId, "user_cancel", { kind: "chat" });
   }
 
   /**
@@ -949,6 +1028,16 @@ export class ChatRunnerService {
           );
         }
       }
+      // 不会重试：让需要确认交付的投递方回滚"已交付"标记（如 Work 通知）。
+      for (const item of items) {
+        try {
+          item.onFailed?.(error);
+        } catch (failedHookError) {
+          this.logger.warn(
+            `队列消息 onFailed 回调失败: ${String(failedHookError)}`,
+          );
+        }
+      }
       for (const item of items) {
         item.onConsumed?.();
       }
@@ -982,6 +1071,9 @@ export class ChatRunnerService {
     sidebarSession?: Record<string, any>,
   ): Promise<void> {
     const sessionId = sessionContext.sessionId;
+    // 回合占位兜底：正常由 startStream 在准备阶段登记，这里再登记一次（幂等），
+    // 覆盖直接调用 runAgentEngine 的路径与 startStream 提前释放的极端情况。
+    this.streamManager.beginTurn(sessionId, abortController);
     let finalReason: string | undefined;
     /** 工具转交的用户输入（计划审批反馈）：在 finally 入队开新轮（try 内 const 对 finally 不可见） */
     let followUpUserInput: string | undefined;
@@ -1017,7 +1109,10 @@ export class ChatRunnerService {
       const reason = abortController.signal.aborted
         ? "user_cancel"
         : "completed";
-      this.streamManager.stopStream(sessionId, reason);
+      this.streamManager.stopStream(sessionId, reason, {
+        kind: "chat",
+        abortController,
+      });
 
       const statusEvent: StreamStatusChangedEvent = {
         sessionId,
@@ -1035,7 +1130,10 @@ export class ChatRunnerService {
       if (error.name === "AbortError") {
         finalReason = "user_cancel";
         this.logger.log(`Stream ${sessionId} aborted`);
-        this.streamManager.stopStream(sessionId, "user_cancel");
+        this.streamManager.stopStream(sessionId, "user_cancel", {
+          kind: "chat",
+          abortController,
+        });
 
         const statusEvent: StreamStatusChangedEvent = {
           sessionId,
@@ -1051,7 +1149,10 @@ export class ChatRunnerService {
         this.eventBus.emit("stream.status_changed", statusEvent);
       } else {
         finalReason = "error";
-        this.streamManager.stopStream(sessionId, "error");
+        this.streamManager.stopStream(sessionId, "error", {
+          kind: "chat",
+          abortController,
+        });
 
         const statusEvent: StreamStatusChangedEvent = {
           sessionId,
@@ -1070,6 +1171,10 @@ export class ChatRunnerService {
         throw error;
       }
     } finally {
+      // 本回合的引擎已退出：先清回合占位，再让队列/下一回合重新登记。
+      // 这样 chat.turn_finished 的监听者能区分“真的静默”与“下一回合已启动”。
+      this.streamManager.endTurn(sessionId, abortController);
+
       // 队列消息仅在回合正常结束时自动消费。approval 等统一交互为回合内原地阻塞
       // （回合不闭合、无 finish），无需在此处理；user_cancel / 限流 / 异常收尾的回合
       // 同样不自动消费（控制权交回用户，不重复触发）。plan_rejected 计入正常收尾：

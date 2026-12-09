@@ -1,4 +1,7 @@
-import { WorkspaceToolRouter } from "./workspace-router";
+import {
+  WorkspaceToolRouter,
+  RemoteBackgroundAdmissionError,
+} from "./workspace-router";
 import { WorkRegistryService } from "../work/work-registry.service";
 import { WorkSourceRegistry, registerCoreWorkSources } from "../work/work-source.registry";
 
@@ -168,8 +171,32 @@ describe("WorkspaceToolRouter", () => {
       expect(read.output.text).toContain("connection lost");
     });
 
-    it("turn.stopping drain 结算并抑制通知", async () => {
-      const router = buildRouter(
+    it("配额满：准入失败即终止远端进程并抛出可识别的错误", () => {
+      const router = buildRouter(undefined, registry);
+      // 占满 owner 配额（10 条 running，永不结算）
+      for (let i = 0; i < 10; i++) {
+        registry.start({
+          source: "shell",
+          label: `fill-${i}`,
+          ownerSessionId: "s1",
+          read: async () => ({
+            text: "",
+            offset: 0,
+            nextOffset: 0,
+            size: 0,
+            truncated: false,
+          }),
+          done: new Promise(() => {}),
+        });
+      }
+
+      expect(() => register(router)).toThrow(RemoteBackgroundAdmissionError);
+      // 进程已启动但无法托管：必须请求终止，并从本地登记表移除
+      expect(provider.kill).toHaveBeenCalledWith("r:conn:p1");
+      expect(router.getProcessEncoding("r:conn:p1")).toBeUndefined();
+    });
+
+    it("turn.stopping drain 结算并抑制通知", async () => {      const router = buildRouter(
         undefined,
         registry,
         async () => [

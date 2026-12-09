@@ -206,7 +206,14 @@ describe("SessionService.createSideChatSession", () => {
       } as any, // workspaceService
       {} as any, // sessionContextFactory
       {} as any, // workspaceWatcherService
-      { hasActiveStream: () => false } as any,
+      {
+        hasActiveStream: () => false,
+        // 回合占位/删除封闭：本 spec 关注历史继承，按"无活跃回合、未删除"处理
+        hasActiveTurn: () => false,
+        isClosing: () => false,
+        markClosing: () => undefined,
+        unmarkClosing: () => undefined,
+      } as any,
       {} as any, // compactionCoordinator
       {} as any, // eventBus
       {} as any, // sessionReplayService

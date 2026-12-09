@@ -75,8 +75,58 @@ describe("RemoteAgentManager auto-reconnect on disconnect", () => {
     expect(result.pong).toBe("ok");
   });
 
-  test("disconnect removes cache and next getAgent reconnects", async () => {
-    await manager.getAgent("conn1", "sessA", attachments());
+  test("same session+connection concurrent getAgent deploys once (single-flight)", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slowDeploy = jest.fn(async () => {
+      await gate;
+      const addr = server.address() as { port: number };
+      const ws = new WebSocket(`ws://127.0.0.1:${addr.port}`);
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", (e) => reject(e));
+      });
+      const rpc = new RpcClient(new WsRpcTransport(ws));
+      rpc.setConnected();
+      return {
+        rpc,
+        ws,
+        sshClient: null as any,
+        isOpen: () => true,
+        dispose: () => ws.close(),
+        version: "test",
+      };
+    });
+    (manager as any).deployAndConnect = slowDeploy;
+
+    const first = manager.getAgent("conn1", "sessA", attachments());
+    const second = manager.getAgent("conn1", "sessA", attachments());
+    release();
+    const [a, b] = await Promise.all([first, second]);
+
+    // 并发 cache miss 只能建一条连接，否则后写缓存会覆盖先建的那条（泄漏）
+    expect(slowDeploy).toHaveBeenCalledTimes(1);
+    expect((a as any).rpc).toBe((b as any).rpc);
+  });
+
+  test("connect failure clears inflight so the next call can retry", async () => {
+    const failing = jest.fn(async () => {
+      throw new Error("deploy boom");
+    });
+    (manager as any).deployAndConnect = failing;
+
+    await expect(
+      manager.getAgent("conn1", "sessA", attachments()),
+    ).rejects.toThrow("deploy boom");
+    await expect(
+      manager.getAgent("conn1", "sessA", attachments()),
+    ).rejects.toThrow("deploy boom");
+    expect(failing).toHaveBeenCalledTimes(2);
+  });
+
+  test("disconnect removes cache and next getAgent reconnects", async () => {    await manager.getAgent("conn1", "sessA", attachments());
     expect(deployAndConnectMock).toHaveBeenCalledTimes(1);
 
     // 服务端断开所有连接

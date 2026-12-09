@@ -553,9 +553,14 @@ export class SessionService {
       );
     }
 
-    // 归档时校验：流式输出中禁止归档
-    if (archived && this.streamManager.hasActiveStream(sessionId)) {
-      throw new HttpException("会话正在流式输出中，无法归档", HttpStatus.BAD_REQUEST);
+    // 归档时校验：回合进行中禁止归档（回合覆盖"准备阶段"与"流已关闭但仍在
+    // 收尾"，只看流会漏判）
+    if (
+      archived &&
+      (this.streamManager.hasActiveStream(sessionId) ||
+        this.streamManager.hasActiveTurn(sessionId))
+    ) {
+      throw new HttpException("会话正在运行中，无法归档", HttpStatus.BAD_REQUEST);
     }
 
     const updateData: any = { archived };
@@ -588,7 +593,11 @@ export class SessionService {
         continue;
       }
 
-      if (archived && this.streamManager.hasActiveStream(id)) {
+      if (
+        archived &&
+        (this.streamManager.hasActiveStream(id) ||
+          this.streamManager.hasActiveTurn(id))
+      ) {
         skipped.push(id);
         continue;
       }
@@ -977,6 +986,13 @@ export class SessionService {
         HttpStatus.BAD_REQUEST,
       );
     }
+    // 父会话正在删除：不再派生，否则新 child 落在级联枚举之后会变成孤儿。
+    if (this.streamManager.isClosing(parentSessionId)) {
+      throw new HttpException(
+        { error: "父会话正在删除中", code: "SESSION_CLOSING" },
+        HttpStatus.CONFLICT,
+      );
+    }
 
     const events = await this.contextManager.getAllEvents(parentSessionId);
     // 稳定边界：最后一个已完成回合。父会话正在生成时，开放回合不在复制范围。
@@ -1290,80 +1306,100 @@ export class SessionService {
       );
     }
 
-    // 运行中禁止删除（对齐 archiveSession 的护栏）：主会话或任一子会话
-    // （子代理、辅助对话等）有活跃流即拒绝。
-    // 子会话随主会话级联删除，若此时引擎仍在写 JSONL，会写向已删目录产生竞态
-    // （孤儿 SSE 事件 + 落盘报错），故子会话的活跃流同样纳入检测。
+    // 级联范围：主会话 + 全部子会话（子代理、辅助对话等）。
     const children = await this.sessionStore.childrenOf(sessionId);
-    const activeChild = children.find((c) =>
-      this.streamManager.hasActiveStream(c.id),
-    );
-    if (this.streamManager.hasActiveStream(sessionId) || activeChild) {
-      throw new HttpException(
-        {
-          error: activeChild
-            ? "子会话正在运行中，请先停止后再删除会话"
-            : "会话正在流式输出中，无法删除",
-          code: "SESSION_STREAMING",
-          activeSessionId: activeChild ? activeChild.id : sessionId,
-        },
-        HttpStatus.CONFLICT,
-      );
-    }
+    const scope = [sessionId, ...children.map((child) => child.id)];
 
-    // 子会话（子代理 / workflow 成员，含已结束的）随主会话一并删除：
-    // 子会话通过 parentId 关联；只删主会话会让它们变成孤儿，因此一并清理。
-    // 先取消并清理父/子会话的后台作业，避免删除后 job 仍尝试投递到不存在的会话。
-    if (this.workRegistry) {
-      try {
-        await Promise.all(
-          [sessionId, ...children.map((child) => child.id)].map((id) =>
-            this.workRegistry!.disposeSession(id),
-          ),
-        );
-      } catch (err: any) {
-        this.logger.warn(
-          `清理会话后台作业失败 (${sessionId}): ${err?.message ?? err}`,
-        );
-      }
-    }
+    // 先封闭启动入口，再检查运行态。顺序反过来的话，"检查通过 → 启动回合 →
+    // 删除"之间仍有窗口：startStream 的准备阶段（getSessionById /
+    // createFromSession）还没有 ActiveStream，护栏会把它当空闲放行。
+    for (const id of scope) this.streamManager.markClosing(id);
 
-    await this.sessionStore.deleteChildrenOf(sessionId);
-
-    // 级联删除消息（deleteSession 同时清理 JSONL 事件目录）
-    await this.sessionStore.deleteSession(sessionId);
-
-    // 同步删除 JSONL 事件存储目录（含子会话），避免遗留孤儿目录。
-    // 失败不影响会话删除本身：DB 行已删，目录可稍后手工清理。
+    let removed = false;
     try {
-      await this.contextManager.clearSessionTurns(sessionId);
-      for (const child of children) {
-        await this.contextManager.clearSessionTurns(child.id);
-      }
-    } catch (err: any) {
-      this.logger.error(
-        `Failed to delete session storage for ${sessionId}: ${err?.message ?? err}`,
+      // 运行中禁止删除：流与回合都要看。回合覆盖"准备阶段"和"流已关闭但仍在
+      // 收尾（队列/事件）"两段，只看流会漏判，引擎会继续往已删目录写 JSONL。
+      const busyChild = children.find(
+        (c) =>
+          this.streamManager.hasActiveStream(c.id) ||
+          this.streamManager.hasActiveTurn(c.id),
       );
-    }
+      const mainBusy =
+        this.streamManager.hasActiveStream(sessionId) ||
+        this.streamManager.hasActiveTurn(sessionId);
+      if (mainBusy || busyChild) {
+        throw new HttpException(
+          {
+            error: busyChild
+              ? "子会话正在运行中，请先停止后再删除会话"
+              : "会话正在运行中（回合尚未结束），无法删除",
+            code: "SESSION_STREAMING",
+            activeSessionId: busyChild ? busyChild.id : sessionId,
+          },
+          HttpStatus.CONFLICT,
+        );
+      }
 
-    // 数据库删除成功后再停止监听并关闭对应 SSE
-    this.workspaceWatcherService.stopWatchingSession(sessionId);
+      // 子会话（子代理 / workflow 成员，含已结束的）随主会话一并删除：
+      // 子会话通过 parentId 关联；只删主会话会让它们变成孤儿，因此一并清理。
+      // 先取消并清理父/子会话的后台作业，避免删除后 job 仍尝试投递到不存在的会话。
+      if (this.workRegistry) {
+        try {
+          await Promise.all(
+            scope.map((id) => this.workRegistry!.disposeSession(id)),
+          );
+        } catch (err: any) {
+          this.logger.warn(
+            `清理会话后台作业失败 (${sessionId}): ${err?.message ?? err}`,
+          );
+        }
+      }
 
-    // 根据参数决定是否删除工作目录
-    if (deleteWorkspace) {
-      // 用户勾选了删除工作目录，同步删除默认工作目录
+      await this.sessionStore.deleteChildrenOf(sessionId);
+
+      // 级联删除消息（deleteSession 同时清理 JSONL 事件目录）
+      await this.sessionStore.deleteSession(sessionId);
+      // 会话行已删：视为删除成功，封闭标记保留到 TTL 到期（挡迟到启动）。
+      removed = true;
+
+      // 同步删除 JSONL 事件存储目录（含子会话），避免遗留孤儿目录。
+      // 失败不影响会话删除本身：DB 行已删，目录可稍后手工清理。
       try {
-        await this.workspaceService.cleanupDefaultWorkspace(sessionId);
-        this.logger.log(`Default workspace deleted for session ${sessionId}`);
+        await this.contextManager.clearSessionTurns(sessionId);
+        for (const child of children) {
+          await this.contextManager.clearSessionTurns(child.id);
+        }
       } catch (err: any) {
         this.logger.error(
-          `Failed to delete default workspace for session ${sessionId}: ${err.message}`,
+          `Failed to delete session storage for ${sessionId}: ${err?.message ?? err}`,
         );
-        // 不抛出错误，避免影响会话删除
       }
-    } else {
-      // 用户未勾选，保留工作目录，不做任何操作
-      this.logger.log(`Workspace preserved for session ${sessionId}`);
+
+      // 数据库删除成功后再停止监听并关闭对应 SSE
+      this.workspaceWatcherService.stopWatchingSession(sessionId);
+
+      // 根据参数决定是否删除工作目录
+      if (deleteWorkspace) {
+        // 用户勾选了删除工作目录，同步删除默认工作目录
+        try {
+          await this.workspaceService.cleanupDefaultWorkspace(sessionId);
+          this.logger.log(`Default workspace deleted for session ${sessionId}`);
+        } catch (err: any) {
+          this.logger.error(
+            `Failed to delete default workspace for session ${sessionId}: ${err.message}`,
+          );
+          // 不抛出错误，避免影响会话删除
+        }
+      } else {
+        // 用户未勾选，保留工作目录，不做任何操作
+        this.logger.log(`Workspace preserved for session ${sessionId}`);
+      }
+    } finally {
+      // 失败：解除封闭（会话仍在，应可继续使用）；成功：保留到 TTL 到期，
+      // 挡住删除后迟到的 preloadedSession 启动把已删会话写回来。
+      if (!removed) {
+        for (const id of scope) this.streamManager.unmarkClosing(id);
+      }
     }
   }
 
@@ -1764,14 +1800,20 @@ ${diffText}
       })
       .then((outcome) => {
         if (outcome?.errorMessage) {
-          this.streamManager.stopStream(sessionId, "error");
+          this.streamManager.stopStream(sessionId, "error", {
+            kind: "maintenance",
+            abortController,
+          });
           this.emitMaintenanceStatus(sessionId, "error", {
             reason: "error",
             error: outcome.errorMessage,
           });
           return;
         }
-        this.streamManager.stopStream(sessionId, "completed");
+        this.streamManager.stopStream(sessionId, "completed", {
+          kind: "maintenance",
+          abortController,
+        });
         this.emitMaintenanceStatus(sessionId, "completed");
       })
       .catch((error: any) => {
@@ -1779,7 +1821,10 @@ ${diffText}
         this.logger.error(
           `Manual compression failed for session ${sessionId}: ${error?.message ?? error}`,
         );
-        this.streamManager.stopStream(sessionId, "error");
+        this.streamManager.stopStream(sessionId, "error", {
+          kind: "maintenance",
+          abortController,
+        });
         this.emitMaintenanceStatus(sessionId, "error", {
           reason: "error",
           error: error?.message,
@@ -1855,7 +1900,10 @@ ${diffText}
       );
       throw error;
     } finally {
-      this.streamManager.stopStream(sessionId, ok ? "completed" : "error");
+      this.streamManager.stopStream(sessionId, ok ? "completed" : "error", {
+        kind: "maintenance",
+        abortController,
+      });
       this.emitMaintenanceStatus(
         sessionId,
         ok ? "completed" : "error",

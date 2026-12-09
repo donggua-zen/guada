@@ -62,6 +62,8 @@ describe("WorkNotifierService", () => {
     registry = new WorkRegistryService({ emit: jest.fn() } as any, sources);
     chatRunner = {
       hasActiveStream: jest.fn(() => false),
+      // 空闲路径：入队后由 ChatRunner 异步启动回合；除非模拟启动失败（onFailed），
+      // 投递方在 enqueueMessage 返回后即确认交付。
       enqueueMessage: jest.fn(async () => undefined),
     };
     notifier = new WorkNotifierService(chatRunner as any, registry);
@@ -328,5 +330,30 @@ describe("WorkNotifierService", () => {
     // 每个 block 只带自己的正文，与 source 一一对应
     expect(message.blocks).toHaveLength(3);
     expect(message.blocks[1].text).toContain("s-b");
+  });
+
+  it("启动失败（onFailed）：通知回退为 pending，可再次投递", async () => {
+    const { spec, done } = makeSpec();
+    const started = registry.start(spec);
+    done.resolve({ status: "completed" });
+    await flushAsync();
+
+    // 入队成功但回合启动失败（非忙碌错误，不会重试）
+    chatRunner.enqueueMessage.mockImplementationOnce(async (params: any) => {
+      params?.onFailed?.(new Error("MODEL_NOT_RESOLVED"));
+    });
+
+    await notifier.handleWorkSettled({
+      ownerSessionId: "s1",
+      work: registry.get(started.address, "s1")!,
+      notify: true,
+    });
+
+    const snapshot = registry.get(started.address, "s1")!;
+    expect(snapshot.noticeStatus).toBe("pending");
+    expect(snapshot.observed).toBe(false);
+    // 下一回合还能重新投递
+    await notifier.handleTurnFinished({ sessionId: "s1", normalFinish: true });
+    expect(registry.get(started.address, "s1")!.noticeStatus).toBe("delivered");
   });
 });

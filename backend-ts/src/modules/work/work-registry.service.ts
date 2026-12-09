@@ -36,10 +36,13 @@ import {
   type WorkSnapshot,
   type WorkSnapshotEvent,
   type WorkSource,
+  type WorkSourceDescriptor,
   type WorkStartSpec,
   type WorkStatus,
 } from "./work.types";
-import { WorkSourceRegistry } from "./work-source.registry";
+import {
+  WorkSourceRegistry,
+} from "./work-source.registry";
 
 export interface WorkNoticeClaim {
   claimId: string;
@@ -91,6 +94,16 @@ interface WorkRecord {
 interface PendingClaim {
   claim: WorkNoticeClaim;
   record: WorkRecord;
+}
+
+/** start() 校验阶段的产物；提交阶段只读它做赋值，不再抛错。 */
+interface PreparedStart {
+  descriptor: WorkSourceDescriptor;
+  addressKind: WorkAddressKind;
+  readModel: ReadModel;
+  address: WorkAddress;
+  existingLink?: WorkLink;
+  current?: WorkRecord;
 }
 
 /**
@@ -163,6 +176,17 @@ export class WorkRegistryService
    * 同 address 有 running/stopping run 时拒绝；全部终态后可在同一会话 link 上追加 run。
    */
   start(input: WorkStartSpec): WorkSnapshot {
+    const prepared = this.validateStart(input);
+    return this.commitStart(input, prepared);
+  }
+
+  /**
+   * 校验阶段：只读，不得改动任何既有 link/run 状态。
+   *
+   * 曾经的实现把"旧 run 通知 supersede"放在配额检查之前，配额满被拒后旧通知
+   * 就永久消失了。所有可能抛错的判断都必须留在本方法内。
+   */
+  private validateStart(input: WorkStartSpec): PreparedStart {
     if (!input.ownerSessionId) {
       throw new Error("work ownerSessionId is required");
     }
@@ -192,10 +216,38 @@ export class WorkRegistryService
     if (existingLink && existingLink.ownerSessionId !== input.ownerSessionId) {
       throw new Error(`job ${address} belongs to another session`);
     }
+    // 同一地址不能跨 source / 地址类型复用：readModel、UI 分组与通知语义都随
+    // source 变化，静默改写会让旧 link 的读取方式与通知归属悄悄变掉。
+    if (
+      existingLink &&
+      (existingLink.source !== input.source ||
+        existingLink.addressKind !== addressKind)
+    ) {
+      throw new Error(
+        `work address ${address} is already used by source "${existingLink.source}" (${existingLink.addressKind}); cannot reuse it for "${input.source}" (${addressKind})`,
+      );
+    }
     const current = this.currentRecord(address);
     if (current && (current.run.status === "running" || current.run.status === "stopping")) {
       throw new Error(`job ${address} is still running`);
     }
+    if (this.activeCount(input.ownerSessionId) >= WORK_MAX_CONCURRENT_PER_OWNER) {
+      throw new Error(
+        `background job limit reached for this session (limit: ${WORK_MAX_CONCURRENT_PER_OWNER}); use work_stop to stop an unneeded job first`,
+      );
+    }
+
+    return { descriptor, addressKind, readModel, address, existingLink, current };
+  }
+
+  /** 提交阶段：只做赋值，不抛错（supersede 旧通知也在这里，失败不会留下半套状态）。 */
+  private commitStart(
+    input: WorkStartSpec,
+    prepared: PreparedStart,
+  ): WorkSnapshot {
+    const { descriptor, addressKind, readModel, address, existingLink, current } =
+      prepared;
+
     // 同一 link 的新 run 启动：旧 run 尚未投出的通知不再单独投递。
     if (
       current &&
@@ -203,12 +255,6 @@ export class WorkRegistryService
       current.run.notice.status === "pending"
     ) {
       current.run.notice = { ...current.run.notice, status: "superseded" };
-    }
-
-    if (this.activeCount(input.ownerSessionId) >= WORK_MAX_CONCURRENT_PER_OWNER) {
-      throw new Error(
-        `background job limit reached for this session (limit: ${WORK_MAX_CONCURRENT_PER_OWNER}); use work_stop to stop an unneeded job first`,
-      );
     }
 
     const link: WorkLink =
@@ -687,7 +733,7 @@ export class WorkRegistryService
       record.run.notice.claimedAt = Date.now();
       record.run.notice.claimedBy = consumerId;
       record.run.notice.attempts += 1;
-      const cursor = this.snapshotReadCursor(address);
+      const cursor = this.cursorOf(record);
       record.run.notice.cursorAtClaim = cursor;
 
       const claim: WorkNoticeClaim = {
@@ -731,7 +777,8 @@ export class WorkRegistryService
         ...record.run.notice,
         status: (result.retry ?? true) ? "pending" : "none",
       };
-      this.restoreReadCursor(record.run.address, claim.cursor);
+      // 按认领时的 record 回滚，不按 address 解析——同一地址可能已开新 run。
+      this.restoreClaimCursor(record, claim.cursor);
     }
     void this.emitSnapshot(record.link.ownerSessionId);
   }
@@ -747,10 +794,8 @@ export class WorkRegistryService
     return false;
   }
 
-  /** 快照当前游标（通知落库失败时回滚用）。 */
-  snapshotReadCursor(ref: WorkRef): WorkCursor {
-    const record = this.tryResolveRecord(ref);
-    if (!record) return {};
+  /** 快照某条记录的读游标（通知认领/回滚用）。 */
+  private cursorOf(record: WorkRecord): WorkCursor {
     return {
       ...(record.run.cursor.offset !== undefined
         ? { offset: record.run.cursor.offset }
@@ -761,11 +806,25 @@ export class WorkRegistryService
     };
   }
 
-  restoreReadCursor(ref: WorkRef, cursor: WorkCursor): void {
+  /** 快照当前游标（通知落库失败时回滚用）。 */
+  snapshotReadCursor(ref: WorkRef): WorkCursor {
     const record = this.tryResolveRecord(ref);
-    if (!record) return;
+    return record ? this.cursorOf(record) : {};
+  }
+
+  /**
+   * 按认领时捕获的 record 回滚游标。
+   *
+   * - offset 是 run 级：只回写认领的那条 run，天然不会串到新 run；
+   * - cursor（transcript）是 link 级：只有 link 仍指向这条 run 时才回滚。
+   *   否则旧 claim 迟到的 retry / watchdog 会把旧游标写进新 run，造成重复读取
+   *   或把已交付内容重新投递。宁可少回滚一次（最多重复少量内容），不回退新 run。
+   */
+  private restoreClaimCursor(record: WorkRecord, cursor: WorkCursor): void {
     if (cursor.offset !== undefined) record.run.cursor.offset = cursor.offset;
     else delete record.run.cursor.offset;
+
+    if (record.link.lastRunId !== record.run.runId) return;
     if (cursor.cursor !== undefined) {
       record.link.cursor = {
         ...(record.link.cursor ?? {}),
@@ -774,6 +833,13 @@ export class WorkRegistryService
     } else if (record.link.cursor) {
       delete record.link.cursor.cursor;
     }
+  }
+
+  /** 兼容入口：按当前 run 解析后回滚；旧 claim 请走 restoreClaimCursor。 */
+  restoreReadCursor(ref: WorkRef, cursor: WorkCursor): void {
+    const record = this.tryResolveRecord(ref);
+    if (!record) return;
+    this.restoreClaimCursor(record, cursor);
   }
 
   /**
@@ -1067,7 +1133,7 @@ export class WorkRegistryService
       this.claims.delete(claimId);
       if (record.run.notice.status === "claimed") {
         record.run.notice = { ...record.run.notice, status: "pending" };
-        this.restoreReadCursor(record.run.address, pending.claim.cursor);
+        this.restoreClaimCursor(record, pending.claim.cursor);
       }
     }, WORK_NOTICE_CLAIM_WATCHDOG_MS);
     record.claimTimer.unref?.();
@@ -1084,7 +1150,7 @@ export class WorkRegistryService
           ...pending.record.run.notice,
           status: "pending",
         };
-        this.restoreReadCursor(pending.claim.address, pending.claim.cursor);
+        this.restoreClaimCursor(pending.record, pending.claim.cursor);
       }
     }
   }
@@ -1140,6 +1206,10 @@ export class WorkRegistryService
   }
 
   private async emitSnapshot(ownerSessionId: string): Promise<void> {
+    // 先分配 revision 再异步组装：否则两个并发 emit 里，先开始但后完成的旧列表
+    // 会拿到更大的 revision，前端按 revision 比较时反而接受旧状态（例如把
+    // running 的子代理覆盖成 completed）。先 bump 可保证旧快照的 revision 更小。
+    const revision = this.bumpRevision(ownerSessionId);
     let works: WorkSnapshot[];
     try {
       works = (await this.snapshot(ownerSessionId)).works;
@@ -1149,7 +1219,6 @@ export class WorkRegistryService
       );
       return;
     }
-    const revision = this.bumpRevision(ownerSessionId);
     this.eventBus.emit<WorkSnapshotEvent>("work.changed", {
       ownerSessionId,
       bootId: this.bootId,

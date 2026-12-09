@@ -60,7 +60,14 @@ describe("SessionService 侧栏目录分组", () => {
       {} as any,
       {} as any,
       { stopWatchingSession: () => undefined } as any,
-      { hasActiveStream: (id: string) => streaming.has(id) } as any,
+      {
+        hasActiveStream: (id: string) => streaming.has(id),
+        // 回合占位与删除封闭：本 spec 关注分组逻辑，按"无活跃回合"处理
+        hasActiveTurn: () => false,
+        isClosing: () => false,
+        markClosing: () => undefined,
+        unmarkClosing: () => undefined,
+      } as any,
       {} as any,
       {} as any,
       {} as any,

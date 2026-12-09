@@ -358,4 +358,162 @@ describe("WorkRegistryService", () => {
     expect(read).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });
+
+  it("emitSnapshot 先分配 revision：晚完成的旧快照不会拿到更大版本", async () => {
+    const events: Array<{ event: string; payload: any }> = [];
+    const sources = new WorkSourceRegistry();
+    registerCoreWorkSources(sources);
+    const local = new WorkRegistryService(
+      { emit: (event: string, payload: any) => events.push({ event, payload }) } as any,
+      sources,
+    );
+    const first = deferred<any>();
+    const second = deferred<any>();
+    jest
+      .spyOn(local as any, "snapshot")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    const p1 = (local as any).emitSnapshot("s1");
+    const p2 = (local as any).emitSnapshot("s1");
+
+    // 后发起的快照先完成：它拿到 revision 2
+    second.resolve({ works: [] });
+    await p2;
+    // 先发起但后完成的旧快照拿到 revision 1，前端会按 revision 丢弃
+    first.resolve({ works: [] });
+    await p1;
+
+    const revisions = events
+      .filter((e) => e.event === "work.changed")
+      .map((e) => e.payload.revision);
+    expect(revisions).toEqual([2, 1]);
+    local.onModuleDestroy();
+  });
+
+  it("配额满被拒时不清掉旧 run 的 pending 通知", async () => {
+    // 先让一条会话 link 的旧 run 结算并挂起通知
+    const settled = makeSpec({
+      source: "subagent",
+      address: "session-quota",
+      subjectSessionId: "sub-quota",
+    });
+    registry.start(settled.spec);
+    settled.done.resolve({ status: "completed" });
+    await flushAsync();
+    registry.markNoticePending("session-quota");
+    expect(registry.hasPendingNotices("s1")).toBe(true);
+
+    // 占满 owner 配额（10 条 running）
+    for (let i = 0; i < 10; i++) {
+      registry.start(makeSpec().spec);
+    }
+
+    // 配额满：复用同一 link 追加 run 被拒
+    const next = makeSpec({
+      source: "subagent",
+      address: "session-quota",
+      subjectSessionId: "sub-quota",
+    });
+    expect(() => registry.start(next.spec)).toThrow(/limit reached/);
+    // 关键：旧通知不能被上一次失败的 start 顺手 supersede
+    expect(registry.get("session-quota", "s1")!.noticeStatus).toBe("pending");
+    expect(registry.hasPendingNotices("s1")).toBe(true);
+  });
+
+  it("同一地址跨 source 复用被拒，且不改旧通知状态", async () => {
+    const first = makeSpec({
+      source: "subagent",
+      address: "session-mixed",
+      subjectSessionId: "sub-mixed",
+    });
+    registry.start(first.spec);
+    first.done.resolve({ status: "completed" });
+    await flushAsync();
+    registry.markNoticePending("session-mixed");
+
+    const crossSource = makeSpec({
+      source: "session",
+      address: "session-mixed",
+      addressKind: "session",
+    });
+    expect(() => registry.start(crossSource.spec)).toThrow(/already used by source/);
+    expect(registry.get("session-mixed", "s1")!.noticeStatus).toBe("pending");
+  });
+
+  it("旧 claim 的 retry 不会回退新 run 的 transcript 游标", async () => {
+    const read = jest.fn(async (opts: { cursor?: string }) => ({
+      text: "turn",
+      offset: 0,
+      nextOffset: 4,
+      size: 4,
+      truncated: false,
+      nextCursor: opts.cursor === "turn-1" ? "turn-2" : "turn-1",
+    }));
+    const first = makeSpec({
+      source: "subagent",
+      address: "session-cursor",
+      subjectSessionId: "sub-cursor",
+      read,
+    });
+    registry.start(first.spec);
+    await registry.readIncremental("session-cursor", "s1");
+    expect(registry.snapshotReadCursor("session-cursor")).toEqual({
+      cursor: "turn-1",
+    });
+
+    first.done.resolve({ status: "completed" });
+    await flushAsync();
+    registry.markNoticePending("session-cursor");
+    const claim = registry.claimPendingNotices("s1", "test")[0]!;
+
+    // 新 run 复用同一地址，并把 link 级游标推进到 turn-2
+    const second = makeSpec({
+      source: "subagent",
+      address: "session-cursor",
+      subjectSessionId: "sub-cursor",
+      read,
+    });
+    registry.start(second.spec);
+    await registry.readIncremental("session-cursor", "s1");
+    expect(registry.snapshotReadCursor("session-cursor")).toEqual({
+      cursor: "turn-2",
+    });
+
+    // 旧 claim 迟到失败：只能回滚旧 run，不能把新 run 的游标退回 turn-1
+    registry.ackNotice(claim.claimId, { delivered: false, retry: true });
+    expect(registry.snapshotReadCursor("session-cursor")).toEqual({
+      cursor: "turn-2",
+    });
+    expect(registry.get(claim.runId)!.noticeStatus).toBe("pending");
+  });
+
+  it("无新 run 时 claim retry 仍能正确回滚游标", async () => {
+    const read = jest.fn(async (opts: { cursor?: string }) => ({
+      text: "turn",
+      offset: 0,
+      nextOffset: 4,
+      size: 4,
+      truncated: false,
+      nextCursor: opts.cursor === "turn-1" ? "turn-2" : "turn-1",
+    }));
+    const work = makeSpec({
+      source: "subagent",
+      address: "session-rollback",
+      subjectSessionId: "sub-rollback",
+      read,
+    });
+    registry.start(work.spec);
+    await registry.readIncremental("session-rollback", "s1");
+    work.done.resolve({ status: "completed" });
+    await flushAsync();
+    registry.markNoticePending("session-rollback");
+
+    const claim = registry.claimPendingNotices("s1", "test")[0]!;
+    registry.ackNotice(claim.claimId, { delivered: false, retry: true });
+    expect(registry.snapshotReadCursor("session-rollback")).toEqual({
+      cursor: "turn-1",
+    });
+    expect(registry.get("session-rollback", "s1")!.noticeStatus).toBe("pending");
+  });
 });

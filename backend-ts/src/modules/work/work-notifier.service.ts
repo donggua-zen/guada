@@ -236,7 +236,27 @@ export class WorkNotifierService {
       this.buildMessageSource(b.claim.snapshot),
     );
     const first = ordered[0]!;
+    const addresses = ordered.map((b) => b.claim.address).join(",");
+    const ackDelivered = (): void => {
+      for (const { claim } of ordered) {
+        this.registry.ackNotice(claim.claimId, { delivered: true });
+      }
+    };
+    const ackRetry = (error: unknown): void => {
+      const detail = String((error as any)?.message ?? error);
+      for (const { claim } of ordered) {
+        this.registry.ackNotice(claim.claimId, {
+          delivered: false,
+          retry: true,
+          error: detail,
+        });
+      }
+    };
+
     try {
+      // onFailed 可能在 enqueueMessage 内部同步触发（启动失败），用标记避免
+      // 随后又把它 ack 成 delivered。
+      let startFailed = false;
       await this.chatRunner.enqueueMessage({
         sessionId: first.claim.ownerSessionId,
         blocks: ordered.map((b) => ({
@@ -246,23 +266,24 @@ export class WorkNotifierService {
         source: this.buildSource(first.claim.snapshot, merged),
         // 块级 source：混合批次里每个 block 保留自己的 session_work / process_monitor。
         metadata: { noticeSources },
+        // "入队"之后唯一的静默丢弃路径：回合启动失败且不会重试。
+        // 那时回滚为 pending（恢复游标），下一回合重新投递。
+        onFailed: (error) => {
+          startFailed = true;
+          this.logger.warn(
+            `work 完成通知启动失败，回退为待投递 (${addresses}): ${String(
+              (error as any)?.message ?? error,
+            )}`,
+          );
+          ackRetry(error);
+        },
       });
-      for (const { claim } of ordered) {
-        this.registry.ackNotice(claim.claimId, { delivered: true });
-      }
+      if (!startFailed) ackDelivered();
     } catch (error: any) {
       this.logger.error(
-        `批量投递 work 完成通知失败 (${ordered
-          .map((b) => b.claim.address)
-          .join(",")}): ${error?.message ?? error}`,
+        `批量投递 work 完成通知失败 (${addresses}): ${error?.message ?? error}`,
       );
-      for (const { claim } of ordered) {
-        this.registry.ackNotice(claim.claimId, {
-          delivered: false,
-          retry: true,
-          error: String(error?.message ?? error),
-        });
-      }
+      ackRetry(error);
     }
   }
 
