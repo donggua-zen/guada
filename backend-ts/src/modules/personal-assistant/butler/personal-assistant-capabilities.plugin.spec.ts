@@ -4,6 +4,7 @@ import {
   ASSISTANT_CAPABILITY_KIT_ID,
   ASSISTANT_CAPABILITY_SKILL_ID,
   ASSISTANT_CAPABILITY_TOOL_NAME,
+  ASSISTANT_MCP_CONFIG_SKILL_ID,
 } from '../personal-assistant.constants';
 import { PersonalAssistantCapabilitiesPlugin } from './personal-assistant-capabilities.plugin';
 import { SessionInsightsService } from './session-insights.service';
@@ -27,6 +28,12 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
       agentId: ASSISTANT_AGENT_ID,
     },
   } as any;
+  const assistantSubAgentCtx = {
+    session: {
+      sessionType: 'sub_agent',
+      agentId: ASSISTANT_AGENT_ID,
+    },
+  } as any;
 
   function setup() {
     const kit = {
@@ -39,6 +46,7 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
         Object.assign(kitDef, def);
         return kit;
       }),
+      registerSkill: jest.fn(),
     } as any;
     const plugin = new PersonalAssistantCapabilitiesPlugin(
       insights,
@@ -60,13 +68,35 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
     expect(kitDef.visibleTo).toEqual([ASSISTANT_AGENT_ID]);
   });
 
-  it('handler 仅对助理会话返回 eager，其余 fail-closed', async () => {
+  it('注册 MCP 配置专属技能，且不新增工具', async () => {
+    const { plugin, api, kit } = setup();
+    await plugin.onLoad(api);
+
+    expect(api.registerSkill).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: ASSISTANT_MCP_CONFIG_SKILL_ID,
+        visibleTo: [ASSISTANT_AGENT_ID],
+        tags: expect.arrayContaining(['assistant', 'mcp', 'config']),
+      }),
+    );
+    const skillDef = (api.registerSkill as jest.Mock).mock.calls[0][0];
+    expect(skillDef.content).not.toContain('{{MCP_DIR}}');
+    expect(skillDef.content).toContain('mcp-servers');
+    expect(kit.registerTool).toHaveBeenCalledTimes(2);
+  });
+
+  it('handler 对助理及其子代理返回 eager，其余 fail-closed', async () => {
     const { plugin, api, kitDef } = setup();
     await plugin.onLoad(api);
 
     await expect(kitDef.handler(assistantCtx)).resolves.toEqual({
       loadMode: 'eager',
     });
+    await expect(
+      kitDef.handler({
+        session: { sessionType: 'sub_agent', agentId: ASSISTANT_AGENT_ID },
+      }),
+    ).resolves.toEqual({ loadMode: 'eager' });
     await expect(
       kitDef.handler({
         session: { sessionType: 'web', agentId: ASSISTANT_AGENT_ID },
@@ -119,6 +149,26 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
     expect(result).toContain('total=0 shown=0 offset=0 limit=5 hasMore=false');
     expect(result).toContain('(no sessions)');
     expect(result.trim().startsWith('{')).toBe(false);
+  });
+
+  it('execute 在助理子代理中也可用', async () => {
+    const { plugin, api, kit } = setup();
+    await plugin.onLoad(api);
+    const toolDef = (kit.registerTool as jest.Mock).mock.calls[0][0];
+    (insights.listSessions as jest.Mock).mockResolvedValue({
+      items: [],
+      total: 0,
+      skip: 0,
+      limit: 5,
+      hasMore: false,
+    });
+
+    const result = await toolDef.execute(
+      { action: 'list_sessions', params: { limit: 5 } },
+      assistantSubAgentCtx,
+    );
+
+    expect(result).toContain('(no sessions)');
   });
 
   it('execute 在非助理会话中直接拒绝', async () => {
@@ -228,6 +278,30 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
     expect(delegated).toContain('work=job-1');
     expect(taken).toContain('takeover session=session-1');
     expect(taken).toContain('status=queued');
+  });
+
+  it('assistant_dispatch 在助理子代理中可用', async () => {
+    const { plugin, api, kit } = setup();
+    await plugin.onLoad(api);
+    const toolDef = (kit.registerTool as jest.Mock).mock.calls
+      .map((call) => call[0])
+      .find((def) => def.name === ASSISTANT_CAPABILITY_DISPATCH_TOOL_NAME);
+    (orchestration.takeoverSession as jest.Mock).mockResolvedValue({
+      sessionId: 'session-1',
+      title: '已有会话',
+      status: 'queued',
+    });
+
+    const result = await toolDef.execute(
+      {
+        action: 'takeover_session',
+        params: { sessionId: 'session-1', message: '继续' },
+      },
+      assistantSubAgentCtx,
+    );
+
+    expect(orchestration.takeoverSession).toHaveBeenCalled();
+    expect(result).toContain('status=queued');
   });
 
   it('assistant_dispatch 在非助理会话中拒绝', async () => {

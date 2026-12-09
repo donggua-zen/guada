@@ -182,6 +182,62 @@ describe('hasAnswerSurface（命令策略层 fail-closed 判据）', () => {
   });
 });
 
+describe('sub_agent 有效设置合并', () => {
+  it('插件注册智能体 + 通用子代理：session 的 prompt/plugins/skills 优先', async () => {
+    const { ctx } = createContext({
+      session: {
+        sessionType: 'sub_agent',
+        agentId: 'plugin-agent',
+        settings: {
+          systemPrompt: 'SUB AGENT PROMPT',
+          plugins: { demo: { toolkits_deny: ['kit'] } },
+          skills: { 'sub-skill': true },
+        },
+        agent: {
+          pluginId: 'demo-plugin',
+          settings: {
+            systemPrompt: 'PARENT AGENT PROMPT',
+            plugins: { demo: { toolkits_allow: ['kit'] } },
+            skills: { 'parent-skill': true },
+          },
+        },
+      },
+    });
+    await ctx.initialize();
+
+    expect(ctx.getSettings('systemPrompt')).toBe('SUB AGENT PROMPT');
+    expect(ctx.getSettings('plugins')).toEqual({
+      demo: { toolkits_deny: ['kit'] },
+    });
+    expect(ctx.getSettings('skills')).toEqual({ 'sub-skill': true });
+  });
+
+  it('显式 agent 子代理没有 session 覆盖时回落 agent 配置', async () => {
+    const { ctx } = createContext({
+      session: {
+        sessionType: 'sub_agent',
+        agentId: 'plugin-agent',
+        settings: {},
+        agent: {
+          pluginId: 'demo-plugin',
+          settings: {
+            systemPrompt: 'PARENT AGENT PROMPT',
+            plugins: { demo: { toolkits_allow: ['kit'] } },
+            skills: { 'parent-skill': true },
+          },
+        },
+      },
+    });
+    await ctx.initialize();
+
+    expect(ctx.getSettings('systemPrompt')).toBe('PARENT AGENT PROMPT');
+    expect(ctx.getSettings('plugins')).toEqual({
+      demo: { toolkits_allow: ['kit'] },
+    });
+    expect(ctx.getSettings('skills')).toEqual({ 'parent-skill': true });
+  });
+});
+
 describe('JsonlSessionContext 读取层直通', () => {
   it('beginTurn 清空该会话的"本轮内自动放行"状态（新回合恢复逐次询问）', async () => {
     const { ctx } = createContext();

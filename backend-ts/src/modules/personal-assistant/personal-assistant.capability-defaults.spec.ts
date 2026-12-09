@@ -3,6 +3,7 @@ import {
   ASSISTANT_CAPABILITY_PLUGIN_ID,
   ASSISTANT_CAPABILITY_SKILL_ID,
   ASSISTANT_CAPABILITY_VERSION,
+  ASSISTANT_MCP_CONFIG_SKILL_ID,
 } from './personal-assistant.constants';
 import { applyAssistantCapabilityDefaults } from './personal-assistant.capability-defaults';
 
@@ -18,6 +19,7 @@ describe('applyAssistantCapabilityDefaults', () => {
       ASSISTANT_CAPABILITY_VERSION,
     );
     expect(settings.skills[ASSISTANT_CAPABILITY_SKILL_ID]).toBe(true);
+    expect(settings.skills[ASSISTANT_MCP_CONFIG_SKILL_ID]).toBe(true);
     expect(settings.hidden).toBe(true);
     expect(settings.memory).toEqual({ summaryMode: 'memory_sync' });
   });
@@ -108,15 +110,55 @@ describe('applyAssistantCapabilityDefaults', () => {
       __default: false,
       existing: true,
       [ASSISTANT_CAPABILITY_SKILL_ID]: true,
+      [ASSISTANT_MCP_CONFIG_SKILL_ID]: true,
     });
   });
 
   it('skills 显式 false：保持关闭', () => {
     const { settings } = applyAssistantCapabilityDefaults({
-      skills: { [ASSISTANT_CAPABILITY_SKILL_ID]: false },
+      skills: {
+        [ASSISTANT_CAPABILITY_SKILL_ID]: false,
+        [ASSISTANT_MCP_CONFIG_SKILL_ID]: false,
+      },
     });
 
     expect(settings.skills[ASSISTANT_CAPABILITY_SKILL_ID]).toBe(false);
+    expect(settings.skills[ASSISTANT_MCP_CONFIG_SKILL_ID]).toBe(false);
+  });
+
+  it('v1 → v2：保留用户关闭的管家 kit，只补 MCP 配置技能', () => {
+    const { settings } = applyAssistantCapabilityDefaults({
+      assistantCapabilityVersion: 1,
+      plugins: {
+        [ASSISTANT_CAPABILITY_PLUGIN_ID]: {
+          toolkits_filter: 'deny',
+          toolkits_deny: [ASSISTANT_CAPABILITY_KIT_ID],
+        },
+      },
+      skills: { [ASSISTANT_CAPABILITY_SKILL_ID]: false },
+    });
+
+    expect(
+      settings.plugins[ASSISTANT_CAPABILITY_PLUGIN_ID].toolkits_deny,
+    ).toEqual([ASSISTANT_CAPABILITY_KIT_ID]);
+    expect(settings.skills[ASSISTANT_CAPABILITY_SKILL_ID]).toBe(false);
+    expect(settings.skills[ASSISTANT_MCP_CONFIG_SKILL_ID]).toBe(true);
+    expect(settings.assistantCapabilityVersion).toBe(
+      ASSISTANT_CAPABILITY_VERSION,
+    );
+  });
+
+  it('v1 技能白名单：只补 MCP 配置技能，不重新添加管家技能', () => {
+    const { settings } = applyAssistantCapabilityDefaults({
+      assistantCapabilityVersion: 1,
+      skills: { __default: false, existing: true },
+    });
+
+    expect(settings.skills).toEqual({
+      __default: false,
+      existing: true,
+      [ASSISTANT_MCP_CONFIG_SKILL_ID]: true,
+    });
   });
 
   it('版本已是最新：原样返回且 changed=false', () => {

@@ -9,6 +9,7 @@ import {
   ASSISTANT_CAPABILITY_PLUGIN_ID,
   ASSISTANT_CAPABILITY_SKILL_ID,
   ASSISTANT_CAPABILITY_VERSION,
+  ASSISTANT_MCP_CONFIG_SKILL_ID,
 } from './personal-assistant.constants';
 
 function isRecord(value: unknown): value is Record<string, any> {
@@ -30,71 +31,95 @@ export function applyAssistantCapabilityDefaults(
   settings: Record<string, any> | null | undefined,
 ): AssistantCapabilityDefaultsResult {
   const current = isRecord(settings) ? settings : {};
-  if (current.assistantCapabilityVersion === ASSISTANT_CAPABILITY_VERSION) {
+  const currentVersion = Number(current.assistantCapabilityVersion ?? 0);
+  if (
+    Number.isFinite(currentVersion) &&
+    currentVersion >= ASSISTANT_CAPABILITY_VERSION
+  ) {
     return { settings: current, changed: false };
   }
 
   const next: Record<string, any> = { ...current };
-  const plugins = isRecord(current.plugins) ? { ...current.plugins } : {};
-  let pluginsChanged = false;
 
-  if (plugins.__strategy !== 'deny_nonsystem') {
-    const existing = plugins[ASSISTANT_CAPABILITY_PLUGIN_ID];
-    if (isRecord(existing)) {
-      if (existing.toolkits_filter === 'deny_all') {
-        // 用户显式关闭该插件的全部能力包，尊重原样
-      } else if (existing.toolkits_filter === 'allow') {
-        const allow = Array.isArray(existing.toolkits_allow)
-          ? existing.toolkits_allow.filter(
-              (id: unknown): id is string => typeof id === 'string',
-            )
-          : [];
-        if (!allow.includes(ASSISTANT_CAPABILITY_KIT_ID)) {
-          plugins[ASSISTANT_CAPABILITY_PLUGIN_ID] = {
-            ...existing,
-            toolkits_allow: [...allow, ASSISTANT_CAPABILITY_KIT_ID],
-          };
-          pluginsChanged = true;
+  // v1：会话管家能力包 + assistant-butler 技能。
+  // 只在用户尚未进入 v1 时执行；v1→v2 不再触碰 kit 配置，避免把用户手动关闭的包重新打开。
+  if (!Number.isFinite(currentVersion) || currentVersion < 1) {
+    const plugins = isRecord(current.plugins) ? { ...current.plugins } : {};
+    let pluginsChanged = false;
+
+    if (plugins.__strategy !== 'deny_nonsystem') {
+      const existing = plugins[ASSISTANT_CAPABILITY_PLUGIN_ID];
+      if (isRecord(existing)) {
+        if (existing.toolkits_filter === 'deny_all') {
+          // 用户显式关闭该插件的全部能力包，尊重原样
+        } else if (existing.toolkits_filter === 'allow') {
+          const allow = Array.isArray(existing.toolkits_allow)
+            ? existing.toolkits_allow.filter(
+                (id: unknown): id is string => typeof id === 'string',
+              )
+            : [];
+          if (!allow.includes(ASSISTANT_CAPABILITY_KIT_ID)) {
+            plugins[ASSISTANT_CAPABILITY_PLUGIN_ID] = {
+              ...existing,
+              toolkits_allow: [...allow, ASSISTANT_CAPABILITY_KIT_ID],
+            };
+            pluginsChanged = true;
+          }
+        } else {
+          const deny = Array.isArray(existing.toolkits_deny)
+            ? existing.toolkits_deny.filter(
+                (id: unknown): id is string => typeof id === 'string',
+              )
+            : [];
+          if (deny.includes(ASSISTANT_CAPABILITY_KIT_ID)) {
+            plugins[ASSISTANT_CAPABILITY_PLUGIN_ID] = {
+              ...existing,
+              toolkits_deny: deny.filter(
+                (id: string) => id !== ASSISTANT_CAPABILITY_KIT_ID,
+              ),
+            };
+            pluginsChanged = true;
+          }
         }
-      } else {
-        const deny = Array.isArray(existing.toolkits_deny)
-          ? existing.toolkits_deny.filter(
-              (id: unknown): id is string => typeof id === 'string',
-            )
-          : [];
-        if (deny.includes(ASSISTANT_CAPABILITY_KIT_ID)) {
-          plugins[ASSISTANT_CAPABILITY_PLUGIN_ID] = {
-            ...existing,
-            toolkits_deny: deny.filter(
-              (id: string) => id !== ASSISTANT_CAPABILITY_KIT_ID,
-            ),
-          };
-          pluginsChanged = true;
-        }
+      } else if (existing === undefined && plugins.__default === false) {
+        // 白名单模式：没有条目 = 全拒，必须显式放行
+        plugins[ASSISTANT_CAPABILITY_PLUGIN_ID] = {
+          toolkits_filter: 'allow',
+          toolkits_allow: [ASSISTANT_CAPABILITY_KIT_ID],
+        };
+        pluginsChanged = true;
       }
-    } else if (existing === undefined && plugins.__default === false) {
-      // 白名单模式：没有条目 = 全拒，必须显式放行
-      plugins[ASSISTANT_CAPABILITY_PLUGIN_ID] = {
-        toolkits_filter: 'allow',
-        toolkits_allow: [ASSISTANT_CAPABILITY_KIT_ID],
-      };
-      pluginsChanged = true;
+      // existing 为非对象（旧版布尔/非法形状）时保持原样，不覆盖用户旧配置
     }
-    // existing 为非对象（旧版布尔/非法形状）时保持原样，不覆盖用户旧配置
-  }
 
-  if (pluginsChanged) {
-    next.plugins = plugins;
+    if (pluginsChanged) {
+      next.plugins = plugins;
+    }
   }
 
   if (current.skills !== false) {
     const skills = isRecord(current.skills) ? { ...current.skills } : {};
-    const explicit = skills[ASSISTANT_CAPABILITY_SKILL_ID];
-    if (explicit !== false) {
+    let skillsChanged = false;
+
+    const ensureSkill = (skillId: string) => {
+      const explicit = skills[skillId];
+      if (explicit === false) return;
       if (skills.__default === false || explicit === undefined) {
-        skills[ASSISTANT_CAPABILITY_SKILL_ID] = true;
-        next.skills = skills;
+        skills[skillId] = true;
+        skillsChanged = true;
       }
+    };
+
+    if (!Number.isFinite(currentVersion) || currentVersion < 1) {
+      ensureSkill(ASSISTANT_CAPABILITY_SKILL_ID);
+    }
+    // v2：MCP 配置编辑技能，独立于会话管家工具包。
+    if (!Number.isFinite(currentVersion) || currentVersion < 2) {
+      ensureSkill(ASSISTANT_MCP_CONFIG_SKILL_ID);
+    }
+
+    if (skillsChanged) {
+      next.skills = skills;
     }
   }
 

@@ -11,13 +11,19 @@ import {
   ASSISTANT_CAPABILITY_PLUGIN_ID,
   ASSISTANT_CAPABILITY_SKILL_ID,
   ASSISTANT_CAPABILITY_TOOL_NAME,
+  ASSISTANT_MCP_CONFIG_SKILL_ID,
 } from '../personal-assistant.constants';
+import { resolveMcpDir } from '../../mcp-servers/mcp-file.store';
 import { SessionInsightsService, ButlerError } from './session-insights.service';
 import { SessionOrchestrationService } from './session-orchestration.service';
 import {
   ASSISTANT_BUTLER_SKILL,
   ASSISTANT_BUTLER_SKILL_DESCRIPTION,
 } from './butler.skill';
+import {
+  ASSISTANT_MCP_CONFIG_SKILL,
+  ASSISTANT_MCP_CONFIG_SKILL_DESCRIPTION,
+} from './personal-assistant-mcp-config.skill';
 import {
   formatDelegateResult,
   formatListSessions,
@@ -133,7 +139,7 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
     id: ASSISTANT_CAPABILITY_PLUGIN_ID,
     name: '个人助理会话管家',
     description: '个人助理专属的会话能力：查找、审阅、分页读取、任务委派与会话接管。',
-    version: '1.1.0',
+    version: '1.2.0',
     category: 'core' as const,
   };
 
@@ -154,15 +160,9 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
       // "self" only matches plugin-owned agents; the assistant is a disk-backed hidden agent.
       visibleTo: [ASSISTANT_AGENT_ID],
       handler: async (ctx: PluginContext) => {
-        const session = ctx?.session;
-        if (
-          !session ||
-          session.sessionType !== 'assistant' ||
-          session.agentId !== ASSISTANT_AGENT_ID
-        ) {
-          return { loadMode: 'none' as const };
-        }
-        return { loadMode: 'eager' as const };
+        return this.isAssistantContext(ctx)
+          ? { loadMode: 'eager' as const }
+          : { loadMode: 'none' as const };
       },
     });
 
@@ -172,6 +172,18 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
       content: ASSISTANT_BUTLER_SKILL,
       version: '1.1.0',
       tags: ['assistant', 'session', 'butler', 'delegate', 'takeover'],
+    });
+
+    // 独立文档技能：不随会话管家 kit 启停，助理可在技能列表单独关闭。
+    api.registerSkill({
+      name: ASSISTANT_MCP_CONFIG_SKILL_ID,
+      description: ASSISTANT_MCP_CONFIG_SKILL_DESCRIPTION,
+      content: ASSISTANT_MCP_CONFIG_SKILL.split('{{MCP_DIR}}').join(
+        resolveMcpDir(),
+      ),
+      version: '1.0.0',
+      tags: ['assistant', 'mcp', 'config'],
+      visibleTo: [ASSISTANT_AGENT_ID],
     });
 
     kit.registerTool({
@@ -200,13 +212,9 @@ PREREQUISITE: call skill_learn("assistant-butler") before using this tool. It is
       dangerLevel: 'safe',
       exemptFromLargeResult: true,
       execute: async (args, ctx) => {
-        if (
-          !ctx?.session ||
-          ctx.session.sessionType !== 'assistant' ||
-          ctx.session.agentId !== ASSISTANT_AGENT_ID
-        ) {
+        if (!this.isAssistantContext(ctx)) {
           throw new Error(
-            'assistant_session is only available inside the personal assistant session',
+            'assistant_session is only available inside the personal assistant session or its sub-agent',
           );
         }
 
@@ -274,13 +282,9 @@ PREREQUISITE: call skill_learn("assistant-butler") before using this tool. It is
       dangerLevel: 'high',
       exemptFromLargeResult: true,
       execute: async (args, ctx, signal) => {
-        if (
-          !ctx?.session ||
-          ctx.session.sessionType !== 'assistant' ||
-          ctx.session.agentId !== ASSISTANT_AGENT_ID
-        ) {
+        if (!this.isAssistantContext(ctx)) {
           throw new Error(
-            'assistant_dispatch is only available inside the personal assistant session',
+            'assistant_dispatch is only available inside the personal assistant session or its sub-agent',
           );
         }
 
@@ -325,6 +329,15 @@ PREREQUISITE: call skill_learn("assistant-butler") before using this tool. It is
         }
       },
     });
+  }
+
+  private isAssistantContext(ctx?: PluginContext): boolean {
+    const session = ctx?.session;
+    return (
+      !!session &&
+      session.agentId === ASSISTANT_AGENT_ID &&
+      (session.sessionType === 'assistant' || session.sessionType === 'sub_agent')
+    );
   }
 
   async onUnload() {

@@ -40,8 +40,10 @@ export const ASSISTANT_CAPABILITY_TOOL_NAME = 'assistant_session';
 export const ASSISTANT_CAPABILITY_DISPATCH_TOOL_NAME = 'assistant_dispatch';
 /** 能力包技能 id */
 export const ASSISTANT_CAPABILITY_SKILL_ID = 'assistant-butler';
+/** MCP 配置编辑技能 id（独立文档技能，不随工具包启停） */
+export const ASSISTANT_MCP_CONFIG_SKILL_ID = 'assistant-mcp-config';
 /**
  * 助理能力默认值版本：用于一次性补齐 settings.plugins / settings.skills。
  * 升级新增能力时递增；旧版本用户只在版本变化时补一次，用户显式关闭不会被恢复。
  */
-export const ASSISTANT_CAPABILITY_VERSION = 1;
+export const ASSISTANT_CAPABILITY_VERSION = 2;

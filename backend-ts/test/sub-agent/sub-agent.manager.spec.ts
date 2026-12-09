@@ -298,7 +298,7 @@ describe("SubAgentManager", () => {
       expect(input.settings.systemPrompt).toBeUndefined();
     });
 
-    it("agentId 为 generic 时走通用分支（agentId 落库为 null）", async () => {
+    it("父会话没有 agentId 时，通用子代理 agentId 落库为 null", async () => {
       const { manager, sessionStore, chatRunner } = setup();
       completesImmediately(chatRunner);
 
@@ -306,6 +306,21 @@ describe("SubAgentManager", () => {
 
       expect(sessionStore.createCalls[0].agentId).toBeNull();
       expect(sessionStore.createCalls[0].settings.systemPrompt).toBeTruthy();
+    });
+
+    it("通用子代理继承父会话 agentId，并保留通用 prompt", async () => {
+      const { manager, sessionStore, chatRunner } = setup();
+      completesImmediately(chatRunner);
+
+      await manager.spawn({
+        parentContext: createFakeParentContext({ agentId: "parent-agent" }),
+        name: "x",
+        task: "t",
+        agentId: "generic",
+      });
+
+      expect(sessionStore.createCalls[0].agentId).toBe("parent-agent");
+      expect(sessionStore.createCalls[0].settings.systemPrompt).toContain("Sub Agent");
     });
 
     it("spawn 不再接受 lifecycle 参数（生命周期唯一，模型面无此概念）", async () => {
@@ -1079,6 +1094,21 @@ describe("SubAgentManager", () => {
           workflow: { runId: "r1" },
         }),
       ).resolves.toBeTruthy();
+    });
+
+    it("通用 workflow 子代理继承父会话 agentId", async () => {
+      const { manager, sessionStore, chatRunner } = setup();
+      completesImmediately(chatRunner);
+
+      await manager.spawnForWorkflow({
+        parentContext: createFakeParentContext({ agentId: "parent-agent" }),
+        name: "wf",
+        task: "t",
+        workflow: { runId: "r1" },
+      });
+
+      expect(sessionStore.createCalls[0].agentId).toBe("parent-agent");
+      expect(sessionStore.createCalls[0].settings.systemPrompt).toContain("Sub Agent");
     });
 
     it("runId/label/phase 写入 settings.workflow（不再写 lifecycle）", async () => {

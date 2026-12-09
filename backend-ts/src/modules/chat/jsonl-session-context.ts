@@ -1719,16 +1719,19 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
     const agentSettings = this.session.agent?.settings || {};
 
     const agentIsPluginOwned = Boolean(this.session.agent?.pluginId);
+    // 子代理会话是父会话能力配置的快照：通用子代理会显式写入 systemPrompt/plugins/skills，
+    // 即使父代理由插件注册，也应以 session 值为准；缺失时再回落到 agent 配置。
+    const preferSession = !agentIsPluginOwned || this.sessionType === 'sub_agent';
     const pick = (sessionVal: any, agentVal: any) =>
-      agentIsPluginOwned ? agentVal : (sessionVal ?? agentVal);
+      preferSession ? (sessionVal ?? agentVal) : agentVal;
 
     const mergedTools = pick(sessionSettings.plugins, agentSettings.plugins);
     const mergedSkills = pick(sessionSettings.skills, agentSettings.skills);
     const mergedAgents = pick(sessionSettings.agents, agentSettings.agents);
 
-    let systemPrompt = agentIsPluginOwned
-      ? agentSettings.systemPrompt || ''
-      : sessionSettings.systemPrompt || agentSettings.systemPrompt || '';
+    let systemPrompt = preferSession
+      ? sessionSettings.systemPrompt || agentSettings.systemPrompt || ''
+      : agentSettings.systemPrompt || '';
 
     const merged: EffectiveSettings = {
       systemPrompt,

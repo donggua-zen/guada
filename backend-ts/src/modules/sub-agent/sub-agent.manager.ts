@@ -496,10 +496,12 @@ export class SubAgentManager implements OnModuleInit {
       );
     } else {
       // ── 通用子 Agent ──
+      // 继承父会话的 agentId，使 visibleTo 专属技能/工具包对通用子代理可见；
+      // 同时保留 SUB_AGENT_DEFAULT_PROMPT，不把子代理变成父智能体人格。
+      finalAgentId = parentContext.agentId ?? null;
       settings.systemPrompt = SUB_AGENT_DEFAULT_PROMPT;
       settings.plugins = inheritedPlugins;
       settings.skills = inheritedSkillsConfig;
-      // finalAgentId 保持 null（不走 agentRepo）
     }
 
     return this.createSubSessionAndRun(
@@ -838,7 +840,8 @@ export class SubAgentManager implements OnModuleInit {
       finalAgentId = params.agentId;
       finalAvatarUrl = agent.avatarUrl || undefined;
     } else {
-      // 通用子代理：显式继承父会话的插件/技能配置
+      // 通用子代理：继承父 agentId（visibleTo 能力），但保留通用子代理 prompt。
+      finalAgentId = parentContext.agentId ?? null;
       settings.systemPrompt = SUB_AGENT_DEFAULT_PROMPT;
       settings.plugins = parentContext.getSettings("plugins");
       settings.skills = parentContext.getSettings("skills");

@@ -14,6 +14,7 @@ You are the user's personal assistant. This pack lets you **read** the user's se
 
 - \`assistant_session\` is read-only.
 - \`assistant_dispatch\` has write actions and is NOT allowed in plan mode.
+- If you are a sub-agent of the assistant, you may also use these tools, but you still cannot spawn another sub-agent or ask the user questions.
 - Never claim you changed a session unless \`assistant_dispatch\` returned success.
 
 ## Tools
