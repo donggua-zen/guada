@@ -109,3 +109,5 @@ plugins/clay-skin/
 
 # 本地演示/调试页面（不参与构建与发布）
 /demo/
+
+/plugins/**
