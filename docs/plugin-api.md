@@ -226,6 +226,10 @@ module.exports = MyPlugin;
 | `registerProviderType(card)` | v3 | 供应商类型卡（供应商包用） |
 | `registerProtocolAdapter(def)` | v3 | 协议适配器（供应商包用） |
 
+供应商类型卡字段与 `bundled-providers/*.yaml` 一致（详见 `docs/provider-packs.md`）。其中
+`multiInstance: false` 表示该类型只允许一个实例：已有实例时模板卡显示「已添加」，再次创建会被 409 拒绝；
+缺省 `true`。固定 endpoint、凭据由插件自持的供应商包应声明 `false`。
+
 ---
 
 ## 4. 工具定义详解

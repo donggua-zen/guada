@@ -55,6 +55,12 @@ export interface BundledTypeCard {
    * 通用传输能力（任何协议可用）；实例 YAML 显式 false 可覆盖。
    */
   requestCompression?: boolean;
+  /**
+   * 是否允许同一 type 建多个实例（缺省 true）。
+   * false = 单实例类型：已有实例时模板卡标记「已添加」，新增实例被 409 拒绝。
+   * 固定 endpoint / 插件自持账户池的插件类型应声明 false（多实例共享同一运行时，无独立语义）。
+   */
+  multiInstance?: boolean;
   models: CatalogModel[];
 }
 
@@ -153,6 +159,9 @@ export function parseProviderTypeCard(
     defaultApiUrl:
       typeof raw.defaultApiUrl === 'string' ? raw.defaultApiUrl : undefined,
     ...(raw.requestCompression === true ? { requestCompression: true } : {}),
+    ...(typeof raw.multiInstance === 'boolean'
+      ? { multiInstance: raw.multiInstance }
+      : {}),
     ...(thinking ? { thinking } : {}),
     ...(compat ? { compat } : {}),
     models,
@@ -238,6 +247,13 @@ export class BundledCatalogService {
       }
       if (card.models !== undefined && !Array.isArray(card.models)) {
         errors.push(`provider type "${type}" models must be an array`);
+        continue;
+      }
+      if (
+        card.multiInstance !== undefined &&
+        typeof card.multiInstance !== 'boolean'
+      ) {
+        errors.push(`provider type "${type}" multiInstance must be a boolean`);
         continue;
       }
       if (seen.has(type)) {

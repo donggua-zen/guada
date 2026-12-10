@@ -154,6 +154,8 @@ export interface ProviderTemplate {
     attributes?: { headers?: Record<string, string> }
     /** 类型卡默认的请求体压缩（创建实例时预选开关） */
     requestCompression?: boolean
+    /** 是否允许同类型建多个实例（缺省 true；false = 添加后模板卡标记「已添加」） */
+    multiInstance?: boolean
     /** 该类型不依赖 API Key，创建/编辑时允许留空 */
     apiKeyOptional?: boolean
     /** 类型卡来源：builtin=随应用分发；plugin=供应商包贡献 */

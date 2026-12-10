@@ -94,6 +94,9 @@ models:
 
 - `type` 是全局唯一键；**内置 `bundled-providers` 的 type 是保留位**，插件不得覆盖（防止伪装官方模板）。
 - `protocol` 必须已注册；内置协议可直接使用，插件协议由代码包注册。
+- `multiInstance: false` 声明该类型同一时间只允许一个实例：已有实例时「可添加的供应商」模板卡显示
+  「已添加（不支持多实例）」，再次调用 `POST /providers` 会被 409 拒绝；缺省 `true`。
+  固定 endpoint、凭据由插件账户池/登录态自持的类型（如 workbuddy）应声明 `false`。
 - **能力 = 档位声明**：能不能思考由 `thinkingEfforts` 唯一表达，未声明/空菜单即不能思考。
   `supportsThinking` 是兼容字段——显式声明时优先，`thinkingEfforts: false` 折叠为 `false`，
   有档位数组则折叠为 `true`（见 `bundled-catalog.service.ts` 的归一化）。新包一律写 `thinkingEfforts`。

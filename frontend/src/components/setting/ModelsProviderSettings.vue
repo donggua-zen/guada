@@ -585,6 +585,15 @@ const handleEditProvider = (provider: ProviderRow) => {
 
 // 处理模板点击（从网格中添加）
 const handleTemplateClick = (template: ProviderTemplateRow) => {
+  // 单实例类型已有实例：直接打开该实例详情，避免误触重复创建（后端同样会 409）
+  if (template.multiInstance === false) {
+    const existing = providers.value.find((p) => p.provider === template.id)
+    if (existing) {
+      handleItemClick(existing)
+      return
+    }
+  }
+
   currentProviderId.value = null
   isProviderEditMode.value = false
 

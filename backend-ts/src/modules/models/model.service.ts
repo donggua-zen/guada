@@ -167,6 +167,8 @@ export class ModelService {
         avatarUrl: this.resolveCardAvatarUrl(card),
         // 类型卡默认的请求体压缩（创建实例时预选开关用）
         requestCompression: card.requestCompression === true,
+        // 是否允许同类型建多个实例（缺省 true；false = 模板卡添加后标记为「已添加」）
+        multiInstance: card.multiInstance !== false,
         // 来源元信息：前端据此显示「供应商包」徽标/来源提示
         source: card.source || "builtin",
         pluginId: card.pluginId,
@@ -289,6 +291,19 @@ export class ModelService {
   ) {
     const isKnownType = provider && this.bundledCatalog.hasType(provider) && provider !== "custom";
     const type = isKnownType ? provider! : "custom";
+    const card = this.bundledCatalog.getType(type);
+
+    // 单实例类型（类型卡 multiInstance: false）：已有实例时拒绝新增。
+    // 只拦新增——历史遗留的多实例仍可编辑/删除，删到 0 个后可重新添加。
+    if (
+      isKnownType &&
+      card?.multiInstance === false &&
+      this.store.listProviders().some((p) => p.type === type)
+    ) {
+      throw new ConflictException(
+        `Provider type "${type}" does not support multiple instances`,
+      );
+    }
 
     let id: string;
     if (isKnownType) {
@@ -301,7 +316,6 @@ export class ModelService {
       id = randomBytes(6).toString("hex");
     }
 
-    const card = this.bundledCatalog.getType(type);
     // 实例名：用户显式命名优先（同名类型可建多实例，必须能区分）；
     // 未命名时回退类型卡名 / 实例 id。
     const instanceName = (name || "").trim() || card?.name || id;

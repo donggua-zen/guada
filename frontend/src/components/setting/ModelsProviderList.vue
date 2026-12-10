@@ -50,13 +50,13 @@
       </div>
     </div>
 
-    <!-- 可添加的供应商（模板全量展示：同类型可再建多实例） -->
+    <!-- 可添加的供应商（模板全量展示：同类型可再建多实例；单实例类型标记「已添加」） -->
     <div class="section-title text-sm font-medium text-gray-500 dark:text-[#8b8d95] mb-3">可添加的供应商</div>
     <div class="grid gap-y-4 gap-x-3" style="grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));">
       <div v-for="template in templates" :key="template.id"
         class="provider-card flex flex-col overflow-hidden p-2.5 rounded-[var(--gd-size-surface-radius)] border border-(--gd-color-surface-border) bg-(--gd-color-surface) transition-all hover:bg-(--gd-color-surface-hover) hover:shadow-sm"
         :class="{ 'cursor-pointer': template.protocolAvailable !== false, 'opacity-60': template.protocolAvailable === false }"
-        @click="template.protocolAvailable === false ? null : $emit('template-click', template)">
+        @click="handleTemplateClick(template)">
         <div class="flex items-center gap-2.5 mb-3">
           <CardAvatar :src="getProviderIcon(template)" :name="template.name" />
           <h3 class="font-semibold text-gray-700 dark:text-[#e8e9ed] truncate flex-1 min-w-0" style="font-size: var(--gd-size-text-sm);"
@@ -70,7 +70,10 @@
         </div>
         <div class="flex items-center justify-between gap-2 mt-3">
           <span class="text-xs text-(--gd-color-text-gray)">{{ getProtocolLabel(template.protocol) }}</span>
-          <span v-if="template.protocolAvailable === false" class="text-xs text-orange-500">协议不可用</span>
+          <span v-if="isSingleInstanceAdded(template)" class="text-xs text-(--gd-color-text-gray)" v-tooltip="'该供应商同一时间只能有一个实例'">
+            已添加（不支持多实例）
+          </span>
+          <span v-else-if="template.protocolAvailable === false" class="text-xs text-orange-500">协议不可用</span>
           <span v-else class="text-xs text-(--gd-color-text-gray)">点击添加</span>
         </div>
       </div>
@@ -105,7 +108,25 @@ const props = defineProps({
   }
 })
 
-defineEmits(['item-click', 'item-toggle', 'item-edit', 'item-delete', 'template-click'])
+const emit = defineEmits(['item-click', 'item-toggle', 'item-edit', 'item-delete', 'template-click'])
+
+// 单实例类型（multiInstance: false）已有实例时，模板卡点击直接打开该实例详情，
+// 不再走创建弹窗（后端 addProvider 同样会拒绝第二次创建）。
+const existingInstanceOf = (template) =>
+  props.items.find((p) => p.provider === template.id)
+
+const isSingleInstanceAdded = (template) =>
+  template.multiInstance === false && !!existingInstanceOf(template)
+
+const handleTemplateClick = (template) => {
+  const existing = existingInstanceOf(template)
+  if (template.multiInstance === false && existing) {
+    emit('item-click', existing)
+    return
+  }
+  if (template.protocolAvailable === false) return
+  emit('template-click', template)
+}
 
 const getProviderIcon = (item) => {
   // 插件类型卡的 avatarUrl 为 `plugin:<pluginId>/<path>`：
