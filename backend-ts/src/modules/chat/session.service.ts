@@ -638,6 +638,29 @@ export class SessionService {
     const session = await this.hydrateSession(sessionId);
     if (!session) return null;
 
+    const children = (session.children || []).filter(
+      // 辅助对话（side_chat）也是子会话，但不属于「子代理」列表：
+      // 它有自己的右侧标签与可写面板。只排除 side_chat，保留既有其他子会话类型。
+      (child) => child.sessionType !== "side_chat",
+    );
+    // 子代理面板也需要 agent 名称/头像；children 目前是原始行，必须补 hydrate，
+    // 否则前端只能回退到模型名。头像同时转绝对地址，避免子会话头像 404。
+    const subSessions = (await this.hydrateMany(children)).map((child) => ({
+      ...child,
+      avatarUrl: child.avatarUrl
+        ? this.urlService.toResourceAbsoluteUrl(child.avatarUrl)
+        : null,
+      agent: child.agent
+        ? {
+            ...child.agent,
+            avatarUrl: child.agent.avatarUrl
+              ? this.urlService.toResourceAbsoluteUrl(child.agent.avatarUrl)
+              : null,
+          }
+        : null,
+      isStreaming: this.streamManager.hasActiveStream(child.id),
+    }));
+
     return {
       ...session,
       // 顶层必须注入:前端 SSE 重连后的状态校准(useSessionEvents.resyncStreamingSessions)
@@ -654,14 +677,7 @@ export class SessionService {
               : null,
           }
         : null,
-      subSessions: (session.children || [])
-        // 辅助对话（side_chat）也是子会话，但不属于「子代理」列表：
-        // 它有自己的右侧标签与可写面板。只排除 side_chat，保留既有其他子会话类型。
-        .filter((child) => child.sessionType !== "side_chat")
-        .map((child) => ({
-          ...child,
-          isStreaming: this.streamManager.hasActiveStream(child.id),
-        })),
+      subSessions,
     };
   }
 

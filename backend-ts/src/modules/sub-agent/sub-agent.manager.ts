@@ -8,6 +8,7 @@ import { ChatRunnerService } from "../chat/chat-runner.service";
 import { UserInputQueueService } from "../chat/user-input-queue.service";
 import { EventBusService } from "../../common/events/event-bus.service";
 import { normalizeSandboxMode } from "../../common/services/sandbox-policy";
+import { UrlService } from "../../common/services/url.service";
 import { ISessionContext } from "../chat/session-context";
 import { HOOKS } from "../chat/types/hooks.contract";
 import type { DeliveryMode } from "../../common/types/delivery.types";
@@ -296,6 +297,8 @@ export class SubAgentManager implements OnModuleInit {
     @Optional() private readonly userInputQueue?: UserInputQueueService,
     // 无状态作业恢复：job 记录被 TTL/重启清掉后，按 `job-<subSessionId>` 读回/续聊。
     @Optional() private readonly workRecovery?: WorkRecoveryService,
+    // 子代理事件里的 agent 头像需要与 REST 会话详情一致的绝对地址。
+    @Optional() private readonly urlService?: UrlService,
   ) {}
 
   onModuleInit() {
@@ -564,6 +567,40 @@ export class SubAgentManager implements OnModuleInit {
   }
 
   /**
+   * 子代理创建事件的 session 视图：补 agent 名称/头像。
+   *
+   * 通用子代理继承父 agentId 后，agentId 本身已足以让前端按可见性加载专属能力，
+   * 但前端回合头需要 agent.name 才能显示角色名；原始 SessionRow 没有这个字段。
+   */
+  private async buildSubAgentEventSession(subSession: any): Promise<any> {
+    let agent: any = null;
+    if (subSession.agentId) {
+      try {
+        agent = await this.agentStore.findById(subSession.agentId);
+      } catch {
+        agent = null;
+      }
+    }
+    const absolute = (value: string | null | undefined): string | null => {
+      if (!value) return null;
+      return this.urlService
+        ? this.urlService.toResourceAbsoluteUrl(value)
+        : value;
+    };
+    return {
+      ...subSession,
+      avatarUrl: absolute(subSession.avatarUrl),
+      agent: agent
+        ? {
+            id: agent.id,
+            name: agent.name,
+            avatarUrl: absolute(agent.avatarUrl),
+          }
+        : null,
+    };
+  }
+
+  /**
    * 创建子会话记录、广播事件并启动执行
    * 抽离为私有方法，供普通智能体和轻量 Agent 共用
    */
@@ -608,6 +645,7 @@ export class SubAgentManager implements OnModuleInit {
       `子 Agent 会话创建成功: ${subSession.id}, 父会话: ${parentSessionId}, 模式: ${mode}`,
     );
 
+    const eventSession = await this.buildSubAgentEventSession(subSession);
     this.eventBus.emit("subagent.created", {
       sessionId: parentSessionId,
       timestamp: new Date().toISOString(),
@@ -615,7 +653,7 @@ export class SubAgentManager implements OnModuleInit {
         subSessionId: subSession.id,
         name: params.name,
         mode,
-        session: subSession,
+        session: eventSession,
       },
     });
 
@@ -918,6 +956,7 @@ export class SubAgentManager implements OnModuleInit {
       `Workflow 子代理会话创建: ${subSession.id}, run: ${params.workflow.runId}, 父会话: ${parentSessionId}`,
     );
 
+    const eventSession = await this.buildSubAgentEventSession(subSession);
     this.eventBus.emit("subagent.created", {
       sessionId: parentSessionId,
       timestamp: new Date().toISOString(),
@@ -925,7 +964,7 @@ export class SubAgentManager implements OnModuleInit {
         subSessionId: subSession.id,
         name: params.name,
         mode: "foreground",
-        session: subSession,
+        session: eventSession,
       },
     });
 

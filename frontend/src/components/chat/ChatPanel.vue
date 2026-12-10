@@ -67,8 +67,8 @@
                   </div>
                   <TurnItem v-else :data-turn-id="turn.id" :aria-hidden="isTurnAriaHidden(turn.id)" :class="{ 'opacity-0': showSkeleton, 'opacity-100': !showSkeleton }"
                     :turn="turn" :avatar="userAvater"
-                    :agent-name="currentSession?.agent?.name"
-                    :agent-avatar="currentSession?.agent?.avatarUrl" :is-last="index === visibleTurns.length - 1"
+                    :agent-name="currentSession?.agent?.name || (currentSession?.sessionType === 'sub_agent' ? currentSession?.title : undefined)"
+                    :agent-avatar="currentSession?.agent?.avatarUrl || currentSession?.avatarUrl" :is-last="index === visibleTurns.length - 1"
                     :allow-generate="!isStreaming && index === lastUserMessageIndex"
                     :animate-in="animateIds.includes(turn.id)" @delete="deleteTurnMessage"
                     @copy="copyMessage" @generate="generateResponse" @regenerate="regenerateResponse"

@@ -323,6 +323,29 @@ describe("SubAgentManager", () => {
       expect(sessionStore.createCalls[0].settings.systemPrompt).toContain("Sub Agent");
     });
 
+    it("subagent.created 携带继承 agent 的名称，供前端显示角色名", async () => {
+      const { manager, chatRunner, eventBus, agentStore } = setup();
+      agentStore.agents.set("parent-agent", {
+        id: "parent-agent",
+        name: "Parent Agent",
+        avatarUrl: "agents/parent-agent/avatar.png",
+      });
+      completesImmediately(chatRunner);
+
+      await manager.spawn({
+        parentContext: createFakeParentContext({ agentId: "parent-agent" }),
+        name: "x",
+        task: "t",
+        agentId: "generic",
+      });
+
+      const created = eventBus.of("subagent.created")[0];
+      expect(created.payload.session.agent).toMatchObject({
+        id: "parent-agent",
+        name: "Parent Agent",
+      });
+    });
+
     it("spawn 不再接受 lifecycle 参数（生命周期唯一，模型面无此概念）", async () => {
       const { manager, sessionStore, chatRunner } = setup();
       completesImmediately(chatRunner);
