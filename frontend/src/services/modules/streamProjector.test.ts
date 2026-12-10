@@ -810,6 +810,47 @@ describe("StreamProjector 折叠器", () => {
     expect(bundleOf(store.state.turns[0], "T1_u").metadata.compacted).toBe(true);
   });
 
+  /**
+   * 摘要卡同样"每次运行留一张"。
+   *
+   * 旧实现每次压缩都 removeCompactionPlaceholders('summary') 再 push，只留最新一张；
+   * 用户看不出"历史上什么时候压缩过"。现在历史摘要卡保留，位置在各次运行发生处，
+   * 幂等键 = summaryMessageId（实时帧与回放共用）。
+   */
+  it("多次摘要压缩：每次各留一张摘要卡（不被后一次替换）", () => {
+    foldEvents(store as any, "s1", [
+      { type: "turn/start", seq: 1, data: { turnId: "T1", modelName: "m1" } },
+      { type: "user/message", seq: 2, data: { messageId: "T1_u", kind: "user", blocks: [{ type: "text", text: "你好" }], metadata: {}, source: { kind: "user" } } },
+      { type: "assistant/message", seq: 3, data: { messageId: "T1_a", content: [{ type: "text", text: "回答一" }], metadata: {} } },
+      { type: "compaction/summary", seq: 4, data: { shadowedCount: 1, shadowedEndId: "T1_u", summary: "摘要一", summaryMessageId: "sum_1" } },
+      { type: "assistant/message", seq: 5, data: { messageId: "T1_a2", content: [{ type: "text", text: "回答二" }], metadata: {} } },
+      { type: "compaction/summary", seq: 6, data: { shadowedCount: 2, shadowedEndId: "T1_a", summary: "摘要二", summaryMessageId: "sum_2" } },
+    ] as any);
+
+    const cards = store.state.turns
+      .flatMap((t: any) => t.messages ?? [])
+      .filter((m: any) => m.metadata?.compactInfo);
+    expect(cards).toHaveLength(2);
+    expect(cards.map((c: any) => c.messageId)).toEqual(["sum_1", "sum_2"]);
+    // 各自带自己的遮蔽条数
+    expect(cards[0].metadata.compactInfo.shadowedCount).toBe(1);
+    expect(cards[1].metadata.compactInfo.shadowedCount).toBe(2);
+  });
+
+  it("同一 summaryMessageId 重复到达：摘要卡不重复插入", () => {
+    foldEvents(store as any, "s1", [
+      { type: "turn/start", seq: 1, data: { turnId: "T1", modelName: "m1" } },
+      { type: "user/message", seq: 2, data: { messageId: "T1_u", kind: "user", blocks: [{ type: "text", text: "你好" }], metadata: {}, source: { kind: "user" } } },
+      { type: "compaction/summary", seq: 4, data: { shadowedCount: 1, summary: "摘要", summaryMessageId: "sum_1" } },
+      { type: "compaction/summary", seq: 5, data: { shadowedCount: 1, summary: "摘要", summaryMessageId: "sum_1" } },
+    ] as any);
+
+    const cards = store.state.turns
+      .flatMap((t: any) => t.messages ?? [])
+      .filter((m: any) => m.metadata?.compactInfo);
+    expect(cards).toHaveLength(1);
+  });
+
   it("turn_delete：移除回合", () => {
     foldEvents(store as any, "s1", [...turnPage("T1", "你好", "回答"), { type: "turn_delete", turnId: "T1" } as any]);
     expect(store.state.turns.some((t: any) => t.id === "T1")).toBe(false);

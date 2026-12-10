@@ -715,34 +715,28 @@ function applyDomainEvent(
  */
 function matchesCompactionPlaceholder(
   metadata: Record<string, unknown> | undefined,
-  mode: "compressing" | "result" | "summary" | "all",
 ): boolean {
-  if (metadata?.eventType !== "compaction") return false;
-  if (mode === "all") return true;
-  if (mode === "compressing") return !!metadata.compressing;
-  if (mode === "result") return !!metadata.compressResult;
-  // summary：摘要卡（compactInfo）——既不是"压缩中"占位，也不是"运行结果"卡
-  return !!metadata.compactInfo && !metadata.compressResult && !metadata.compressing;
+  return metadata?.eventType === "compaction" && !!metadata.compressing;
 }
 
 /**
- * 移除压缩占位（"压缩中"占位、"压缩结果"卡与"已压缩"摘要卡共用 eventType='compaction'）。
- * mode 'compressing' 仅移除"压缩中"占位；'result' 仅移除结果卡；
- * 'summary' 仅移除旧摘要卡；'all' 全部移除。
+ * 移除「压缩中」占位（压缩结束/失败时收口）。
+ *
+ * 只清临时占位：结果卡与摘要卡都是"每次运行留一条"的时间线记录，任何路径都不删
+ * （旧实现按 mode 还能删 result/summary，已随"每次留一张"的语义取消）。
  * 独立 kind:'event' 回合外壳整体移除（避免空壳残留）；回合内束逐条摘除，真实消息块保留仅标记。
  */
 function removeCompactionPlaceholders(
   sessionStore: ProjectorSessionStore,
   sessionId: string,
-  mode: "compressing" | "result" | "summary" | "all",
 ): void {
   const turns = sessionStore.getTurns(sessionId) || [];
   for (let ti = turns.length - 1; ti >= 0; ti--) {
     const t = turns[ti];
     if (t.kind === "event" && t.metadata?.eventType === "compaction") {
       if (
-        matchesCompactionPlaceholder(t.metadata, mode) ||
-        matchesCompactionPlaceholder(t.messages?.[0]?.metadata, mode)
+        matchesCompactionPlaceholder(t.metadata) ||
+        matchesCompactionPlaceholder(t.messages?.[0]?.metadata)
       ) {
         turns.splice(ti, 1);
       }
@@ -752,7 +746,7 @@ function removeCompactionPlaceholders(
     for (let i = t.messages.length - 1; i >= 0; i--) {
       const m = t.messages[i];
       if (m.role !== "event") continue;
-      if (!matchesCompactionPlaceholder(m.metadata, mode)) continue;
+      if (!matchesCompactionPlaceholder(m.metadata)) continue;
       t.messages.splice(i, 1);
     }
   }
@@ -841,7 +835,7 @@ function upsertCompressResultPlaceholder(
   const hostTurn = currentTurnId ? turns.find((t) => t.id === currentTurnId) : undefined;
 
   // 只摘掉"压缩中"占位（结果卡是历史记录，不再删除）
-  removeCompactionPlaceholders(sessionStore, sessionId, "compressing");
+  removeCompactionPlaceholders(sessionStore, sessionId);
 
   const messageId =
     chunk.seq === undefined
@@ -1234,7 +1228,7 @@ function applyChunkToStore(
   }
   if (chunk.type === "compression_error") {
     sessionStore.setSessionIsCompressing(sessionId, false);
-    removeCompactionPlaceholders(sessionStore, sessionId, "compressing");
+    removeCompactionPlaceholders(sessionStore, sessionId);
     // 真实失败带已落库 seq → 生成持久卡片；取消/旧后端无 seq，只保留瞬态 toast。
     if (typeof chunk.seq === "number") {
       upsertCompactionErrorCard(sessionStore, sessionId, {
@@ -1260,7 +1254,7 @@ function applyChunkToStore(
       updateTokenStatsFromSSE(sessionId, chunk.contextStats);
     }
     if (chunk.compacted === true) {
-      removeCompactionPlaceholders(sessionStore, sessionId, "compressing");
+      removeCompactionPlaceholders(sessionStore, sessionId);
     } else if (
       chunk.pruneEvents !== undefined ||
       chunk.skipReason !== undefined
@@ -1268,7 +1262,7 @@ function applyChunkToStore(
       upsertCompressResultPlaceholder(sessionStore, sessionId, chunk);
     } else {
       // 旧后端（无结果字段）：维持原行为，只摘占位
-      removeCompactionPlaceholders(sessionStore, sessionId, "compressing");
+      removeCompactionPlaceholders(sessionStore, sessionId);
     }
     return;
   }
@@ -1282,10 +1276,9 @@ function applyChunkToStore(
     }
     const turns = sessionStore.getTurns(sessionId) || [];
 
-    // 1. 移除"压缩中"占位与旧摘要卡（随新摘要原位替换；真实消息块保留仅标记）。
-    // 刻意不用 'all'：历史"压缩结果"卡是每次运行的时间线记录，不能在摘要替换时被清掉。
-    removeCompactionPlaceholders(sessionStore, sessionId, "compressing");
-    removeCompactionPlaceholders(sessionStore, sessionId, "summary");
+    // 1. 只移除"压缩中"占位。**不删旧摘要卡**：摘要卡同样要"每次运行留一张"，
+    //    否则只剩最新一次，用户看不出历史什么时候压缩过（与结果卡同一语义）。
+    removeCompactionPlaceholders(sessionStore, sessionId);
 
     // 2. 标记被遮蔽消息为已压缩（不物理移除）：新格式按分界点 id（messageId <= shadowedEndId，
     //    有序 ULID 比较，c_ 检查点前缀恒 ≤ m_ 消息）；旧格式按 shadowedMessageIds 清单（防御回退）。
@@ -1343,6 +1336,14 @@ function applyChunkToStore(
         },
       ],
     };
+    // 幂等：同一次运行的摘要卡已存在（回放 + 实时帧重合）→ 不重复插入。
+    // id 用 summaryMessageId（每次运行唯一的摘要消息 id），实时与回放共用同一键。
+    if (
+      turns.some((t) => t.messages?.some((m) => m.messageId === eventBundle.messageId))
+    ) {
+      return;
+    }
+
     const hostTurn = getCurrentTurn(sessionId)
       ? turns.find((t) => t.id === getCurrentTurn(sessionId))
       : undefined;
