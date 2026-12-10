@@ -13,6 +13,6 @@ import { ToolsModule } from "../tools/tools.module";
     AgentService,
     AgentSeedService,
   ],
-  exports: [AgentFileStore],
+  exports: [AgentFileStore, AgentService],
 })
 export class AgentsModule {}

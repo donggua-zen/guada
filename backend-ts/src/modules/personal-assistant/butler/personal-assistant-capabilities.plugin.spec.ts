@@ -1,5 +1,8 @@
 import {
   ASSISTANT_AGENT_ID,
+  ASSISTANT_AGENT_KIT_ID,
+  ASSISTANT_AGENT_SKILL_ID,
+  ASSISTANT_AGENT_TOOL_NAME,
   ASSISTANT_CAPABILITY_DISPATCH_TOOL_NAME,
   ASSISTANT_CAPABILITY_KIT_ID,
   ASSISTANT_CAPABILITY_SKILL_ID,
@@ -15,6 +18,10 @@ import {
   AssistantMcpAdminService,
   McpAdminError,
 } from './mcp-admin.service';
+import {
+  AssistantAgentAdminService,
+  AgentAdminError,
+} from './agent-admin.service';
 
 describe('PersonalAssistantCapabilitiesPlugin', () => {
   const insights = {
@@ -35,6 +42,15 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
     refreshTools: jest.fn(),
     testConnection: jest.fn(),
   } as unknown as AssistantMcpAdminService;
+  const agentAdmin = {
+    listAgents: jest.fn(),
+    getAgent: jest.fn(),
+    createAgent: jest.fn(),
+    updateAgent: jest.fn(),
+    cloneAgent: jest.fn(),
+    listCapabilityTargets: jest.fn(),
+    updateCapabilities: jest.fn(),
+  } as unknown as AssistantAgentAdminService;
 
   const assistantCtx = {
     session: {
@@ -58,16 +74,25 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
       registerSkill: jest.fn(),
       registerTool: jest.fn(),
     };
+    const agentKit = {
+      registerSkill: jest.fn(),
+      registerTool: jest.fn(),
+    };
     const kitDef: any = {};
     const mcpKitDef: any = {};
+    const agentKitDef: any = {};
     const api = {
       registerToolKit: jest.fn((def: any) => {
-        if (!kitDef.id) {
+        if (def.id === ASSISTANT_CAPABILITY_KIT_ID) {
           Object.assign(kitDef, def);
           return kit;
         }
-        Object.assign(mcpKitDef, def);
-        return mcpKit;
+        if (def.id === ASSISTANT_MCP_KIT_ID) {
+          Object.assign(mcpKitDef, def);
+          return mcpKit;
+        }
+        Object.assign(agentKitDef, def);
+        return agentKit;
       }),
       registerSkill: jest.fn(),
     } as any;
@@ -75,6 +100,7 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
       insights,
       orchestration,
       mcpAdmin,
+      agentAdmin,
     );
     return {
       plugin,
@@ -83,6 +109,8 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
       kitDef,
       mcpKit,
       mcpKitDef,
+      agentKit,
+      agentKitDef,
     };
   }
 
@@ -185,6 +213,68 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
     const toolDef = (mcpKit.registerTool as jest.Mock).mock.calls[0][0];
 
     expect(toolDef.name).toBe(ASSISTANT_MCP_TOOL_NAME);
+    expect(toolDef.readOnly).toBe(false);
+    expect(toolDef.allowedInPlanMode).toBe(false);
+    expect(toolDef.dangerLevel).toBe('high');
+    expect(toolDef.exemptFromLargeResult).toBe(true);
+  });
+
+  it('注册智能体管理 kit：eager + 只对助理智能体可见', async () => {
+    const { plugin, api, agentKitDef } = setup();
+    await plugin.onLoad(api);
+
+    expect(agentKitDef.id).toBe(ASSISTANT_AGENT_KIT_ID);
+    expect(agentKitDef.loadMode).toBe('eager');
+    expect(agentKitDef.visibleTo).toEqual([ASSISTANT_AGENT_ID]);
+  });
+
+  it('注册智能体管理技能与 agent_manage 工具', async () => {
+    const { plugin, api, agentKit } = setup();
+    await plugin.onLoad(api);
+
+    expect(agentKit.registerSkill).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: ASSISTANT_AGENT_SKILL_ID,
+        tags: expect.arrayContaining(['assistant', 'agent', 'manage']),
+      }),
+    );
+    expect(agentKit.registerTool).toHaveBeenCalledWith(
+      expect.objectContaining({ name: ASSISTANT_AGENT_TOOL_NAME }),
+    );
+    expect(agentKit.registerTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('智能体管理 kit handler 只对助理主会话 eager', async () => {
+    const { plugin, api, agentKitDef } = setup();
+    await plugin.onLoad(api);
+
+    await expect(agentKitDef.handler(assistantCtx)).resolves.toEqual({
+      loadMode: 'eager',
+    });
+    await expect(agentKitDef.handler(assistantSubAgentCtx)).resolves.toEqual({
+      loadMode: 'none',
+    });
+    await expect(
+      agentKitDef.handler({
+        session: { sessionType: 'web', agentId: ASSISTANT_AGENT_ID },
+      }),
+    ).resolves.toEqual({ loadMode: 'none' });
+    await expect(
+      agentKitDef.handler({
+        session: { sessionType: 'assistant', agentId: 'other-agent' },
+      }),
+    ).resolves.toEqual({ loadMode: 'none' });
+    await expect(agentKitDef.handler({})).resolves.toEqual({
+      loadMode: 'none',
+    });
+  });
+
+  it('agent_manage 声明非只读、高风险、非 plan mode', async () => {
+    const { plugin, api, agentKit } = setup();
+    await plugin.onLoad(api);
+    const toolDef = (agentKit.registerTool as jest.Mock).mock.calls[0][0];
+
+    expect(toolDef.name).toBe(ASSISTANT_AGENT_TOOL_NAME);
     expect(toolDef.readOnly).toBe(false);
     expect(toolDef.allowedInPlanMode).toBe(false);
     expect(toolDef.dangerLevel).toBe('high');
@@ -499,5 +589,150 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
         assistantCtx,
       ),
     ).resolves.toBe('ERROR NOT_FOUND: MCP 服务器 "mcp-a" 不存在');
+  });
+
+  function agentTool() {
+    const { plugin, api, agentKit } = setup();
+    return { plugin, api, agentKit };
+  }
+
+  it('agent_manage 分发全部 action', async () => {
+    const { plugin, api, agentKit } = agentTool();
+    await plugin.onLoad(api);
+    const toolDef = (agentKit.registerTool as jest.Mock).mock.calls[0][0];
+
+    (agentAdmin.listAgents as jest.Mock).mockResolvedValue('OK list');
+    (agentAdmin.getAgent as jest.Mock).mockResolvedValue('OK get');
+    (agentAdmin.createAgent as jest.Mock).mockResolvedValue('OK create');
+    (agentAdmin.updateAgent as jest.Mock).mockResolvedValue('OK update');
+    (agentAdmin.cloneAgent as jest.Mock).mockResolvedValue('OK clone');
+    (agentAdmin.listCapabilityTargets as jest.Mock).mockResolvedValue(
+      'OK targets',
+    );
+    (agentAdmin.updateCapabilities as jest.Mock).mockResolvedValue(
+      'OK capabilities',
+    );
+
+    await expect(
+      toolDef.execute({ action: 'list_agents' }, assistantCtx),
+    ).resolves.toBe('OK list');
+    await expect(
+      toolDef.execute(
+        { action: 'get_agent', params: { id: 'code-analyst' } },
+        assistantCtx,
+      ),
+    ).resolves.toBe('OK get');
+    await expect(
+      toolDef.execute(
+        {
+          action: 'create_agent',
+          params: '{"name":"代码审查","description":"审查代码"}',
+        },
+        assistantCtx,
+      ),
+    ).resolves.toBe('OK create');
+    await expect(
+      toolDef.execute(
+        {
+          action: 'update_agent',
+          params: { id: 'code-analyst', name: '资深审查' },
+        },
+        assistantCtx,
+      ),
+    ).resolves.toBe('OK update');
+    await expect(
+      toolDef.execute(
+        {
+          action: 'clone_agent',
+          params: { sourceId: 'code-analyst', name: '严格审查' },
+        },
+        assistantCtx,
+      ),
+    ).resolves.toBe('OK clone');
+    await expect(
+      toolDef.execute(
+        {
+          action: 'list_capability_targets',
+          params: { id: 'code-analyst' },
+        },
+        assistantCtx,
+      ),
+    ).resolves.toBe('OK targets');
+    await expect(
+      toolDef.execute(
+        {
+          action: 'update_agent_capabilities',
+          params: {
+            id: 'code-analyst',
+            skills: { mode: 'allow', allow: ['s1'] },
+          },
+        },
+        assistantCtx,
+      ),
+    ).resolves.toBe('OK capabilities');
+
+    expect(agentAdmin.getAgent).toHaveBeenCalledWith('code-analyst');
+    expect(agentAdmin.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ name: '代码审查', description: '审查代码' }),
+    );
+    expect(agentAdmin.updateAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'code-analyst', name: '资深审查' }),
+    );
+    expect(agentAdmin.cloneAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceId: 'code-analyst', name: '严格审查' }),
+    );
+    expect(agentAdmin.listCapabilityTargets).toHaveBeenCalledWith(
+      'code-analyst',
+    );
+    expect(agentAdmin.updateCapabilities).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'code-analyst',
+        skills: { mode: 'allow', allow: ['s1'] },
+      }),
+    );
+  });
+
+  it('agent_manage 在子代理中不可用，非助理上下文拒绝', async () => {
+    const { plugin, api, agentKit } = agentTool();
+    await plugin.onLoad(api);
+    const toolDef = (agentKit.registerTool as jest.Mock).mock.calls[0][0];
+
+    await expect(
+      toolDef.execute({ action: 'list_agents' }, assistantSubAgentCtx),
+    ).rejects.toThrow(/personal assistant main session/);
+    await expect(
+      toolDef.execute(
+        { action: 'list_agents' },
+        { session: { sessionType: 'web' } },
+      ),
+    ).rejects.toThrow(/personal assistant main session/);
+  });
+
+  it('agent_manage 非法参数、未知 action 与服务错误', async () => {
+    const { plugin, api, agentKit } = agentTool();
+    await plugin.onLoad(api);
+    const toolDef = (agentKit.registerTool as jest.Mock).mock.calls[0][0];
+
+    const unknown = await toolDef.execute(
+      { action: 'delete_agent' },
+      assistantCtx,
+    );
+    expect(unknown).toContain('ERROR INVALID_ARGS:');
+
+    const invalidName = await toolDef.execute(
+      { action: 'create_agent', params: { name: 'x' } },
+      assistantCtx,
+    );
+    expect(invalidName).toContain('ERROR INVALID_ARGS:');
+
+    (agentAdmin.getAgent as jest.Mock).mockRejectedValue(
+      new AgentAdminError('PROTECTED_AGENT', '个人助理自身不能管理'),
+    );
+    await expect(
+      toolDef.execute(
+        { action: 'get_agent', params: { id: 'guada-personal-assistant' } },
+        assistantCtx,
+      ),
+    ).resolves.toBe('ERROR PROTECTED_AGENT: 个人助理自身不能管理');
   });
 });

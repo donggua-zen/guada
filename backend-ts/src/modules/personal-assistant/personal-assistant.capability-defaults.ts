@@ -7,6 +7,7 @@
 import {
   ASSISTANT_CAPABILITY_KIT_ID,
   ASSISTANT_CAPABILITY_PLUGIN_ID,
+  ASSISTANT_AGENT_SKILL_ID,
   ASSISTANT_CAPABILITY_SKILL_ID,
   ASSISTANT_CAPABILITY_VERSION,
   ASSISTANT_MCP_SKILL_ID,
@@ -113,9 +114,10 @@ export function applyAssistantCapabilityDefaults(
     if (!Number.isFinite(currentVersion) || currentVersion < 1) {
       ensureSkill(ASSISTANT_CAPABILITY_SKILL_ID);
     }
-    // v2：MCP 管理技能，独立于会话管家工具包。
+    // v2：MCP 管理与智能体管理技能，独立于会话管家工具包。
     if (!Number.isFinite(currentVersion) || currentVersion < 2) {
       ensureSkill(ASSISTANT_MCP_SKILL_ID);
+      ensureSkill(ASSISTANT_AGENT_SKILL_ID);
     }
 
     if (skillsChanged) {

@@ -1,4 +1,5 @@
 import {
+  ASSISTANT_AGENT_SKILL_ID,
   ASSISTANT_CAPABILITY_KIT_ID,
   ASSISTANT_CAPABILITY_PLUGIN_ID,
   ASSISTANT_CAPABILITY_SKILL_ID,
@@ -20,6 +21,7 @@ describe('applyAssistantCapabilityDefaults', () => {
     );
     expect(settings.skills[ASSISTANT_CAPABILITY_SKILL_ID]).toBe(true);
     expect(settings.skills[ASSISTANT_MCP_SKILL_ID]).toBe(true);
+    expect(settings.skills[ASSISTANT_AGENT_SKILL_ID]).toBe(true);
     expect(settings.hidden).toBe(true);
     expect(settings.memory).toEqual({ summaryMode: 'memory_sync' });
   });
@@ -111,6 +113,7 @@ describe('applyAssistantCapabilityDefaults', () => {
       existing: true,
       [ASSISTANT_CAPABILITY_SKILL_ID]: true,
       [ASSISTANT_MCP_SKILL_ID]: true,
+      [ASSISTANT_AGENT_SKILL_ID]: true,
     });
   });
 
@@ -119,11 +122,13 @@ describe('applyAssistantCapabilityDefaults', () => {
       skills: {
         [ASSISTANT_CAPABILITY_SKILL_ID]: false,
         [ASSISTANT_MCP_SKILL_ID]: false,
+        [ASSISTANT_AGENT_SKILL_ID]: false,
       },
     });
 
     expect(settings.skills[ASSISTANT_CAPABILITY_SKILL_ID]).toBe(false);
     expect(settings.skills[ASSISTANT_MCP_SKILL_ID]).toBe(false);
+    expect(settings.skills[ASSISTANT_AGENT_SKILL_ID]).toBe(false);
   });
 
   it('v1 → v2：保留用户关闭的管家 kit，只补 MCP 管理技能', () => {
@@ -143,6 +148,7 @@ describe('applyAssistantCapabilityDefaults', () => {
     ).toEqual([ASSISTANT_CAPABILITY_KIT_ID]);
     expect(settings.skills[ASSISTANT_CAPABILITY_SKILL_ID]).toBe(false);
     expect(settings.skills[ASSISTANT_MCP_SKILL_ID]).toBe(true);
+    expect(settings.skills[ASSISTANT_AGENT_SKILL_ID]).toBe(true);
     expect(settings.assistantCapabilityVersion).toBe(
       ASSISTANT_CAPABILITY_VERSION,
     );
@@ -158,6 +164,7 @@ describe('applyAssistantCapabilityDefaults', () => {
       __default: false,
       existing: true,
       [ASSISTANT_MCP_SKILL_ID]: true,
+      [ASSISTANT_AGENT_SKILL_ID]: true,
     });
   });
 

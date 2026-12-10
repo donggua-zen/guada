@@ -9,6 +9,9 @@ import {
   ASSISTANT_CAPABILITY_DISPATCH_TOOL_NAME,
   ASSISTANT_CAPABILITY_KIT_ID,
   ASSISTANT_CAPABILITY_PLUGIN_ID,
+  ASSISTANT_AGENT_KIT_ID,
+  ASSISTANT_AGENT_SKILL_ID,
+  ASSISTANT_AGENT_TOOL_NAME,
   ASSISTANT_CAPABILITY_SKILL_ID,
   ASSISTANT_CAPABILITY_TOOL_NAME,
   ASSISTANT_MCP_KIT_ID,
@@ -30,6 +33,14 @@ import {
   AssistantMcpAdminService,
   McpAdminError,
 } from './mcp-admin.service';
+import {
+  AssistantAgentAdminService,
+  AgentAdminError,
+} from './agent-admin.service';
+import {
+  ASSISTANT_AGENT_SKILL,
+  ASSISTANT_AGENT_SKILL_DESCRIPTION,
+} from './assistant-agents.skill';
 import {
   formatDelegateResult,
   formatListSessions,
@@ -126,6 +137,60 @@ const mcpManageSchema = z.object({
 const mcpIdSchema = z.object({ id: z.string().min(1) });
 const mcpValidateSchema = z.object({ id: z.string().min(1).optional() });
 
+const agentManageSchema = z.object({
+  action: z
+    .string()
+    .min(1)
+    .describe(
+      'One of: list_agents, get_agent, create_agent, update_agent, clone_agent, list_capability_targets, update_agent_capabilities',
+    ),
+  params: z
+    .union([z.record(z.string(), z.unknown()), z.string()])
+    .optional()
+    .describe(
+      'Action parameters object (a JSON object string is also accepted); see skill_learn("assistant-agents") for the exact shape',
+    ),
+});
+
+const agentIdSchema = z.object({ id: z.string().min(1).max(100) });
+
+const agentCreateSchema = z.object({
+  name: z.string().min(2).max(20),
+  id: z.string().min(1).max(100).optional(),
+  description: z.string().max(2000).nullable().optional(),
+  modelId: z.string().max(200).nullable().optional(),
+  systemPrompt: z.string().max(20000).optional(),
+});
+
+const agentUpdateSchema = agentCreateSchema.partial().extend({
+  id: z.string().min(1).max(100),
+});
+
+const agentCloneSchema = z.object({
+  sourceId: z.string().min(1).max(100),
+  name: z.string().min(2).max(20).optional(),
+  id: z.string().min(1).max(100).optional(),
+});
+
+const agentCapabilityToggleSchema = z.object({
+  mode: z.enum(['all', 'none', 'allow', 'deny']),
+  allow: z.array(z.string().min(1)).max(300).optional(),
+  deny: z.array(z.string().min(1)).max(300).optional(),
+});
+
+const agentSubAgentToggleSchema = z.object({
+  mode: z.enum(['none', 'allow']),
+  allow: z.array(z.string().min(1)).max(300).optional(),
+});
+
+const agentCapabilitiesSchema = z.object({
+  id: z.string().min(1).max(100),
+  toolkits: agentCapabilityToggleSchema.optional(),
+  skills: agentCapabilityToggleSchema.optional(),
+  mcp: agentCapabilityToggleSchema.optional(),
+  subAgents: agentSubAgentToggleSchema.optional(),
+});
+
 function normalizeParams(value: unknown): Record<string, unknown> {
   if (value === undefined || value === null) return {};
   if (typeof value === 'string') {
@@ -163,8 +228,8 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
     id: ASSISTANT_CAPABILITY_PLUGIN_ID,
     name: '个人助理能力包',
     description:
-      '个人助理专属能力：会话查找、审阅、委派与接管，以及 MCP 配置校验、应用、刷新和连接测试。',
-    version: '1.3.0',
+      '个人助理专属能力：会话查找、审阅、委派与接管，MCP 配置管理，以及智能体查看、新建、修改和复制。',
+    version: '1.4.0',
     category: 'core' as const,
   };
 
@@ -172,6 +237,7 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
     private readonly insights: SessionInsightsService,
     private readonly orchestration: SessionOrchestrationService,
     private readonly mcpAdmin: AssistantMcpAdminService,
+    private readonly agentAdmin: AssistantAgentAdminService,
   ) {
     super();
   }
@@ -223,6 +289,29 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
       content: ASSISTANT_MCP_SKILL.split('{{MCP_DIR}}').join(resolveMcpDir()),
       version: '1.0.0',
       tags: ['assistant', 'mcp', 'manage'],
+    });
+
+    // 智能体管理能力包：只对助理主会话开放；子代理执行任务时不提供改角色定义的能力。
+    const agentKit = api.registerToolKit({
+      id: ASSISTANT_AGENT_KIT_ID,
+      name: '智能体管理',
+      description:
+        'Agent management: list, inspect, create, update and clone agent definitions.',
+      loadMode: 'eager',
+      visibleTo: [ASSISTANT_AGENT_ID],
+      handler: async (ctx: PluginContext) => {
+        return this.isAssistantMainSession(ctx)
+          ? { loadMode: 'eager' as const }
+          : { loadMode: 'none' as const };
+      },
+    });
+
+    agentKit.registerSkill({
+      name: ASSISTANT_AGENT_SKILL_ID,
+      description: ASSISTANT_AGENT_SKILL_DESCRIPTION,
+      content: ASSISTANT_AGENT_SKILL,
+      version: '1.0.0',
+      tags: ['assistant', 'agent', 'manage'],
     });
 
     kit.registerTool({
@@ -443,6 +532,88 @@ PREREQUISITE: call skill_learn("assistant-mcp") before using this tool. It is th
         }
       },
     });
+
+    agentKit.registerTool({
+      name: ASSISTANT_AGENT_TOOL_NAME,
+      description: `Manage agent definitions (the roles on the Agents page), not sub-agent sessions.
+
+Actions: list_agents, get_agent, create_agent, update_agent, clone_agent, list_capability_targets, update_agent_capabilities.
+
+- Only normal, visible agents can be managed.
+- Plugin-registered agents are read-only; the personal assistant itself and hidden agents are protected.
+- Delete is not supported in this phase.
+- update_agent preserves unspecified settings; clone_agent copies config and prompt but not avatar.
+- update_agent_capabilities supports toolkits/skills/MCP/sub-agents with all/none/allow/deny modes; allow/deny replace that capability group.
+
+PREREQUISITE: call skill_learn("assistant-agents") before using this tool. It is the only source of truth for action parameters and safety rules.`,
+      inputSchema: agentManageSchema,
+      readOnly: false,
+      allowedInPlanMode: false,
+      dangerLevel: 'high',
+      exemptFromLargeResult: true,
+      execute: async (args, ctx) => {
+        if (!this.isAssistantMainSession(ctx)) {
+          throw new Error(
+            'agent_manage is only available inside the personal assistant main session',
+          );
+        }
+
+        const action = String(args.action ?? '').trim();
+        try {
+          const params = normalizeParams(args.params);
+          switch (action) {
+            case 'list_agents':
+              return await this.agentAdmin.listAgents();
+            case 'get_agent':
+              return await this.agentAdmin.getAgent(
+                agentIdSchema.parse(params).id,
+              );
+            case 'create_agent':
+              return await this.agentAdmin.createAgent(
+                agentCreateSchema.parse(params),
+              );
+            case 'update_agent':
+              return await this.agentAdmin.updateAgent(
+                agentUpdateSchema.parse(params),
+              );
+            case 'clone_agent':
+              return await this.agentAdmin.cloneAgent(
+                agentCloneSchema.parse(params),
+              );
+            case 'list_capability_targets':
+              return await this.agentAdmin.listCapabilityTargets(
+                agentIdSchema.parse(params).id,
+              );
+            case 'update_agent_capabilities':
+              return await this.agentAdmin.updateCapabilities(
+                agentCapabilitiesSchema.parse(params),
+              );
+            default:
+              throw new ButlerError(
+                'INVALID_ARGS',
+                `Unknown action "${action}". Use: list_agents, get_agent, create_agent, update_agent, clone_agent, list_capability_targets, update_agent_capabilities.`,
+              );
+          }
+        } catch (error) {
+          if ((error as { name?: string })?.name === 'AbortError') throw error;
+          if (error instanceof ButlerError) {
+            return `ERROR ${error.code}: ${error.message}`;
+          }
+          if (error instanceof AgentAdminError) {
+            return `ERROR ${error.code}: ${error.message}`;
+          }
+          if (error instanceof z.ZodError) {
+            return `ERROR INVALID_ARGS: ${error.issues
+              .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+              .join('; ')}`;
+          }
+          this.logger.error(
+            `agent_manage ${action} failed: ${(error as Error)?.message ?? error}`,
+          );
+          return 'ERROR INTERNAL: Agent management failed unexpectedly; see backend logs.';
+        }
+      },
+    });
   }
 
   private isAssistantContext(ctx?: PluginContext): boolean {
@@ -451,6 +622,16 @@ PREREQUISITE: call skill_learn("assistant-mcp") before using this tool. It is th
       !!session &&
       session.agentId === ASSISTANT_AGENT_ID &&
       (session.sessionType === 'assistant' || session.sessionType === 'sub_agent')
+    );
+  }
+
+  /** 智能体管理只允许助理主会话使用，子代理不可改角色定义。 */
+  private isAssistantMainSession(ctx?: PluginContext): boolean {
+    const session = ctx?.session;
+    return (
+      !!session &&
+      session.agentId === ASSISTANT_AGENT_ID &&
+      session.sessionType === 'assistant'
     );
   }
 

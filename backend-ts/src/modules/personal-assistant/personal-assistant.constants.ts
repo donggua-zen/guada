@@ -46,6 +46,12 @@ export const ASSISTANT_MCP_KIT_ID = 'assistant_mcp';
 export const ASSISTANT_MCP_TOOL_NAME = 'mcp_manage';
 /** MCP 管理技能 id */
 export const ASSISTANT_MCP_SKILL_ID = 'assistant-mcp';
+/** 智能体管理能力包（toolkit）id */
+export const ASSISTANT_AGENT_KIT_ID = 'assistant_agents';
+/** 智能体管理辅助工具名 */
+export const ASSISTANT_AGENT_TOOL_NAME = 'agent_manage';
+/** 智能体管理技能 id */
+export const ASSISTANT_AGENT_SKILL_ID = 'assistant-agents';
 /**
  * 助理能力默认值版本：用于一次性补齐 settings.plugins / settings.skills。
  * 升级新增能力时递增；旧版本用户只在版本变化时补一次，用户显式关闭不会被恢复。

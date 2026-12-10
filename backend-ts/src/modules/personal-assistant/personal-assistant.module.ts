@@ -5,6 +5,7 @@ import { SharedModule } from '../../common/services/shared.module';
 import { PluginManager } from '../plugins/plugin.manager';
 import { WorkModule } from '../work/work.module';
 import { McpServersModule } from '../mcp-servers/mcp-servers.module';
+import { SkillsModule } from '../skills/skills.module';
 import { PersonalAssistantController } from './personal-assistant.controller';
 import { PersonalAssistantService } from './personal-assistant.service';
 import { PlatformUtilsService } from '../bot-gateway/services/platform-utils.service';
@@ -14,6 +15,7 @@ import { FeishuAppRegistrationService } from './channels/feishu-app-registration
 import { SessionInsightsService } from './butler/session-insights.service';
 import { SessionOrchestrationService } from './butler/session-orchestration.service';
 import { AssistantMcpAdminService } from './butler/mcp-admin.service';
+import { AssistantAgentAdminService } from './butler/agent-admin.service';
 import { PersonalAssistantCapabilitiesPlugin } from './butler/personal-assistant-capabilities.plugin';
 
 /**
@@ -28,7 +30,14 @@ import { PersonalAssistantCapabilitiesPlugin } from './butler/personal-assistant
  * SkillsRegistry 已初始化。
  */
 @Module({
-  imports: [ChatModule, AgentsModule, SharedModule, WorkModule, McpServersModule],
+  imports: [
+    ChatModule,
+    AgentsModule,
+    SharedModule,
+    WorkModule,
+    McpServersModule,
+    SkillsModule,
+  ],
   controllers: [PersonalAssistantController],
   providers: [
     PersonalAssistantService,
@@ -41,6 +50,7 @@ import { PersonalAssistantCapabilitiesPlugin } from './butler/personal-assistant
     SessionInsightsService,
     SessionOrchestrationService,
     AssistantMcpAdminService,
+    AssistantAgentAdminService,
     PersonalAssistantCapabilitiesPlugin,
   ],
   exports: [PersonalAssistantService],
