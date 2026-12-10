@@ -11,7 +11,9 @@ import {
   ASSISTANT_CAPABILITY_PLUGIN_ID,
   ASSISTANT_CAPABILITY_SKILL_ID,
   ASSISTANT_CAPABILITY_TOOL_NAME,
-  ASSISTANT_MCP_CONFIG_SKILL_ID,
+  ASSISTANT_MCP_KIT_ID,
+  ASSISTANT_MCP_SKILL_ID,
+  ASSISTANT_MCP_TOOL_NAME,
 } from '../personal-assistant.constants';
 import { resolveMcpDir } from '../../mcp-servers/mcp-file.store';
 import { SessionInsightsService, ButlerError } from './session-insights.service';
@@ -21,9 +23,13 @@ import {
   ASSISTANT_BUTLER_SKILL_DESCRIPTION,
 } from './butler.skill';
 import {
-  ASSISTANT_MCP_CONFIG_SKILL,
-  ASSISTANT_MCP_CONFIG_SKILL_DESCRIPTION,
-} from './personal-assistant-mcp-config.skill';
+  ASSISTANT_MCP_SKILL,
+  ASSISTANT_MCP_SKILL_DESCRIPTION,
+} from './assistant-mcp.skill';
+import {
+  AssistantMcpAdminService,
+  McpAdminError,
+} from './mcp-admin.service';
 import {
   formatDelegateResult,
   formatListSessions,
@@ -102,6 +108,24 @@ const dispatchSchema = z.object({
     ),
 });
 
+const mcpManageSchema = z.object({
+  action: z
+    .string()
+    .min(1)
+    .describe(
+      'One of: list_servers, get_server, validate_server, apply_config, refresh_tools, test_connection',
+    ),
+  params: z
+    .union([z.record(z.string(), z.unknown()), z.string()])
+    .optional()
+    .describe(
+      'Action parameters object (a JSON object string is also accepted); see skill_learn("assistant-mcp") for the exact shape',
+    ),
+});
+
+const mcpIdSchema = z.object({ id: z.string().min(1) });
+const mcpValidateSchema = z.object({ id: z.string().min(1).optional() });
+
 function normalizeParams(value: unknown): Record<string, unknown> {
   if (value === undefined || value === null) return {};
   if (typeof value === 'string') {
@@ -137,15 +161,17 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
 
   manifest = {
     id: ASSISTANT_CAPABILITY_PLUGIN_ID,
-    name: '个人助理会话管家',
-    description: '个人助理专属的会话能力：查找、审阅、分页读取、任务委派与会话接管。',
-    version: '1.2.0',
+    name: '个人助理能力包',
+    description:
+      '个人助理专属能力：会话查找、审阅、委派与接管，以及 MCP 配置校验、应用、刷新和连接测试。',
+    version: '1.3.0',
     category: 'core' as const,
   };
 
   constructor(
     private readonly insights: SessionInsightsService,
     private readonly orchestration: SessionOrchestrationService,
+    private readonly mcpAdmin: AssistantMcpAdminService,
   ) {
     super();
   }
@@ -174,16 +200,29 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
       tags: ['assistant', 'session', 'butler', 'delegate', 'takeover'],
     });
 
-    // 独立文档技能：不随会话管家 kit 启停，助理可在技能列表单独关闭。
-    api.registerSkill({
-      name: ASSISTANT_MCP_CONFIG_SKILL_ID,
-      description: ASSISTANT_MCP_CONFIG_SKILL_DESCRIPTION,
-      content: ASSISTANT_MCP_CONFIG_SKILL.split('{{MCP_DIR}}').join(
-        resolveMcpDir(),
-      ),
-      version: '1.0.0',
-      tags: ['assistant', 'mcp', 'config'],
+    // MCP 管理能力包：配置本身仍由模型直接编辑 YAML；
+    // 工具只负责校验、应用、刷新工具和测试连接。
+    const mcpKit = api.registerToolKit({
+      id: ASSISTANT_MCP_KIT_ID,
+      name: 'MCP 管理',
+      description:
+        'MCP server management: list, validate, apply YAML configs, refresh tools and test connections.',
+      loadMode: 'eager',
+      // 与会话管家相同：只对助理智能体可见；执行层还会再校验一次。
       visibleTo: [ASSISTANT_AGENT_ID],
+      handler: async (ctx: PluginContext) => {
+        return this.isAssistantContext(ctx)
+          ? { loadMode: 'eager' as const }
+          : { loadMode: 'none' as const };
+      },
+    });
+
+    mcpKit.registerSkill({
+      name: ASSISTANT_MCP_SKILL_ID,
+      description: ASSISTANT_MCP_SKILL_DESCRIPTION,
+      content: ASSISTANT_MCP_SKILL.split('{{MCP_DIR}}').join(resolveMcpDir()),
+      version: '1.0.0',
+      tags: ['assistant', 'mcp', 'manage'],
     });
 
     kit.registerTool({
@@ -326,6 +365,81 @@ PREREQUISITE: call skill_learn("assistant-butler") before using this tool. It is
             `assistant_dispatch ${action} failed: ${(error as Error)?.message ?? error}`,
           );
           return 'ERROR INTERNAL: Session dispatch failed unexpectedly; see backend logs.';
+        }
+      },
+    });
+
+    mcpKit.registerTool({
+      name: ASSISTANT_MCP_TOOL_NAME,
+      description: `Manage local MCP servers. Add, update, delete and toggle servers by editing their YAML files; this tool only lists, validates, applies config, refreshes tools and tests connections.
+
+Actions: list_servers, get_server, validate_server, apply_config, refresh_tools, test_connection.
+
+- list_servers/get_server/validate_server are read-only and redact secrets.
+- apply_config reloads YAML and the MCP plugin; deleted/disabled/transport-changed servers release connections.
+- refresh_tools fetches tools/list and may start the configured command.
+- test_connection probes connectivity and may start the configured command.
+
+PREREQUISITE: call skill_learn("assistant-mcp") before using this tool. It is the only source of truth for action parameters, YAML format and safety rules.`,
+      inputSchema: mcpManageSchema,
+      readOnly: false,
+      allowedInPlanMode: false,
+      dangerLevel: 'high',
+      exemptFromLargeResult: true,
+      execute: async (args, ctx) => {
+        if (!this.isAssistantContext(ctx)) {
+          throw new Error(
+            'mcp_manage is only available inside the personal assistant session or its sub-agent',
+          );
+        }
+
+        const action = String(args.action ?? '').trim();
+        try {
+          const params = normalizeParams(args.params);
+          switch (action) {
+            case 'list_servers':
+              return await this.mcpAdmin.listServers();
+            case 'get_server':
+              return await this.mcpAdmin.getServer(
+                mcpIdSchema.parse(params).id,
+              );
+            case 'validate_server':
+              return await this.mcpAdmin.validateServer(
+                mcpValidateSchema.parse(params).id,
+              );
+            case 'apply_config':
+              return await this.mcpAdmin.applyConfig();
+            case 'refresh_tools':
+              return await this.mcpAdmin.refreshTools(
+                mcpIdSchema.parse(params).id,
+              );
+            case 'test_connection':
+              return await this.mcpAdmin.testConnection(
+                mcpIdSchema.parse(params).id,
+              );
+            default:
+              throw new ButlerError(
+                'INVALID_ARGS',
+                `Unknown action "${action}". Use: list_servers, get_server, validate_server, apply_config, refresh_tools, test_connection.`,
+              );
+          }
+        } catch (error) {
+          if ((error as { name?: string })?.name === 'AbortError') throw error;
+          if (error instanceof ButlerError) {
+            return `ERROR ${error.code}: ${error.message}`;
+          }
+          if (error instanceof McpAdminError) {
+            return `ERROR ${error.code}: ${error.message}`;
+          }
+          if (error instanceof z.ZodError) {
+            return `ERROR INVALID_ARGS: ${error.issues
+              .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+              .join('; ')}`;
+          }
+          this.logger.error(
+            `mcp_manage ${action} failed: ${(error as Error)?.message ?? error}`,
+          );
+          return 'ERROR INTERNAL: MCP management failed unexpectedly; see backend logs.';
         }
       },
     });

@@ -225,3 +225,139 @@ describe("McpServerService 连接释放", () => {
     });
   });
 });
+
+/**
+ * 外部手改 YAML 后重载：删除/禁用/传输变化要释放连接，传输变化还要清工具缓存；
+ * 新增或无工具缓存的服务器提示 needsRefresh。
+ */
+describe("McpServerService.reloadFromDisk", () => {
+  function srv(id: string, overrides: Record<string, any> = {}) {
+    return {
+      id,
+      name: id,
+      url: "https://example.com/mcp",
+      type: "streamableHttp",
+      description: null,
+      headers: null,
+      command: null,
+      args: null,
+      env: null,
+      cwd: null,
+      timeoutMs: null,
+      enabled: true,
+      origin: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      tools: { search: {} },
+      ...overrides,
+    };
+  }
+
+  function buildReload(
+    before: any[],
+    after: any[],
+    errors: any[] = [],
+  ) {
+    const store = {
+      initialize: jest.fn(async () => undefined),
+      list: jest
+        .fn()
+        .mockReturnValueOnce(before)
+        .mockReturnValueOnce(after),
+      reload: jest.fn(async () => undefined),
+      clearTools: jest.fn(async () => undefined),
+      listLoadErrors: jest.fn(() => errors),
+    } as any;
+    const client = {} as any;
+    const pluginManager = { reloadPlugin: jest.fn(async () => undefined) } as any;
+    const connections = { invalidate: jest.fn(async () => undefined) } as any;
+
+    return {
+      service: new McpServerService(
+        store,
+        client,
+        pluginManager,
+        connections,
+      ),
+      store,
+      pluginManager,
+      connections,
+    };
+  }
+
+  it("删除服务器：释放连接并清理 tools 文件", async () => {
+    const { service, store, connections, pluginManager } = buildReload(
+      [srv("gone")],
+      [],
+    );
+
+    const result = await service.reloadFromDisk();
+
+    expect(connections.invalidate).toHaveBeenCalledWith("gone");
+    expect(store.clearTools).toHaveBeenCalledWith("gone");
+    expect(pluginManager.reloadPlugin).toHaveBeenCalledWith("mcp");
+    expect(result.invalidated).toEqual(["gone"]);
+  });
+
+  it("启用→禁用：释放连接但保留 tools 缓存", async () => {
+    const { service, store, connections } = buildReload(
+      [srv("srv1", { enabled: true })],
+      [srv("srv1", { enabled: false })],
+    );
+
+    const result = await service.reloadFromDisk();
+
+    expect(connections.invalidate).toHaveBeenCalledWith("srv1");
+    expect(store.clearTools).not.toHaveBeenCalled();
+    expect(result.enabled).toBe(0);
+  });
+
+  it("传输配置变化：释放连接、清工具缓存并标记 needsRefresh", async () => {
+    const { service, store, connections } = buildReload(
+      [srv("srv1", { url: "https://old.example.com/mcp" })],
+      [srv("srv1", { url: "https://new.example.com/mcp" })],
+    );
+
+    const result = await service.reloadFromDisk();
+
+    expect(connections.invalidate).toHaveBeenCalledWith("srv1");
+    expect(store.clearTools).toHaveBeenCalledWith("srv1");
+    expect(result.needsRefresh).toEqual(["srv1"]);
+  });
+
+  it("仅改名称：不释放连接", async () => {
+    const { service, connections } = buildReload(
+      [srv("srv1", { name: "旧名字" })],
+      [srv("srv1", { name: "新名字" })],
+    );
+
+    await service.reloadFromDisk();
+
+    expect(connections.invalidate).not.toHaveBeenCalled();
+  });
+
+  it("新增服务器没有 tools 缓存 → needsRefresh；已有缓存则不需要", async () => {
+    const noTools = buildReload(
+      [],
+      [srv("new", { tools: null })],
+    );
+    await expect(noTools.service.reloadFromDisk()).resolves.toMatchObject({
+      needsRefresh: ["new"],
+    });
+
+    const withTools = buildReload([], [srv("new")]);
+    await expect(withTools.service.reloadFromDisk()).resolves.toMatchObject({
+      needsRefresh: [],
+    });
+  });
+
+  it("YAML 加载错误原样返回，但仍刷新插件", async () => {
+    const errors = [{ file: "broken.yaml", message: "bad yaml" }];
+    const { service, pluginManager } = buildReload([], [], errors);
+
+    const result = await service.reloadFromDisk();
+
+    expect(result.errors).toEqual(errors);
+    expect(pluginManager.reloadPlugin).toHaveBeenCalledWith("mcp");
+  });
+});

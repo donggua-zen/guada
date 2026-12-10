@@ -4,11 +4,17 @@ import {
   ASSISTANT_CAPABILITY_KIT_ID,
   ASSISTANT_CAPABILITY_SKILL_ID,
   ASSISTANT_CAPABILITY_TOOL_NAME,
-  ASSISTANT_MCP_CONFIG_SKILL_ID,
+  ASSISTANT_MCP_KIT_ID,
+  ASSISTANT_MCP_SKILL_ID,
+  ASSISTANT_MCP_TOOL_NAME,
 } from '../personal-assistant.constants';
 import { PersonalAssistantCapabilitiesPlugin } from './personal-assistant-capabilities.plugin';
 import { SessionInsightsService } from './session-insights.service';
 import { SessionOrchestrationService } from './session-orchestration.service';
+import {
+  AssistantMcpAdminService,
+  McpAdminError,
+} from './mcp-admin.service';
 
 describe('PersonalAssistantCapabilitiesPlugin', () => {
   const insights = {
@@ -21,6 +27,14 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
     delegateTask: jest.fn(),
     takeoverSession: jest.fn(),
   } as unknown as SessionOrchestrationService;
+  const mcpAdmin = {
+    listServers: jest.fn(),
+    getServer: jest.fn(),
+    validateServer: jest.fn(),
+    applyConfig: jest.fn(),
+    refreshTools: jest.fn(),
+    testConnection: jest.fn(),
+  } as unknown as AssistantMcpAdminService;
 
   const assistantCtx = {
     session: {
@@ -40,19 +54,36 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
       registerSkill: jest.fn(),
       registerTool: jest.fn(),
     };
+    const mcpKit = {
+      registerSkill: jest.fn(),
+      registerTool: jest.fn(),
+    };
     const kitDef: any = {};
+    const mcpKitDef: any = {};
     const api = {
       registerToolKit: jest.fn((def: any) => {
-        Object.assign(kitDef, def);
-        return kit;
+        if (!kitDef.id) {
+          Object.assign(kitDef, def);
+          return kit;
+        }
+        Object.assign(mcpKitDef, def);
+        return mcpKit;
       }),
       registerSkill: jest.fn(),
     } as any;
     const plugin = new PersonalAssistantCapabilitiesPlugin(
       insights,
       orchestration,
+      mcpAdmin,
     );
-    return { plugin, api, kit, kitDef };
+    return {
+      plugin,
+      api,
+      kit,
+      kitDef,
+      mcpKit,
+      mcpKitDef,
+    };
   }
 
   beforeEach(() => {
@@ -68,21 +99,34 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
     expect(kitDef.visibleTo).toEqual([ASSISTANT_AGENT_ID]);
   });
 
-  it('注册 MCP 配置专属技能，且不新增工具', async () => {
-    const { plugin, api, kit } = setup();
+  it('注册 MCP 管理 kit：eager + 只对助理智能体可见', async () => {
+    const { plugin, api, mcpKitDef } = setup();
     await plugin.onLoad(api);
 
-    expect(api.registerSkill).toHaveBeenCalledWith(
+    expect(mcpKitDef.id).toBe(ASSISTANT_MCP_KIT_ID);
+    expect(mcpKitDef.loadMode).toBe('eager');
+    expect(mcpKitDef.visibleTo).toEqual([ASSISTANT_AGENT_ID]);
+  });
+
+  it('注册 MCP 管理技能与 mcp_manage 工具', async () => {
+    const { plugin, api, mcpKit } = setup();
+    await plugin.onLoad(api);
+
+    expect(mcpKit.registerSkill).toHaveBeenCalledWith(
       expect.objectContaining({
-        name: ASSISTANT_MCP_CONFIG_SKILL_ID,
-        visibleTo: [ASSISTANT_AGENT_ID],
-        tags: expect.arrayContaining(['assistant', 'mcp', 'config']),
+        name: ASSISTANT_MCP_SKILL_ID,
+        tags: expect.arrayContaining(['assistant', 'mcp', 'manage']),
       }),
     );
-    const skillDef = (api.registerSkill as jest.Mock).mock.calls[0][0];
+    const skillDef = (mcpKit.registerSkill as jest.Mock).mock.calls[0][0];
     expect(skillDef.content).not.toContain('{{MCP_DIR}}');
-    expect(skillDef.content).toContain('mcp-servers');
-    expect(kit.registerTool).toHaveBeenCalledTimes(2);
+    expect(skillDef.content).toContain('mcp_manage');
+
+    expect(mcpKit.registerTool).toHaveBeenCalledWith(
+      expect.objectContaining({ name: ASSISTANT_MCP_TOOL_NAME }),
+    );
+    expect(mcpKit.registerTool).toHaveBeenCalledTimes(1);
+    expect(api.registerSkill).not.toHaveBeenCalled();
   });
 
   it('handler 对助理及其子代理返回 eager，其余 fail-closed', async () => {
@@ -108,6 +152,43 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
       }),
     ).resolves.toEqual({ loadMode: 'none' });
     await expect(kitDef.handler({})).resolves.toEqual({ loadMode: 'none' });
+  });
+
+  it('MCP kit handler 对助理及其子代理返回 eager，其余 fail-closed', async () => {
+    const { plugin, api, mcpKitDef } = setup();
+    await plugin.onLoad(api);
+
+    await expect(mcpKitDef.handler(assistantCtx)).resolves.toEqual({
+      loadMode: 'eager',
+    });
+    await expect(
+      mcpKitDef.handler({
+        session: { sessionType: 'sub_agent', agentId: ASSISTANT_AGENT_ID },
+      }),
+    ).resolves.toEqual({ loadMode: 'eager' });
+    await expect(
+      mcpKitDef.handler({
+        session: { sessionType: 'web', agentId: ASSISTANT_AGENT_ID },
+      }),
+    ).resolves.toEqual({ loadMode: 'none' });
+    await expect(
+      mcpKitDef.handler({
+        session: { sessionType: 'assistant', agentId: 'other-agent' },
+      }),
+    ).resolves.toEqual({ loadMode: 'none' });
+    await expect(mcpKitDef.handler({})).resolves.toEqual({ loadMode: 'none' });
+  });
+
+  it('mcp_manage 声明非只读、高风险、非 plan mode', async () => {
+    const { plugin, api, mcpKit } = setup();
+    await plugin.onLoad(api);
+    const toolDef = (mcpKit.registerTool as jest.Mock).mock.calls[0][0];
+
+    expect(toolDef.name).toBe(ASSISTANT_MCP_TOOL_NAME);
+    expect(toolDef.readOnly).toBe(false);
+    expect(toolDef.allowedInPlanMode).toBe(false);
+    expect(toolDef.dangerLevel).toBe('high');
+    expect(toolDef.exemptFromLargeResult).toBe(true);
   });
 
   it('注册 skill 与只读工具，工具声明安全标志', async () => {
@@ -317,5 +398,106 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
         { session: { sessionType: 'web' } },
       ),
     ).rejects.toThrow(/only available inside the personal assistant session/);
+  });
+
+  function mcpTool() {
+    const { plugin, api, mcpKit } = setup();
+    return { plugin, api, mcpKit };
+  }
+
+  it('mcp_manage 分发全部 action', async () => {
+    const { plugin, api, mcpKit } = mcpTool();
+    await plugin.onLoad(api);
+    const toolDef = (mcpKit.registerTool as jest.Mock).mock.calls[0][0];
+
+    (mcpAdmin.listServers as jest.Mock).mockResolvedValue('OK list');
+    (mcpAdmin.getServer as jest.Mock).mockResolvedValue('OK get');
+    (mcpAdmin.validateServer as jest.Mock).mockResolvedValue('OK validate');
+    (mcpAdmin.applyConfig as jest.Mock).mockResolvedValue('OK apply');
+    (mcpAdmin.refreshTools as jest.Mock).mockResolvedValue('OK refresh');
+    (mcpAdmin.testConnection as jest.Mock).mockResolvedValue('OK test');
+
+    await expect(
+      toolDef.execute({ action: 'list_servers' }, assistantCtx),
+    ).resolves.toBe('OK list');
+    await expect(
+      toolDef.execute(
+        { action: 'get_server', params: { id: 'mcp-a' } },
+        assistantCtx,
+      ),
+    ).resolves.toBe('OK get');
+    await expect(
+      toolDef.execute(
+        { action: 'validate_server', params: '{"id":"mcp-a"}' },
+        assistantCtx,
+      ),
+    ).resolves.toBe('OK validate');
+    await expect(
+      toolDef.execute(
+        { action: 'validate_server', params: {} },
+        assistantCtx,
+      ),
+    ).resolves.toBe('OK validate');
+    await expect(
+      toolDef.execute({ action: 'apply_config' }, assistantCtx),
+    ).resolves.toBe('OK apply');
+    await expect(
+      toolDef.execute(
+        { action: 'refresh_tools', params: { id: 'mcp-a' } },
+        assistantCtx,
+      ),
+    ).resolves.toBe('OK refresh');
+    await expect(
+      toolDef.execute(
+        { action: 'test_connection', params: { id: 'mcp-a' } },
+        assistantCtx,
+      ),
+    ).resolves.toBe('OK test');
+
+    expect(mcpAdmin.getServer).toHaveBeenCalledWith('mcp-a');
+    expect(mcpAdmin.validateServer).toHaveBeenNthCalledWith(1, 'mcp-a');
+    expect(mcpAdmin.validateServer).toHaveBeenNthCalledWith(2, undefined);
+    expect(mcpAdmin.refreshTools).toHaveBeenCalledWith('mcp-a');
+    expect(mcpAdmin.testConnection).toHaveBeenCalledWith('mcp-a');
+  });
+
+  it('mcp_manage 在助理子代理中可用', async () => {
+    const { plugin, api, mcpKit } = mcpTool();
+    await plugin.onLoad(api);
+    const toolDef = (mcpKit.registerTool as jest.Mock).mock.calls[0][0];
+    (mcpAdmin.listServers as jest.Mock).mockResolvedValue('OK list');
+
+    await expect(
+      toolDef.execute({ action: 'list_servers' }, assistantSubAgentCtx),
+    ).resolves.toBe('OK list');
+  });
+
+  it('mcp_manage 未知 action / 非助理上下文 / 服务错误', async () => {
+    const { plugin, api, mcpKit } = mcpTool();
+    await plugin.onLoad(api);
+    const toolDef = (mcpKit.registerTool as jest.Mock).mock.calls[0][0];
+
+    const unknown = await toolDef.execute(
+      { action: 'delete_server' },
+      assistantCtx,
+    );
+    expect(unknown).toContain('ERROR INVALID_ARGS:');
+
+    await expect(
+      toolDef.execute(
+        { action: 'list_servers' },
+        { session: { sessionType: 'web' } },
+      ),
+    ).rejects.toThrow(/only available inside the personal assistant session/);
+
+    (mcpAdmin.getServer as jest.Mock).mockRejectedValue(
+      new McpAdminError('NOT_FOUND', 'MCP 服务器 "mcp-a" 不存在'),
+    );
+    await expect(
+      toolDef.execute(
+        { action: 'get_server', params: { id: 'mcp-a' } },
+        assistantCtx,
+      ),
+    ).resolves.toBe('ERROR NOT_FOUND: MCP 服务器 "mcp-a" 不存在');
   });
 });

@@ -10,7 +10,7 @@ import { McpPlugin } from "./tools/mcp.plugin";
   imports: [ToolsModule],
   controllers: [McpServersController],
   providers: [McpServerService, McpPlugin, McpFileStore],
-  exports: [McpFileStore],
+  exports: [McpFileStore, McpServerService],
 })
 export class McpServersModule implements OnModuleInit {
   constructor(

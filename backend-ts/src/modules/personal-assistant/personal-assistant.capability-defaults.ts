@@ -9,7 +9,7 @@ import {
   ASSISTANT_CAPABILITY_PLUGIN_ID,
   ASSISTANT_CAPABILITY_SKILL_ID,
   ASSISTANT_CAPABILITY_VERSION,
-  ASSISTANT_MCP_CONFIG_SKILL_ID,
+  ASSISTANT_MCP_SKILL_ID,
 } from './personal-assistant.constants';
 
 function isRecord(value: unknown): value is Record<string, any> {
@@ -113,9 +113,9 @@ export function applyAssistantCapabilityDefaults(
     if (!Number.isFinite(currentVersion) || currentVersion < 1) {
       ensureSkill(ASSISTANT_CAPABILITY_SKILL_ID);
     }
-    // v2：MCP 配置编辑技能，独立于会话管家工具包。
+    // v2：MCP 管理技能，独立于会话管家工具包。
     if (!Number.isFinite(currentVersion) || currentVersion < 2) {
-      ensureSkill(ASSISTANT_MCP_CONFIG_SKILL_ID);
+      ensureSkill(ASSISTANT_MCP_SKILL_ID);
     }
 
     if (skillsChanged) {

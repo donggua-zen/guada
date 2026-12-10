@@ -28,20 +28,24 @@ export const ASSISTANT_CHANNEL_MERGE_WINDOW_MS = 2500;
 /** 单条 IM 消息切分上限（微信个人号对长文本更敏感） */
 export const ASSISTANT_CHANNEL_TEXT_CHUNK = 1800;
 
-// ─── 专属能力包（会话管家）───
+// ─── 专属能力包（会话管家 / MCP 管理）───
 
 /** 内置插件 id（仅由个人助理模块注册） */
 export const ASSISTANT_CAPABILITY_PLUGIN_ID = 'assistant_capabilities';
-/** 能力包（toolkit）id */
+/** 会话管家能力包（toolkit）id */
 export const ASSISTANT_CAPABILITY_KIT_ID = 'assistant_sessions';
-/** 唯一通用工具名 */
+/** 会话管家通用工具名 */
 export const ASSISTANT_CAPABILITY_TOOL_NAME = 'assistant_session';
-/** 写操作工具名（委派/接管） */
+/** 会话管家写操作工具名（委派/接管） */
 export const ASSISTANT_CAPABILITY_DISPATCH_TOOL_NAME = 'assistant_dispatch';
-/** 能力包技能 id */
+/** 会话管家技能 id */
 export const ASSISTANT_CAPABILITY_SKILL_ID = 'assistant-butler';
-/** MCP 配置编辑技能 id（独立文档技能，不随工具包启停） */
-export const ASSISTANT_MCP_CONFIG_SKILL_ID = 'assistant-mcp-config';
+/** MCP 管理能力包（toolkit）id */
+export const ASSISTANT_MCP_KIT_ID = 'assistant_mcp';
+/** MCP 管理辅助工具名 */
+export const ASSISTANT_MCP_TOOL_NAME = 'mcp_manage';
+/** MCP 管理技能 id */
+export const ASSISTANT_MCP_SKILL_ID = 'assistant-mcp';
 /**
  * 助理能力默认值版本：用于一次性补齐 settings.plugins / settings.skills。
  * 升级新增能力时递增；旧版本用户只在版本变化时补一次，用户显式关闭不会被恢复。

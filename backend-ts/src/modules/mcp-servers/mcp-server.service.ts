@@ -5,9 +5,41 @@ import {
   classifyMcpSpawnError,
   describeMcpSpawnError,
 } from "../../common/mcp/mcp-spawn-error";
-import { McpFileStore } from "./mcp-file.store";
+import {
+  McpFileStore,
+  type McpLoadError,
+  type McpServerConfig,
+} from "./mcp-file.store";
 import { PluginManager } from "../plugins/plugin.manager";
 import { findToolNameConflicts } from "./mcp-tool-name";
+
+/** 外部手改 YAML 后重载配置的结果 */
+export interface McpReloadResult {
+  servers: number;
+  enabled: number;
+  /** 已释放连接（删除、禁用或传输配置变化）的服务器 id */
+  invalidated: string[];
+  /** 需要重新抓取工具列表的服务器 id */
+  needsRefresh: string[];
+  /** 无法解析的 YAML 文件 */
+  errors: McpLoadError[];
+}
+
+/**
+ * 传输配置签名：只有影响连接/工具集合的字段变化才需要释放连接并重抓工具。
+ * 名称、描述、enabled、timeoutMs 不影响工具集合。
+ */
+function transportSignature(config: McpServerConfig): string {
+  return JSON.stringify({
+    url: config.url,
+    type: config.type,
+    headers: config.headers,
+    command: config.command,
+    args: config.args,
+    env: config.env,
+    cwd: config.cwd,
+  });
+}
 
 @Injectable()
 export class McpServerService {
@@ -185,6 +217,71 @@ export class McpServerService {
     const server = this.mcpStore.getRow(id);
     if (!server) throw new Error("MCP Server not found");
     return server;
+  }
+
+  /**
+   * 外部手改 YAML 后重载配置并应用。
+   *
+   * 与 create/update/delete 的写路径不同：这里不回写 YAML，只让磁盘上的改动
+   * 进入内存缓存并刷新插件注册。删除、禁用、传输配置变化会立刻释放旧连接；
+   * 传输配置变化还会清掉 tools 缓存，避免插件继续暴露旧工具，直到显式 refresh。
+   */
+  async reloadFromDisk(): Promise<McpReloadResult> {
+    await this.mcpStore.initialize();
+
+    const beforeRows = this.mcpStore.list();
+    const before = new Map(
+      beforeRows.map((row) => [
+        row.id,
+        { enabled: row.enabled, signature: transportSignature(row) },
+      ]),
+    );
+
+    await this.mcpStore.reload();
+
+    const afterRows = this.mcpStore.list();
+    const afterById = new Map(afterRows.map((row) => [row.id, row]));
+    const invalidated = new Set<string>();
+    const needsRefresh = new Set<string>();
+
+    for (const [id, prev] of before) {
+      const next = afterById.get(id);
+      if (!next) {
+        invalidated.add(id);
+        await this.mcpStore.clearTools(id);
+        continue;
+      }
+
+      if (prev.enabled && !next.enabled) {
+        invalidated.add(id);
+      }
+
+      if (prev.signature !== transportSignature(next)) {
+        invalidated.add(id);
+        await this.mcpStore.clearTools(id);
+        needsRefresh.add(id);
+      }
+    }
+
+    for (const next of afterRows) {
+      if (!next.tools || Object.keys(next.tools).length === 0) {
+        needsRefresh.add(next.id);
+      }
+    }
+
+    for (const id of invalidated) {
+      await this.connections.invalidate(id);
+    }
+
+    await this.pluginManager.reloadPlugin("mcp");
+
+    return {
+      servers: afterRows.length,
+      enabled: afterRows.filter((row) => row.enabled).length,
+      invalidated: Array.from(invalidated),
+      needsRefresh: Array.from(needsRefresh),
+      errors: this.mcpStore.listLoadErrors(),
+    };
   }
 
   async createServer(data: any) {

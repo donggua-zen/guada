@@ -188,6 +188,20 @@ describe('McpFileStore', () => {
     expect(await store.delete('srv-http')).toBe(false);
   });
 
+  it('clearTools 只删除工具缓存，保留配置正本；重复调用不抛错', async () => {
+    await store.initialize();
+    await store.writeTools('srv-http', { a: {} });
+
+    await store.clearTools('srv-http');
+
+    expect(fs.existsSync(path.join(dir, 'srv-http.yaml'))).toBe(true);
+    expect(fs.existsSync(path.join(dir, `srv-http${MCP_TOOLS_SUFFIX}`))).toBe(
+      false,
+    );
+    expect(store.getRow('srv-http')!.tools).toBeNull();
+    await expect(store.clearTools('srv-http')).resolves.toBeUndefined();
+  });
+
   it('YAML 里声明的 id 让位于文件名（同 bots/providers 约定）', async () => {
     fs.writeFileSync(
       path.join(dir, 'real-name.yaml'),

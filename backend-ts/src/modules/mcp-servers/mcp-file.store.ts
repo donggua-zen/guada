@@ -21,7 +21,8 @@ import { ID_PREFIXES } from "../../common/utils/id.util";
  *   智能体设置里的 `toolkits_deny`/`toolkits_allow` 存的是 `mcp_<id>`，改 id 会静默失效
  * - 配置与工具缓存分开的理由：tools 是几十个工具 × inputSchema 的冗长 JSON，
  *   内联会让 YAML 膨胀几百行、把配置淹没（同 AGENT.md + avatar、file.json + chunks.jsonl）
- * - 内存缓存是盘的只读视图，**不做实时监听**：外部手改文件重启后生效。
+ * - 内存缓存是盘的只读视图，**不做实时监听**：外部手改文件默认重启后生效；
+ *   MCP 管理工具会显式调用 `reload()` 让手改内容立即进入缓存。
  *   写路径只有 API 与导入工具，两者都是写后主动刷新缓存，无需 watcher 兜底
  * - 原子写（tmp + rename + Windows EPERM 退避重试）
  * - 非法文件隔离：解析失败仅记录，不崩服务、不挤占缓存
@@ -107,8 +108,12 @@ export function resolveMcpDir(): string {
 }
 
 /** id 用作文件名前的合法性校验（对齐 ProviderFileStore.saveProvider） */
+export function isValidMcpServerId(id: string): boolean {
+  return Boolean(id) && !/[\\/:*?"<>|]/.test(id) && !id.startsWith(".");
+}
+
 function assertValidId(id: string): void {
-  if (!id || /[\\/:*?"<>|]/.test(id) || id.startsWith(".")) {
+  if (!isValidMcpServerId(id)) {
     throw new Error(`Invalid MCP server id: "${id}"`);
   }
 }
@@ -313,6 +318,20 @@ export class McpFileStore {
       this.cache.set(id, refreshed);
     });
     return this.getRow(id);
+  }
+
+  /**
+   * 清除工具缓存（文件 + 内存）。
+   *
+   * 用于传输配置变化或服务器删除后，避免插件继续注册已经失效的旧工具。
+   * 与 delete 不同：只删派生缓存，保留配置正本。
+   */
+  async clearTools(id: string): Promise<void> {
+    await this.initialize();
+    await this.withLock(id, async () => {
+      this.toolsCache.delete(id);
+      await removeFileWithRetry(this.toolsPath(id));
+    });
   }
 
   /** 由外部（导入/修复工具）直接写入并刷新缓存 */
