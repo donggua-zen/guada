@@ -626,6 +626,7 @@
   // ── Local slash commands (/compact, /goal etc., not sent to the LLM) ──
   command: {
     compactDescription: 'Compact the current conversation context (optional summary instructions)',
+    newDescription: 'Start a new conversation; text after the command becomes the first message',
     attachmentsNotSupported: 'Slash commands do not support attachments. Remove them and retry.',
     goalDescription: 'Set a session goal (/goal <objective>; supports pause / resume / clear / edit)',
     sideDescription: 'Start a side conversation (optional first question)',

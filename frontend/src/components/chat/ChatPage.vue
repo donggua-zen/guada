@@ -12,16 +12,21 @@
             <template #title-actions>
               <AssistantHeaderActions
                 v-if="assistantMode"
-                :busy="assistantSegmentBusy"
-                @new-conversation="startNewAssistantConversation"
                 @channels="assistantChannelsVisible = true"
                 @settings="assistantSettingsVisible = true"
               />
               <DropdownMenu @command="handleMoreSelect">
-                <div class="header-icon-btn">
+                <div class="header-icon-btn" role="button" :aria-label="t('chat.header.moreActions')">
                   <MoreHorizontal24Regular class="w-5 h-5" />
                 </div>
                 <template #dropdown>
+                  <DropdownMenuItem v-if="assistantMode" command="new-assistant-conversation"
+                    :disabled="assistantStreaming">
+                    <span class="flex items-center gap-2">
+                      <Add16Regular class="w-4 h-4" />
+                      <span>{{ t('assistant.newConversation') }}</span>
+                    </span>
+                  </DropdownMenuItem>
                   <DropdownMenuItem command="toggle-chat-width">
                     <span class="flex items-center gap-2">
                       <ArrowAutofitWidth20Regular class="w-4 h-4" />
@@ -51,7 +56,7 @@
           />
           <Teleport :disabled="true" to="#floating-chat">
             <ChatPanel ref="chatPanelRef" :session="mainSession" :session-id="routeSessionId ?? undefined"
-              :sub-sessions="subSessions" :disable-branch="assistantMode" :disable-side-chat="assistantMode"
+              :sub-sessions="subSessions" :disable-branch="assistantMode" :disable-side-chat="assistantMode" :assistant-mode="assistantMode"
               :aside-width="0" :aside-reserve="0"
               @container-resize="onChatContainerResize"
               @select-agent="handleSelectAgent" />
@@ -88,16 +93,21 @@
                 <template #title-actions>
                   <AssistantHeaderActions
                     v-if="assistantMode"
-                    :busy="assistantSegmentBusy"
-                    @new-conversation="startNewAssistantConversation"
                     @channels="assistantChannelsVisible = true"
                     @settings="assistantSettingsVisible = true"
                   />
                   <DropdownMenu @command="handleMoreSelect">
-                    <div class="header-icon-btn">
+                    <div class="header-icon-btn" role="button" :aria-label="t('chat.header.moreActions')">
                       <MoreHorizontal24Regular class="w-5 h-5" />
                     </div>
                     <template #dropdown>
+                      <DropdownMenuItem v-if="assistantMode" command="new-assistant-conversation"
+                        :disabled="assistantStreaming">
+                        <span class="flex items-center gap-2">
+                          <Add16Regular class="w-4 h-4" />
+                          <span>{{ t('assistant.newConversation') }}</span>
+                        </span>
+                      </DropdownMenuItem>
                       <DropdownMenuItem command="toggle-chat-width">
                         <span class="flex items-center gap-2">
                           <ArrowAutofitWidth20Regular class="w-4 h-4" />
@@ -173,7 +183,7 @@
                    BrowserWebviewLayer（卡片自带 z-index 会形成层叠上下文把浮窗困在下层） -->
               <Teleport :disabled="!layoutStore.workspaceFullscreen" to="#floating-chat">
                 <ChatPanel ref="chatPanelRef" :session="mainSession" :session-id="routeSessionId ?? undefined"
-                  :sub-sessions="subSessions" :disable-branch="assistantMode" :disable-side-chat="assistantMode"
+                  :sub-sessions="subSessions" :disable-branch="assistantMode" :disable-side-chat="assistantMode" :assistant-mode="assistantMode"
                   :aside-width="asideWidth" :aside-reserve="asideReserveWidth"
                   @container-resize="onChatContainerResize"
                   @select-agent="handleSelectAgent">
@@ -304,7 +314,7 @@ import DropdownMenuItem from "@/components/ui/DropdownMenuItem.vue";
 import {
   PanelRightExpand20Filled, AppsListDetail20Regular, ChevronDown16Regular, MoreHorizontal24Regular, Dismiss24Regular,
   Delete16Regular, Copy16Regular, Dismiss16Regular, PuzzlePiece20Regular,
-  ArrowAutofitWidth20Regular,
+  ArrowAutofitWidth20Regular, Add16Regular,
 } from "@vicons/fluent";
 import { VsCode, WindowsExplorer, Finder, SystemTerminal } from "@/components/icons";
 
@@ -648,9 +658,11 @@ const props = defineProps<{
 const assistantSnapshot = ref<AssistantSnapshot | null>(null)
 const assistantSettingsVisible = ref(false)
 const assistantChannelsVisible = ref(false)
-const assistantSegmentBusy = ref(false)
 const assistantNeedsModel = computed(() =>
   !!props.assistantMode && assistantSnapshot.value?.needsModel === true,
+)
+const assistantStreaming = computed(
+  () => !!props.assistantMode && sessionStore.sessionIsStreaming(ASSISTANT_SESSION_ID),
 )
 
 // 路由会话 ID：刷新时同步可用（mainSession 异步就位前的过渡），供 ChatPanel 立即挂载。
@@ -955,34 +967,6 @@ function handleAssistantAgentSaved(agent: Agent) {
   }
 }
 
-/** 个人助理「新对话」：写边界事件后强制重建时间线 */
-async function startNewAssistantConversation() {
-  if (!props.assistantMode || assistantSegmentBusy.value) return
-  assistantSegmentBusy.value = true
-  try {
-    const result = await apiService.startNewAssistantSegment()
-    if (result.noop) {
-      toast.info(t('assistant.newConversationEmpty'))
-      return
-    }
-    await chatPanelRef.value?.reloadHistory(ASSISTANT_SESSION_ID)
-    toast.success(t('assistant.newConversationSuccess'))
-  } catch (err) {
-    if (getApiErrorStatus(err) === 409) {
-      toast.warning(t('assistant.newConversationBusy'))
-    } else {
-      const e = err as { response?: { data?: { error?: string } }; message?: string }
-      toast.error(
-        t('assistant.channel.failed', {
-          error: e?.response?.data?.error || e?.message || String(err),
-        }),
-      )
-    }
-  } finally {
-    assistantSegmentBusy.value = false
-  }
-}
-
 const handleCreateSessionWithMessage = async (session: CreateSessionRequest, inputMessage: InputMessageState) => {
   if (!authStore.isAuthenticated) {
     // 未登录早退：内容已被输入框自清空，还回草稿避免白丢
@@ -1033,6 +1017,9 @@ const handleSelectAgent = async (agent: Agent) => {
  */
 async function handleMoreSelect(key: string) {
   switch (key) {
+    case "new-assistant-conversation":
+      await chatPanelRef.value?.startNewAssistantConversation({ showToast: true });
+      break;
     case "toggle-chat-width":
       // 宽窄对话模式（全局偏好）：翻转 layoutStore.chatColumnMode，
       // CSS 变量联动见 stores/layout.ts 的 watcher

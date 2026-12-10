@@ -147,6 +147,7 @@
                   :config-locked="configLocked"
                   :readonly-placeholder="readonlyPlaceholder"
                   :disable-side-chat="props.disableSideChat === true"
+                  :assistant-mode="props.assistantMode === true"
                   :uploader="chatAttachmentUploader" :send-pending="sendPending"
                   :backdrop="hasWallpaper" @config-change="handleConfigChange" @send="handleSendMessage"
                   @abort="abortResponse">
@@ -227,6 +228,8 @@ import { useLayoutStore } from "@/stores/layout"
 import { useCapabilitiesStore } from "@/stores/capabilities"
 import { streamEventHub } from "@/services/modules/StreamEventHub"
 import { writeTextToClipboard } from "@/utils/clipboard"
+import { parseNewAssistantConversationCommand } from "@/utils/newAssistantConversationCommand"
+import { ASSISTANT_SESSION_ID } from "@/constants"
 import {
   SESSION_RESYNC_EVENT,
   clearSessionHistoryStale,
@@ -337,6 +340,9 @@ let expectingNewMessage = false;
 /** 发送进行中（等服务端确认）：驱动 ChatInput 的按钮 loading 与防重发 */
 const sendPending = ref(false);
 
+/** 助理「新对话」分段请求进行中：避免菜单/命令重复触发 */
+const startingNewAssistantConversation = ref(false);
+
 
 // 记忆管理弹窗显隐（非模态 popover，锚定上下文圆环按钮）
 const memoPanelVisible = ref(false);
@@ -398,6 +404,8 @@ const props = defineProps<{
   disableBranch?: boolean;
   /** 禁用辅助对话命令（辅助对话面板自身：不允许再开下一层） */
   disableSideChat?: boolean;
+  /** 个人助理页：启用 /new 与助理专属新对话流程 */
+  assistantMode?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -2631,6 +2639,164 @@ function finishAcceptedSend(
 }
 
 /**
+ * 个人助理「新对话」：写入 assistant/segment 边界，并按需重载时间线。
+ * 返回 true 表示可以继续发送首条消息（noop 也算可发送）。
+ */
+async function startNewAssistantConversation(
+  options: { showToast?: boolean } = {},
+): Promise<boolean> {
+  if (!props.assistantMode || startingNewAssistantConversation.value) return false;
+  if (isStreaming.value) {
+    toast.warning(t('assistant.newConversationBusy'));
+    return false;
+  }
+
+  const showToast = options.showToast !== false;
+  startingNewAssistantConversation.value = true;
+  try {
+    const result = await apiService.startNewAssistantSegment();
+    if (!result.noop) {
+      try {
+        await reloadHistory(ASSISTANT_SESSION_ID);
+      } catch (error) {
+        // 分段已经写入成功；刷新失败只影响分隔线的即时展示，不阻塞首条消息发送。
+        console.error('刷新助理新对话时间线失败:', error);
+      }
+    }
+    if (showToast) {
+      if (result.noop) {
+        toast.info(t('assistant.newConversationEmpty'));
+      } else {
+        toast.success(t('assistant.newConversationSuccess'));
+      }
+    }
+    return true;
+  } catch (err) {
+    if (getApiErrorStatus(err) === 409) {
+      toast.warning(t('assistant.newConversationBusy'));
+    } else {
+      const e = err as { response?: { data?: { error?: string } }; message?: string };
+      toast.error(
+        t('assistant.channel.failed', {
+          error: e?.response?.data?.error || e?.message || String(err),
+        }),
+      );
+    }
+    return false;
+  } finally {
+    startingNewAssistantConversation.value = false;
+  }
+}
+
+/**
+ * 正常消息发送路径（不含命令拦截）：/new 首条消息也复用这里，
+ * 因此保留 flushSession、settingsOverride、队列/pending 和失败保留输入的行为。
+ */
+async function sendChatMessage(options: {
+  content: string;
+  files: ChatFileView[];
+  knowledgeBaseIds?: string[];
+  delivery?: InputMessageState['delivery'];
+  sentSnapshot: SentComposerSnapshot;
+  sessionIdAtSend: string | null;
+  editTurnId?: string;
+}): Promise<void> {
+  let pendingSid: string | null = null;
+  try {
+    // 全局默认对话模型已移除：会话已加载且会话/智能体都无模型时，先让用户选择；
+    // session 仍为 null 表示详情未就绪，不拦（后端会按持久化会话解析）。
+    const session = currentSession.value;
+    if (session && !session.modelId && !session.agent?.modelId) {
+      toast.warning(t('chat.panel.modelRequired'));
+      return;
+    }
+
+    // 准备消息数据（上传文件等）。这里不再清空输入——失败时要原样保留。
+    const prepared = await prepareNewMessage(
+      options.content,
+      options.files,
+      null,
+      options.knowledgeBaseIds,
+    );
+
+    // 如果是编辑模式，需要处理替换逻辑
+    // replaceTurnId 已由 enterEditMode 定位好(回合外壳 id=turnId),直接使用,无需反查。
+    // 整轮删除完全由 replaceTurnId 触发后端 turn/delete + 新建回合——旧版在这里
+    // 前端删除「该回合的扁平消息」(getMessages+deleteMessage),回合制后该数组恒空,
+    // 循环从未执行过,已按死代码清除。
+    const replaceTurnId =
+      options.editTurnId && currentSessionId.value ? options.editTurnId : undefined;
+
+    // 发起流式请求（后端会自动创建消息并启动流）
+    // 发送链路独立:只调 apiService.chat 发起,不订阅、不处理事件;
+    // 发送后的事件由常驻接收链路(唯一 receiver)消费。
+    if (currentSessionId.value) {
+      const sid = currentSessionId.value;
+      // 入队/直发都带冻结快照：后端忙碌时随队列项保存，空闲时只影响本回合。
+      const settingsOverride = buildSettingsOverride(sid);
+
+      // 发送前先等配置落盘：避免“改完模型立刻发送”仍读到旧持久化值。
+      // 保存失败不阻塞发送——本回合有 settingsOverride 兜底。
+      await flushSession(sid);
+
+      // 已知本会话在流式中：不要用 pending 覆盖 running，也不触发"新消息"动画
+      const alreadyStreaming = sessionStore.sessionIsStreaming(sid);
+      expectingNewMessage = !alreadyStreaming;
+      if (!alreadyStreaming) {
+        sessionStore.setStreamStatus(sid, "pending");
+        pendingSid = sid;
+      }
+      const payload: ChatStreamParams = {
+        sessionId: sid,
+        userMessage: {
+          content: prepared.content,
+          files: prepared.files,
+          replaceTurnId,
+          knowledgeBaseIds: prepared.knowledgeBaseIds,
+        },
+        ...(Object.keys(settingsOverride).length > 0
+          ? { settingsOverride }
+          : {}),
+        // 忙碌时的投递时机（queue/inject/interrupt）；空闲时后端忽略。
+        ...(options.delivery ? { delivery: options.delivery } : {}),
+      };
+      const response = props.sendHandler
+        ? await props.sendHandler(payload)
+        : await apiService.chat(payload);
+
+      // 后端判定忙碌：已进入服务端队列，本窗口撤销 pending/入场动画，
+      // 并以快照为准（queue_updated 可能晚于 HTTP 响应到达）。
+      if (response?.queued) {
+        expectingNewMessage = false;
+        if (
+          !alreadyStreaming &&
+          sessionStore.peekStreamStatus(sid) === "pending"
+        ) {
+          sessionStore.setStreamStatus(sid, "idle");
+        }
+        pendingSid = null;
+        void refreshQueue(sid);
+      }
+
+      // 服务端已确认接收：此时才清空输入（成功即清，失败保留）
+      finishAcceptedSend(
+        options.sentSnapshot,
+        options.sessionIdAtSend,
+        options.editTurnId,
+      );
+    }
+  } catch (error) {
+    // 发送失败：输入框从未清空，正文/附件原样保留，用户可直接重试。
+    // 这里只撤销发送中的瞬态（pending / 入场动画）。
+    if (pendingSid && sessionStore.peekStreamStatus(pendingSid) === "pending") {
+      sessionStore.setStreamStatus(pendingSid, "idle");
+    }
+    expectingNewMessage = false;
+    throw error;
+  }
+}
+
+/**
  * 处理发送消息
  * 合并消息创建和流式启动为一个原子操作。
  *
@@ -2650,8 +2816,6 @@ async function handleSendMessage(payload?: InputMessageState) {
   const sentSnapshot: SentComposerSnapshot = { content, files: [...files] };
   // 编辑态先不退出：发送失败时用户需要留在编辑态重试；成功后再由收尾逻辑退出
   const editTurnId = editMode.value?.turnId;
-  // 本次是否把会话置为 pending（失败时需复位，避免流式指示卡住）
-  let pendingSid: string | null = null;
 
   sendPending.value = true;
   try {
@@ -2682,6 +2846,32 @@ async function handleSendMessage(payload?: InputMessageState) {
         }
         return;
       }
+    }
+
+    // 个人助理 `/new`：先写 assistant/segment 边界，再把命令后的文字作为首条消息发送。
+    // 仅 assistant 页消费；不写入用户消息历史。
+    const newConversation = parseNewAssistantConversationCommand(content);
+    if (newConversation && props.assistantMode) {
+      if (files.length || knowledgeBaseIds?.length || editTurnId) {
+        toast.warning(t('chat.command.attachmentsNotSupported'));
+        return;
+      }
+      const ready = await startNewAssistantConversation({
+        showToast: !newConversation.text,
+      });
+      if (!ready) return;
+      if (!newConversation.text) {
+        finishAcceptedSend(sentSnapshot, sessionIdAtSend, editTurnId);
+        return;
+      }
+      await sendChatMessage({
+        content: newConversation.text,
+        files: [],
+        sentSnapshot,
+        sessionIdAtSend,
+        editTurnId: undefined,
+      });
+      return;
     }
 
     // 本地斜杠命令（/compact、/goal）：控制指令，直接执行，不进消息队列、不发模型。
@@ -2717,85 +2907,19 @@ async function handleSendMessage(payload?: InputMessageState) {
       return;
     }
 
-    // 全局默认对话模型已移除：会话已加载且会话/智能体都无模型时，先让用户选择；
-    // session 仍为 null 表示详情未就绪，不拦（后端会按持久化会话解析）。
-    const session = currentSession.value;
-    if (session && !session.modelId && !session.agent?.modelId) {
-      toast.warning(t('chat.panel.modelRequired'));
-      return;
-    }
-
-    // 准备消息数据（上传文件等）。这里不再清空输入——失败时要原样保留。
-    const prepared = await prepareNewMessage(content, files, null, knowledgeBaseIds);
-
-    // 如果是编辑模式，需要处理替换逻辑
-    // replaceTurnId 已由 enterEditMode 定位好(回合外壳 id=turnId),直接使用,无需反查。
-    // 整轮删除完全由 replaceTurnId 触发后端 turn/delete + 新建回合——旧版在这里
-    // 前端删除「该回合的扁平消息」(getMessages+deleteMessage),回合制后该数组恒空,
-    // 循环从未执行过,已按死代码清除。
-    const replaceTurnId = editTurnId && currentSessionId.value ? editTurnId : undefined;
-
-    // 发起流式请求（后端会自动创建消息并启动流）
-    // 发送链路独立:只调 apiService.chat 发起,不订阅、不处理事件;
-    // 发送后的事件由常驻接收链路(唯一 receiver)消费。
-    if (currentSessionId.value) {
-      const sid = currentSessionId.value;
-      // 入队/直发都带冻结快照：后端忙碌时随队列项保存，空闲时只影响本回合。
-      const settingsOverride = buildSettingsOverride(sid);
-
-      // 发送前先等配置落盘：避免“改完模型立刻发送”仍读到旧持久化值。
-      // 保存失败不阻塞发送——本回合有 settingsOverride 兜底。
-      await flushSession(sid);
-
-      // 已知本会话在流式中：不要用 pending 覆盖 running，也不触发"新消息"动画
-      const alreadyStreaming = sessionStore.sessionIsStreaming(sid);
-      expectingNewMessage = !alreadyStreaming;
-      if (!alreadyStreaming) {
-        sessionStore.setStreamStatus(sid, "pending");
-        pendingSid = sid;
-      }
-      const payload: ChatStreamParams = {
-        sessionId: sid,
-        userMessage: {
-          content: prepared.content,
-          files: prepared.files,
-          replaceTurnId,
-          knowledgeBaseIds: prepared.knowledgeBaseIds,
-        },
-        ...(Object.keys(settingsOverride).length > 0
-          ? { settingsOverride }
-          : {}),
-        // 忙碌时的投递时机（queue/inject/interrupt）；空闲时后端忽略。
-        ...(data.delivery ? { delivery: data.delivery } : {}),
-      };
-      const response = props.sendHandler
-        ? await props.sendHandler(payload)
-        : await apiService.chat(payload);
-
-      // 后端判定忙碌：已进入服务端队列，本窗口撤销 pending/入场动画，
-      // 并以快照为准（queue_updated 可能晚于 HTTP 响应到达）。
-      if (response?.queued) {
-        expectingNewMessage = false;
-        if (
-          !alreadyStreaming &&
-          sessionStore.peekStreamStatus(sid) === "pending"
-        ) {
-          sessionStore.setStreamStatus(sid, "idle");
-        }
-        pendingSid = null;
-        void refreshQueue(sid);
-      }
-
-      // 服务端已确认接收：此时才清空输入（成功即清，失败保留）
-      finishAcceptedSend(sentSnapshot, sessionIdAtSend, editTurnId);
-    }
+    await sendChatMessage({
+      content,
+      files,
+      knowledgeBaseIds,
+      delivery: data.delivery,
+      sentSnapshot,
+      sessionIdAtSend,
+      editTurnId,
+    });
   } catch (error) {
     // 发送失败：输入框从未清空，正文/附件原样保留，用户可直接重试。
     // 这里只撤销发送中的瞬态（isWaiting / pending / 入场动画）。
     if (data.isWaiting) data.isWaiting = false;
-    if (pendingSid && sessionStore.peekStreamStatus(pendingSid) === "pending") {
-      sessionStore.setStreamStatus(pendingSid, "idle");
-    }
     expectingNewMessage = false;
     notify.error(t('chat.panel.sendMessageFailed'), getErrorMessage(error));
   } finally {
@@ -3011,6 +3135,7 @@ async function reloadHistory(sessionId = currentSessionId.value) {
 
 defineExpose({
   sendMessage: handleSendMessage,
+  startNewAssistantConversation,
   loadMessages,
   reloadHistory,
   visibleTurns,

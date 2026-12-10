@@ -67,6 +67,8 @@
               @select-file="triggerFileInput" @toggle-kb="toggleKnowledgeBaseSelection"
               @toggle-attachment="toggleAttachmentSelection" />
           </template>
+          <!-- 语音输入：默认关闭，仅在设置里启用且配置供应商后由组件内部渲染 -->
+          <VoiceInputButton v-if="!props.readonly" @text="insertText" />
             <slot name="buttons"></slot>
           <!-- 运行模式按钮 -->
           <template v-if="!props.readonly">
@@ -168,6 +170,7 @@ import Placeholder from '@tiptap/extension-placeholder';
 import FileItem from '../ui/FileItem.vue';
 import GdDialog from '../ui/GdDialog.vue';
 import AttachmentPopover from './chat-input/AttachmentPopover.vue';
+import VoiceInputButton from './chat-input/VoiceInputButton.vue';
 import MaxTokensPopover from './chat-input/MaxTokensPopover.vue';
 import SandboxModePopover from './chat-input/SandboxModePopover.vue';
 import ModelSelectorPanel from './chat-input/ModelSelectorPanel.vue';
@@ -371,6 +374,8 @@ const props = defineProps({
   configLocked: { type: Boolean, default: false },
   /** 辅助对话面板：不展示 /side、/btw（不允许再开下一层） */
   disableSideChat: { type: Boolean, default: false },
+  /** 个人助理页：命令选择器展示 /new */
+  assistantMode: { type: Boolean, default: false },
   /** 只读模式占位文案覆盖（Bot 会话等旁路宿主用；缺省用子代理文案） */
   readonlyPlaceholder: { type: String, default: null },
   buttons: { type: Object as PropType<Record<string, boolean>>, default: () => ({}) },
@@ -1473,6 +1478,18 @@ const allLocalSlashCommandItems = (): SkillCommand[] => [
     trigger: 'slash',
     local: true,
   },
+  ...(props.assistantMode
+    ? [
+        {
+          name: 'new',
+          label: 'new',
+          description: t('chat.command.newDescription'),
+          providerId: 'local',
+          trigger: 'slash' as const,
+          local: true,
+        },
+      ]
+    : []),
   {
     name: 'goal',
     label: 'goal',

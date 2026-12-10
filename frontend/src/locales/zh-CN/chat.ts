@@ -626,6 +626,7 @@ export default {
   // ── 本地斜杠命令（/compact、/goal 等，不进 LLM） ──
   command: {
     compactDescription: '压缩当前会话上下文（可选：附加摘要要求）',
+    newDescription: '开启新对话；命令后的文字作为新对话第一条消息',
     attachmentsNotSupported: '斜杠命令不支持附件，请移除附件后重试',
     goalDescription: '设置会话目标（/goal 目标；支持 pause / resume / clear / edit）',
     sideDescription: '新建辅助对话（可附带首个问题）',
