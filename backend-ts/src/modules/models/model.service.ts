@@ -1,4 +1,4 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { ConflictException, Injectable, Logger } from "@nestjs/common";
 import { randomBytes } from "crypto";
 import { ProviderFileStore, ProviderFileConfig, ProviderFileModel } from "../llm-core/provider-file.store";
 import { AdapterRegistry } from "../llm-core/adapter-registry.service";
@@ -48,7 +48,6 @@ export class ModelService {
 
     const items = providers.map((provider) => {
       const card = this.bundledCatalog.getType(provider.type);
-      const isKnownType = this.bundledCatalog.hasType(provider.type);
       const typeSource = this.bundledCatalog.getTypeSource(provider.type);
       const protocolInfo = this.adapterRegistry
         .listAllProtocols()
@@ -58,12 +57,9 @@ export class ModelService {
 
       return {
         id: provider.id,
-        // custom 类型用实例名（用户自定义网关各有名字，不能被目录名覆盖）；
-        // 其他已知类型沿用类型卡展示名（与原 DB 版行为一致）
-        name:
-          provider.type === "custom" || !isKnownType || !card
-            ? provider.name
-            : card.name,
+        // 展示名一律用实例名：类型卡名只作创建时的默认值，不能覆盖实例名——
+        // 同类型可建多实例，沿用类型卡名会让它们显示成同一个名字、无法区分。
+        name: provider.name || card?.name || provider.id,
         provider: provider.type,
         protocol: provider.protocol,
         apiUrl: provider.apiUrl,
@@ -306,6 +302,11 @@ export class ModelService {
     }
 
     const card = this.bundledCatalog.getType(type);
+    // 实例名：用户显式命名优先（同名类型可建多实例，必须能区分）；
+    // 未命名时回退类型卡名 / 实例 id。
+    const instanceName = (name || "").trim() || card?.name || id;
+    // 名称全局唯一：否则列表与模型选择器里分不清哪个实例是哪个
+    this.assertProviderNameAvailable(instanceName);
     const compatConfig = parseProviderCompatPatch({ compat });
 
     // 实例文件不复制目录模型（继承 + 覆盖语义）：models 缺省 = 完整继承类型目录，
@@ -313,7 +314,7 @@ export class ModelService {
     const config: ProviderFileConfig = {
       id,
       type,
-      name: isKnownType && card ? card.name : name || id,
+      name: instanceName,
       enabled: true,
       protocol: protocol || card?.protocol || "openai",
       apiUrl: apiUrl || (isKnownType ? card?.defaultApiUrl : undefined),
@@ -337,7 +338,13 @@ export class ModelService {
     if (!existing) throw new Error("Provider not found");
 
     const patch: Partial<ProviderFileConfig> = {};
-    if (typeof data.name === "string" && data.name) patch.name = data.name;
+    if (typeof data.name === "string" && data.name.trim()) {
+      const nextName = data.name.trim();
+      // 未改名时跳过唯一性校验：兼容历史上已存在的重名实例（仍可改地址/密钥），
+      // 但不允许再制造新的重名。
+      this.assertProviderNameAvailable(nextName, providerId, existing.name);
+      patch.name = nextName;
+    }
     if (typeof data.apiUrl === "string") patch.apiUrl = data.apiUrl;
     if (typeof data.apiKey === "string") patch.apiKey = data.apiKey;
     if (data.protocol && this.adapterRegistry.hasAdapter(data.protocol)) patch.protocol = data.protocol;
@@ -557,6 +564,41 @@ export class ModelService {
   private async viewOf(provider: ProviderFileConfig) {
     const result = await this.getModelsAndProviders(true);
     return result.items.find((p: any) => p.id === provider.id);
+  }
+
+  /**
+   * 供应商显示名唯一：列表/模型选择器只展示 name，重名会让多实例无法区分。
+   *
+   * - 比较前 trim + 小写（"DeepSeek" 与 "deepseek" 视为同名）
+   * - excludeId + currentName：编辑时未改名则跳过校验，允许存量重名实例继续编辑
+   *   （历史数据里同类型多实例都叫类型卡名），但不允许再制造新的重名
+   */
+  private assertProviderNameAvailable(
+    name: string,
+    excludeId?: string,
+    currentName?: string,
+  ): void {
+    const normalized = name.trim().toLowerCase();
+    if (!normalized) return;
+    if (
+      excludeId &&
+      currentName !== undefined &&
+      currentName.trim().toLowerCase() === normalized
+    ) {
+      return;
+    }
+    const taken = this.store
+      .listProviders()
+      .some(
+        (p) =>
+          p.id !== excludeId &&
+          (p.name || p.id).trim().toLowerCase() === normalized,
+      );
+    if (taken) {
+      throw new ConflictException(
+        `Provider name already exists: "${name.trim()}"`,
+      );
+    }
   }
 
   private requireModel(modelId: string) {

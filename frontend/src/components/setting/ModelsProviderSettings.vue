@@ -154,7 +154,23 @@ import { useModelCatalog } from '@/composables/useModelCatalog';
 
 // 供应商表单校验（el-form :rules → useFormValidation）
 const { errors, validate, validateField, clearValidate } = useFormValidation({
-  name: [{ validator: (v) => (String(v ?? '') ? null : t('settings.models.nameRequired')) }],
+  name: [
+    { validator: (v) => (String(v ?? '').trim() ? null : t('settings.models.nameRequired')) },
+    { validator: (v) => {
+      const name = String(v ?? '').trim().toLowerCase()
+      if (!name) return null // 空名由 required 规则报错
+      // 编辑时未改名则放行：兼容历史上已存在的重名实例（否则它们连地址/密钥都改不了）
+      const self = providers.value.find((p) => p.id === currentProviderId.value)
+      const selfName = String(self?.name || '').trim().toLowerCase()
+      if (selfName && selfName === name) return null
+      // 列表与模型选择器只展示 name，重名会让多实例无法区分
+      const taken = providers.value.some((p) =>
+        p.id !== currentProviderId.value &&
+        String(p.name || p.id).trim().toLowerCase() === name,
+      )
+      return taken ? t('settings.models.nameExists') : null
+    } },
+  ],
   protocol: [{ validator: (v) => (String(v ?? '') ? null : t('settings.models.protocolRequired')) }],
   apiUrl: [{ validator: (v) => (String(v ?? '') ? null : t('settings.models.apiUrlRequired')) }],
   apiKey: [{ validator: (v) => (String(v ?? '') || currentProviderEdit.value?.apiKeyOptional === true) ? null : t('settings.models.apiKeyRequired') }],
@@ -433,6 +449,12 @@ const handleSaveProvider = async () => {
     }
   } catch (error) {
     console.error('编辑分组失败:', error)
+    // 后端唯一性/校验错误经 ApiError.message 透出；500 兜底文案保持可读
+    const rawMessage = (error as { message?: unknown })?.message
+    const detail = typeof rawMessage === 'string' && rawMessage && rawMessage !== 'Internal server error'
+      ? rawMessage
+      : t('settings.models.saveProviderError')
+    notify.error(t('common.saveFailed'), detail, { duration: 3000 })
   }
 }
 
