@@ -303,10 +303,10 @@ import DropdownMenu from "@/components/ui/DropdownMenu.vue";
 import DropdownMenuItem from "@/components/ui/DropdownMenuItem.vue";
 import {
   PanelRightExpand20Filled, AppsListDetail20Regular, ChevronDown16Regular, MoreHorizontal24Regular, Dismiss24Regular,
-  Delete16Regular, Copy16Regular, WindowConsole20Regular, Dismiss16Regular, PuzzlePiece20Regular,
+  Delete16Regular, Copy16Regular, Dismiss16Regular, PuzzlePiece20Regular,
   ArrowAutofitWidth20Regular,
 } from "@vicons/fluent";
-import { VsCode, WindowsExplorer, Finder } from "@/components/icons";
+import { VsCode, WindowsExplorer, Finder, SystemTerminal } from "@/components/icons";
 
 import { useStorage } from '@vueuse/core';
 
@@ -857,7 +857,7 @@ const openWithOptions = computed(() => [
     label: t(isMac ? 'chat.workspace.openInFinder' : 'chat.workspace.openInFileManager'),
     icon: isMac ? Finder : WindowsExplorer,
   },
-  { mode: 'terminal' as OpenWithMode, label: t('chat.workspace.openInTerminal'), icon: WindowConsole20Regular },
+  { mode: 'terminal' as OpenWithMode, label: t('chat.workspace.openInTerminal'), icon: SystemTerminal },
 ]);
 
 /** 主按钮当前展示/执行的选项 */
