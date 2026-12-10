@@ -720,6 +720,87 @@ describe("StreamProjector 折叠器", () => {
     });
   });
 
+  /**
+   * 结果卡是「每次运行一条」的时间线记录，位置 = 那一刻的尾部。
+   *
+   * 旧实现每次压缩都先 remove 再 push 到尾部（"只保留最近一次"），长回合里微压缩
+   * 每步都可能触发，于是卡片被反复搬到回合末尾——表现为"压缩明明发生在中段，
+   * 卡片却一路跳到最后"。这里锁住两条：不删历史卡、新卡落在当时的尾部。
+   */
+  it("多次压缩：每次都插一张，历史卡不被删除（不再被搬到末尾）", () => {
+    foldEvents(store as any, "s1", turnPage("T1", "你好", "回答"));
+    const resultCount = () =>
+      store.state.turns.filter((t: any) =>
+        t.messages?.some((m: any) => m.metadata?.compressResult),
+      ).length;
+
+    applyLiveChunk(store as any, "s1", { type: "compression_start" } as any);
+    applyLiveChunk(store as any, "s1", {
+      type: "compression_end",
+      tier: "micro",
+      seq: 11,
+      pruneEvents: 1,
+      thinkingStrippedCount: 2,
+      compacted: false,
+    } as any);
+    expect(resultCount()).toBe(1);
+
+    // 第二次运行：不得清掉上一张
+    applyLiveChunk(store as any, "s1", { type: "compression_start" } as any);
+    applyLiveChunk(store as any, "s1", {
+      type: "compression_end",
+      tier: "micro",
+      seq: 12,
+      pruneEvents: 3,
+      thinkingStrippedCount: 4,
+      compacted: false,
+    } as any);
+    expect(resultCount()).toBe(2);
+  });
+
+  it("同一 seq 重复到达（回放 + 实时重合）：不重复插卡", () => {
+    foldEvents(store as any, "s1", turnPage("T1", "你好", "回答"));
+    const chunk = {
+      type: "compression_end",
+      tier: "micro",
+      seq: 21,
+      pruneEvents: 2,
+      compacted: false,
+    } as any;
+    applyLiveChunk(store as any, "s1", chunk);
+    applyLiveChunk(store as any, "s1", chunk);
+    const cards = store.state.turns.filter((t: any) =>
+      t.messages?.some((m: any) => m.metadata?.compressResult),
+    );
+    expect(cards.length).toBe(1);
+  });
+
+  it("回放 compaction/result：在原位重建结果卡（刷新后不丢）", () => {
+    foldEvents(store as any, "s1", [
+      { type: "turn_start", turnId: "T1", modelName: "m1" } as any,
+      { type: "user_message", messageId: "T1_u", turnId: "T1", userMessage: { id: "T1_u", role: "user", kind: "user", metadata: {}, content: [{ type: "text", contentId: "T1_uc", text: "你好" }] } } as any,
+      { type: "assistant/message", seq: 3, data: { messageId: "T1_a", content: [{ type: "text", text: "回答" }], metadata: {} } } as any,
+      // 压缩结果事件落在回合中段
+      { type: "compaction/result", seq: 4, time: 4, data: { reason: "auto", tier: "micro", pruneEvents: 2, thinkingStrippedCount: 29, compacted: false } } as any,
+      { type: "assistant/message", seq: 5, data: { messageId: "T1_a2", content: [{ type: "text", text: "后续" }], metadata: {} } } as any,
+    ] as any);
+
+    const card = store.state.turns
+      .flatMap((t: any) => t.messages ?? [])
+      .find((m: any) => m.metadata?.compressResult);
+    expect(card).toBeTruthy();
+    expect(card.metadata.compressResult).toMatchObject({
+      tier: "micro",
+      pruneEvents: 2,
+      thinkingStrippedCount: 29,
+    });
+    // 位置：介于两条 assistant 消息之间（原位），而非回合末尾
+    const turn = store.state.turns.find((t: any) => t.id === "T1") as any;
+    const ids = turn.messages.map((m: any) => m.messageId);
+    expect(ids.indexOf(card.messageId)).toBeGreaterThan(ids.indexOf("T1_a"));
+    expect(ids.indexOf(card.messageId)).toBeLessThan(ids.indexOf("T1_a2"));
+  });
+
   it("compaction_summary 旧格式 shadowedMessageIds", () => {
     foldEvents(store as any, "s1", [
       { type: "turn_start", turnId: "T1", modelName: "m1" } as any,

@@ -142,6 +142,24 @@ export class MicrocompactService {
     }
 
     const contextStats = await ds.getContextStats();
+    // 先落"本次运行结果"（一条 compaction/result），再广播：
+    // 卡片是"一次运行一张"，位置由事件在回合内的 seq 顺序决定；message/prune 是逐条
+    // 内容改写记录（一次运行 N 条），没有运行标识，无法聚合成一张卡，只做回放时的内容应用。
+    // 落库失败不阻断广播（live 仍能看到卡片，只是回放不重建）。
+    let resultSeq: number | undefined;
+    try {
+      resultSeq = await ds.appendCompactionResult?.({
+        reason: 'auto',
+        tier: 'micro',
+        pruneEvents: plan.toolPruneCount,
+        thinkingStrippedCount: plan.thinkingStripCount,
+        compacted: false,
+      });
+    } catch (persistError) {
+      this.logger.warn(
+        `[micro] failed to persist result event: ${persistError instanceof Error ? persistError.message : String(persistError)}`,
+      );
+    }
     await context.publishStream({
       type: 'compression_end',
       reason: 'auto',
@@ -149,6 +167,7 @@ export class MicrocompactService {
       pruneEvents: plan.toolPruneCount,
       thinkingStrippedCount: plan.thinkingStripCount,
       compacted: false,
+      ...(resultSeq === undefined ? {} : { seq: resultSeq }),
       contextStats,
     } as CompressionEndEvent);
     this.logger.log(

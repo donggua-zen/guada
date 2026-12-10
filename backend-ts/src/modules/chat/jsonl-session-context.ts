@@ -48,6 +48,7 @@ import {
 } from './compaction/types';
 import type {
   CompactionErrorData,
+  CompactionResultData,
   Envelope,
   OccupancyAnchor,
   StepEndData,
@@ -1226,6 +1227,11 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
   /** 压缩失败：写一条独立 compaction/error（仅审计/UI，不改消息视图）。 */
   async appendCompactionError(data: CompactionErrorData): Promise<number> {
     return this.messageStore.appendCompactionError(this.sessionId, data);
+  }
+
+  /** 压缩运行结果：写一条独立 compaction/result（仅审计/UI，不改消息视图）。 */
+  async appendCompactionResult(data: CompactionResultData): Promise<number> {
+    return this.messageStore.appendCompactionResult(this.sessionId, data);
   }
 
   /**

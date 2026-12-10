@@ -32,6 +32,7 @@ import {
   ContextStatsData,
   CompactionDegradationData,
   CompactionErrorData,
+  CompactionResultData,
   ImportCompactionPoint,
   ToolImagePruneData,
   Envelope,
@@ -1351,6 +1352,30 @@ export class JsonlMessageService implements IMessageStore {
           ...(data.retryAfterMs === undefined
             ? {}
             : { retryAfterMs: data.retryAfterMs }),
+        },
+      });
+      return finalized.seq;
+    });
+  }
+
+  /** 压缩运行结果：一次操作写一条独立事件（仅审计/UI，不改消息视图）。 */
+  async appendCompactionResult(
+    sessionId: string,
+    data: CompactionResultData,
+  ): Promise<number> {
+    return this.runExclusive(sessionId, async () => {
+      await this.ensureReplayReady(sessionId);
+      const finalized = await this.append(sessionId, {
+        type: 'compaction/result',
+        time: Date.now(),
+        data: {
+          reason: data.reason,
+          tier: data.tier,
+          pruneEvents: data.pruneEvents,
+          thinkingStrippedCount: data.thinkingStrippedCount,
+          compacted: data.compacted,
+          ...(data.skipReason === undefined ? {} : { skipReason: data.skipReason }),
+          ...(data.degraded === undefined ? {} : { degraded: data.degraded }),
         },
       });
       return finalized.seq;

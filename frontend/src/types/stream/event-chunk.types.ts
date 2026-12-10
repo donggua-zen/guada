@@ -278,6 +278,9 @@ export interface CompressionEndEvent {
   skipReason?: string;
   /** 摘要输入降级统计（为适配窗口剥离工具结果/思考或丢弃最旧轮次时给出） */
   degraded?: SummaryDegradation;
+  /** 本次结果对应 compaction/result 事件的 seq（卡片 id 的稳定键：live 与回放按它幂等对齐）；
+   *  落库失败时缺省。 */
+  seq?: number;
 }
 
 /**

@@ -524,6 +524,22 @@ function applyDomainEvent(
       });
       return;
     }
+    case "compaction/result": {
+      // 压缩运行结果（一次运行一条）：按 seq 在原位重建结果卡。
+      // 位置与实时一致——这里的游标就是该事件落库时的回合，插入点即当时的尾部。
+      upsertCompressResultPlaceholder(sessionStore, sessionId, {
+        type: "compression_end",
+        seq: ev.seq,
+        reason: ev.data.reason,
+        tier: ev.data.tier,
+        pruneEvents: ev.data.pruneEvents,
+        thinkingStrippedCount: ev.data.thinkingStrippedCount,
+        compacted: ev.data.compacted,
+        skipReason: ev.data.skipReason,
+        degraded: ev.data.degraded,
+      } as Extract<ProjectorChunk, { type: "compression_end" }>);
+      return;
+    }
     case "tool_image/prune": {
       upsertToolImagePruneCard(sessionStore, sessionId, {
         seq: ev.seq,
@@ -699,23 +715,26 @@ function applyDomainEvent(
  */
 function matchesCompactionPlaceholder(
   metadata: Record<string, unknown> | undefined,
-  mode: "compressing" | "result" | "all",
+  mode: "compressing" | "result" | "summary" | "all",
 ): boolean {
   if (metadata?.eventType !== "compaction") return false;
   if (mode === "all") return true;
   if (mode === "compressing") return !!metadata.compressing;
-  return !!metadata.compressResult;
+  if (mode === "result") return !!metadata.compressResult;
+  // summary：摘要卡（compactInfo）——既不是"压缩中"占位，也不是"运行结果"卡
+  return !!metadata.compactInfo && !metadata.compressResult && !metadata.compressing;
 }
 
 /**
  * 移除压缩占位（"压缩中"占位、"压缩结果"卡与"已压缩"摘要卡共用 eventType='compaction'）。
- * mode 'compressing' 仅移除"压缩中"占位；'result' 仅移除结果卡；'all' 全部移除（旧摘要卡一并清场）。
+ * mode 'compressing' 仅移除"压缩中"占位；'result' 仅移除结果卡；
+ * 'summary' 仅移除旧摘要卡；'all' 全部移除。
  * 独立 kind:'event' 回合外壳整体移除（避免空壳残留）；回合内束逐条摘除，真实消息块保留仅标记。
  */
 function removeCompactionPlaceholders(
   sessionStore: ProjectorSessionStore,
   sessionId: string,
-  mode: "compressing" | "result" | "all",
+  mode: "compressing" | "result" | "summary" | "all",
 ): void {
   const turns = sessionStore.getTurns(sessionId) || [];
   for (let ti = turns.length - 1; ti >= 0; ti--) {
@@ -799,6 +818,19 @@ function upsertCompressingPlaceholder(sessionStore: ProjectorSessionStore, sessi
  * 用户看不出做了什么。此处保留一张常驻结果卡（只保留最近一次；下次压缩开始/结束再替换），
  * 展示裁剪条数与未压缩原因；摘要路径不用它（compaction_summary 原位放摘要卡）。
  */
+/**
+ * 压缩结果卡：**每次运行各插一张**，落在"这一刻的尾部"。
+ *
+ * 位置语义：微压缩在每次请求前（PRE_STEP）评估，卡片插入时就是它真实发生的时刻，
+ * 之后的消息继续追加在它后面——因此它停在原位，不会随工作推进被搬到末尾。
+ * （旧实现每次 `removeCompactionPlaceholders('result')` 后重新 push 到尾部，
+ *  长回合里反复触发就表现为"卡片一路跳到最后"。）
+ *
+ * 幂等：卡片 id 用 `compaction/result` 的 seq（回放与实时帧共用同一个键），
+ * 刷新重放与 live 帧重合时不会重复插入。落库失败（无 seq）时才退回时间戳 id。
+ *
+ * 摘要路径不经过这里：compacted=true 由 compaction_summary 原位放摘要卡。
+ */
 function upsertCompressResultPlaceholder(
   sessionStore: ProjectorSessionStore,
   sessionId: string,
@@ -807,12 +839,21 @@ function upsertCompressResultPlaceholder(
   const turns = sessionStore.getTurns(sessionId) || [];
   const currentTurnId = getCurrentTurn(sessionId);
   const hostTurn = currentTurnId ? turns.find((t) => t.id === currentTurnId) : undefined;
-  // 清掉旧的"压缩中"占位与上一次的结果卡（结果卡只保留最近一次）
+
+  // 只摘掉"压缩中"占位（结果卡是历史记录，不再删除）
   removeCompactionPlaceholders(sessionStore, sessionId, "compressing");
-  removeCompactionPlaceholders(sessionStore, sessionId, "result");
+
+  const messageId =
+    chunk.seq === undefined
+      ? `__compress_result_${Date.now()}`
+      : `__compress_result_${chunk.seq}`;
+
+  // 幂等：同一次运行已建过卡（回放 + 实时帧重合）→ 不再插入
+  for (const t of turns) {
+    if (t.messages?.some((m) => m.messageId === messageId)) return;
+  }
 
   const now = new Date().toISOString();
-  const messageId = `__compress_result_${Date.now()}`;
   const metadata = {
     eventType: "compaction",
     compressResult: {
@@ -1184,10 +1225,10 @@ function applyChunkToStore(
     return;
   }
   if (chunk.type === "compression_start") {
-    // 压缩开始（auto 回合内 / manual 维护流）：置位 + "压缩中"占位卡（幂等）；
-    // 上一次的"压缩结果"卡先清掉（只保留最近一次结果）
+    // 压缩开始（auto 回合内 / manual 维护流）：置位 + "压缩中"占位卡（幂等）。
+    // 不再清历史"压缩结果"卡：结果卡是"每次运行一条"的时间线记录，清掉就等于
+    // 让历史压缩痕迹消失（旧实现"只保留最近一次"会把它一路搬到回合末尾）。
     sessionStore.setSessionIsCompressing(sessionId, true);
-    removeCompactionPlaceholders(sessionStore, sessionId, "result");
     upsertCompressingPlaceholder(sessionStore, sessionId);
     return;
   }
@@ -1241,8 +1282,10 @@ function applyChunkToStore(
     }
     const turns = sessionStore.getTurns(sessionId) || [];
 
-    // 1. 移除旧压缩占位（"压缩中"占位与旧结果卡一并清掉，随新摘要原位替换；真实消息块保留仅标记）
-    removeCompactionPlaceholders(sessionStore, sessionId, "all");
+    // 1. 移除"压缩中"占位与旧摘要卡（随新摘要原位替换；真实消息块保留仅标记）。
+    // 刻意不用 'all'：历史"压缩结果"卡是每次运行的时间线记录，不能在摘要替换时被清掉。
+    removeCompactionPlaceholders(sessionStore, sessionId, "compressing");
+    removeCompactionPlaceholders(sessionStore, sessionId, "summary");
 
     // 2. 标记被遮蔽消息为已压缩（不物理移除）：新格式按分界点 id（messageId <= shadowedEndId，
     //    有序 ULID 比较，c_ 检查点前缀恒 ≤ m_ 消息）；旧格式按 shadowedMessageIds 清单（防御回退）。

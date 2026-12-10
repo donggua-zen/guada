@@ -17,6 +17,7 @@ import type { ModelConfig } from '../session-context';
 import type { SummaryDegradation, SummaryMode } from './compression-engine';
 import type {
   CompactionErrorData,
+  CompactionResultData,
   ToolImagePruneData,
 } from '../../../common/persistence/types';
 
@@ -144,6 +145,9 @@ export interface CompactionDataSource {
   /** 压缩失败记录：写一条独立 compaction/error（真实失败才调用，取消不落库）。
    *  @returns 写入后事件 seq（live 事件卡去重键）；不支持的测试数据源可缺省。 */
   appendCompactionError?(data: CompactionErrorData): Promise<number>;
+  /** 压缩运行结果：写一条独立 compaction/result（一次运行一条，卡片按 seq 建）。
+   *  @returns 写入后事件 seq（live 事件卡与回放对齐键）；不支持的测试数据源可缺省。 */
+  appendCompactionResult?(data: CompactionResultData): Promise<number>;
   /** 二级遮蔽写入：落库 + 快照增量播种（splice view 前 shadowedCount 条为摘要节点）。
    *  @returns 摘要消息 id + 写入后版本号 */
   appendCompact(

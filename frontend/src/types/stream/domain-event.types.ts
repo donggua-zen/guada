@@ -179,6 +179,24 @@ export type DomainEvent =
         retryAfterMs?: number;
       };
     }
+  | {
+      type: "compaction/result";
+      seq: number;
+      data: {
+        /** 触发来源：自动压力 / 用户手动 / 溢出恢复 */
+        reason?: "auto" | "manual" | "overflow";
+        /** 压缩层级：本地微压缩 / LLM 压缩 */
+        tier?: "micro" | "llm";
+        /** 本次裁剪的工具结果条数 */
+        pruneEvents?: number;
+        /** 本次剥离的历史思考条数 */
+        thinkingStrippedCount?: number;
+        /** 是否发生了摘要压缩（false = 纯裁剪/空跑） */
+        compacted?: boolean;
+        skipReason?: string;
+        degraded?: Record<string, unknown>;
+      };
+    }
   | { type: "compaction/start"; seq: number; data: Record<string, unknown> }
   | {
       type: "compaction/end";

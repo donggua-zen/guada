@@ -453,6 +453,32 @@ export class CompactionCoordinatorService {
       });
       // 压缩运行结束：统一广播 compression_end 携带压缩后占用与本次结果，
       // 前端据此即时更新上下文使用率环形指示器并展示"做了什么"（无需 REST）。
+      //
+      // 落库对齐：compacted=true 的摘要路径已有 compaction/summary 承载卡片（回放可重建），
+      // 不再写 compaction/result（否则回放会出现"摘要卡 + 结果卡"两张）。
+      // compacted=false 的纯裁剪/空跑路径此前只有实时帧、刷新即消失——补写一条
+      // compaction/result，让"一次运行一张卡"在回放下也能按 seq 原位置重建。
+      let resultSeq: number | undefined;
+      if (!outcome.compacted) {
+        try {
+          resultSeq = await (context as unknown as CompactionDataSource)
+            .appendCompactionResult?.({
+            reason: opts.reason ?? "auto",
+            tier: "llm",
+            pruneEvents: 0,
+            thinkingStrippedCount: 0,
+            compacted: false,
+            ...(outcome.skipReason === undefined
+              ? {}
+              : { skipReason: outcome.skipReason }),
+            ...(outcome.degraded === undefined
+              ? {}
+              : { degraded: outcome.degraded }),
+          });
+        } catch {
+          // 落库失败不阻断广播：live 仍展示卡片，只是回放不重建
+        }
+      }
       await context.publishStream({
         type: "compression_end",
         reason: opts.reason ?? "auto",
@@ -468,6 +494,7 @@ export class CompactionCoordinatorService {
         ...(outcome.degraded === undefined
           ? {}
           : { degraded: outcome.degraded }),
+        ...(resultSeq === undefined ? {} : { seq: resultSeq }),
       } as CompressionEndEvent);
       // 压缩完成（仅遮蔽路径）：广播遮蔽信息（compaction_summary，与瞬态 compression_start/error 区分）。
       // 前端据此标记"已压缩"消息 + 生成压缩占位（live 路径实时对齐，刷新靠 replay 页重建）。

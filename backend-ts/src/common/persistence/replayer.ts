@@ -497,6 +497,12 @@ export function foldEvent(
       // 不进 LLM 上下文，也不计入压缩历史。lastProcessedSeq 由 switch 后统一推进。
       break;
 
+    case 'compaction/result':
+      // 压缩运行结果：同样仅审计/UI 消费（前端按 seq 在原位重建"结果卡"）。
+      // 不改消息视图——裁剪/剥离对内容的影响由 message/prune 承载（本事件只描述
+      // "这一次运行做了什么"，让一次性汇总可以被回放成一张卡）。
+      break;
+
     // ─── 统一交互事件（ask/asked|answered 事件溯源；审批/询问共用）───
     // 无状态透传（纯审计源；交互为执行内瞬态，不承载恢复状态）
     case 'ask/asked':

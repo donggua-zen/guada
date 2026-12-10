@@ -39,6 +39,7 @@ export type EventType =
   | 'compaction/summary'
   | 'compaction/end'
   | 'compaction/error'
+  | 'compaction/result'
   | 'command/run'
   | 'command/done'
   | 'message/meta'
@@ -440,6 +441,33 @@ export interface CompactionSummaryData {
 
 export interface CompactionEndData {
   sourceCommandId?: string;
+}
+
+/**
+ * 压缩运行结果（独立单条事件，无 start/end 括号）——"一次运行一张卡"的持久化载体。
+ *
+ * 为什么需要它：一级微压缩是**逐条**写 message/prune 的（一次运行 N 条 = N 条被改写消息），
+ * 而卡片要表达的是"这一次运行做了什么"（裁剪 N 处 + 剥离 M 条）。message/prune 没有运行标识，
+ * 回放无法把它们聚合回一张卡。这里每次运行补写一条汇总事件，前端按 seq 建卡、
+ * 位置由事件在回合内的 seq 顺序决定。
+ *
+ * 仅审计/UI 消费：不参与 LLM 视图折叠，也不改任何消息内容。
+ */
+export interface CompactionResultData {
+  /** 触发来源：自动压力 / 用户手动 / 溢出恢复 */
+  reason: 'auto' | 'manual' | 'overflow';
+  /** 压缩层级：本地微压缩 / LLM 压缩 */
+  tier: 'micro' | 'llm';
+  /** 本次裁剪的工具结果条数 */
+  pruneEvents: number;
+  /** 本次剥离的历史思考条数（消息数） */
+  thinkingStrippedCount: number;
+  /** 是否真的做了 LLM 摘要压缩（false = 纯裁剪/空跑，卡片展示"未压缩"及原因） */
+  compacted: boolean;
+  /** 未压缩原因（compacted=false 时给出） */
+  skipReason?: string;
+  /** 摘要输入降级统计 */
+  degraded?: CompactionDegradationData;
 }
 
 /**
