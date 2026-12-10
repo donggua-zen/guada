@@ -10,7 +10,8 @@ import { useSessionStore } from "@/stores/session";
  * - running → streamStatus=running + 侧边栏 working=true
  * - completed/error → streamStatus 终态 + working=false
  * - 子 Agent/bot:写 streamStatus(供 ChatPage watch 派生 tab),但不改侧边栏 working
- * - 忽略自身发起的流(不更新会话对象/未读),但仍标记 working
+ * - 自身发起的流(不更新会话对象/补拉),但仍标记 working；
+ *   未读仅在已切走/窗口隐藏且为 completed/error 时置位，当前可见不置
  * - 兜底清理会话级交互卡:流终止(非 running)清 pendingAsk;streamBootId 变化(后端重启)全清;
  *   同 bootId 的补发(断线重连)不清——仍可应答的卡片必须存活
  */
@@ -831,7 +832,7 @@ describe("useSessionEvents 统一订阅器", () => {
     expect(store.getSidebarState("sub-1").working).toBe(false);
   });
 
-  it("自身发起的流:仍标记 working,但不更新会话对象/未读", () => {
+  it("自身发起的流(running):当前会话且可见时不置未读,也不更新会话对象", () => {
     useSessionEvents().init();
     const store = useSessionStore();
 
@@ -845,7 +846,7 @@ describe("useSessionEvents 统一订阅器", () => {
     expect(store.getSidebarState("s1").working).toBe(true);
     // 忽略自身:不更新会话对象
     expect(store.getSession("s1")).toBeUndefined();
-    // 忽略自身:不加未读
+    // 当前会话且窗口可见:不加未读
     expect(store.getSidebarState("s1").unread).toBe(false);
   });
 
@@ -913,6 +914,77 @@ describe("useSessionEvents 统一订阅器", () => {
 
     expect(store.getSession("s-old")!.lastActiveAt).toBe("2026-08-01T00:00:00Z");
     expect(store.getSessionsByGroup(null)[0].id).toBe("s-new");
+    // 当前会话是 s1，s-old 已切走：自身流终态要补未读
+    expect(store.getSidebarState("s-old").unread).toBe(true);
+  });
+
+  it("自身发起的流 completed:已切走时置未读", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    emitStreamStatus({ sessionId: "s-other", status: "completed" }, "client-self");
+
+    expect(store.getSidebarState("s-other").unread).toBe(true);
+  });
+
+  it("自身发起的流 completed:当前会话且可见时不置未读", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    emitStreamStatus({ sessionId: "s1", status: "completed" }, "client-self");
+
+    expect(store.getSidebarState("s1").unread).toBe(false);
+  });
+
+  it("自身发起的流 completed:窗口隐藏时置未读", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    (document as any).hidden = true;
+    for (const cb of visibilityHandlers) cb();
+
+    emitStreamStatus({ sessionId: "s1", status: "completed" }, "client-self");
+
+    expect(store.getSidebarState("s1").unread).toBe(true);
+  });
+
+  it("自身发起的流 running:已切走也不置未读(由 working 表达)", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    emitStreamStatus({ sessionId: "s-other", status: "running" }, "client-self");
+
+    expect(store.getSidebarState("s-other").working).toBe(true);
+    expect(store.getSidebarState("s-other").unread).toBe(false);
+  });
+
+  it.each([
+    ["error", true],
+    ["user_cancel", false],
+  ] as const)("自身发起的流终态 %s:已切走时 unread=%s", (status, expected) => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    emitStreamStatus({ sessionId: "s-other", status }, "client-self");
+
+    expect(store.getSidebarState("s-other").unread).toBe(expected);
+  });
+
+  it("自身流 completed 置未读后:切到 B 不清 A,进入 A 才清除", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    emitStreamStatus({ sessionId: "s-a", status: "completed" }, "client-self");
+    expect(store.getSidebarState("s-a").unread).toBe(true);
+
+    routeParams.sessionId = "s-b";
+    for (const cb of afterEachHandlers) cb();
+    expect(store.getSidebarState("s-a").unread).toBe(true);
+    expect(store.getSidebarState("s-b").unread).toBe(false);
+
+    routeParams.sessionId = "s-a";
+    for (const cb of afterEachHandlers) cb();
+    expect(store.getSidebarState("s-a").unread).toBe(false);
   });
 
   it("子 Agent 的流开始:不置顶(子会话不出现在侧边栏)", () => {

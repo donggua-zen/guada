@@ -511,6 +511,7 @@ export function useSessionEvents() {
       apiService.onSessionEvent("stream_status_changed", (event) => {
         const { sessionId, payload } = event;
         const status = payload?.status;
+        const ownSource = event.source === apiService.getClientId();
         const sessionType = payload?.sessionType ?? payload?.session?.sessionType;
         // 辅助对话（side_chat）与子代理/Bot 同属"旁支会话"：
         // 写流状态（标签/面板据此派生运行态），但不驱动主侧栏 working/unread/托盘。
@@ -561,6 +562,16 @@ export function useSessionEvents() {
         // 主会话:侧边栏"工作中"(后端确认 running 才显示)
         sessionStore.setSidebarFlag(sessionId, "working", status === "running");
 
+        // 未读：切走或窗口隐藏时点亮。
+        // 自身流只在终态 completed/error 提醒——running 由 working 表达，
+        // user_cancel 是用户主动中止，不打扰；非自身流保持 running/终态都置。
+        if (
+          (sessionId !== currentSessionId.value || windowHidden.value) &&
+          (!ownSource || status === "completed" || status === "error")
+        ) {
+          sessionStore.setSidebarFlag(sessionId, "unread", true);
+        }
+
         // 仅使用后端刚写入 SQLite 的活跃时间，不用事件时间推导排序状态。
         if (status === "running" && payload?.lastActiveAt) {
           sessionStore.updateSessionLastActiveTime(
@@ -569,8 +580,8 @@ export function useSessionEvents() {
           );
         }
 
-        // 忽略自身发起的流(不更新会话对象/未读标记)
-        if (event.source === apiService.getClientId()) return;
+        // 忽略自身发起的流(不更新会话对象/补拉；未读已在上方按切走/隐藏 + 终态处理)
+        if (ownSource) return;
 
         if (status === "running") {
           if (payload?.session) {
@@ -592,13 +603,6 @@ export function useSessionEvents() {
             sessionId,
             payload.lastActiveAt,
           );
-        }
-
-        if (
-          sessionId !== currentSessionId.value ||
-          windowHidden.value
-        ) {
-          sessionStore.setSidebarFlag(sessionId, "unread", true);
         }
       }),
     );
