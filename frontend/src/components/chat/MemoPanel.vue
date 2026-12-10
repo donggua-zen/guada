@@ -315,7 +315,9 @@ const summaryTotal = ref(0);
 const showBreakdown = ref(false);
 const historyDialogVisible = ref(false);
 const pruneDialogVisible = ref(false);
-const keepTurns = ref(5);
+/** 裁剪旧截图时默认保留的用户轮数（弹窗内可改；后端按真实轮数 clamp 到 1..1000） */
+const DEFAULT_PRUNE_KEEP_TURNS = 1;
+const keepTurns = ref(DEFAULT_PRUNE_KEEP_TURNS);
 const isPruning = ref(false);
 /** 高于 GdPopover(3000)、低于 Element Plus 浮层(4000)：浮层内弹窗需显式抬层 */
 const MEMO_DIALOG_Z_INDEX = 3500;
@@ -548,7 +550,10 @@ function openPruneDialog() {
     toast.warning(t('chat.memo.streamingWarning'));
     return;
   }
-  keepTurns.value = Math.min(5, Math.max(1, loadedTurnCount.value || 5));
+  keepTurns.value = Math.max(
+    1,
+    Math.min(DEFAULT_PRUNE_KEEP_TURNS, loadedTurnCount.value || DEFAULT_PRUNE_KEEP_TURNS),
+  );
   pruneDialogVisible.value = true;
 }
 
