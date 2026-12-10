@@ -285,13 +285,39 @@ export interface OcrGroupSettings {
 }
 
 /** search 分组：联网搜索提供方与各 provider 的密钥 */
-export interface SearchGroupSettings {
-    provider?: string
+export interface SearchGroupSettings {    provider?: string
     bocha?: { apiKey?: string }
     tavily?: { apiKey?: string }
     metaso?: { apiKey?: string }
     deepseek?: { apiKey?: string; useProviderKey?: boolean }
     agenthome?: { apiKey?: string }
+}
+
+/** speech 分组：语音输入 / 朗读（两项默认关闭） */
+export interface SpeechGroupSettings {
+    /** 语音输入总开关 */
+    asrEnabled?: boolean
+    /** ASR 引擎 id（speech 引擎注册表；null = 未选择） */
+    asrEngineId?: string | null
+    /** 识别语言提示（引擎不支持时忽略） */
+    asrLanguage?: 'auto' | 'zh' | 'yue' | 'en' | 'ja' | 'ko' | 'de' | 'fr' | 'es' | 'pt' | 'it' | 'ru' | 'ar' | 'hi' | 'id' | 'vi' | 'th' | 'tr' | 'ms'
+    /** 单次录音时长上限（秒，10–120） */
+    asrMaxDurationSeconds?: number
+
+    /** 朗读总开关 */
+    ttsEnabled?: boolean
+    /** TTS 引擎 id：'browser' 或引擎注册表 id */
+    ttsEngineId?: string | null
+    /** 引擎音色 id（浏览器引擎下不使用） */
+    ttsVoice?: string
+    /** 浏览器引擎使用的系统语音名（与引擎音色分开保存） */
+    ttsBrowserVoice?: string
+    /** 语速（0.5–2.0；引擎不支持时忽略） */
+    ttsSpeed?: number
+    /** 新回复完成后自动朗读 */
+    ttsAutoRead?: boolean
+    /** 引擎私有配置：engineId → { fieldKey: value } */
+    engineConfigs?: Record<string, Record<string, unknown>>
 }
 
 // ========== 文件上传类型 ==========

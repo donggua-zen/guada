@@ -46,6 +46,8 @@ import type {
   ProtocolCapabilities,
 } from "../../llm-core/adapters/base.adapter";
 import type { ProtocolAdapterContribution } from "../../llm-core/types/provider-plugin.types";
+import type { SpeechEngine } from "../../speech/speech-engine.types";
+import { validateSpeechEngineDefinition } from "../../speech/speech-engine.types";
 
 // ── PluginApi ──
 
@@ -356,6 +358,17 @@ export interface PluginApi {
   }): void;
 
   /**
+   * 注册语音引擎（TTS/ASR 代码贡献）
+   *
+   * 引擎进入 speech 模块的 app 级注册表，随插件启停联动：
+   * - 引擎必须声明 capabilities 中至少一项，并实现对应方法；
+   * - id 全局唯一；宿主不内置后端语音引擎，`browser` 为前端保留 id；
+   * - API Key / 供应商实例由宿主根据 configFields 解析后通过 runtime 传入，
+   *   引擎不得自行读取设置或把密钥写进日志。
+   */
+  registerSpeechEngine(engine: SpeechEngine): void;
+
+  /**
    * 注册技能（第三方插件注册技能，内嵌正文，无需文件/复制）
    */
   registerSkill(input: PluginSkillDef): void;
@@ -407,10 +420,12 @@ export class PluginApiImpl implements PluginApi {
   private _localCommands: LocalCommandDef[] = [];
   /** v2：生命周期 Hook */
   private _hooks: PluginHookDef[] = [];
-  /** v2.1：startJob 使用的会话 id（由 PluginManager/工具上下文注入） */
+  /** v4.1：startJob 使用的会话 id（由 PluginManager/工具上下文注入） */
   private jobSessionId?: string;
   /** 插件内相对 source 名 → 完整 source id */
   private readonly pluginWorkSources = new Map<string, string>();
+  /** 插件贡献的语音引擎（flush 时由 PluginManager 提交到 SpeechEngineRegistry） */
+  private _speechEngines: SpeechEngine[] = [];
 
   constructor(
     private pluginId: string,
@@ -1039,6 +1054,25 @@ export class PluginApiImpl implements PluginApi {
       adapters: this._protocolAdapters,
       types: this._providerTypeCards,
     };
+  }
+
+  /**
+   * 注册语音引擎。校验失败立即抛错（插件 onLoad 失败），避免半注册状态。
+   */
+  registerSpeechEngine(engine: SpeechEngine): void {
+    validateSpeechEngineDefinition(engine, { owner: `plugin:${this.pluginId}` });
+    if (this._speechEngines.some((item) => item.id === engine.id)) {
+      throw new Error(
+        `[plugin:${this.pluginId}] duplicate speech engine "${engine.id}"`,
+      );
+    }
+    // 保留原对象：外部插件可能用 class 实例，spread 会丢掉原型方法
+    this._speechEngines.push(engine);
+  }
+
+  /** 供 PluginManager.flush 后提交到 SpeechEngineRegistry */
+  getSpeechEngines(): SpeechEngine[] {
+    return this._speechEngines;
   }
 
   /**

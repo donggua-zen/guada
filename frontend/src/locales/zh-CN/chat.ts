@@ -326,6 +326,8 @@ export default {
     deleteTurn: '删除本轮对话',
     branchFromHere: '从此分支新会话',
     branching: '分支中…',
+    readAloud: '朗读',
+    stopReading: '停止朗读',
     // 操作条同一行的元信息（MessageActions.vue）
     tokenUsage: '{count} tok',
     tokenUsageDetail: 'Prompt {prompt} · Completion {completion} · Total {total}',
@@ -729,5 +731,32 @@ export default {
     pausedManual: '队列已暂停',
     sendFailed: '排队消息发送失败',
     operationFailed: '队列操作失败',
+  },
+
+  // ── 语音输入（默认关闭，设置里启用后才渲染麦克风） ──
+  voiceInput: {
+    start: '语音输入',
+    stop: '停止录音并转写',
+    transcribing: '正在识别…',
+    errors: {
+      unsupported: '当前环境不支持录音',
+      insecure: '录音需要 HTTPS 或 localhost 安全上下文',
+      permission: '麦克风权限被拒绝，请在系统设置中允许',
+      deviceMissing: '没有找到可用的麦克风（可能被其他应用占用）',
+      empty: '没有听到声音，请重试',
+      interrupted: '录音被设备中断',
+      unavailable: '语音识别失败，请检查「设置 → 语音」',
+    },
+  },
+
+  // ── 朗读（默认关闭，设置里启用后才渲染喇叭） ──
+  readAloud: {
+    notReady: '朗读功能未启用或尚未配置，请到「设置 → 语音」开启',
+    truncated: '消息较长，只朗读了前面部分',
+    unsupported: '当前环境不支持朗读',
+    failed: '朗读失败',
+    playbackFailed: '音频播放失败',
+    autoplayBlocked: '浏览器阻止了自动播放，请点击页面后重试',
+    noVoice: '没有可用的系统语音，请到设置中改用供应商朗读',
   },
 }

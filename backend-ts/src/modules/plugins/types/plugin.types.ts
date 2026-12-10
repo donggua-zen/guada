@@ -18,7 +18,7 @@ import type { WorkspaceProviderFactory } from "../../../common/workspace/workspa
  * 外部插件在 manifest.json 声明 `apiVersion`；缺省按 1 处理，
  * 大于本常量则拒绝加载（避免用新 API 的插件在旧宿主上静默降级）。
  */
-export const PLUGIN_API_VERSION = 4;
+export const PLUGIN_API_VERSION = 5;
 
 /** 插件权限声明（安装确认与审计展示；本期不做运行时强制） */
 export type PluginPermission =

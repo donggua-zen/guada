@@ -5,10 +5,10 @@ verified-at: 5938d26c
 covers: backend-ts/src/modules/plugins/
 ---
 
-# GuaDa 插件 API 参考（PluginApi v4）
+# GuaDa 插件 API 参考（PluginApi v5）
 
 > **本文是三方插件开发的唯一权威入口。**
-> 适用宿主：`PLUGIN_API_VERSION = 4`（含 v4.1 能力包技能）。
+> 适用宿主：`PLUGIN_API_VERSION = 5`（含 v4.1 能力包技能、v5 语音引擎条件配置）。
 >
 > 维护约定：本文声明的方法与字段**必须**与
 > `backend-ts/src/modules/plugins/api/plugin-api.ts`、
@@ -225,10 +225,76 @@ module.exports = MyPlugin;
 | `registerConnectionType(factory)` | v2 | 远程连接类型 |
 | `registerProviderType(card)` | v3 | 供应商类型卡（供应商包用） |
 | `registerProtocolAdapter(def)` | v3 | 协议适配器（供应商包用） |
+| `registerSpeechEngine(engine)` | v5 | 注册 TTS/ASR 语音引擎；随插件启停联动，密钥由宿主经 runtime 传入 |
 
 供应商类型卡字段与 `bundled-providers/*.yaml` 一致（详见 `docs/provider-packs.md`）。其中
 `multiInstance: false` 表示该类型只允许一个实例：已有实例时模板卡显示「已添加」，再次创建会被 409 拒绝；
 缺省 `true`。固定 endpoint、凭据由插件自持的供应商包应声明 `false`。
+
+### 3.1 语音引擎（`registerSpeechEngine`）
+
+插件可注册语音引擎，进入 speech 模块的 app 级注册表。宿主**不内置任何后端语音引擎**
+（浏览器 TTS 由前端以保留 id `browser` 处理）。引擎只负责「归一化请求 → 上游 → 归一化响应」，
+**不得自行读取设置或持久化 API Key**；供应商密钥由宿主根据 `configFields` 解析后通过
+`runtime.providers` 传入；手动 Key 可通过 `type: "password"` 字段由宿主保存与脱敏。
+
+```ts
+api.registerSpeechEngine({
+  id: "my-tts",
+  name: "我的 TTS",
+  capabilities: {
+    tts: {
+      voices: [{ id: "v1", name: "音色一" }],
+      supportsSpeed: false,
+      requiredConfig: [], // 可选；字段级 required 已生效
+    },
+  },
+  configFields: [
+    {
+      key: "credentialMode",
+      type: "select",
+      required: true,
+      default: "provider",
+      options: [
+        { label: "使用供应商", value: "provider" },
+        { label: "手动 Key", value: "manual" },
+      ],
+    },
+    {
+      key: "providerId",
+      type: "provider",
+      required: true,
+      providerTypes: ["deepseek"],
+      showWhen: { key: "credentialMode", equals: ["provider"] },
+    },
+    {
+      key: "apiKey",
+      type: "password",
+      required: true,
+      showWhen: { key: "credentialMode", equals: ["manual"] },
+    },
+  ],
+  async synthesize({ text, voice, runtime }) {
+    // runtime.providers.providerId = { id, name, type, apiUrl, apiKey, headers }
+    // runtime.config.apiKey = 手动 Key（仅手动模式，宿主内存中）
+    // return { audio: Buffer, contentType: "audio/mpeg" }
+  },
+});
+```
+
+字段语义：
+
+- `required` 与 `capability.requiredConfig` 取并集，且**只在字段可见时校验**；
+- `appliesTo` 不匹配或 `showWhen` 不成立时，前端不渲染、后端不校验、不解析 provider；
+- `showWhen.key` 必须引用同一引擎 `configFields` 中存在的字段；
+- `type: "password"` 的值在 `/speech/catalog` 中以 `__SPEECH_SECRET_KEEP__` 哨兵下发，
+  前端原样回传表示保留旧值。
+
+错误契约：引擎可抛 `Error` 并附加 `code: string` 与 `httpStatus: number`，
+宿主按鸭子类型保留具体错误码与状态；无该形状的错误统一 502。
+
+规则：`id` 全局唯一（`browser` 为前端保留 id）；声明 `asr` 必须实现 `transcribe()`，
+声明 `tts` 必须实现 `synthesize()`；插件停用后引擎立即从 `/speech/catalog` 消失并拒绝请求。
 
 ---
 

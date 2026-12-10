@@ -20,6 +20,27 @@
     </template>
 
     <template v-if="isAssistant">
+      <!-- 朗读：默认关闭；空闲扬声器，等待 4 根脉冲条，播放中 5 根波形条（不显示停止方块） -->
+      <button
+        v-if="canSpeak"
+        v-tooltip="speechPhase ? t('chat.messageActions.stopReading') : t('chat.messageActions.readAloud')"
+        type="button"
+        class="message-action-button read-aloud-button"
+        :data-read-aloud="speechPhase ?? 'idle'"
+        :aria-label="speechPhase ? t('chat.messageActions.stopReading') : t('chat.messageActions.readAloud')"
+        :aria-busy="speechPhase === 'loading' || undefined"
+        @click="$emit('speak')"
+      >
+        <span
+          v-if="speechPhase"
+          class="read-aloud-bars"
+          :class="speechPhase === 'loading' ? 'is-loading' : 'is-playing'"
+          aria-hidden="true"
+        >
+          <i v-for="bar in barCount" :key="bar" />
+        </span>
+        <Speaker224Regular v-else class="w-4 h-4" />
+      </button>
       <!-- 真 button 而非 div：让 .message-action-button 预置的 disabled: 工具类生效 -->
       <button v-tooltip="branching ? t('chat.messageActions.branching') : t('chat.messageActions.branchFromHere')" type="button" class="message-action-button"
           :disabled="branching || branchDisabled" @click="handleBranch">
@@ -77,6 +98,7 @@ import {
   Delete16Regular,
   Edit16Regular,
   BranchFork16Regular,
+  Speaker224Regular,
 } from '@vicons/fluent';
 
 interface TokenUsageLike {
@@ -99,7 +121,13 @@ const props = defineProps<{
   branching?: boolean;
   /** 有任意分支在飞行中：禁用（防并发 fork） */
   branchDisabled?: boolean;
+  /** 朗读按钮是否显示（默认关闭 / 无正文时为 false） */
+  canSpeak?: boolean;
+  /** 当前消息的朗读阶段：loading=等待首段音频，playing=正在播放 */
+  speechPhase?: 'loading' | 'playing';
 }>();
+
+const barCount = computed(() => (props.speechPhase === 'loading' ? 4 : 5));
 
 // 时长文案与「已工作」折叠入口共用同一份实现：同一轮回复在两个位置必须同格式
 const durationText = computed(() => formatTurnDuration(props.durationMs, t));
@@ -127,6 +155,7 @@ const emit = defineEmits<{
   (e: 'regenerate'): void;
   (e: 'delete'): void;
   (e: 'branch'): void;
+  (e: 'speak'): void;
 }>();
 
 const handleCommand = (command: string) => {
@@ -147,5 +176,109 @@ const handleBranch = () => {
 
 .message-action-button {
   @apply shrink-0 cursor-pointer flex items-center gap-1 py-1 px-1 rounded-md mr-1 hover:bg-(--gd-color-surface-hover) disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-gray-100 disabled:hover:text-gray-400 transition-transform duration-100;
+}
+
+/* 朗读控件：播放态用业务主色，波形可跨消息识别 */
+.read-aloud-button[data-read-aloud='playing'] {
+  color: var(--gd-color-primary);
+}
+
+.read-aloud-bars {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.read-aloud-bars i {
+  display: block;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.read-aloud-bars.is-loading {
+  gap: 2px;
+}
+
+.read-aloud-bars.is-loading i {
+  width: 2px;
+  height: 5px;
+  opacity: 0.3;
+  animation: read-aloud-loading 1s ease-in-out infinite;
+}
+
+.read-aloud-bars.is-loading i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.read-aloud-bars.is-loading i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+.read-aloud-bars.is-loading i:nth-child(4) {
+  animation-delay: 0.45s;
+}
+
+.read-aloud-bars.is-playing {
+  gap: 1.5px;
+}
+
+.read-aloud-bars.is-playing i {
+  width: 1.5px;
+  animation: read-aloud-wave 0.9s ease-in-out infinite;
+}
+
+.read-aloud-bars.is-playing i:nth-child(1),
+.read-aloud-bars.is-playing i:nth-child(5) {
+  height: 5px;
+}
+.read-aloud-bars.is-playing i:nth-child(2),
+.read-aloud-bars.is-playing i:nth-child(4) {
+  height: 9px;
+}
+.read-aloud-bars.is-playing i:nth-child(3) {
+  height: 14px;
+}
+
+.read-aloud-bars.is-playing i:nth-child(2) {
+  animation-delay: -0.72s;
+}
+.read-aloud-bars.is-playing i:nth-child(3) {
+  animation-delay: -0.54s;
+}
+.read-aloud-bars.is-playing i:nth-child(4) {
+  animation-delay: -0.36s;
+}
+.read-aloud-bars.is-playing i:nth-child(5) {
+  animation-delay: -0.18s;
+}
+
+@keyframes read-aloud-loading {
+  0%,
+  60%,
+  100% {
+    opacity: 0.3;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+
+@keyframes read-aloud-wave {
+  0%,
+  100% {
+    transform: scaleY(1);
+  }
+  50% {
+    transform: scaleY(0.4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .read-aloud-bars i {
+    animation: none;
+  }
+  .read-aloud-bars.is-loading i {
+    opacity: 0.6;
+  }
 }
 </style>

@@ -176,7 +176,8 @@
       :duration-ms="durationMs" :token-usage="tokenUsage" @copy="emit('copy', activeBlock)"
       @regenerate="emit('regenerate', props.turn)"
       @delete="emit('delete', props.turn)" @branch="emit('branch', props.turn)"
-      :branching="branching" :branch-disabled="branchDisabled" />
+      :branching="branching" :branch-disabled="branchDisabled"
+      :can-speak="canSpeak" :speech-phase="speechPhase" @speak="handleSpeak" />
 
     <!-- 流式期间：思考中（点阵动画 + 轮播文案）/ 重试中状态（retry 为回合级瞬态 turn.state.retry，不落库） -->
     <div v-if="streamingState.isStreaming" class="mt-5 flex items-center gap-2 text-xs text-gray-400">
@@ -189,14 +190,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, nextTick, onBeforeUnmount } from "vue";
+import { computed, ref, nextTick, onBeforeUnmount, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Alert16Regular, BookOpen16Regular, ChevronDown12Regular } from "@vicons/fluent";
 import { FileItem, Avatar } from "../ui";
 import { formatTime } from '../../utils';
 import { toResourceUrl } from '../../utils/url';
 import { isVisionImageMediaType } from '@/utils/media-type';
-import { groupContentsForDisplay, hasVisibleText, isEventBlock, type DisplayGroup, toUserMessageView, collectReferencedKbs } from '@/utils/messageUtils';
+import { groupContentsForDisplay, hasVisibleText, isBodyBlock, isEventBlock, type DisplayGroup, toUserMessageView, collectReferencedKbs } from '@/utils/messageUtils';
 import type { Turn, TurnContent, FileAttachment } from '@/types/message';
 import { getModelDisplayName, getModelAvatarPath } from '@/utils/modelUtils';
 import ProcessGroupView from './ProcessGroupView.vue';
@@ -217,6 +218,8 @@ import { formatTurnDuration } from '@/utils/turnDuration';
 import { disclosureKey, getDisclosure, setDisclosure } from '@/utils/disclosureState';
 import { resolveActiveGroupIndex, shouldMountGroupBody } from './groupExpansion';
 import { perfCount } from '@/utils/perf';
+import { useSpeechCatalog } from '@/composables/useSpeechCatalog';
+import { useSpeechSynthesis } from '@/composables/useSpeechSynthesis';
 
 const { t } = useI18n();
 
@@ -354,6 +357,55 @@ onBeforeUnmount(() => {
 const activeContents = computed<TurnContent[]>(() =>
   (activeBlocks.value ?? []).filter((c) => c != null),
 );
+
+// ── 朗读（默认关闭；ttsReady 为 false 时按钮不渲染）─────────────────
+const { ttsReady, settings: speechSettings } = useSpeechCatalog();
+const { isSpeaking, speak, toggle, stop: stopSpeaking, status: speechStatus } = useSpeechSynthesis();
+
+/**
+ * 朗读正文：复用 isBodyBlock 的判定（排除事件卡、工具结果、系统注入、KB 引用），
+ * 只取真正的助手回复正文。不用 activeBlock（它只取最后一块），否则多段正文会漏读。
+ */
+const assistantSpeechText = computed(() => {
+  const parts: string[] = [];
+  for (const block of activeContents.value) {
+    if (!isBodyBlock(block)) continue;
+    const content = typeof block.content === 'string' ? block.content : '';
+    if (!hasVisibleText(content)) continue;
+    parts.push(content);
+  }
+  return parts.join('\n\n');
+});
+
+/** 浏览器引擎需要 speechSynthesis；不支持时只有供应商引擎仍可朗读 */
+const browserTtsSupported =
+  typeof window !== 'undefined' && 'speechSynthesis' in window;
+
+/** 当前是否使用后端语音引擎（非浏览器内置 speechSynthesis） */
+const usesBackendTtsEngine = computed(() => {
+  const engineId = speechSettings.value?.ttsEngineId;
+  return !!engineId && engineId !== 'browser';
+});
+
+/** 只有功能已启用且本回合确有正文时才显示朗读按钮 */
+const canSpeak = computed(
+  () =>
+    ttsReady.value &&
+    (usesBackendTtsEngine.value || browserTtsSupported) &&
+    assistantSpeechText.value.trim().length > 0,
+);
+
+const handleSpeak = () => {
+  const text = assistantSpeechText.value;
+  if (!text) return;
+  toggle(props.turn.id, text);
+};
+
+/** 朗读按钮的交互阶段：等待首段音频 / 正在播放 */
+const speechPhase = computed<'loading' | 'playing' | undefined>(() => {
+  if (!isSpeaking(props.turn.id)) return undefined;
+  return speechStatus.value === 'loading' ? 'loading' : 'playing';
+});
 
 /**
  * 编辑/复制锚点块：取最后一条带文本内容的 assistant 块（编辑消息文本语义 = 最终回答块）；
@@ -631,6 +683,34 @@ const streamingState = computed(() => ({
   // 纯前端瞬态视图态）。历史加载的回合无此字段 = 非工作态。
   isStreaming: props.turn?.state?.isWorking ?? false,
 }));
+
+// ── 自动朗读：仅在本回合从「进行中」变为「结束」时触发一次 ──────────
+const wasStreaming = ref(streamingState.value.isStreaming);
+watch(
+  () => streamingState.value.isStreaming,
+  (streaming) => {
+    const previous = wasStreaming.value;
+    wasStreaming.value = streaming;
+    if (!previous || streaming) return;
+    const settings = speechSettings.value;
+    // 默认关闭时 ttsEnabled=false，这里直接短路，不会产生任何朗读/网络请求
+    if (!settings?.ttsEnabled || !settings.ttsAutoRead) return;
+    if (!ttsReady.value) return;
+    if (!usesBackendTtsEngine.value && !browserTtsSupported) return;
+    // 后台标签页不自动出声，避免用户切走后被突然朗读
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    const text = assistantSpeechText.value;
+    if (!text) return;
+    void speak(props.turn.id, text);
+  },
+);
+
+// 离开该回合（切换会话/消息被回收）时停止本回合的朗读
+onBeforeUnmount(() => {
+  if (isSpeaking(props.turn.id)) {
+    stopSpeaking();
+  }
+});
 
 // LLM 流重试瞬态（回合级 turn.state.retry，retry 事件标记，重试成功输出/turn_end 清除）
 const retryState = computed<{

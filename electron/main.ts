@@ -36,6 +36,7 @@ import {
 } from "./bridge-server";
 import { BrowserAutomationService } from "./browser-automation-service";
 import { ComputerSidecarClient } from "./computer-sidecar-client";
+import { installMicrophonePermissionHandler } from "./microphone-permissions";
 import {
   UpdateManager,
   installDeb,
@@ -3766,6 +3767,12 @@ app.whenReady().then(async () => {
     // 必须先于 createWindow 注册，否则首帧 loadURL 会失败。
     registerGuadaAppProtocol();
     installDesktopWsCookieInjection();
+    // 语音输入：只允许主窗口的音频采集（拒绝摄像头与其他权限）。
+    // 必须在 createWindow 之前安装，首个 getUserMedia 才能命中该策略。
+    installMicrophonePermissionHandler({
+      appOrigins: [GUADA_APP_ORIGIN, "http://localhost:5173"],
+      log: (message) => log.info(message),
+    });
 
     // 防休眠：启动即按设置持有 blocker，不等设置页打开或任何前端请求
     keepAwakeMode = readKeepAwakeModeFromSettings();

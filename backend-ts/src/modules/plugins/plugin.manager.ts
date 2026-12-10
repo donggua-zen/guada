@@ -38,6 +38,7 @@ import { WorkSourceRegistry } from "../work/work-source.registry";
 import type { WorkSource } from "../work/work.types";
 import { PluginHttpRegistry } from "./http/plugin-http.registry";
 import { PluginLlmService } from "./llm/plugin-llm.service";
+import { SpeechEngineRegistry } from "../speech/speech-engine.registry";
 
 // ──
 
@@ -109,6 +110,9 @@ export class PluginManager {
     /** v3：插件 LLM 能力（测试可省略） */
     @Optional()
     private readonly pluginLlm?: PluginLlmService,
+    /** 语音引擎注册表（speech 模块提供；测试可省略） */
+    @Optional()
+    private readonly speechEngineRegistry?: SpeechEngineRegistry,
   ) {
     // Hook 启用态由本管理器裁决（禁用插件不执行 hook，但保留注册避免抖动）
     this.hookRegistry?.setEnabledResolver((pluginId) => this.isPluginEnabled(pluginId));
@@ -181,11 +185,16 @@ export class PluginManager {
         onLoadError = err;
         this.logger.error(`Plugin ${id} onLoad failed: ${err.message}`);
       });
-      // 供应商包要求贡献完整：onLoad 失败意味着类型卡/适配器可能缺失，
-      // 继续注册会留下「模板存在但协议不可用」的半状态，直接整包失败。
-      if (onLoadError && (plugin.manifest.providerApi || plugin.manifest.provides)) {
+      // 供应商包/语音引擎包要求贡献完整：onLoad 失败意味着能力可能缺失，
+      // 继续注册会留下「插件已装但引擎不可用」的半状态，直接整包失败。
+      if (
+        onLoadError &&
+        (plugin.manifest.providerApi ||
+          plugin.manifest.provides ||
+          api.getSpeechEngines().length > 0)
+      ) {
         throw new Error(
-          `Provider pack ${id} onLoad failed: ${onLoadError?.message || onLoadError}`,
+          `Plugin ${id} onLoad failed: ${onLoadError?.message || onLoadError}`,
         );
       }
     }
@@ -212,6 +221,17 @@ export class PluginManager {
       PluginRegistry.clearPlugin(id);
       this.logger.error(
         `Plugin ${id} provider contribution rejected: ${err?.message || err}`,
+      );
+      throw err;
+    }
+
+    // 语音引擎贡献：与供应商贡献同一条提交时序，随插件启停联动。
+    try {
+      this.commitSpeechEngines(id, api, finalEnabled);
+    } catch (err: any) {
+      PluginRegistry.clearPlugin(id);
+      this.logger.error(
+        `Plugin ${id} speech engine contribution rejected: ${err?.message || err}`,
       );
       throw err;
     }
@@ -266,6 +286,21 @@ export class PluginManager {
   }
 
   /**
+   * 把 PluginApi 收集到的语音引擎提交到 speech 模块的 app 级注册表。
+   * 无贡献时跳过（普通工具插件零开销）。
+   */
+  private commitSpeechEngines(
+    pluginId: string,
+    api: PluginApiImpl,
+    enabled: boolean,
+  ): void {
+    if (!this.speechEngineRegistry) return;
+    const engines = api.getSpeechEngines();
+    if (!engines.length) return;
+    this.speechEngineRegistry.registerPluginEngines(pluginId, engines, enabled);
+  }
+
+  /**
    * 卸载插件
    */
   async unregisterPlugin(pluginId: string): Promise<void> {
@@ -286,6 +321,7 @@ export class PluginManager {
     PluginRegistry.clearPlugin(pluginId);
     PluginAgentRegistry.removeByPlugin(pluginId);
     this.providerCoordinator?.remove(pluginId);
+    this.speechEngineRegistry?.removePluginEngines(pluginId);
     this.hookRegistry?.unregisterPlugin(pluginId);
     this.localCommandRegistry?.unregisterByPlugin(pluginId);
     this.turnReminderRegistry?.unregisterByPlugin(pluginId);
@@ -376,6 +412,8 @@ export class PluginManager {
 
     // 供应商包：协议路由/类型卡随插件启停即时切换（保留定义，不重新 require）
     this.providerCoordinator?.setActive(pluginId, enabled);
+    // 语音引擎：停用后 catalog 不再下发、请求路由也会拒绝
+    this.speechEngineRegistry?.setPluginEnginesActive(pluginId, enabled);
 
     // 插件启停状态变化 → 通知前端刷新 slot 清单
     this.eventBus.emit("plugins.changed", { pluginId, action: enabled ? "enabled" : "disabled" });

@@ -190,6 +190,7 @@ import {
 } from '@vicons/fluent'
 import { apiService } from '@/services/ApiService';
 import { useModelCatalog } from '@/composables/useModelCatalog';
+import { useSpeechCatalog } from '@/composables/useSpeechCatalog';
 import { useCapabilitiesStore } from '@/stores/capabilities';
 import GdButton from '@/components/ui/GdButton.vue';
 import GdTag from '@/components/ui/GdTag.vue';
@@ -1590,6 +1591,8 @@ watch(() => props.buttons, (value) => {
 
 onMounted(() => {
   void capabilities.ensureLoaded();
+  // 语音按钮显隐依赖 catalog；只读会话不渲染麦克风，但朗读按钮仍需此数据
+  void useSpeechCatalog().ensureLoaded();
   void ensureModelsLoaded().catch((error) => console.error('获取模型列表失败:', error));
   initThinkingEffort(); // 初始化思考强度
 

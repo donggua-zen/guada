@@ -107,6 +107,11 @@ export const SK_APP_ACRYLIC_ENABLED = 'acrylicEnabled';
 export const SK_APP_BLUR_RADIUS = 'blurRadius';
 
 /**
+ * 语音设置分组（语音输入 / 朗读，默认关闭）
+ */
+export const SG_SPEECH = 'speech';
+
+/**
  * 搜索设置分组
  */
 export const SG_SEARCH = 'search';

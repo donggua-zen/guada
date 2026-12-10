@@ -61,6 +61,7 @@ function methodsImplementedInApi(): Set<string> {
         "getSlots",
         "getRpcHandlers",
         "getProviderContributions",
+        "getSpeechEngines",
       ].includes(name)
     ) {
       continue;

@@ -326,6 +326,8 @@
     deleteTurn: 'Delete This Turn',
     branchFromHere: 'Branch From Here',
     branching: 'Branching…',
+    readAloud: 'Read aloud',
+    stopReading: 'Stop reading',
     // Meta info sharing the action row (MessageActions.vue)
     tokenUsage: '{count} tok',
     tokenUsageDetail: 'Prompt {prompt} · Completion {completion} · Total {total}',
@@ -729,5 +731,32 @@
     pausedManual: 'Queue paused',
     sendFailed: 'Failed to send queued message',
     operationFailed: 'Queue operation failed',
+  },
+
+  // ── Voice input (off by default; mic renders only after enabling) ──
+  voiceInput: {
+    start: 'Voice input',
+    stop: 'Stop recording and transcribe',
+    transcribing: 'Transcribing…',
+    errors: {
+      unsupported: 'Recording is not supported in this environment',
+      insecure: 'Recording requires HTTPS or localhost',
+      permission: 'Microphone permission denied. Allow it in system settings.',
+      deviceMissing: 'No microphone found (it may be in use by another app)',
+      empty: 'No speech detected, please try again',
+      interrupted: 'Recording was interrupted by the device',
+      unavailable: 'Speech recognition failed. Check Settings → Voice.',
+    },
+  },
+
+  // ── Read aloud (off by default; speaker renders only after enabling) ──
+  readAloud: {
+    notReady: 'Read aloud is disabled or not configured. Enable it in Settings → Voice.',
+    truncated: 'Message is long; only the first part was read',
+    unsupported: 'Read aloud is not supported in this environment',
+    failed: 'Read aloud failed',
+    playbackFailed: 'Audio playback failed',
+    autoplayBlocked: 'Autoplay was blocked. Click the page and try again.',
+    noVoice: 'No system voice available. Switch to a provider voice in settings.',
   },
 }

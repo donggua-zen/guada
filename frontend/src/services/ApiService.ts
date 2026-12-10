@@ -67,6 +67,7 @@ import { gitApi, type GitApi } from "./modules/git.api";
 import { usageApi, type UsageApi } from "./modules/usage.api";
 import { mobileAccessApi, type MobileAccessApi } from "./modules/mobile-access.api";
 import { claudeImportApi, type ClaudeImportApi } from "./modules/claude-import.api";
+import { speechApi, type SpeechApi } from "./modules/speech.api";
 
 export type { FileChangeEvent };
 export type { SessionEvent, SessionEventType };
@@ -118,7 +119,8 @@ interface ApiService
     GitApi,
     UsageApi,
     MobileAccessApi,
-    ClaudeImportApi {}
+    ClaudeImportApi,
+    SpeechApi {}
 
 class ApiService {
   baseURL: string;
@@ -446,6 +448,7 @@ Object.assign(
   usageApi,
   mobileAccessApi,
   claudeImportApi,
+  speechApi,
 );
 
 /**

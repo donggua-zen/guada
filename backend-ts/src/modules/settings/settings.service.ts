@@ -4,6 +4,7 @@ import { isValidChatUploadSubdir, normalizeChatUploadSubdir } from '../../common
 import { ProviderFileStore } from '../llm-core/provider-file.store';
 import { assertResolvableModelRef } from '../llm-core/utils/model-reference.util';
 import { assertUsableKbRoot } from '../knowledge-base/kb-database.service';
+import { SG_SPEECH, SPEECH_SECRET_KEEP } from '../speech/speech.types';
 import {
   SG_SYSTEM,
   SG_MODELS,
@@ -47,9 +48,15 @@ export class SettingsService implements OnModuleInit {
 
   /**
    * 获取分组内所有设置
+   *
+   * speech 分组含插件引擎的私有密钥（engineConfigs.*.apiKey 等），
+   * 而该端点默认 @Public —— 返回前统一脱敏，真实密钥只经
+   * /speech/catalog 的 engineConfigs 路径由宿主使用，不下发前端。
    */
   async getGroupSettings(group: string): Promise<any> {
-    return this.storage.getSettings(group);
+    const data = await this.storage.getSettings(group);
+    if (group !== SG_SPEECH) return data;
+    return redactSpeechSecrets(data);
   }
 
   /**
@@ -191,4 +198,34 @@ export class SettingsService implements OnModuleInit {
       [SK_SYS_CHAT_UPLOAD_SUBDIR]: normalized,
     });
   }
+}
+
+const SPEECH_SECRET_KEY_RE = /(apikey|api_key|secret|token|password)/i;
+
+/**
+ * 语音设置的密钥脱敏。
+ *
+ * 只处理 engineConfigs 下的值；顶层键目前没有密钥字段。
+ * 返回深拷贝，避免调用方修改缓存对象。
+ */
+function redactSpeechSecrets(data: any): any {
+  if (!data || typeof data !== "object") return data;
+  const copied = JSON.parse(JSON.stringify(data));
+  const configs = copied.engineConfigs;
+  if (!configs || typeof configs !== "object") return copied;
+  for (const values of Object.values(configs)) {
+    if (!values || typeof values !== "object") continue;
+    for (const [key, value] of Object.entries(
+      values as Record<string, unknown>,
+    )) {
+      if (
+        SPEECH_SECRET_KEY_RE.test(key) &&
+        typeof value === "string" &&
+        value.length > 0
+      ) {
+        (values as Record<string, unknown>)[key] = SPEECH_SECRET_KEEP;
+      }
+    }
+  }
+  return copied;
 }

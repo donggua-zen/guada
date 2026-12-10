@@ -65,6 +65,9 @@
                             <template v-else-if="currentTabValue === 'ocr'">
                                 <OcrSettings />
                             </template>
+                            <template v-else-if="currentTabValue === 'voice'">
+                                <VoiceSettings />
+                            </template>
                             <template v-else-if="currentTabValue === 'appearance'">
                                 <AppearanceSettings />
                             </template>
@@ -136,6 +139,7 @@ import GeneralSettings from './GeneralSettings.vue'
 // 模型供应商：体量大（列表+详情约 1700 行），分区级懒加载避免拖大设置页 chunk
 const ModelsProviderSettings = defineAsyncComponent(() => import('./ModelsProviderSettings.vue'))
 import OcrSettings from './OcrSettings.vue'
+import VoiceSettings from './VoiceSettings.vue'
 import AppearanceSettings from './AppearanceSettings.vue'
 import PetSettings from './PetSettings.vue'
 import SearchSettings from './SearchSettings.vue'
@@ -177,6 +181,7 @@ import {
     ShieldCheckmark20Regular,
     ArrowUpload20Regular,
     AnimalCat24Regular,
+    Mic24Regular,
 } from '@vicons/fluent'
 
 import PageHeader from '@/components/PageHeader.vue'
@@ -200,6 +205,7 @@ const groupMap = computed<Record<string, string>>(() => ({
     'default-models': t('settings.system.groups.general'),
     providers: t('settings.system.groups.general'),
     ocr: t('settings.system.groups.general'),
+    voice: t('settings.system.groups.general'),
     browser: t('settings.system.groups.general'),
     'computer-use': t('settings.system.groups.system'),
     policy: t('settings.system.groups.system'),
@@ -257,6 +263,11 @@ const sidebarItems = computed(() => [
         label: t('settings.system.tabs.ocr'),
         path: 'ocr',
         icon: ScanText24Regular,
+    },
+    {
+        label: t('settings.system.tabs.voice'),
+        path: 'voice',
+        icon: Mic24Regular,
     },
     {
         label: t('settings.system.tabs.appearance'),

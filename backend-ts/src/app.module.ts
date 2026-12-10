@@ -39,6 +39,7 @@ import { HealthModule } from './modules/health/health.module';
 import { UsageModule } from './modules/usage/usage.module';
 import { TrajectoryModule } from './modules/trajectory/trajectory.module';
 import { MobileAccessModule } from './modules/mobile-access/mobile-access.module';
+import { SpeechModule } from './modules/speech/speech.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -77,6 +78,7 @@ import { MobileAccessModule } from './modules/mobile-access/mobile-access.module
     SettingsModule,
     PolicyModule, // 命令策略规则（policy.yaml 的读写 API）
     UsersModule,
+    SpeechModule, // 语音输入 / 朗读引擎注册表（@Global；默认关闭）
     ToolsModule,
     KnowledgeBaseModule,
     BotGatewayModule, // 机器人网关模块
