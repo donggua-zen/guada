@@ -16,28 +16,55 @@ describe("normalizeVoiceSettings", () => {
     expect(settings.engineConfigs).toEqual({});
   });
 
-  it("旧的 openai-compatible / provider 直选配置回落，不再指向已删除引擎", () => {
+  it("忽略旧版直选字段，只以 engineConfigs 为准", () => {
     const settings = normalizeVoiceSettings({
       asrEnabled: true,
-      asrEngineId: "openai-compatible",
-      asrProviderId: "openai",
-      asrModel: "whisper-1",
+      asrProviderId: "stale-provider",
+      asrModel: "legacy-asr-model",
       ttsEnabled: true,
       ttsEngine: "provider",
-      ttsEngineId: "openai-compatible",
+      ttsProviderId: "stale-provider",
+      ttsModel: "legacy-tts-model",
       ttsVoice: "alloy",
       engineConfigs: {
-        "openai-compatible": { providerId: "openai" },
+        "openai-compatible": { providerId: "current-provider" },
         "deepseek-speech": { credentialMode: "manual" },
       },
     } as unknown as Parameters<typeof normalizeVoiceSettings>[0]);
     expect(settings.asrEngineId).toBeNull();
     expect(settings.ttsEngineId).toBe("browser");
-    expect(settings.engineConfigs["openai-compatible"]).toBeUndefined();
+    expect(settings.engineConfigs["openai-compatible"]).toEqual({
+      providerId: "current-provider",
+    });
     expect(settings.engineConfigs["deepseek-speech"]).toEqual({
       credentialMode: "manual",
     });
     expect(settings.ttsVoice).toBe("alloy");
+  });
+
+  it("已保存的引擎供应商不被旧版直选字段覆盖", () => {
+    const settings = normalizeVoiceSettings({
+      asrProviderId: "stale-provider",
+      ttsProviderId: "stale-provider",
+      asrEngineId: "deepseek-speech",
+      ttsEngineId: "openai-compatible",
+      engineConfigs: {
+        "openai-compatible": {
+          providerId: "current-provider",
+          asrModel: "whisper-1",
+          ttsModel: "tts-1",
+        },
+        "deepseek-speech": { providerId: "deepseek" },
+      },
+    } as unknown as Parameters<typeof normalizeVoiceSettings>[0]);
+    expect(settings.engineConfigs["openai-compatible"]).toEqual({
+      providerId: "current-provider",
+      asrModel: "whisper-1",
+      ttsModel: "tts-1",
+    });
+    expect(settings.engineConfigs["deepseek-speech"]).toEqual({
+      providerId: "deepseek",
+    });
   });
 
   it("夹取非法语速/时长，保留其他引擎配置", () => {

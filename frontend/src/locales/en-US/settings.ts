@@ -1007,13 +1007,13 @@ export default {
     languageAutoOnly: 'This engine detects the language automatically.',
     engineFields: {
       credentialMode: 'Credential source',
-      credentialModeDesc: 'Reuse a configured provider or enter an API key directly',
+      credentialModeDesc: 'Reuse a configured provider, or enter an API key and URL manually',
       providerId: 'Provider',
       providerIdDesc: 'Reuse a provider configured under Model Providers',
       apiKey: 'API Key',
       apiKeyDesc: 'Stored locally in voice settings and never sent to the frontend',
       baseUrl: 'API base URL',
-      baseUrlDesc: 'Leave blank for the official endpoint; a proxy URL is allowed',
+      baseUrlDesc: 'Optional with a provider: its API URL is used automatically (domain only for non-OpenAI protocols). Required when entering a key manually.',
       asrModel: 'Recognition model',
       asrModelDesc: 'Model used for transcription',
       ttsModel: 'TTS model',
@@ -1021,15 +1021,17 @@ export default {
     },
     engineFieldOptions: {
       credentialMode: {
-        provider: 'Use a configured provider',
-        manual: 'Enter an API key',
+        provider: 'Provider',
+        manual: 'Manual key',
       },
     },
     engines: {
       browser: 'Browser (system voices)',
+      'openai-compatible': 'OpenAI Compatible Speech',
       'deepseek-speech': 'DeepSeek Speech',
     },
     engineDescriptions: {
+      'openai-compatible': 'OpenAI-compatible speech endpoints (/v1/audio/speech and /v1/audio/transcriptions), with provider or manual key.',
       'deepseek-speech': 'DeepSeek official /v1/tools/asr and /v1/tools/tts; provider key or manual API key.',
     },
     costHint: 'Cloud transcription and synthesis are billed per usage and are never retried automatically.',

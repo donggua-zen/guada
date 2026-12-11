@@ -47,6 +47,8 @@ export type SpeechConfigFieldType =
   | 'number'
   | 'boolean'
   | 'select'
+  /** 胶囊分段控件；必须提供 options（适合 2-3 个短选项） */
+  | 'segmented'
   | 'provider';
 
 /** 条件显示/条件必填：依赖同一引擎 configFields 中的另一个字段 */
@@ -68,17 +70,27 @@ export interface SpeechEngineConfigField {
    * 与 capability.requiredConfig 取并集。
    */
   required?: boolean;
+  /** 条件必填：条件成立时才要求该字段有值（与 required 并存，命中任一即必填） */
+  requiredWhen?: SpeechFieldCondition;
   default?: string | number | boolean | null;
   placeholder?: string;
   description?: string;
   /** select 字段的选项 */
   options?: Array<{ label: string; value: string }>;
-  /** provider 字段：只允许这些供应商 type（空 = 任意 OpenAI 兼容供应商） */
+  /** provider 字段：只允许这些供应商 type（空 = 不按 type 限制） */
   providerTypes?: string[];
+  /** provider 字段：只允许这些 wire 协议（如 openai / openai-response；空 = 不按协议限制） */
+  providerProtocols?: string[];
   /** provider 字段：排除这些供应商 type（例如专用引擎已覆盖的类型） */
   excludeProviderTypes?: string[];
   /** 文本字段：模型/音色建议来源（从所选供应商的 speechPresets 取） */
   suggestionsFrom?: 'asrModels' | 'ttsModels' | 'ttsVoices';
+  /**
+   * 文本字段占位提示来源：
+   * - providerBaseUrl：按当前选中供应商推导的 OpenAI 兼容基地址
+   *   （openai / openai-response 用 apiUrl，其它协议只取 origin）。
+   */
+  placeholderFrom?: 'providerBaseUrl';
   /** 文本字段是否允许手填（缺省 true） */
   allowCustom?: boolean;
   /** 条件显示/条件必填：不成立时前端不渲染、后端不校验、不解析 provider */
@@ -100,6 +112,8 @@ export interface ResolvedSpeechProvider {
   id: string;
   name: string;
   type: string;
+  /** wire 协议；插件可据此区分地址复用策略（如 anthropic 只取 origin） */
+  protocol: string;
   apiUrl: string;
   apiKey: string;
   headers?: Record<string, string>;
@@ -224,12 +238,37 @@ export function validateSpeechEngineDefinition(
       );
     }
     if (
+      field.type === 'segmented' &&
+      (!Array.isArray(field.options) || field.options.length === 0)
+    ) {
+      throw new Error(
+        `${owner}speech engine "${id}" field "${key}" requires options for segmented type`,
+      );
+    }
+    if (
       field.providerTypes !== undefined &&
       (!Array.isArray(field.providerTypes) ||
         field.providerTypes.some((type) => typeof type !== 'string'))
     ) {
       throw new Error(
         `${owner}speech engine "${id}" field "${key}" has invalid providerTypes`,
+      );
+    }
+    if (
+      field.providerProtocols !== undefined &&
+      (!Array.isArray(field.providerProtocols) ||
+        field.providerProtocols.some((protocol) => typeof protocol !== 'string'))
+    ) {
+      throw new Error(
+        `${owner}speech engine "${id}" field "${key}" has invalid providerProtocols`,
+      );
+    }
+    if (
+      field.placeholderFrom !== undefined &&
+      (field.placeholderFrom !== 'providerBaseUrl' || field.type !== 'text')
+    ) {
+      throw new Error(
+        `${owner}speech engine "${id}" field "${key}" has invalid placeholderFrom`,
       );
     }
     if (
@@ -241,33 +280,36 @@ export function validateSpeechEngineDefinition(
         `${owner}speech engine "${id}" field "${key}" has invalid excludeProviderTypes`,
       );
     }
-    if (field.showWhen) {
-      if (
-        typeof field.showWhen.key !== 'string' ||
-        !field.showWhen.key.trim()
-      ) {
+    for (const [conditionName, condition] of [
+      ['showWhen', field.showWhen],
+      ['requiredWhen', field.requiredWhen],
+    ] as const) {
+      if (!condition) continue;
+      if (typeof condition.key !== 'string' || !condition.key.trim()) {
         throw new Error(
-          `${owner}speech engine "${id}" field "${key}" has invalid showWhen.key`,
+          `${owner}speech engine "${id}" field "${key}" has invalid ${conditionName}.key`,
         );
       }
       if (
-        field.showWhen.equals !== undefined &&
-        !Array.isArray(field.showWhen.equals)
+        condition.equals !== undefined &&
+        !Array.isArray(condition.equals)
       ) {
         throw new Error(
-          `${owner}speech engine "${id}" field "${key}" has invalid showWhen.equals`,
+          `${owner}speech engine "${id}" field "${key}" has invalid ${conditionName}.equals`,
         );
       }
     }
   }
   for (const field of fields) {
-    if (
-      field.showWhen?.key &&
-      !keys.has(field.showWhen.key)
-    ) {
-      throw new Error(
-        `${owner}speech engine "${id}" field "${field.key}" showWhen references unknown field "${field.showWhen.key}"`,
-      );
+    for (const [conditionName, condition] of [
+      ['showWhen', field.showWhen],
+      ['requiredWhen', field.requiredWhen],
+    ] as const) {
+      if (condition?.key && !keys.has(condition.key)) {
+        throw new Error(
+          `${owner}speech engine "${id}" field "${field.key}" ${conditionName} references unknown field "${condition.key}"`,
+        );
+      }
     }
   }
   for (const capability of [caps.asr, caps.tts]) {

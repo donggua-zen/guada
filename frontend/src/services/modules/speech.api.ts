@@ -36,6 +36,7 @@ export type SpeechConfigFieldType =
   | "number"
   | "boolean"
   | "select"
+  | "segmented"
   | "provider";
 
 export interface SpeechFieldCondition {
@@ -50,13 +51,18 @@ export interface SpeechEngineConfigField {
   type: SpeechConfigFieldType;
   appliesTo?: Array<"asr" | "tts">;
   required?: boolean;
+  /** 条件必填：条件成立时才要求该字段有值 */
+  requiredWhen?: SpeechFieldCondition;
   default?: string | number | boolean | null;
   placeholder?: string;
   description?: string;
   options?: Array<{ label: string; value: string }>;
   providerTypes?: string[];
+  providerProtocols?: string[];
   excludeProviderTypes?: string[];
   suggestionsFrom?: "asrModels" | "ttsModels" | "ttsVoices";
+  /** 文本字段占位提示来源：providerBaseUrl = 按所选供应商推导的基地址 */
+  placeholderFrom?: "providerBaseUrl";
   allowCustom?: boolean;
   showWhen?: SpeechFieldCondition;
 }
@@ -82,6 +88,8 @@ export interface SpeechProviderOption {
   type: string;
   protocol: string;
   hasKey: boolean;
+  /** 语音接口基地址提示（openai 协议为 apiUrl，其它协议为 origin） */
+  baseUrl: string;
   asrModels: string[];
   ttsModels: string[];
   ttsVoices: string[];

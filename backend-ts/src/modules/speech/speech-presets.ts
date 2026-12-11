@@ -110,10 +110,11 @@ function sanitizeEngineConfigs(
 /**
  * 把持久化/请求里的松散配置收敛为合法设置。
  *
- * openai-compatible 内置引擎已删除：
- * - 旧 asrProviderId/asrModel 与 ttsEngine='provider' 不再映射到该引擎；
- * - ASR 回落为未选择（null），TTS 回落为浏览器；
- * - 清理历史遗留的 openai-compatible 选择与配置，其他引擎配置原样保留。
+ * 引擎选择与引擎私有配置只以 asrEngineId / ttsEngineId / engineConfigs 为准；
+ * 旧版直选字段（asrProviderId、ttsEngine、ttsProviderId 等）不再读取。
+ *
+ * openai-compatible 由外部 OpenAI 兼容语音插件提供；插件未安装/未启用时
+ * 由前端回落到可用引擎。
  */
 export function normalizeSpeechSettings(
   raw: Record<string, unknown> | null | undefined,
@@ -122,18 +123,8 @@ export function normalizeSpeechSettings(
   const language = asString(source.asrLanguage);
   const engineConfigs = sanitizeEngineConfigs(source.engineConfigs);
 
-  delete engineConfigs['openai-compatible'];
-
-  let asrEngineId = asString(source.asrEngineId) || null;
-  if (asrEngineId === 'openai-compatible') asrEngineId = null;
-
-  let ttsEngineId = asString(source.ttsEngineId) || 'browser';
-  if (
-    ttsEngineId === 'openai-compatible' ||
-    ttsEngineId === 'provider'
-  ) {
-    ttsEngineId = 'browser';
-  }
+  const asrEngineId = asString(source.asrEngineId) || null;
+  const ttsEngineId = asString(source.ttsEngineId) || 'browser';
 
   return {
     asrEnabled: asBoolean(source.asrEnabled, DEFAULT_SPEECH_SETTINGS.asrEnabled),

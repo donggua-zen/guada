@@ -32,7 +32,19 @@
         />
       </GdSelect>
 
-      <!-- 固定选项 -->
+      <!-- 显式声明的分段控件（凭据来源等 2-3 个短选项） -->
+      <div
+        v-else-if="field.type === 'segmented'"
+        class="flex w-full justify-end"
+      >
+        <PluginViewSwitch
+          :model-value="stringValue(field.key)"
+          :items="segmentedItems(field)"
+          @update:model-value="(value) => emitField(field, value)"
+        />
+      </div>
+
+      <!-- 选项较多：保留下拉 -->
       <GdSelect
         v-else-if="field.type === 'select'"
         :model-value="stringValue(field.key)"
@@ -98,7 +110,7 @@
       <GdInput
         v-else
         :model-value="stringValue(field.key)"
-        :placeholder="field.placeholder"
+        :placeholder="placeholderFor(field)"
         @update:model-value="(value) => emitField(field, value)"
       />
     </div>
@@ -112,6 +124,7 @@ import GdSelect from "@/components/ui/GdSelect.vue";
 import GdOption from "@/components/ui/GdSelectOption";
 import GdInput from "@/components/ui/GdInput.vue";
 import GdSwitch from "@/components/ui/GdSwitch.vue";
+import PluginViewSwitch from "@/components/plugins/PluginViewSwitch.vue";
 import {
   SPEECH_SECRET_KEEP,
   type SpeechEngineConfigField,
@@ -171,6 +184,14 @@ function fieldDescription(field: SpeechEngineConfigField): string {
   );
 }
 
+/** 占位提示：按所选供应商推导实际会使用的地址（手动模式回退到字段静态示例） */
+function placeholderFor(field: SpeechEngineConfigField): string {
+  if (field.placeholderFrom === "providerBaseUrl" && selectedProvider.value) {
+    return selectedProvider.value.baseUrl || field.placeholder || "";
+  }
+  return field.placeholder ?? "";
+}
+
 function optionLabel(
   field: SpeechEngineConfigField,
   option: { label: string; value: string },
@@ -182,6 +203,16 @@ function optionLabel(
   );
 }
 
+/** 分段控件选项（value/label 结构由 PluginViewSwitch 消费） */
+function segmentedItems(
+  field: SpeechEngineConfigField,
+): Array<{ value: string; label: string }> {
+  return (field.options ?? []).map((option) => ({
+    value: option.value,
+    label: optionLabel(field, option),
+  }));
+}
+
 function providerOptions(field: SpeechEngineConfigField): SpeechProviderOption[] {
   return props.providers.filter((provider) => {
     if (
@@ -190,8 +221,16 @@ function providerOptions(field: SpeechEngineConfigField): SpeechProviderOption[]
     ) {
       return false;
     }
-    if (!field.providerTypes || field.providerTypes.length === 0) return true;
-    return field.providerTypes.includes(provider.type);
+    if (field.providerTypes && field.providerTypes.length > 0) {
+      return field.providerTypes.includes(provider.type);
+    }
+    if (
+      field.providerProtocols &&
+      field.providerProtocols.length > 0
+    ) {
+      return field.providerProtocols.includes(provider.protocol);
+    }
+    return true;
   });
 }
 

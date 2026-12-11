@@ -363,18 +363,23 @@ const { ttsReady, settings: speechSettings } = useSpeechCatalog();
 const { isSpeaking, speak, toggle, stop: stopSpeaking, status: speechStatus } = useSpeechSynthesis();
 
 /**
- * 朗读正文：复用 isBodyBlock 的判定（排除事件卡、工具结果、系统注入、KB 引用），
- * 只取真正的助手回复正文。不用 activeBlock（它只取最后一块），否则多段正文会漏读。
+ * 朗读正文：只读该回合最后一条有正文的 assistant 消息。
+ * 中间工具步骤的 assistant 文本、工具结果、事件卡、系统注入都不进入朗读；
+ * 回合没有正文时返回空串，朗读按钮随之隐藏（canSpeak 为 false）。
  */
 const assistantSpeechText = computed(() => {
-  const parts: string[] = [];
-  for (const block of activeContents.value) {
-    if (!isBodyBlock(block)) continue;
-    const content = typeof block.content === 'string' ? block.content : '';
-    if (!hasVisibleText(content)) continue;
-    parts.push(content);
+  const messages = props.turn.messages ?? [];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role !== 'assistant') continue;
+    const text = (message.blocks ?? [])
+      .filter(isBodyBlock)
+      .map((block) => (typeof block.content === 'string' ? block.content : ''))
+      .filter(hasVisibleText)
+      .join('\n\n');
+    if (text.trim()) return text;
   }
-  return parts.join('\n\n');
+  return '';
 });
 
 /** 浏览器引擎需要 speechSynthesis；不支持时只有供应商引擎仍可朗读 */

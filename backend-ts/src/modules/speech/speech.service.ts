@@ -29,6 +29,7 @@ import {
   type SpeechEngine,
   type SpeechEngineConfigField,
   type SpeechEngineRuntime,
+  type SpeechFieldCondition,
   type SpeechTtsCapability,
 } from './speech-engine.types';
 import { SPEECH_ERROR_CODES } from './speech-error-codes';
@@ -425,15 +426,11 @@ export class SpeechService {
     return merged;
   }
 
-  /** 字段在当前能力下是否可见（appliesTo + showWhen） */
-  private isFieldVisible(
-    field: SpeechEngineConfigField,
-    kind: CapabilityKind,
+  /** 条件是否成立（showWhen / requiredWhen 共用） */
+  private matchesCondition(
+    condition: SpeechFieldCondition,
     config: Record<string, unknown>,
   ): boolean {
-    if (field.appliesTo && !field.appliesTo.includes(kind)) return false;
-    const condition = field.showWhen;
-    if (!condition) return true;
     const value = config[condition.key];
     if (condition.equals === undefined) {
       return (
@@ -445,6 +442,17 @@ export class SpeechService {
     return condition.equals.some(
       (expected) => String(expected) === String(value),
     );
+  }
+
+  /** 字段在当前能力下是否可见（appliesTo + showWhen） */
+  private isFieldVisible(
+    field: SpeechEngineConfigField,
+    kind: CapabilityKind,
+    config: Record<string, unknown>,
+  ): boolean {
+    if (field.appliesTo && !field.appliesTo.includes(kind)) return false;
+    if (!field.showWhen) return true;
+    return this.matchesCondition(field.showWhen, config);
   }
 
   /** 字段值是否满足必填要求（provider 字段要求供应商真实可用） */
@@ -477,7 +485,11 @@ export class SpeechService {
 
     for (const field of engine.configFields ?? []) {
       if (!this.isFieldVisible(field, kind, config)) continue;
-      const isRequired = required.has(field.key) || field.required === true;
+      const isRequired =
+        required.has(field.key) ||
+        field.required === true ||
+        (!!field.requiredWhen &&
+          this.matchesCondition(field.requiredWhen, config));
       if (isRequired && !this.isFieldSatisfied(field, config)) {
         missing.push(field.key);
       }
@@ -508,6 +520,7 @@ export class SpeechService {
         id: provider.id,
         name: provider.name || provider.id,
         type: provider.type,
+        protocol: provider.protocol,
         apiUrl: provider.apiUrl.trim(),
         apiKey: provider.apiKey.trim(),
         headers: provider.headers,
@@ -518,12 +531,15 @@ export class SpeechService {
 
   private isProviderUsable(
     provider: ProviderFileConfig | undefined,
-    field?: { providerTypes?: string[]; excludeProviderTypes?: string[] },
+    field?: {
+      providerTypes?: string[];
+      providerProtocols?: string[];
+      excludeProviderTypes?: string[];
+    },
   ): provider is ProviderFileConfig {
     if (
       !provider ||
       provider.enabled === false ||
-      provider.protocol !== 'openai' ||
       !provider.apiUrl?.trim() ||
       !provider.apiKey?.trim()
     ) {
@@ -532,6 +548,9 @@ export class SpeechService {
     if (field?.excludeProviderTypes?.includes(provider.type)) return false;
     if (field?.providerTypes && field.providerTypes.length > 0) {
       return field.providerTypes.includes(provider.type);
+    }
+    if (field?.providerProtocols && field.providerProtocols.length > 0) {
+      return field.providerProtocols.includes(provider.protocol);
     }
     return true;
   }
@@ -563,13 +582,33 @@ export class SpeechService {
 
   // ============ catalog ============
 
+  /**
+   * 语音接口基地址：openai / openai-response 直接复用 apiUrl；
+   * 其它协议只取 origin，避免把 Anthropic/Gemini 的路径带到 /v1/audio/*。
+   */
+  private providerBaseUrl(provider: ProviderFileConfig): string {
+    const apiUrl = provider.apiUrl.trim();
+    if (!apiUrl) return '';
+    if (
+      provider.protocol === 'openai' ||
+      provider.protocol === 'openai-response'
+    ) {
+      return apiUrl;
+    }
+    try {
+      return new URL(apiUrl).origin;
+    } catch {
+      return apiUrl;
+    }
+  }
+
   private listProviders(): SpeechProviderOption[] {
+    // 宿主只提供「已启用且凭据完整」的供应商；协议/类型由插件字段声明
+    // （providerProtocols / providerTypes / excludeProviderTypes）自行筛选。
     return this.providerStore
       .listEnabledProviders()
       .filter(
         (provider) =>
-          provider.protocol === 'openai' &&
-          provider.type !== 'azure-openai' &&
           typeof provider.apiUrl === 'string' &&
           provider.apiUrl.trim().length > 0 &&
           typeof provider.apiKey === 'string' &&
@@ -581,6 +620,7 @@ export class SpeechService {
         type: provider.type,
         protocol: provider.protocol,
         hasKey: true,
+        baseUrl: this.providerBaseUrl(provider),
         ...presetFor(provider.type),
       }))
       .sort((a, b) => a.name.localeCompare(b.name));

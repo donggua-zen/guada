@@ -70,7 +70,22 @@ const brokenProvider = {
   apiKey: '',
 };
 
-const allProviders = [openaiProvider, deepseekProvider, brokenProvider];
+const responsesProvider = {
+  id: 'responses',
+  name: 'Responses',
+  type: 'openai-response',
+  protocol: 'openai-response',
+  apiUrl: 'https://api.openai.com/v1',
+  apiKey: 'sk-responses',
+  enabled: true,
+};
+
+const allProviders = [
+  openaiProvider,
+  deepseekProvider,
+  brokenProvider,
+  responsesProvider,
+];
 
 function createProviderStore() {
   return {
@@ -168,6 +183,7 @@ function createDualKeyEngine(): SpeechEngine {
         default: 'https://api.deepseek.com',
         appliesTo: ['asr', 'tts'],
         showWhen: { key: 'credentialMode', equals: ['manual'] },
+        requiredWhen: { key: 'credentialMode', equals: ['manual'] },
       },
     ],
     transcribe: async (request) => ({
@@ -231,25 +247,52 @@ describe('normalizeSpeechSettings', () => {
     expect(settings.engineConfigs).toEqual({});
   });
 
-  it('旧的 openai-compatible / provider 直选配置回落，不再指向已删除引擎', () => {
+  it('忽略旧版直选字段，只以 engineConfigs 为准', () => {
     const settings = normalizeSpeechSettings({
       asrEnabled: true,
-      asrEngineId: 'openai-compatible',
-      asrProviderId: 'openai',
-      asrModel: 'whisper-1',
+      asrProviderId: 'stale-provider',
+      asrModel: 'legacy-asr-model',
       ttsEnabled: true,
       ttsEngine: 'provider',
-      ttsEngineId: 'openai-compatible',
+      ttsProviderId: 'stale-provider',
+      ttsModel: 'legacy-tts-model',
       engineConfigs: {
-        'openai-compatible': { providerId: 'openai' },
+        'openai-compatible': { providerId: 'current-provider' },
         'deepseek-speech': { credentialMode: 'manual' },
       },
     });
     expect(settings.asrEngineId).toBeNull();
     expect(settings.ttsEngineId).toBe('browser');
-    expect(settings.engineConfigs['openai-compatible']).toBeUndefined();
+    expect(settings.engineConfigs['openai-compatible']).toEqual({
+      providerId: 'current-provider',
+    });
     expect(settings.engineConfigs['deepseek-speech']).toEqual({
       credentialMode: 'manual',
+    });
+  });
+
+  it('已保存的引擎供应商不被旧版直选字段覆盖', () => {
+    const settings = normalizeSpeechSettings({
+      asrProviderId: 'stale-provider',
+      ttsProviderId: 'stale-provider',
+      asrEngineId: 'deepseek-speech',
+      ttsEngineId: 'openai-compatible',
+      engineConfigs: {
+        'openai-compatible': {
+          providerId: 'current-provider',
+          asrModel: 'whisper-1',
+          ttsModel: 'tts-1',
+        },
+        'deepseek-speech': { providerId: 'deepseek' },
+      },
+    });
+    expect(settings.engineConfigs['openai-compatible']).toEqual({
+      providerId: 'current-provider',
+      asrModel: 'whisper-1',
+      ttsModel: 'tts-1',
+    });
+    expect(settings.engineConfigs['deepseek-speech']).toEqual({
+      providerId: 'deepseek',
     });
   });
 
@@ -343,6 +386,32 @@ describe('speech.util', () => {
 });
 
 describe('SpeechService catalog / 双凭据', () => {
+  it('供应商地址提示：OpenAI 协议用 apiUrl，其它协议只取 origin', async () => {
+    const anthropicProvider = {
+      ...openaiProvider,
+      id: 'relay-anthropic',
+      name: 'Relay',
+      type: 'custom',
+      protocol: 'anthropic',
+      apiUrl: 'https://relay.example.com/api/anthropic/v1',
+    };
+    const service = new SpeechService(
+      createStorage({}) as never,
+      {
+        listEnabledProviders: () => [openaiProvider, anthropicProvider],
+        getProvider: (id: string) =>
+          [openaiProvider, anthropicProvider].find((p) => p.id === id),
+      } as never,
+      createRegistry(),
+    );
+    const catalog = await service.getCatalog();
+    const byId = new Map(catalog.providers.map((p) => [p.id, p]));
+    expect(byId.get('openai')?.baseUrl).toBe('https://api.openai.com/v1');
+    expect(byId.get('relay-anthropic')?.baseUrl).toBe(
+      'https://relay.example.com',
+    );
+  });
+
   it('空设置默认关闭，插件引擎可用但未选择', async () => {
     const { service } = createService({}, [createFixtureEngine(), createDualKeyEngine()]);
     const catalog = await service.getCatalog();
@@ -398,6 +467,43 @@ describe('SpeechService catalog / 双凭据', () => {
     expect(result.text).toBe('via-manual:sk-manual');
   });
 
+  it('requiredWhen 成立时字段变为必填，条件不成立时不校验', async () => {
+    const engine = createDualKeyEngine();
+    const { service: providerService } = createService(
+      {
+        asrEnabled: true,
+        asrEngineId: 'dual-engine',
+        engineConfigs: {
+          'dual-engine': { credentialMode: 'provider', providerId: 'deepseek' },
+        },
+      },
+      [engine],
+    );
+    let catalog = await providerService.getCatalog();
+    expect(
+      catalog.asr.engines.find((e) => e.id === 'dual-engine')?.missingFields,
+    ).toEqual([]);
+
+    const { service: manualService } = createService(
+      {
+        asrEnabled: true,
+        asrEngineId: 'dual-engine',
+        engineConfigs: {
+          'dual-engine': {
+            credentialMode: 'manual',
+            apiKey: 'sk-manual',
+            baseUrl: '',
+          },
+        },
+      },
+      [engine],
+    );
+    catalog = await manualService.getCatalog();
+    expect(
+      catalog.asr.engines.find((e) => e.id === 'dual-engine')?.missingFields,
+    ).toEqual(['baseUrl']);
+  });
+
   it('manual 模式缺少 apiKey 时只报 apiKey；隐藏 provider 不参与校验', async () => {
     const engine = createDualKeyEngine();
     engine.capabilities.asr!.requiredConfig = ['providerId', 'apiKey'];
@@ -418,6 +524,46 @@ describe('SpeechService catalog / 双凭据', () => {
     const option = catalog.asr.engines.find((e) => e.id === 'dual-engine');
     expect(option?.available).toBe(false);
     expect(option?.missingFields).toEqual(['apiKey']);
+  });
+
+  it('插件可用 providerProtocols 声明所需协议', async () => {
+    const engine = createFixtureEngine();
+    engine.configFields[0] = {
+      key: 'providerId',
+      type: 'provider',
+      required: true,
+      providerProtocols: ['openai-response'],
+    };
+
+    const { service } = createService(
+      {
+        asrEnabled: true,
+        asrEngineId: 'fixture-engine',
+        engineConfigs: {
+          'fixture-engine': { providerId: 'responses', asrModel: 'whisper-1' },
+        },
+      },
+      [engine],
+    );
+    const catalog = await service.getCatalog();
+    expect(catalog.asr.ready).toBe(true);
+
+    const { service: rejected } = createService(
+      {
+        asrEnabled: true,
+        asrEngineId: 'fixture-engine',
+        engineConfigs: {
+          'fixture-engine': { providerId: 'openai', asrModel: 'whisper-1' },
+        },
+      },
+      [engine],
+    );
+    const rejectedCatalog = await rejected.getCatalog();
+    expect(rejectedCatalog.asr.ready).toBe(false);
+    expect(
+      rejectedCatalog.asr.engines.find((e) => e.id === 'fixture-engine')
+        ?.missingFields,
+    ).toEqual(['providerId']);
   });
 
   it('浏览器朗读启用即 ready，不依赖后端引擎', async () => {

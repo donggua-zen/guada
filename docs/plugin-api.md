@@ -285,8 +285,17 @@ api.registerSpeechEngine({
 字段语义：
 
 - `required` 与 `capability.requiredConfig` 取并集，且**只在字段可见时校验**；
+- `requiredWhen` 在条件成立时把该字段变为必填（字段本身仍需可见），用于联动必填，
+  例如「手动填写 API Key」时必须填写 API 地址；
 - `appliesTo` 不匹配或 `showWhen` 不成立时，前端不渲染、后端不校验、不解析 provider；
 - `showWhen.key` 必须引用同一引擎 `configFields` 中存在的字段；
+- `type: "segmented"` 渲染为胶囊分段切换（适合凭据来源这类 2-3 个短选项），必须提供 `options`；
+  选项较多时改用 `type: "select"`；
+- 文本字段可声明 `placeholderFrom: "providerBaseUrl"`：设置页会把占位提示替换为按所选供应商
+  推导的基地址（`openai` / `openai-response` 用其 `apiUrl`，其它协议只取 origin）；
+- `type: "provider"` 字段可用 `providerTypes`（按供应商 type）、`providerProtocols`（按 wire 协议，如
+  `openai` / `openai-response`）、`excludeProviderTypes`（排除 type）声明筛选条件；
+  **三项都不声明时接受所有已启用且配置了 `apiUrl + apiKey` 的供应商**；
 - `type: "password"` 的值在 `/speech/catalog` 中以 `__SPEECH_SECRET_KEEP__` 哨兵下发，
   前端原样回传表示保留旧值。
 

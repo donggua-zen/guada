@@ -99,6 +99,8 @@ export interface SpeechProviderOption extends SpeechProviderPreset {
   type: string;
   protocol: string;
   hasKey: boolean;
+  /** 语音接口基地址提示（openai 协议用 apiUrl，其它协议取 origin） */
+  baseUrl: string;
 }
 
 /** catalog 中的引擎选项（配置已脱敏） */

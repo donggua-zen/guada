@@ -633,8 +633,16 @@ function providerOptions(field: SpeechEngineConfigField): SpeechProviderOption[]
     ) {
       return false;
     }
-    if (!field.providerTypes || field.providerTypes.length === 0) return true;
-    return field.providerTypes.includes(provider.type);
+    if (field.providerTypes && field.providerTypes.length > 0) {
+      return field.providerTypes.includes(provider.type);
+    }
+    if (
+      field.providerProtocols &&
+      field.providerProtocols.length > 0
+    ) {
+      return field.providerProtocols.includes(provider.protocol);
+    }
+    return true;
   });
 }
 

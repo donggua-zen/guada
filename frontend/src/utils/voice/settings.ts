@@ -7,10 +7,8 @@ import type { SpeechEngineConfigField } from "@/services/modules/speech.api";
  * 与后端 DEFAULT_SPEECH_SETTINGS / normalizeSpeechSettings 保持同构：
  * 两端都做归一化，避免旧配置 / 手工改文件把非法值带进 UI 或请求。
  *
- * openai-compatible 内置引擎已删除：
- * - 旧 asrProviderId/asrModel 与 ttsEngine='provider' 不再映射到该引擎；
- * - ASR 回落为未选择，TTS 回落为浏览器；
- * - 清理历史遗留的 openai-compatible 选择与配置。
+ * 引擎选择与私有配置只以 asrEngineId / ttsEngineId / engineConfigs 为准，
+ * 旧版直选字段（asrProviderId、ttsEngine 等）不再读取。
  */
 export const DEFAULT_SPEECH_SETTINGS: Required<SpeechGroupSettings> = {
   asrEnabled: false,
@@ -81,15 +79,8 @@ export function normalizeVoiceSettings(
   const language = asString(source.asrLanguage);
   const engineConfigs = sanitizeEngineConfigs(source.engineConfigs);
 
-  delete engineConfigs["openai-compatible"];
-
-  let asrEngineId = asString(source.asrEngineId) || null;
-  if (asrEngineId === "openai-compatible") asrEngineId = null;
-
-  let ttsEngineId = asString(source.ttsEngineId) || "browser";
-  if (ttsEngineId === "openai-compatible" || ttsEngineId === "provider") {
-    ttsEngineId = "browser";
-  }
+  const asrEngineId = asString(source.asrEngineId) || null;
+  const ttsEngineId = asString(source.ttsEngineId) || "browser";
 
   return {
     asrEnabled:

@@ -1002,13 +1002,13 @@ export default {
     languageAutoOnly: '该引擎自动识别语言，无需选择',
     engineFields: {
       credentialMode: '凭据来源',
-      credentialModeDesc: '选择复用已配置的供应商，或单独填写 API Key',
+      credentialModeDesc: '选择复用已配置的供应商，或单独填写 API Key 与 API 地址',
       providerId: '供应商',
       providerIdDesc: '复用「模型供应商」中已配置的供应商实例',
       apiKey: 'API Key',
       apiKeyDesc: '仅保存在本机语音设置中，不会下发到前端',
       baseUrl: 'API 地址',
-      baseUrlDesc: '留空使用官方地址；可改为代理地址',
+      baseUrlDesc: '「使用供应商」时可留空，自动使用该供应商的 API 地址（非 OpenAI 协议只取域名）；「手动 Key」时必填',
       asrModel: '识别模型',
       asrModelDesc: '识别使用的模型名',
       ttsModel: '朗读模型',
@@ -1016,15 +1016,17 @@ export default {
     },
     engineFieldOptions: {
       credentialMode: {
-        provider: '使用已配置的供应商',
-        manual: '手动填写 API Key',
+        provider: '使用供应商',
+        manual: '手动 Key',
       },
     },
     engines: {
       browser: '浏览器（系统语音）',
+      'openai-compatible': 'OpenAI 兼容语音',
       'deepseek-speech': 'DeepSeek 语音',
     },
     engineDescriptions: {
+      'openai-compatible': 'OpenAI 兼容语音接口（/v1/audio/speech 与 /v1/audio/transcriptions），支持供应商或手动 Key。',
       'deepseek-speech': 'DeepSeek 官方 /v1/tools/asr 与 /v1/tools/tts；支持供应商 Key 或手动 API Key。',
     },
     costHint: '云端识别与合成为按量计费，不会自动重试。',
