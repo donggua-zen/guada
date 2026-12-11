@@ -19,9 +19,10 @@
  *                          → 绝对路径副本，使 adapter 侧的 fileBlockToText 无需会话上下文；
  *                          存储层仍保留相对引用（工作目录迁移后仍可重新桥接）
  *   4. reasoning-policy   — 无思考能力 → 剥离全部 reasoning；有思考能力 →
- *                          逐消息按产出模型判定：同模型保真保留（含签名），
- *                          跨模型/来源未知降级（保留文本、剥离签名）；
- *                          replayReasoningHistory=false 时仅当前轮保留
+ *                          逐消息按产出身份（provider + protocol + model）判定：
+ *                          同身份保真保留（含签名）；跨模型/来源未知从出站请求中
+ *                          剥离（不回放、不转正文）；replayReasoningHistory=false
+ *                          时仅当前轮保留
  *                          （剥离含 metadata 中的 signature/redactedData 思考私有元数据）
  *   5. empty-content-compat — assistant 空 content 兼容（KIMI 等，重建为 '\n' 文本块）
  */
@@ -34,7 +35,7 @@ import {
 } from '../../common/types/conversation.types';
 import { resolveModelVisiblePath, resolveRefPhysicalPath, normalizeRefType } from '../llm-core/utils/attachment.util';
 import { kbRefsToText } from '../../common/utils/kb-ref.util';
-import { isSameReasoningModel } from '../llm-core/thinking/reasoning-relay';
+import { isSameReasoningIdentity } from '../llm-core/thinking/reasoning-relay';
 
 // 模型族判定已迁至 llm-core（chat adapter 的 backfill 默认值要用），此处保留原导出路径兼容既有引用。
 export { isFullReasoningRelayModel } from '../llm-core/thinking/reasoning-relay';
@@ -55,7 +56,7 @@ export interface TransformContext {
   reasoningCapable: boolean;
   /**
    * 历史思考回传策略（compat.replayReasoningHistory）：
-   * - true（缺省）= 同模型全量回传、跨模型降级为无签名文本；
+   * - true（缺省）= 同身份全量回传；跨模型/来源未知从出站请求中省略；
    * - false = 仅当前轮保留（旧行为）。
    */
   replayReasoningHistory?: boolean;
@@ -65,9 +66,11 @@ export interface TransformContext {
    * 缺省/为 null 时全部视为最后一轮（保守回退）。
    */
   currentTurnId?: string | null;
-  /** 供应商协议（'openai' | 'anthropic' | 'gemini' ...，仅日志/未来分支用） */
+  /** 供应商协议（providerId + protocol + modelName 组成逐消息身份） */
   providerProtocol?: string;
-  /** 当前请求的模型名：与每条 assistant 消息的产出模型比较（同模型保真/跨模型降级） */
+  /** 当前请求的供应商实例 id（与 protocol/modelName 组成逐消息身份） */
+  providerId?: string;
+  /** 当前请求的模型名：与每条 assistant 消息的产出模型比较（同身份保真/跨模型省略） */
   modelName?: string;
   /**
    * 会话工作目录的绝对路径。'workspace' 形态的附件引用（会话工作目录内的相对引用）
@@ -265,10 +268,11 @@ export const filePathBridgeStep: TransformStep = {
  * - 模型无思考能力（reasoningCapable=false）→ 剥离全部 reasoning 块与私有元数据；
  * - replayReasoningHistory=false（显式关闭）→ 仅最后一轮（turnId === currentTurnId）
  *   保留，历史轮次剥离；currentTurnId 缺省时全部视为最后一轮（保守回退）；
- * - 默认（同模型全量）→ 逐 assistant 消息比较产出模型与当前模型：
- *     · 同模型 → 原样保留（含 signature/redactedData，保真回放）；
- *     · 跨模型/来源未知 → 保留 reasoning 文本，剥离 signature/redactedData
- *       （降级回放：chat 发 reasoning_content，anthropic 改走可见文本）。
+ * - 默认（同身份全量）→ 逐 assistant 消息比较产出身份与当前身份
+ *   （providerId + protocol + modelName）：
+ *     · 同身份 → 原样保留（含 signature/redactedData，保真回放）；
+ *     · 跨模型/来源未知 → **剥离 reasoning 块与私有元数据**（出站省略；
+ *       绝不降级为可见正文，否则模型会把上一轮思考当成自己说过的正文）；
  * - 修复复位标记（metadata.reasoningReplayReset）：标记之前的历史推理一律
  *   降级（保留文本、剥离签名/密文），标记及之后按正常策略——签名/密文被
  *   上游判定失效后无法恢复，只能让旧前缀永久降级。
@@ -281,20 +285,37 @@ export const filePathBridgeStep: TransformStep = {
  * 仅对其来源模型有效；残留会让 anthropic.adapter 继续注入 thinking/redacted_thinking。
  */
 /**
- * 复位标记是否作用于当前协议。
+ * 复位标记是否作用于当前请求。
  *
  * - legacy `true`：无协议信息，按全局复位处理；
  * - 对象：`protocol` 与当前供应商协议一致才生效；协议未知时不做门控。
+ * - 带 `providerId` / `modelName` 作用域时，要求当前身份完整且一致，
+ *   避免同名跨供应商时把别的供应商历史一并降级。
  */
 function matchesReasoningReplayReset(
   marker: unknown,
-  protocol: string | undefined,
+  ctx: Pick<TransformContext, 'providerProtocol' | 'providerId' | 'modelName'>,
 ): boolean {
   if (marker === true) return true;
   if (!marker || typeof marker !== 'object') return false;
-  const markerProtocol = (marker as { protocol?: unknown }).protocol;
-  if (typeof markerProtocol !== 'string' || !protocol) return true;
-  return markerProtocol === protocol;
+  const m = marker as {
+    protocol?: unknown;
+    providerId?: unknown;
+    modelName?: unknown;
+  };
+  if (typeof m.protocol === 'string' && ctx.providerProtocol) {
+    if (m.protocol !== ctx.providerProtocol) return false;
+  }
+  const scopedProvider =
+    typeof m.providerId === 'string' && m.providerId ? m.providerId : undefined;
+  const scopedModel =
+    typeof m.modelName === 'string' && m.modelName ? m.modelName : undefined;
+  if (scopedProvider || scopedModel) {
+    if (!ctx.providerId || !ctx.modelName) return false;
+    if (scopedProvider && scopedProvider !== ctx.providerId) return false;
+    if (scopedModel && scopedModel !== ctx.modelName) return false;
+  }
+  return true;
 }
 
 export const reasoningPolicyStep: TransformStep = {
@@ -369,10 +390,11 @@ export const reasoningPolicyStep: TransformStep = {
       const msg = messages[i];
       if (msg.role !== 'assistant') continue;
       if (
-        matchesReasoningReplayReset(
-          msg.metadata?.reasoningReplayReset,
-          ctx.providerProtocol,
-        )
+        matchesReasoningReplayReset(msg.metadata?.reasoningReplayReset, {
+          providerProtocol: ctx.providerProtocol,
+          providerId: ctx.providerId,
+          modelName: ctx.modelName,
+        })
       ) {
         resetIndex = i;
       }
@@ -385,12 +407,17 @@ export const reasoningPolicyStep: TransformStep = {
       if (ctx.replayReasoningHistory === false && !isCurrentTurn(msg)) {
         return stripReasoning(msg);
       }
+      const sameIdentity = isSameReasoningIdentity(msg, {
+        providerId: ctx.providerId,
+        protocol: ctx.providerProtocol,
+        modelName: ctx.modelName,
+      });
+      // 跨模型/来源未知优先于复位水位：不属于当前模型的思考一律从出站省略，
+      // 不因为历史上发生过签名修复就重新降级成文本。
+      if (!sameIdentity) return stripReasoning(msg);
       // 复位边界优先于“当前轮保留”：同一轮内修复前产生的推理也必须降级
       if (index < resetIndex) return degradeReasoning(msg);
-      if (ctx.replayReasoningHistory === false) return msg;
-      return isSameReasoningModel(msg, ctx.modelName)
-        ? msg
-        : degradeReasoning(msg);
+      return msg;
     });
   },
 };

@@ -1315,9 +1315,15 @@ export class AgentEngine {
               };
             }
 
-            // 消息级事件直通：messageId 关联所属 assistant 消息，turnId 关联回合外壳
+            // 消息级事件直通：messageId 关联所属 assistant 消息，turnId 关联回合外壳。
+            // finish.reasoningItems 是回放密文/完整 item，仅组装器与持久化需要；
+            // 不广播给前端（客户端不消费，且会把大体积密文塞进 SSE）。
+            const broadcastChunk =
+              chunk.type === "finish" && chunk.reasoningItems?.length
+                ? { ...chunk, reasoningItems: undefined }
+                : chunk;
             await sessionContext.publishStream({
-              ...chunk,
+              ...broadcastChunk,
               messageId,
               turnId,
             } as SessionStreamEvent);
@@ -1414,9 +1420,18 @@ export class AgentEngine {
         // 因此用 preserveRawArguments（不把半截 JSON 修成 {}）。
         assistantMessage = assembler.toMessage({
           id: messageId,
+          provider: modelConfig.provider?.id,
           model: modelConfig.modelName,
           extraMetadata: {
             modelName: modelConfig.modelName,
+            // 逐消息产出身份：跨模型/跨供应商回放判定依赖这三个字段，
+            // 缺任一项都按「来源未知」处理（出站省略思考）。
+            ...(modelConfig.provider?.id
+              ? { providerId: modelConfig.provider.id }
+              : {}),
+            ...(modelConfig.provider?.protocol
+              ? { providerProtocol: modelConfig.provider.protocol }
+              : {}),
           },
           preserveRawArguments:
             preserveRawArguments || streamFailure !== undefined,

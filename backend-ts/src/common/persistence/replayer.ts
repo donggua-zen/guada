@@ -678,7 +678,11 @@ export function assistantMessageFromData(data: AssistantMessageData, time: numbe
     id: cid,
     role: 'assistant',
     kind: 'model',
-    source: { kind: 'model', provider: String(meta.provider ?? ''), model: String(meta.modelName ?? '') },
+    source: {
+      kind: 'model',
+      provider: String(meta.providerId ?? meta.provider ?? ''),
+      model: String(meta.modelName ?? ''),
+    },
     metadata: { ...meta },
     content: blocks,
     createdAt: time,

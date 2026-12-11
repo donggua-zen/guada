@@ -48,8 +48,7 @@ export function resolveBackfillReasoningContent(
  * 产出该 assistant 消息的模型名。
  *
  * 实时路径由 BlockAssembler 写入 `source.model`；冷回放由 replayer 从
- * `metadata.modelName` 重建。导入/历史消息可能两者皆空，视为「来源未知」，
- * 按跨模型降级处理（保留文本、剥离签名）。
+ * `metadata.modelName` 重建。导入/历史消息可能两者皆空，视为「来源未知」。
  */
 export function producingModel(
   message: Pick<Message, 'source' | 'metadata'>,
@@ -62,8 +61,74 @@ export function producingModel(
 }
 
 /**
- * 该消息是否由当前请求模型产出（决定思考历史是保真回放还是降级回放）。
- * 只比较模型名：GuaDa 不持久化逐消息 provider/api，导入消息来源也可能缺失。
+ * 消息产出的完整身份（provider + protocol + model）。
+ *
+ * 逐消息持久化：`metadata.providerId` / `metadata.providerProtocol` /
+ * `metadata.modelName`；实时内存态可回退 `source.provider` / `source.model`。
+ * 任一项缺失都视为「来源未知」，不能构成同模型回放。
+ */
+export interface ReasoningModelIdentity {
+  providerId?: string;
+  protocol?: string;
+  modelName?: string;
+}
+
+function nonEmpty(value: unknown): string {
+  return typeof value === 'string' && value ? value : '';
+}
+
+export function producingIdentity(
+  message: Pick<Message, 'source' | 'metadata'>,
+): ReasoningModelIdentity {
+  const meta = (message.metadata ?? {}) as {
+    providerId?: unknown;
+    providerProtocol?: unknown;
+    modelName?: unknown;
+  };
+  const sourceProvider =
+    message.source?.kind === 'model' ? message.source.provider : '';
+  const sourceModel =
+    message.source?.kind === 'model' ? message.source.model : '';
+  return {
+    providerId: nonEmpty(meta.providerId) || nonEmpty(sourceProvider),
+    protocol: nonEmpty(meta.providerProtocol),
+    modelName: nonEmpty(meta.modelName) || nonEmpty(sourceModel),
+  };
+}
+
+/**
+ * 该消息是否由当前请求的同一模型产出（provider + protocol + model 全部一致）。
+ *
+ * 缺任一项（老消息 / 导入消息 / 当前供应商信息不全）→ false，按跨模型处理。
+ * 调用方据此决定「原生回放」还是「从出站请求中省略思考」。
+ */
+export function isSameReasoningIdentity(
+  message: Pick<Message, 'source' | 'metadata'>,
+  current: ReasoningModelIdentity | undefined,
+): boolean {
+  if (
+    !current?.providerId ||
+    !current.protocol ||
+    !current.modelName
+  ) {
+    return false;
+  }
+  const producer = producingIdentity(message);
+  if (!producer.providerId || !producer.protocol || !producer.modelName) {
+    return false;
+  }
+  return (
+    producer.providerId === current.providerId &&
+    producer.protocol === current.protocol &&
+    producer.modelName === current.modelName
+  );
+}
+
+/**
+ * 该消息是否由当前请求模型产出（仅按模型名，兼容旧调用方）。
+ *
+ * 新代码应使用 {@link isSameReasoningIdentity}：只比模型名无法区分
+ * 同名模型跨 provider / 跨协议。
  */
 export function isSameReasoningModel(
   message: Pick<Message, 'source' | 'metadata'>,

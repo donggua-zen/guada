@@ -125,6 +125,12 @@ export interface ReasoningReplayItem {
   encryptedContent?: string;
   /** 可展示的推理摘要（回放时作为 summary_text 附带） */
   summary?: string;
+  /**
+   * 完整 reasoning item（上游 output_item.done / completed 的原样 JSON）。
+   * summary-only item 也允许保存并原样回放；没有该字段时才回退到
+   * itemId/encryptedContent/summary 的旧形态。
+   */
+  item?: Record<string, unknown>;
 }
 
 /**
@@ -139,6 +145,12 @@ export interface ReasoningReplayReset {
   protocol: string;
   /** 诊断原因（invalid_signature / invalid_encrypted_content 等） */
   reason: string;
+  /**
+   * 复位作用域（可选）：缺省 = 只按 protocol 生效（兼容旧标记）；
+   * 声明后仅对该 provider/model 产出的历史生效，避免同名跨供应商误伤。
+   */
+  providerId?: string;
+  modelName?: string;
 }
 
 /** 模型请求的工具调用 */

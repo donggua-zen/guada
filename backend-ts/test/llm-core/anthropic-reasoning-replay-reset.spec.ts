@@ -127,7 +127,7 @@ describe('isInvalidThinkingSignatureError', () => {
 });
 
 describe('Anthropic 适配器：前缀摘要与签名降级', () => {
-  it('digest 匹配 → 回传 thinking；不匹配/缺失/强制关闭 → 降级为文本', async () => {
+  it('digest 匹配 → 回传 thinking；不匹配/缺失/强制关闭 → 省略思考', async () => {
     const adapter = makeAdapter();
     const messages = [userMsg(), assistantMsg({ signature: 'sig_1' })];
     const prefix = prefixFor(messages);
@@ -149,7 +149,7 @@ describe('Anthropic 适配器：前缀摘要与签名降级', () => {
     });
     expect(mismatched[1].content[0]).toEqual({
       type: 'text',
-      text: 'think',
+      text: 'answer',
     });
 
     const missing = [userMsg(), assistantMsg({ signature: 'sig_1' })];
@@ -157,13 +157,35 @@ describe('Anthropic 适配器：前缀摘要与签名降级', () => {
       prefixDigests: prefixFor(missing).digests,
       replaySignatures: true,
     });
-    expect(missingOut[1].content[0]).toEqual({ type: 'text', text: 'think' });
+    expect(missingOut[1].content[0]).toEqual({ type: 'text', text: 'answer' });
 
     const forcedOut: any[] = await adapter.formatMessages(messages, {
       prefixDigests: prefix.digests,
       replaySignatures: false,
     });
-    expect(forcedOut[1].content[0]).toEqual({ type: 'text', text: 'think' });
+    expect(forcedOut[1].content[0]).toEqual({ type: 'text', text: 'answer' });
+  });
+
+  it('allowEmptySignature=true 且无签名 → 空 signature thinking；修复重试仍省略', async () => {
+    const adapter = makeAdapter();
+    const messages = [userMsg(), assistantMsg({})];
+
+    const out: any[] = await adapter.formatMessages(messages, {
+      allowEmptySignature: true,
+      replaySignatures: true,
+    });
+    expect(out[1].content[0]).toEqual({
+      type: 'thinking',
+      thinking: 'think',
+      signature: '',
+    });
+
+    // 签名被拒后的修复重试：即使 allowEmptySignature=true 也不再发 thinking
+    const retry: any[] = await adapter.formatMessages(messages, {
+      allowEmptySignature: true,
+      replaySignatures: false,
+    });
+    expect(retry[1].content[0]).toEqual({ type: 'text', text: 'answer' });
   });
 
   it('只有 redacted thinking 且失配 → [Thinking removed] 占位', async () => {
@@ -218,12 +240,14 @@ describe('Anthropic 适配器：签名拒绝后的一次性修复', () => {
     expect(calls).toHaveLength(2);
     expect(JSON.stringify(calls[0].messages)).toContain('"type":"thinking"');
     expect(JSON.stringify(calls[1].messages)).not.toContain('"type":"thinking"');
-    expect(JSON.stringify(calls[1].messages)).toContain('think');
+    expect(JSON.stringify(calls[1].messages)).not.toContain('think');
 
     const finish = chunks.find((c) => c.type === 'finish');
     expect(finish.reasoningReplayReset).toEqual({
       protocol: 'anthropic',
       reason: 'invalid_signature',
+      providerId: 'p1',
+      modelName: 'claude-opus-5',
     });
     expect(finish.anthropicPrefixDigest).toMatch(/^[0-9a-f]{64}$/);
   });

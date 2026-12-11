@@ -22,6 +22,9 @@ function assistantWithEncrypted(): Message {
     kind: 'model',
     source: { kind: 'model', provider: 'p', model: 'gpt-5.6' },
     metadata: {
+      providerId: 'p',
+      providerProtocol: 'openai-response',
+      modelName: 'gpt-5.6',
       reasoningItems: [
         {
           itemId: 'rs_1',
@@ -104,7 +107,14 @@ describe('Responses 加密推理捕获', () => {
 
     const finish = chunks.find((c) => c.type === 'finish');
     expect(finish.reasoningItems).toEqual([
-      { itemId: 'rs_1', encryptedContent: 'enc_1', summary: '想一下' },
+      {
+        item: {
+          type: 'reasoning',
+          id: 'rs_1',
+          encrypted_content: 'enc_1',
+          summary: [{ type: 'summary_text', text: '想一下' }],
+        },
+      },
     ]);
     expect(chunks.some((c) => c.type === 'block_end' && c.block.type === 'reasoning')).toBe(true);
     expect(chunks.some((c) => c.type === 'block_end' && c.block.type === 'text')).toBe(true);
@@ -146,7 +156,9 @@ describe('Responses 加密推理捕获', () => {
       ),
     );
     expect(chunks.find((c) => c.type === 'finish').reasoningItems).toEqual([
-      { itemId: 'rs_9', encryptedContent: 'enc_9' },
+      {
+        item: { type: 'reasoning', id: 'rs_9', encrypted_content: 'enc_9' },
+      },
     ]);
   });
 
@@ -170,8 +182,33 @@ describe('Responses 加密推理捕获', () => {
       }),
     );
     expect(chunks.find((c) => c.type === 'finish').reasoningItems).toEqual([
-      { itemId: 'rs_2', encryptedContent: 'enc_2', summary: '摘要' },
+      {
+        item: {
+          type: 'reasoning',
+          id: 'rs_2',
+          encrypted_content: 'enc_2',
+          summary: [{ type: 'summary_text', text: '摘要' }],
+        },
+      },
     ]);
+  });
+
+  it('非流式：无 summary/密文的空 reasoning item 不落库', async () => {
+    const adapter: any = makeAdapter();
+    const chunks = await collect(
+      adapter.handleNonStreamResponse({
+        output: [
+          { type: 'reasoning', id: 'rs_empty', summary: [] },
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: '答' }],
+          },
+        ],
+      }),
+    );
+    const finish = chunks.find((c) => c.type === 'finish');
+    expect(finish.reasoningItems).toBeUndefined();
   });
 });
 
@@ -258,6 +295,8 @@ describe('Responses 加密内容被拒后的一次性降级重试', () => {
     expect(finish?.reasoningReplayReset).toEqual({
       protocol: 'openai-response',
       reason: 'invalid_encrypted_content',
+      providerId: 'p',
+      modelName: 'gpt-5.6',
     });
   });
 
@@ -287,6 +326,119 @@ describe('Responses 加密内容被拒后的一次性降级重试', () => {
       }),
     );
     expect(chunks.find((c) => c.type === 'finish')?.reasoningReplayReset).toBeUndefined();
+  });
+
+  it('include 参数不支持 → 去掉 include/回放重试一次，且不写复位标记', async () => {
+    const adapter: any = makeAdapter();
+    const calls: any[] = [];
+    adapter.createClient = () => ({
+      responses: {
+        create: async (body: any) => {
+          calls.push(body);
+          if (calls.length === 1) {
+            const error: any = new Error('Unsupported parameter: include');
+            error.status = 400;
+            throw error;
+          }
+          return {
+            output: [
+              {
+                type: 'message',
+                role: 'assistant',
+                content: [{ type: 'output_text', text: 'ok' }],
+              },
+            ],
+          };
+        },
+      },
+    });
+
+    const chunks = await collect(
+      adapter.chatCompletion({
+        model: 'gpt-5.6',
+        messages: [assistantWithEncrypted()],
+        stream: false,
+        thinkingEffort: 'high',
+        providerConfig: { id: 'p', apiKey: 'k' },
+      }),
+    );
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0].include).toEqual(['reasoning.encrypted_content']);
+    expect(calls[1].include).toBeUndefined();
+    expect(JSON.stringify(calls[1].input)).not.toContain('enc_1');
+    expect(
+      chunks.find((c) => c.type === 'finish')?.reasoningReplayReset,
+    ).toBeUndefined();
+  });
+
+  it('include 不支持会被记忆：同一 provider:model 后续请求不再试探', async () => {
+    const adapter: any = makeAdapter();
+    const calls: any[] = [];
+    adapter.createClient = () => ({
+      responses: {
+        create: async (body: any) => {
+          calls.push(body);
+          if (calls.length === 1) {
+            const error: any = new Error("Unknown parameter: 'include'");
+            error.status = 400;
+            throw error;
+          }
+          return {
+            output: [
+              {
+                type: 'message',
+                role: 'assistant',
+                content: [{ type: 'output_text', text: 'ok' }],
+              },
+            ],
+          };
+        },
+      },
+    });
+
+    const params = {
+      model: 'gpt-5.6',
+      messages: [assistantWithEncrypted()],
+      stream: false,
+      thinkingEffort: 'high',
+      providerConfig: { id: 'p', apiKey: 'k' },
+    };
+    await collect(adapter.chatCompletion(params));
+    expect(calls).toHaveLength(2);
+
+    await collect(adapter.chatCompletion(params));
+    expect(calls).toHaveLength(3);
+    expect(calls[2].include).toBeUndefined();
+    expect(JSON.stringify(calls[2].input)).not.toContain('enc_1');
+  });
+
+  it('5xx 即使文案像 include 不支持也不触发修复重试', async () => {
+    const adapter: any = makeAdapter();
+    let calls = 0;
+    adapter.createClient = () => ({
+      responses: {
+        create: async () => {
+          calls++;
+          const error: any = new Error('Unsupported parameter: include');
+          error.status = 500;
+          throw error;
+        },
+      },
+    });
+
+    await expect(
+      collect(
+        adapter.chatCompletion({
+          model: 'gpt-5.6',
+          messages: [assistantWithEncrypted()],
+          stream: false,
+          thinkingEffort: 'high',
+          providerConfig: { id: 'p', apiKey: 'k' },
+        }),
+      ),
+    ).rejects.toBeTruthy();
+    expect(calls).toBe(1);
   });
 
   it('非加密类 400 不触发修复重试', async () => {

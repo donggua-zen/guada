@@ -194,14 +194,15 @@ export class AnthropicAdapter implements IProtocolAdapter {
     /**
      * 构建一次请求体。
      *
-     * replaySignatures=false 用于签名被上游拒绝后的修复重试：历史 reasoning
-     * 降级为可见文本，不再发送 thinking/redacted_thinking。
+     * replaySignatures=false 用于签名被上游拒绝后的修复重试：丢弃历史
+     * thinking/redacted_thinking（不再发送签名，也不降级为可见文本）。
      */
     const buildRequest = async (replaySignatures: boolean) => {
       // system 为请求 envelope 独立字段（Anthropic 顶层 system 槽）
       const anthropicMessages = await this.formatMessages(params.messages, {
         prefixDigests: prefix.digests,
         replaySignatures,
+        allowEmptySignature: compat.allowEmptySignature === true,
       });
 
       const requestParams: Anthropic.MessageCreateParams = {
@@ -281,6 +282,10 @@ export class AnthropicAdapter implements IProtocolAdapter {
               reasoningReplayReset: {
                 protocol: this.protocol,
                 reason: "invalid_signature",
+                ...(params.providerConfig?.id
+                  ? { providerId: params.providerConfig.id }
+                  : {}),
+                ...(params.model ? { modelName: params.model } : {}),
               },
             }
           : {}),
@@ -661,6 +666,8 @@ export class AnthropicAdapter implements IProtocolAdapter {
       prefixDigests?: string[];
       /** false = 本次修复重试强制不发送任何签名 thinking */
       replaySignatures?: boolean;
+      /** 同模型但缺签名时，是否发送空 signature 的 thinking（缺省 false = 省略） */
+      allowEmptySignature?: boolean;
     },
   ): Promise<Anthropic.Messages.MessageParam[]> {
     const result: Anthropic.Messages.MessageParam[] = [];
@@ -697,7 +704,8 @@ export class AnthropicAdapter implements IProtocolAdapter {
       if (msg.role === "assistant") {
         const blocks: any[] = [];
 
-        // reasoning：有签名回传 thinking；无签名（跨模型降级/流中断/前缀失配）降级为可见文本。
+        // reasoning：有签名回传 thinking；无签名（跨模型/流中断/前缀失配）
+        // 默认省略（allowEmptySignature 例外），绝不降级为可见正文。
         // thinking/redacted_thinking 能否回传由 L1 reasoning 管线与前缀摘要共同决定：
         // 前缀失配（含存量消息无摘要）时签名已失效，必须丢弃并降级，否则上游 400。
         const rawSignature = msg.metadata?.signature;
@@ -745,11 +753,21 @@ export class AnthropicAdapter implements IProtocolAdapter {
             thinking: reasoningText,
             signature,
           });
-        } else if (reasoningText) {
-          // 无签名思考不能作为 thinking 块回传（官方要求签名），降级为可见文本，
-          // unsigned thinking 不能带签名 → 降级为可见文本。
-          blocks.push({ type: "text", text: reasoningText });
+        } else if (
+          reasoningText &&
+          opts?.allowEmptySignature === true &&
+          opts?.replaySignatures !== false
+        ) {
+          // 显式兼容空签名端点：保留为 thinking（空 signature），不转正文。
+          // replaySignatures=false（签名被拒后的修复重试）时仍彻底跳过 thinking。
+          blocks.push({
+            type: "thinking",
+            thinking: reasoningText,
+            signature: "",
+          });
         }
+        // 无签名且未开启 allowEmptySignature：省略该思考块。
+        // 绝不降级为可见 text——否则下一轮模型会把思考当成正文继续。
         // 如果有 redactedData，原样回传 redacted_thinking block
         if (redactedData) {
           blocks.push({

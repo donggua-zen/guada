@@ -377,6 +377,7 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
       replayReasoningHistory: this.modelConfig.replayReasoningHistory !== false,
       currentTurnId: this.currentTurnId,
       providerProtocol: this.modelConfig.provider?.protocol,
+      providerId: this.modelConfig.provider?.id,
       modelName: this.modelConfig.modelName,
       // 'workspace' 形态附件引用的桥接基准（见 file-path-bridge 步骤）
       workspaceDir: this._workspacePath ?? null,
@@ -391,13 +392,14 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
         ? 'think'
         : 'nothink',
       this.currentTurnId ?? '-',
-      // 同模型判定按模型名比较：切换模型必须重建快照（签名/回传策略随模型变化）。
+      // 同模型身份判定按 providerId + protocol + modelName：切换任一项必须重建快照
       this.modelConfig.modelName ?? '-',
       (this.modelConfig.thinkingEfforts?.length ?? 0) > 0
         ? 'reasoning'
         : 'no-reasoning',
       this.modelConfig.replayReasoningHistory === false ? 'replay-last' : 'replay-all',
       this.modelConfig.provider?.protocol ?? '-',
+      this.modelConfig.provider?.id ?? '-',
       // 工作目录参与指纹：'workspace' 形态附件引用桥接出的绝对路径由它派生，
       // 沿用旧快照会让模型拿到已经失效的路径。
       this._workspacePath ?? '-',

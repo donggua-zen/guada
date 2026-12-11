@@ -23,6 +23,8 @@ export interface ThinkingCompatConfig {
     includeEncryptedReasoning?: boolean
     /** Anthropic 思考字段形态；缺省 adaptive */
     anthropicThinkingMode?: 'adaptive' | 'enabled-effort' | 'enabled-budget' | 'effort-only'
+    /** Anthropic：无签名时是否保留空 signature thinking（缺省省略） */
+    allowEmptySignature?: boolean
     /** false = 任何情况都不发送 temperature */
     supportsTemperature?: boolean
     /** Gemini thinking 参数形态；缺省按模型名判定 */

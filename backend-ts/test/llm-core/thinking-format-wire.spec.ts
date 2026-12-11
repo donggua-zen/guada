@@ -301,17 +301,25 @@ describe('openai adapter thinkingFormat → wire 矩阵', () => {
   describe('OpenAI Responses 侧（无 format，off 也是 effort 值）', () => {
     function buildResponseParams(
       level: string | undefined,
-      extra?: { map?: Record<string, string>; menu?: string[]; includeEncrypted?: boolean },
+      extra?: {
+        map?: Record<string, string>;
+        menu?: string[];
+        includeEncrypted?: boolean;
+        disableEncrypted?: boolean;
+      },
     ): any {
       const adapter = new OpenAIResponseAdapter(makeCapabilityStub(extra));
+      const compat = extra?.disableEncrypted
+        ? { includeEncryptedReasoning: false }
+        : extra?.includeEncrypted
+          ? { includeEncryptedReasoning: true }
+          : {};
       const req = (adapter as any).buildRequestParam({
         model: 'm',
         messages: [],
         stream: false,
         thinkingEffort: level,
-        providerConfig: {
-          compat: extra?.includeEncrypted ? { includeEncryptedReasoning: true } : {},
-        },
+        providerConfig: { compat },
       });
       return req;
     }
@@ -329,13 +337,18 @@ describe('openai adapter thinkingFormat → wire 矩阵', () => {
       const p = buildResponseParams('high', { menu: ['low', 'high'] });
       expect(p.reasoning).toEqual({ effort: 'high', summary: 'auto' });
     });
-    it('includeEncryptedReasoning=true 且本次启用思考 → include 加密推理内容', () => {
+    it('默认请求加密推理内容；显式 false 才关闭', () => {
+      expect(buildResponseParams('high').include).toEqual([
+        'reasoning.encrypted_content',
+      ]);
       expect(buildResponseParams('high', { includeEncrypted: true }).include).toEqual([
         'reasoning.encrypted_content',
       ]);
-      expect(buildResponseParams('high').include).toBeUndefined();
+      expect(
+        buildResponseParams('high', { disableEncrypted: true }).include,
+      ).toBeUndefined();
       // 关闭思考时不 include（非推理请求不需要密文）
-      expect(buildResponseParams('none', { includeEncrypted: true }).include).toBeUndefined();
+      expect(buildResponseParams('none').include).toBeUndefined();
     });
     it('所有 Responses 请求强制 store:false', () => {
       expect(buildResponseParams('high').store).toBe(false);

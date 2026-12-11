@@ -5,8 +5,8 @@
  * - 无思考能力：reasoning 块剥离，metadata.signature/redactedData 一并清理，
  *   其余字段（usage 等）保留——否则 anthropic.adapter 会依据 metadata 仍注入
  *   thinking/redacted_thinking（泄漏路径回归）
- * - 同模型（产出模型 == 当前模型）：全部历史轮次保留，metadata 原样（保真回放）
- * - 跨模型/来源未知：保留思考文本，剥离签名/加密元数据（降级回放）
+ * - 同身份（provider + protocol + model）：全部历史轮次保留，metadata 原样（保真回放）
+ * - 跨模型/来源未知：从出站请求剥离思考文本与签名/加密元数据（不转正文）
  * - replayReasoningHistory=false：仅当前轮保留，历史轮剥离+清理
  * - currentTurnId 缺省：保守回退全量携带
  * - 纯函数契约：入参消息对象不被修改
@@ -22,18 +22,25 @@ import type { Message } from '../../src/common/types/conversation.types';
 
 /// <reference types="jest" />
 
+const IDENTITY = {
+  providerId: 'test',
+  providerProtocol: 'openai',
+  modelName: 'test-model',
+};
+
 function makeAssistantMsg(id: string, extra: any = {}): Message {
+  const metadata = { ...IDENTITY, ...(extra.metadata || {}) };
   return {
     id,
     role: 'assistant',
     kind: 'model',
     source: { kind: 'model', provider: 'test', model: 'test-model' },
-    metadata: {},
     content: [
       { type: 'reasoning', summary: 'thought' },
       { type: 'text', text: 'answer' },
     ],
     ...extra,
+    metadata,
   };
 }
 
@@ -41,6 +48,8 @@ const baseCtx: TransformContext = {
   supportsImageInput: true,
   thinkingMode: true,
   reasoningCapable: true,
+  providerId: 'test',
+  providerProtocol: 'openai',
   modelName: 'test-model',
   currentTurnId: 't2',
 };
@@ -54,7 +63,7 @@ describe('reasoningPolicyStep', () => {
     const out = reasoningPolicyStep.apply([msg], { ...baseCtx, reasoningCapable: false });
 
     expect(out[0].content).toEqual([{ type: 'text', text: 'answer' }]);
-    expect(out[0].metadata).toEqual({ usage: { totalTokens: 10 } });
+    expect(out[0].metadata).toEqual({ ...IDENTITY, usage: { totalTokens: 10 } });
   });
 
   it('同模型：历史轮全部保留、metadata 原样（保真回放）', () => {
@@ -68,33 +77,74 @@ describe('reasoningPolicyStep', () => {
     const out = reasoningPolicyStep.apply([history, current], baseCtx);
 
     expect(out[0].content.some((b) => b.type === 'reasoning')).toBe(true);
-    expect(out[0].metadata).toEqual({ signature: 'sig-old', redactedData: 'enc-old' });
+    expect(out[0].metadata).toEqual({
+      ...IDENTITY,
+      signature: 'sig-old',
+      redactedData: 'enc-old',
+    });
     expect(out[1].content.some((b) => b.type === 'reasoning')).toBe(true);
-    expect(out[1].metadata).toEqual({ signature: 'sig-new' });
+    expect(out[1].metadata).toEqual({ ...IDENTITY, signature: 'sig-new' });
   });
 
-  it('跨模型：保留思考文本，剥离签名/加密元数据（降级回放）', () => {
+  it('跨模型：从出站请求中剥离思考文本与签名/加密元数据', () => {
     const history = makeAssistantMsg('a1', {
-      source: { kind: 'model', provider: 'test', model: 'other-model' },
-      metadata: { signature: 'sig-old', redactedData: 'enc-old', usage: { totalTokens: 10 } },
+      metadata: {
+        modelName: 'other-model',
+        signature: 'sig-old',
+        redactedData: 'enc-old',
+        usage: { totalTokens: 10 },
+      },
     });
     (history as any).turnId = 't1';
 
     const out = reasoningPolicyStep.apply([history], baseCtx);
 
-    expect(out[0].content.some((b) => b.type === 'reasoning')).toBe(true);
-    expect(out[0].metadata).toEqual({ usage: { totalTokens: 10 } });
+    expect(out[0].content).toEqual([{ type: 'text', text: 'answer' }]);
+    expect(out[0].metadata).toEqual({
+      providerId: 'test',
+      providerProtocol: 'openai',
+      modelName: 'other-model',
+      usage: { totalTokens: 10 },
+    });
   });
 
-  it('来源未知（source.model 为空）：按跨模型降级', () => {
+  it('同名模型不同 provider：仍按跨模型剥离', () => {
+    const history = makeAssistantMsg('a1', {
+      metadata: { providerId: 'other-provider', signature: 'sig-old' },
+    });
+    (history as any).turnId = 't1';
+
+    const out = reasoningPolicyStep.apply([history], baseCtx);
+
+    expect(out[0].content).toEqual([{ type: 'text', text: 'answer' }]);
+    expect(out[0].metadata.signature).toBeUndefined();
+  });
+
+  it('同 provider 不同 protocol：仍按跨模型剥离', () => {
+    const history = makeAssistantMsg('a1', {
+      metadata: { providerProtocol: 'anthropic', signature: 'sig-old' },
+    });
+    (history as any).turnId = 't1';
+
+    const out = reasoningPolicyStep.apply([history], baseCtx);
+
+    expect(out[0].content).toEqual([{ type: 'text', text: 'answer' }]);
+    expect(out[0].metadata.signature).toBeUndefined();
+  });
+
+  it('来源未知（providerId/protocol/modelName 皆空）：按跨模型剥离', () => {
     const msg = makeAssistantMsg('a1', {
-      source: { kind: 'model', provider: 'test', model: '' },
-      metadata: { signature: 'sig-1' },
+      metadata: {
+        providerId: undefined,
+        providerProtocol: undefined,
+        modelName: undefined,
+        signature: 'sig-1',
+      },
     });
 
     const out = reasoningPolicyStep.apply([msg], baseCtx);
 
-    expect(out[0].content.some((b) => b.type === 'reasoning')).toBe(true);
+    expect(out[0].content).toEqual([{ type: 'text', text: 'answer' }]);
     expect(out[0].metadata).toEqual({});
   });
 
@@ -112,9 +162,9 @@ describe('reasoningPolicyStep', () => {
     });
 
     expect(out[0].content).toEqual([{ type: 'text', text: 'answer' }]);
-    expect(out[0].metadata).toEqual({});
+    expect(out[0].metadata).toEqual({ ...IDENTITY });
     expect(out[1].content.some((b) => b.type === 'reasoning')).toBe(true);
-    expect(out[1].metadata).toEqual({ signature: 'sig-new' });
+    expect(out[1].metadata).toEqual({ ...IDENTITY, signature: 'sig-new' });
   });
 
   it('replayReasoningHistory=false 且 currentTurnId 缺省：保守回退全量携带', () => {
@@ -128,7 +178,7 @@ describe('reasoningPolicyStep', () => {
     });
 
     expect(out[0].content.some((b) => b.type === 'reasoning')).toBe(true);
-    expect(out[0].metadata).toEqual({ signature: 'sig-old' });
+    expect(out[0].metadata).toEqual({ ...IDENTITY, signature: 'sig-old' });
   });
 
   it('无思考能力：reasoningItems 与工具 thoughtSignature 一并清理', () => {
@@ -163,13 +213,13 @@ describe('reasoningPolicyStep', () => {
         thoughtSignature: undefined,
       },
     ]);
-    expect(out[0].metadata).toEqual({ usage: { totalTokens: 10 } });
+    expect(out[0].metadata).toEqual({ ...IDENTITY, usage: { totalTokens: 10 } });
   });
 
-  it('跨模型：清 reasoningItems 与工具 thoughtSignature，保留思考文本', () => {
+  it('跨模型：剥离 reasoningItems 与工具 thoughtSignature，并移除思考块', () => {
     const msg = makeAssistantMsg('a1', {
-      source: { kind: 'model', provider: 'test', model: 'other-model' },
       metadata: {
+        modelName: 'other-model',
         reasoningItems: [{ itemId: 'rs_1', encryptedContent: 'enc_1' }],
         usage: { totalTokens: 10 },
       },
@@ -187,10 +237,15 @@ describe('reasoningPolicyStep', () => {
 
     const out = reasoningPolicyStep.apply([msg], baseCtx);
 
-    expect(out[0].content[0]).toEqual({ type: 'reasoning', summary: 'thought' });
-    expect(out[0].content[1]).toMatchObject({ type: 'tool-call' });
-    expect((out[0].content[1] as any).thoughtSignature).toBeUndefined();
-    expect(out[0].metadata).toEqual({ usage: { totalTokens: 10 } });
+    expect(out[0].content).toHaveLength(1);
+    expect(out[0].content[0]).toMatchObject({ type: 'tool-call' });
+    expect((out[0].content[0] as any).thoughtSignature).toBeUndefined();
+    expect(out[0].metadata).toEqual({
+      providerId: 'test',
+      providerProtocol: 'openai',
+      modelName: 'other-model',
+      usage: { totalTokens: 10 },
+    });
   });
 
   it('同模型：reasoningItems 与工具 thoughtSignature 原样保留', () => {
@@ -216,8 +271,10 @@ describe('reasoningPolicyStep', () => {
   });
 
   it('无思考元数据的消息剥离后 metadata 引用不变（不额外复制）', () => {
-    const metadata = { usage: { totalTokens: 10 } };
-    const msg = makeAssistantMsg('a1', { metadata });
+    const msg = makeAssistantMsg('a1', {
+      metadata: { usage: { totalTokens: 10 } },
+    });
+    const metadata = msg.metadata;
 
     const out = reasoningPolicyStep.apply([msg], { ...baseCtx, reasoningCapable: false });
 
@@ -227,10 +284,11 @@ describe('reasoningPolicyStep', () => {
 
   it('复位标记：标记之前降级，标记及之后保留', () => {
     const before = makeAssistantMsg('a1', {
-      metadata: { signature: 'sig-old' },
+      metadata: { providerProtocol: 'anthropic', signature: 'sig-old' },
     });
     const marker = makeAssistantMsg('a2', {
       metadata: {
+        providerProtocol: 'anthropic',
         signature: 'sig-mid',
         reasoningReplayReset: {
           protocol: 'anthropic',
@@ -239,7 +297,7 @@ describe('reasoningPolicyStep', () => {
       },
     });
     const after = makeAssistantMsg('a3', {
-      metadata: { signature: 'sig-new' },
+      metadata: { providerProtocol: 'anthropic', signature: 'sig-new' },
     });
 
     const out = reasoningPolicyStep.apply([before, marker, after], {
@@ -255,10 +313,11 @@ describe('reasoningPolicyStep', () => {
 
   it('复位标记按协议门控：Anthropic 标记不影响其它协议', () => {
     const before = makeAssistantMsg('a1', {
-      metadata: { signature: 'sig-old' },
+      metadata: { providerProtocol: 'openai-response', signature: 'sig-old' },
     });
     const marker = makeAssistantMsg('a2', {
       metadata: {
+        providerProtocol: 'openai-response',
         signature: 'sig-mid',
         reasoningReplayReset: {
           protocol: 'anthropic',
@@ -275,22 +334,73 @@ describe('reasoningPolicyStep', () => {
     expect(out[0].metadata.signature).toBe('sig-old');
   });
 
+  it('复位标记带 provider/model 作用域：不误伤其它供应商', () => {
+    const before = makeAssistantMsg('a1', {
+      metadata: { signature: 'sig-old' },
+    });
+    const marker = makeAssistantMsg('a2', {
+      metadata: {
+        signature: 'sig-mid',
+        reasoningReplayReset: {
+          protocol: 'openai',
+          reason: 'invalid_encrypted_content',
+          providerId: 'other-provider',
+          modelName: 'other-model',
+        },
+      },
+    });
+
+    const out = reasoningPolicyStep.apply([before, marker], baseCtx);
+
+    expect(out[0].metadata.signature).toBe('sig-old');
+    expect(out[1].metadata.signature).toBe('sig-mid');
+  });
+
+  it('跨模型优先于复位水位：不同身份的思考直接剥离', () => {
+    const other = makeAssistantMsg('a1', {
+      metadata: { modelName: 'other-model', signature: 'sig-other' },
+    });
+    const marker = makeAssistantMsg('a2', {
+      metadata: {
+        signature: 'sig-mid',
+        reasoningReplayReset: {
+          protocol: 'openai',
+          reason: 'invalid_encrypted_content',
+        },
+      },
+    });
+
+    const out = reasoningPolicyStep.apply([other, marker], baseCtx);
+
+    expect(out[0].content).toEqual([{ type: 'text', text: 'answer' }]);
+    expect(out[0].metadata.signature).toBeUndefined();
+    expect(out[1].metadata.signature).toBe('sig-mid');
+  });
+
   it('多个复位标记：最后一个生效', () => {
-    const a1 = makeAssistantMsg('a1', { metadata: { signature: 'sig-1' } });
+    const a1 = makeAssistantMsg('a1', {
+      metadata: { providerProtocol: 'anthropic', signature: 'sig-1' },
+    });
     const a2 = makeAssistantMsg('a2', {
       metadata: {
+        providerProtocol: 'anthropic',
         signature: 'sig-2',
         reasoningReplayReset: { protocol: 'anthropic', reason: 'first' },
       },
     });
-    const a3 = makeAssistantMsg('a3', { metadata: { signature: 'sig-3' } });
+    const a3 = makeAssistantMsg('a3', {
+      metadata: { providerProtocol: 'anthropic', signature: 'sig-3' },
+    });
     const a4 = makeAssistantMsg('a4', {
       metadata: {
+        providerProtocol: 'anthropic',
         signature: 'sig-4',
         reasoningReplayReset: { protocol: 'anthropic', reason: 'second' },
       },
     });
-    const a5 = makeAssistantMsg('a5', { metadata: { signature: 'sig-5' } });
+    const a5 = makeAssistantMsg('a5', {
+      metadata: { providerProtocol: 'anthropic', signature: 'sig-5' },
+    });
 
     const out = reasoningPolicyStep.apply([a1, a2, a3, a4, a5], {
       ...baseCtx,
@@ -323,10 +433,13 @@ describe('reasoningPolicyStep', () => {
   });
 
   it('replayLast 与复位标记同轮：复位边界仍然生效', () => {
-    const before = makeAssistantMsg('a1', { metadata: { signature: 'sig-1' } });
+    const before = makeAssistantMsg('a1', {
+      metadata: { providerProtocol: 'anthropic', signature: 'sig-1' },
+    });
     (before as any).turnId = 't2';
     const marker = makeAssistantMsg('a2', {
       metadata: {
+        providerProtocol: 'anthropic',
         signature: 'sig-2',
         reasoningReplayReset: { protocol: 'anthropic', reason: 'reset' },
       },

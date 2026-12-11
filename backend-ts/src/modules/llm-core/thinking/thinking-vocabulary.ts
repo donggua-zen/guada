@@ -192,7 +192,9 @@ export interface ThinkingCompatConfig {
   chatTemplateKwargs?: Record<string, unknown>;
   /**
    * Responses 协议是否请求 `include: ['reasoning.encrypted_content']`。
-   * 默认关；开启后仅在本次确实启用思考时 include（见 adapter）。
+   * 缺省（undefined）= 开启：思考开启时请求密文，保证下一轮能原生回放；
+   * 显式 false = 不请求新密文（已有可回放 item 仍会尝试回放；上游拒绝时
+   * 适配器会记住并停止回放，绝不把思考转成可见正文）。
    */
   includeEncryptedReasoning?: boolean;
   /**
@@ -201,6 +203,11 @@ export interface ThinkingCompatConfig {
    * 对 thinking 字段的差异。
    */
   anthropicThinkingMode?: AnthropicThinkingMode;
+  /**
+   * Anthropic：同模型但思考块缺签名时，是否仍以空 signature 的 thinking
+   * 块回放（true）还是省略（缺省 false）。默认省略，避免把思考降级成正文。
+   */
+  allowEmptySignature?: boolean;
   /**
    * 模型是否接受 temperature。false 时任何情况都不发送；
    * 缺省 true（思考开启时仍会按 Anthropic 语义抑制，见 adapter）。
@@ -251,6 +258,10 @@ export function parseThinkingCompat(
   const anthropicThinkingMode = normalizeAnthropicThinkingMode(
     src.anthropicThinkingMode,
   );
+  const allowEmptySignature =
+    typeof src.allowEmptySignature === "boolean"
+      ? src.allowEmptySignature
+      : undefined;
   const supportsTemperature =
     typeof src.supportsTemperature === 'boolean'
       ? src.supportsTemperature
@@ -267,6 +278,7 @@ export function parseThinkingCompat(
     chatTemplateArgs === undefined &&
     includeEncryptedReasoning === undefined &&
     anthropicThinkingMode === undefined &&
+    allowEmptySignature === undefined &&
     supportsTemperature === undefined &&
     geminiThinkingParam === undefined
   ) {
@@ -289,6 +301,7 @@ export function parseThinkingCompat(
       ? { includeEncryptedReasoning }
       : {}),
     ...(anthropicThinkingMode !== undefined ? { anthropicThinkingMode } : {}),
+    ...(allowEmptySignature !== undefined ? { allowEmptySignature } : {}),
     ...(supportsTemperature !== undefined ? { supportsTemperature } : {}),
     ...(geminiThinkingParam !== undefined ? { geminiThinkingParam } : {}),
   };

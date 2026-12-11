@@ -52,6 +52,15 @@ function makeSession(overrides: any = {}): any {
 }
 
 function makeMsg(id: string, role: 'user' | 'assistant' | 'tool' = 'user', extra: any = {}): Message {
+  const metadata =
+    role === 'assistant'
+      ? {
+          providerId: 'p1',
+          providerProtocol: 'openai',
+          modelName: 'test-model',
+          ...(extra.metadata ?? {}),
+        }
+      : (extra.metadata ?? {});
   return {
     id,
     role,
@@ -62,9 +71,9 @@ function makeMsg(id: string, role: 'user' | 'assistant' | 'tool' = 'user', extra
         : role === 'tool'
           ? { kind: 'tool', toolCallId: `call_${id}` }
           : { kind: 'user' },
-    metadata: {},
     content: [{ type: 'text', contentId: `${id}_c`, text: 'x' }],
     ...extra,
+    metadata,
   };
 }
 
@@ -428,7 +437,7 @@ describe('JsonlSessionContext 读取层直通', () => {
     await ctx.initialize();
 
     const oldAssistant = makeMsg('a1', 'assistant', {
-      metadata: { signature: 'sig-old' },
+      metadata: { providerProtocol: 'anthropic', signature: 'sig-old' },
       content: [
         { type: 'reasoning', contentId: 'r1', summary: 'old think' },
         { type: 'text', contentId: 't1', text: 'old answer' },
@@ -444,6 +453,7 @@ describe('JsonlSessionContext 读取层直通', () => {
 
     const marker = makeMsg('a2', 'assistant', {
       metadata: {
+        providerProtocol: 'anthropic',
         reasoningReplayReset: {
           protocol: 'anthropic',
           reason: 'invalid_signature',
@@ -479,6 +489,21 @@ describe('JsonlSessionContext 读取层直通', () => {
 
     // 切到思考模式：transformKey（nothink→think）变化，revision 未变也强制重建
     (ctx as any).thinkingEffortValue = 'medium';
+    messageStore.loadContext.mockResolvedValue([makeMsg('a2', 'assistant')]);
+    await ctx.getHistory();
+    expect(messageStore.loadContext).toHaveBeenCalledTimes(2);
+  });
+
+  it('transformKey 变化（providerId 切换）→ 快照强制重建', async () => {
+    const { ctx, messageStore } = createContext();
+    await ctx.initialize();
+
+    messageStore.loadContext.mockResolvedValue([makeMsg('a1', 'assistant')]);
+    await ctx.getHistory();
+    expect(messageStore.loadContext).toHaveBeenCalledTimes(1);
+
+    // 同名同协议换供应商：身份变化也必须重建，不能复用旧判定
+    (ctx as any).modelConfig.provider.id = 'p2';
     messageStore.loadContext.mockResolvedValue([makeMsg('a2', 'assistant')]);
     await ctx.getHistory();
     expect(messageStore.loadContext).toHaveBeenCalledTimes(2);

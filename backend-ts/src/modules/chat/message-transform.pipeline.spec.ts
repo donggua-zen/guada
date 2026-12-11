@@ -63,6 +63,9 @@ const baseCtx: TransformContext = {
   supportsImageInput: true,
   thinkingMode: false,
   reasoningCapable: false,
+  providerId: 'p',
+  providerProtocol: 'openai',
+  modelName: 'm1',
 };
 
 // 桥接依赖 UPLOAD_ROOT_DIR（与运行时 Electron/standalone 注入同源），测试内指向临时目录
@@ -315,6 +318,11 @@ describe('reasoning-policy step', () => {
     const msgs = [
       makeMsg('assistant', [reasoning('kept'), text('hi')], {
         source: { kind: 'model', provider: 'p', model: 'm1' },
+        metadata: {
+          providerId: 'p',
+          providerProtocol: 'openai',
+          modelName: 'm1',
+        },
       }),
     ];
     const out = reasoningPolicyStep.apply(msgs, {
@@ -344,7 +352,14 @@ describe('reasoning-policy step — 同模型全量 / 跨模型降级', () => {
     makeMsg('assistant', [reasoning(summary), text('a')], {
       turnId,
       source: { kind: 'model', provider: 'p', model },
-      metadata: { signature: `sig-${summary}`, redactedData: 'redacted', usage: { promptTokens: 3, completionTokens: 0, totalTokens: 3 } },
+      metadata: {
+        providerId: 'p',
+        providerProtocol: 'openai',
+        modelName: model,
+        signature: `sig-${summary}`,
+        redactedData: 'redacted',
+        usage: { promptTokens: 3, completionTokens: 0, totalTokens: 3 },
+      },
     });
 
   it('同模型：全部轮次保留原样（思考 + 签名元数据）', () => {
@@ -356,24 +371,31 @@ describe('reasoning-policy step — 同模型全量 / 跨模型降级', () => {
     expect(out[1].metadata.signature).toBe('sig-fresh thought');
   });
 
-  it('跨模型：全部轮次保留思考文本，但剥离签名/redactedData（降级回放）', () => {
+  it('跨模型：全部轮次剥离思考文本与签名/redactedData', () => {
     const msgs = [sameModelMsg('old thought', 'T1', 'm0')];
     const out = reasoningPolicyStep.apply(msgs, thinkCtx({ currentTurnId: 'T2', modelName: 'm1' }));
-    expect(out[0].content[0]).toMatchObject({ type: 'reasoning', summary: 'old thought' });
+    expect(out[0].content).toEqual([text('a')]);
     expect(out[0].metadata.signature).toBeUndefined();
     expect(out[0].metadata.redactedData).toBeUndefined();
     expect(out[0].metadata.usage).toEqual({ promptTokens: 3, completionTokens: 0, totalTokens: 3 });
   });
 
-  it('来源未知（source.model 与 metadata.modelName 皆空）：按跨模型降级', () => {
+  it('来源未知（provider/protocol/model 身份皆空）：按跨模型剥离', () => {
     const msgs = [makeMsg('assistant', [reasoning('unknown'), text('a')], { metadata: { signature: 's' } })];
     const out = reasoningPolicyStep.apply(msgs, thinkCtx({ modelName: 'm1' }));
-    expect(out[0].content[0]).toMatchObject({ type: 'reasoning', summary: 'unknown' });
+    expect(out[0].content).toEqual([text('a')]);
     expect(out[0].metadata.signature).toBeUndefined();
   });
 
-  it('metadata.modelName 可作为产出模型来源（冷回放路径）', () => {
-    const msgs = [makeMsg('assistant', [reasoning('r'), text('a')], { metadata: { modelName: 'm1', signature: 's' } })];
+  it('完整身份可作为产出模型来源（冷回放路径）', () => {
+    const msgs = [makeMsg('assistant', [reasoning('r'), text('a')], {
+      metadata: {
+        providerId: 'p',
+        providerProtocol: 'openai',
+        modelName: 'm1',
+        signature: 's',
+      },
+    })];
     const out = reasoningPolicyStep.apply(msgs, thinkCtx({ modelName: 'm1' }));
     expect(out[0].metadata.signature).toBe('s');
   });
@@ -399,12 +421,22 @@ describe('reasoning-policy step — replayReasoningHistory=false（仅当前轮�
       makeMsg('assistant', [reasoning('old'), text('a1')], {
         turnId: 'T1',
         source: { kind: 'model', provider: 'p', model: 'm1' },
-        metadata: { signature: 's1' },
+        metadata: {
+          providerId: 'p',
+          providerProtocol: 'openai',
+          modelName: 'm1',
+          signature: 's1',
+        },
       }),
       makeMsg('assistant', [reasoning('fresh'), text('a2')], {
         turnId: 'T2',
         source: { kind: 'model', provider: 'p', model: 'm1' },
-        metadata: { signature: 's2' },
+        metadata: {
+          providerId: 'p',
+          providerProtocol: 'openai',
+          modelName: 'm1',
+          signature: 's2',
+        },
       }),
     ];
     const out = reasoningPolicyStep.apply(msgs, legacyCtx({ currentTurnId: 'T2', modelName: 'm1' }));
@@ -415,7 +447,14 @@ describe('reasoning-policy step — replayReasoningHistory=false（仅当前轮�
   });
 
   it('currentTurnId 缺省：全部视为当前轮', () => {
-    const msgs = [makeMsg('assistant', [reasoning('kept'), text('a')], { metadata: { signature: 's' } })];
+    const msgs = [makeMsg('assistant', [reasoning('kept'), text('a')], {
+      metadata: {
+        providerId: 'p',
+        providerProtocol: 'openai',
+        modelName: 'm1',
+        signature: 's',
+      },
+    })];
     const out = reasoningPolicyStep.apply(msgs, legacyCtx());
     expect(out[0].content[0]).toMatchObject({ type: 'reasoning', summary: 'kept' });
     expect(out[0].metadata.signature).toBe('s');
