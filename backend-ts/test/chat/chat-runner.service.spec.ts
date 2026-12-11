@@ -18,6 +18,7 @@ const ACTIVE_AT = '2026-01-01T00:00:00.000Z';
 function buildRunner(overrides?: {
   runImpl?: () => Promise<any>;
   session?: any;
+  mockProcessQueue?: boolean;
 }) {
   const turnTokens = new Map<string, object>();
   const closing = new Set<string>();
@@ -70,7 +71,9 @@ function buildRunner(overrides?: {
     userInputQueue as any,
   );
   // processQueue 为私有方法，测试只关心是否被触发（空队列实现无外部副作用）
-  (service as any).processQueue = jest.fn(async () => {});
+  if (overrides?.mockProcessQueue !== false) {
+    (service as any).processQueue = jest.fn(async () => {});
+  }
   return {
     service,
     streamManager,
@@ -479,5 +482,19 @@ describe('ChatRunnerService（回合占位与删除封闭）', () => {
       caught = error;
     }
     expect(responseOf(caught)).toMatchObject({ code: 'SESSION_BUSY' });
+  });
+
+  it('队列消息消费前失效：静默丢弃，不进入引擎', async () => {
+    const { service, agentEngine } = buildRunner({ mockProcessQueue: false });
+
+    await service.enqueueMessage({
+      sessionId: 's1',
+      blocks: [{ type: 'text', text: 'notice' }],
+      source: { kind: 'process_monitor', processId: 'p1' },
+      isValid: () => false,
+    });
+    await flushAsync();
+
+    expect(agentEngine.run).not.toHaveBeenCalled();
   });
 });

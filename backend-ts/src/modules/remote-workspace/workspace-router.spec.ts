@@ -217,7 +217,7 @@ describe("WorkspaceToolRouter", () => {
       expect(rows[0].output).toBe("drained output");
       const settled = await registry.wait(jobId, "s1", 1000);
       expect(settled.status).toBe("completed");
-      expect(settled.reported).toBe(true);
+      expect(settled.observed).toBe(true);
     });
   });
 });

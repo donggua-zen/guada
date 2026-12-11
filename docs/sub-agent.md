@@ -55,7 +55,8 @@ spawn({ parentContext, name, task, agentId?, toolCallId? }, mode = "foreground")
 
 - 运行结束即记录结束时间（前台 = 结果返回时；后台 = 结果被消费时），事件 `subagent.run_ended`。
 - 之后再要让子 Agent 干活，用 `work_send` **直接开一个新回合**——模型面没有 "lifecycle / freeze / thaw"，也不需要先"确认结束"。
-- `work_send` 是 accept-only：忙碌回 `queued`，空闲回 `started` 并立即返回；回复通过完成通知或 `work_read` 获取，不在发送调用里等待。每次续聊都注册一个新的 work run（同地址、新 runId）。
+- `work_send` 是 accept-only：忙碌回 `queued`，空闲回 `started` 并立即返回；回复通过完成通知或 `work_read` 获取，不在发送调用里等待。
+- 收尾窗口（首轮已结束、当前 run 仍在等待补充回合）内到达的消息会立即进入子会话队列，由**当前 work run** 覆盖其后续回合；settle 已封口后才到达的消息会在旧 run 结束后重新投递，并注册一个新的 work run。
 - **没有 `closeSubAgent()`**。旧文档里的「关闭子 Agent 会话」语义已删除；会话删除走通用的会话删除接口（与普通会话一致，整目录回收）。
 - `subagent.closed` 事件已废弃，不要再监听。
 

@@ -193,10 +193,24 @@ export interface SubAgentDeliveryReceipt {
 interface SubAgentRunLifecycle {
   finishing: boolean;
   stopped: boolean;
+  /** settle 已开始并封口：此后的投递不能再进入当前 run 的队列 */
+  settling?: boolean;
   done: Promise<void>;
   resolveDone: () => void;
   /** 本 run 开始前的消息数；settle 时只读此 floor 之后的正文 */
   runFloor?: number;
+}
+
+type SubAgentSettleOutcome = "settled" | "retry" | "aborted";
+
+interface DeferredSubAgentDelivery {
+  parentSessionId: string;
+  sessionId: string;
+  message: string;
+  delivery: DeliveryMode;
+  signal?: AbortSignal;
+  /** 入队时捕获的 stop generation；stop 后旧代际的 defer 必须丢弃 */
+  stopGeneration: number;
 }
 
 interface SubAgentTurnFinishedEvent {
@@ -218,6 +232,8 @@ interface ParentSessionState {
     name: string;
     result: SubAgentResult;
     jobId?: WorkAddress;
+    /** 该结果的 Work runId；旧 run 的消费/清理不能落到新 run */
+    jobRunId?: string;
   }[];
   // 等待中的 completer
   completers: SubAgentCompleter[];
@@ -245,6 +261,8 @@ export class SubAgentManager implements OnModuleInit {
   private readonly states = new Map<string, ParentSessionState>();
   /** 子会话 → 通用后台作业 id（确定性地址 `job-<subSessionId>`，仅后台/超时路径） */
   private readonly jobIds = new Map<string, WorkAddress>();
+  /** 子会话 -> 当前 Work runId；旧 run 收尾必须精确到 run，不能按地址命中新 run */
+  private readonly jobRunIds = new Map<string, string>();
   /**
    * 子会话 → 当前 job 的 generation。
    *
@@ -253,6 +271,10 @@ export class SubAgentManager implements OnModuleInit {
    * 所有 job 钩子都带上注册时的 generation，对不上直接忽略。
    */
   private readonly jobGenerations = new Map<string, number>();
+  /** 子会话 → stop 代际；stop 时递增，使已捕获旧代际的 deliver/defer 失效 */
+  private readonly stopGenerations = new Map<string, number>();
+  /** 子会话 → 当前 deferred flush 的调度 token；旧 flush 迟到时不得清掉新调度 */
+  private readonly deferredFlushTokens = new Map<string, number>();
   /** 子会话 → 本次 run 的收尾屏障；deliver 借此关闭收尾窗口竞态 */
   private readonly lifecycles = new Map<string, SubAgentRunLifecycle>();
   /** 子会话 → 正在准备启动的新回合，阻止并发 job_send 重复启动 */
@@ -263,7 +285,7 @@ export class SubAgentManager implements OnModuleInit {
    */
   private readonly quiesceWaiters = new Map<
     string,
-    Set<{ resolve: () => void; settled: boolean }>
+    Set<{ resolve: (forced?: boolean) => void; settled: boolean }>
   >();
   /**
    * 子会话 → 等待当前回合真正结束（chat.turn_finished）的 run。
@@ -275,6 +297,16 @@ export class SubAgentManager implements OnModuleInit {
     string,
     Set<(event: SubAgentTurnFinishedEvent) => void>
   >();
+  /**
+   * settle 已封口期间到达的投递：不能在旧 run 的队列里启动新回合，等 lifecycle.done
+   * 后重新 deliver（空闲路径会注册新的 Work run）。
+   */
+  private readonly deferredDeliveries = new Map<
+    string,
+    DeferredSubAgentDelivery[]
+  >();
+  /** 已为某 session 挂上 post-settle flush，避免重复调度 */
+  private readonly deferredFlushScheduled = new Set<string>();
   /**
    * 子会话 → 最近一次回合的结束原因（`chat.turn_finished` 的 reason）。
    *
@@ -320,13 +352,13 @@ export class SubAgentManager implements OnModuleInit {
    */
   private isSubAgentQuiescent(subSessionId: string): boolean {
     if (!this.userInputQueue) return true;
+    // activeTurn/stream 优先于 paused：暂停不能把仍在运行的回合判成可结算。
+    if (this.hasActiveTurnOrStream(subSessionId)) return false;
     const state = this.userInputQueue.getState(subSessionId);
     if (state?.paused) return true;
     if (this.userInputQueue.getCount(subSessionId) > 0) return false;
     if (this.userInputQueue.isProcessing(subSessionId)) return false;
-    // 流可能因 transport retry/recovery 暂时关闭；activeTurn 覆盖整个回合。
-    if (this.chatRunnerService.hasActiveTurn?.(subSessionId)) return false;
-    return !this.chatRunnerService.hasActiveStream(subSessionId);
+    return true;
   }
 
   /** 回合是否仍在推进（activeTurn 覆盖 retry 停流间隙；stream 兜底旧 ChatRunner）。 */
@@ -343,24 +375,41 @@ export class SubAgentManager implements OnModuleInit {
    * - 队列 paused：不会再自主续跑，立即返回（带告警，结果可能不含后续轮）
    * - 超时：兜底结算（带告警），避免 Job 永久占用每会话配额
    * - 无队列（测试/嵌入）：立即返回，保持旧语义
+   *
+   * 【"回合仍活跃时无限延期"是已知设计，不是缺陷，请勿按 bug 处理】
+   *
+   * 超时到点时若回合仍活跃，会重新排一个 10 分钟窗口，没有次数上限。看似
+   * "Job 可能永不结算"，但：
+   * - 子代理不触发审批（触发也会被拒绝），所以不存在"回合卡在等人审批"这种
+   *   可达的长阻塞；回合能持续的唯一正常原因是工具/请求本身还在跑；
+   * - 回合真的卡死时，是否无限延期不影响正确性——此时任何"强制结算"都只会
+   *   产出半截结果并让主代理误判完成，比一直 running 更坏；
+   * - 出口是人工 `work_stop`（走 cancel 钩子停流并清理），或进程重启。
+   * 如果将来要让卡死可观测，正确做法是加"推进心跳 + 无进展判定"，而不是把
+   * 这里改回硬超时强制结算。
    */
-  private async waitForSubAgentQuiesce(subSessionId: string): Promise<void> {
+  private async waitForSubAgentQuiesce(
+    subSessionId: string,
+  ): Promise<boolean> {
     // 门只挂在生产路径（有 Registry 的后台 Job）：测试/嵌入降级（无 Registry）
     // 保持即时结算，避免嵌入方被接续投递卡住收尾。
-    if (!this.workRegistry || !this.userInputQueue) return;
-    if (this.isSubAgentQuiescent(subSessionId)) return;
+    if (!this.workRegistry || !this.userInputQueue) return false;
+    if (this.isSubAgentQuiescent(subSessionId)) return false;
 
     const state = this.userInputQueue?.getState(subSessionId);
-    if (state?.paused) {
+    if (state?.paused && !this.hasActiveTurnOrStream(subSessionId)) {
       this.logger.warn(
         `子 Agent 队列已暂停，按当前内容结算: ${subSessionId}`,
       );
-      return;
+      return false;
     }
 
     const timeoutMs = SubAgentManager.JOB_SETTLE_QUIESCE_TIMEOUT_MS;
-    await new Promise<void>((resolve) => {
-      const waiter = { resolve, settled: false };
+    return new Promise<boolean>((resolve) => {
+      const waiter = {
+        resolve: (forced?: boolean) => resolve(forced === true),
+        settled: false,
+      };
       const waiters = this.quiesceWaiters.get(subSessionId) ?? new Set();
       waiters.add(waiter);
       this.quiesceWaiters.set(subSessionId, waiters);
@@ -383,15 +432,15 @@ export class SubAgentManager implements OnModuleInit {
           this.logger.warn(
             `子 Agent 结算等待超时(${timeoutMs}ms)，按当前内容强制结算: ${subSessionId}`,
           );
-          resolve();
+          resolve(true);
         }, Math.max(1, delayMs));
       };
       arm(timeoutMs);
 
       // 兜底防泄漏：正常 resolve 时清掉超时定时器
-      waiter.resolve = () => {
+      waiter.resolve = (forced?: boolean) => {
         if (timer) clearTimeout(timer);
-        resolve();
+        resolve(forced === true);
       };
     });
   }
@@ -722,6 +771,7 @@ export class SubAgentManager implements OnModuleInit {
     },
     mode: "foreground" | "background" = "foreground",
     abortSignal?: AbortSignal,
+    options?: { stopGeneration?: number },
   ): Promise<SubAgentResult> {
     // 1. 验证子会话存在且属于该父会话
     await this.assertSubSessionOwnership(
@@ -747,6 +797,7 @@ export class SubAgentManager implements OnModuleInit {
       params.parentSessionId,
       mode,
       abortSignal,
+      options?.stopGeneration,
     );
   }
 
@@ -785,35 +836,67 @@ export class SubAgentManager implements OnModuleInit {
     if (params.signal?.aborted) {
       throw createAbortError("sub-agent deliver aborted");
     }
+    const stopGeneration = this.currentStopGeneration(params.sessionId);
     await this.assertSubSessionOwnership(params.parentSessionId, params.sessionId);
     if (params.signal?.aborted) {
       throw createAbortError("sub-agent deliver aborted");
     }
+    if (this.currentStopGeneration(params.sessionId) !== stopGeneration) {
+      throw new Error("Sub-agent run is stopping; message was not delivered.");
+    }
     const delivery = params.delivery ?? "inject";
 
     const lifecycle = this.lifecycles.get(params.sessionId);
-    if (lifecycle?.finishing) {
-      // accept-only：当前 run 收尾后入队，不阻塞等待 lifecycle.done。
-      void lifecycle.done
-        .then(() => {
-          // 收尾期间被 stop：不要再把消息注入已停止的子会话
-          if (lifecycle.stopped) return;
-          return this.enqueueCoordinatorMessage(
-            params.sessionId,
-            params.parentSessionId,
-            params.message,
-            delivery,
-          );
-        })
-        .catch((error) =>
-          this.logger.warn(
-            `子 Agent 收尾后入队失败: ${params.sessionId}: ${String(error)}`,
-          ),
+    if (lifecycle?.settling) {
+      if (
+        lifecycle.stopped ||
+        this.currentStopGeneration(params.sessionId) !== stopGeneration
+      ) {
+        throw new Error(
+          "Sub-agent run is stopping; message was not delivered.",
         );
+      }
+      // settle 已封口：旧 run 的结果正在写入终态，此时入旧队列会让新回合
+      // 与 settle 并发（提前通知/未托管回合）。等 done 后重新 deliver，
+      // 空闲路径会注册新的 Work run。
+      this.deferDelivery({
+        parentSessionId: params.parentSessionId,
+        sessionId: params.sessionId,
+        message: params.message,
+        delivery,
+        signal: params.signal,
+        stopGeneration,
+      });
       return {
         subSessionId: params.sessionId,
         delivery: "queued",
-        detail: "current run is finishing; message queued after it",
+        detail:
+          "current run is settling; message will start a new run after it finishes",
+      };
+    }
+
+    if (lifecycle?.finishing) {
+      if (
+        lifecycle.stopped ||
+        this.currentStopGeneration(params.sessionId) !== stopGeneration
+      ) {
+        throw new Error(
+          "Sub-agent run is stopping; message was not delivered.",
+        );
+      }
+      // finishing 窗口的消息必须立刻进入子会话队列：静默门才能看到它们，
+      // 当前 run 会一直保持 running，直到这些补充回合全部处理完。
+      await this.enqueueCoordinatorMessage(
+        params.sessionId,
+        params.parentSessionId,
+        params.message,
+        delivery,
+      );
+      return {
+        subSessionId: params.sessionId,
+        delivery: "queued",
+        pending: this.userInputQueue?.getCount(params.sessionId) ?? 1,
+        detail: "queued for the current run's next turn",
       };
     }
 
@@ -869,6 +952,8 @@ export class SubAgentManager implements OnModuleInit {
           message: params.message,
         },
         "background",
+        undefined,
+        { stopGeneration },
       );
       return {
         subSessionId: params.sessionId,
@@ -879,6 +964,109 @@ export class SubAgentManager implements OnModuleInit {
       };
     } finally {
       this.startingRuns.delete(params.sessionId);
+    }
+  }
+
+  private currentStopGeneration(sessionId: string): number {
+    return this.stopGenerations.get(sessionId) ?? 0;
+  }
+
+  private bumpStopGeneration(sessionId: string): number {
+    const next = this.currentStopGeneration(sessionId) + 1;
+    this.stopGenerations.set(sessionId, next);
+    return next;
+  }
+
+  /** settle 封口期间暂存投递；旧 run done 后顺序重新 deliver（新 run）。 */
+  private deferDelivery(request: DeferredSubAgentDelivery): void {
+    const sessionId = request.sessionId;
+    const list = this.deferredDeliveries.get(sessionId) ?? [];
+    list.push(request);
+    this.deferredDeliveries.set(sessionId, list);
+
+    if (this.deferredFlushScheduled.has(sessionId)) return;
+    this.deferredFlushScheduled.add(sessionId);
+    const flushToken = (this.deferredFlushTokens.get(sessionId) ?? 0) + 1;
+    this.deferredFlushTokens.set(sessionId, flushToken);
+
+    const lifecycle = this.lifecycles.get(sessionId);
+    const wait = lifecycle?.done ?? Promise.resolve();
+    void wait
+      .then(() => this.flushDeferredDeliveries(sessionId, flushToken))
+      .catch((error) =>
+        this.logger.warn(
+          `子 Agent 延迟投递 flush 失败: ${sessionId}: ${String(error)}`,
+        ),
+      );
+  }
+
+  /** lifecycle.done 后按顺序重新 deliver；第一条空闲投递会注册新的 Work run。 */
+  private async flushDeferredDeliveries(
+    sessionId: string,
+    flushToken: number,
+  ): Promise<void> {
+    if (this.deferredFlushTokens.get(sessionId) !== flushToken) {
+      // stop 之后旧 flush 迟到：不得接管新调度。
+      return;
+    }
+    this.deferredFlushScheduled.delete(sessionId);
+    this.deferredFlushTokens.delete(sessionId);
+    const list = this.deferredDeliveries.get(sessionId);
+    if (!list?.length) return;
+    this.deferredDeliveries.delete(sessionId);
+
+    // 让 WorkRegistry 的 done.then(settleRecord) 先跑完；否则旧 run 仍 running，
+    // 首条 idle 投递会被 registerSubAgentJob 的 running 短路复用旧记录。
+    await Promise.resolve();
+
+    const currentGeneration = this.currentStopGeneration(sessionId);
+    for (const request of list) {
+      if (request.signal?.aborted) continue;
+      if (request.stopGeneration !== currentGeneration) {
+        this.logger.warn(
+          `子 Agent 延迟投递已失效（stop 代际变化）: ${sessionId}`,
+        );
+        continue;
+      }
+      const lifecycle = this.lifecycles.get(sessionId);
+      if (lifecycle?.stopped) continue;
+      try {
+        await this.deliver(request);
+      } catch (error) {
+        this.logger.warn(
+          `子 Agent 延迟投递失败: ${sessionId}: ${String(error)}`,
+        );
+      }
+    }
+  }
+
+  /** stop/清理：丢弃 deferred 并让旧 flush 失效。 */
+  private discardDeferredDeliveries(sessionId: string): void {
+    this.deferredDeliveries.delete(sessionId);
+    this.deferredFlushScheduled.delete(sessionId);
+    this.deferredFlushTokens.delete(sessionId);
+  }
+
+  /**
+   * settle 最终复核发现新活动（retry）时，把封口期间暂存的消息放回当前 run
+   * 的队列——当前 run 还没终态，应继续覆盖这些补充回合。
+   */
+  private flushDeferredIntoCurrentRun(sessionId: string): void {
+    const list = this.deferredDeliveries.get(sessionId);
+    if (!list?.length) return;
+    this.deferredDeliveries.delete(sessionId);
+    for (const request of list) {
+      if (request.signal?.aborted) continue;
+      void this.enqueueCoordinatorMessage(
+        request.sessionId,
+        request.parentSessionId,
+        request.message,
+        request.delivery,
+      ).catch((error) =>
+        this.logger.warn(
+          `子 Agent 重试前回填投递失败: ${sessionId}: ${String(error)}`,
+        ),
+      );
     }
   }
 
@@ -1004,12 +1192,23 @@ export class SubAgentManager implements OnModuleInit {
     parentSessionId: string,
     mode: "foreground" | "background",
     abortSignal?: AbortSignal,
+    expectedStopGeneration?: number,
   ): Promise<SubAgentResult> {
     const state = this.getOrCreateState(parentSessionId);
     state.running.add(subSessionId);
 
     // 收尾屏障：deliver 借此识别「run 已排空 inbox、结算/收尾未完成」窗口
     const lifecycle = this.createLifecycle(subSessionId);
+
+    if (
+      expectedStopGeneration !== undefined &&
+      this.currentStopGeneration(subSessionId) !== expectedStopGeneration
+    ) {
+      lifecycle.stopped = true;
+      state.running.delete(subSessionId);
+      this.releaseLifecycle(subSessionId, lifecycle);
+      throw new Error("Sub-agent run was stopped before it started.");
+    }
 
     const pending = this.runSubAgentRounds(
       subSessionId,
@@ -1032,11 +1231,19 @@ export class SubAgentManager implements OnModuleInit {
         async (result) => {
           try {
             // 结算静默门：子会话队列里还有接续投递（inject 消息将驱动新回合）时，
-            // 等「队列排空 + 流空闲」再结算。Job 终态、完成通知与 closedAt 全部顺延：
-            // 通知挂在任务终态而非单次回合——主代理只会在子代理真正处理完
-            // 全部补充指令后收到一次"已完成"，期间可随时 job_read 看进度。
-            await this.waitForSubAgentQuiesce(subSessionId);
-            await this.settle(subSessionId, result, parentSessionId, lifecycle);
+            // 等「队列排空 + 流空闲」再结算。结算期间若又有活动（settle 复核 retry），
+            // 重新等待，不能把仍在跑的补充回合漏在终态之后。
+            while (!lifecycle.stopped) {
+              const forced = await this.waitForSubAgentQuiesce(subSessionId);
+              const outcome = await this.settle(
+                subSessionId,
+                result,
+                parentSessionId,
+                lifecycle,
+                forced,
+              );
+              if (outcome !== "retry") break;
+            }
           } catch (error) {
             this.logger.error(`子 Agent 结算失败: ${subSessionId}`, error);
           } finally {
@@ -1055,8 +1262,17 @@ export class SubAgentManager implements OnModuleInit {
             error: errorMsg,
           };
           try {
-            await this.waitForSubAgentQuiesce(subSessionId);
-            await this.settle(subSessionId, errorResult, parentSessionId, lifecycle);
+            while (!lifecycle.stopped) {
+              const forced = await this.waitForSubAgentQuiesce(subSessionId);
+              const outcome = await this.settle(
+                subSessionId,
+                errorResult,
+                parentSessionId,
+                lifecycle,
+                forced,
+              );
+              if (outcome !== "retry") break;
+            }
           } catch (settleError) {
             this.logger.error(`子 Agent 结算失败: ${subSessionId}`, settleError);
           } finally {
@@ -1366,26 +1582,11 @@ export class SubAgentManager implements OnModuleInit {
   }
 
   /**
-   * wait 取走 completed 后的交付收尾：
-   * - 有 jobId：markReported 触发 onReported，由它清 completed/jobIds 并补记录运行结束；
-   * - 无 jobId（Registry 未接入/注册失败）：走旧路径，这里直接补记录。
+   * wait 取走 completed 后的单通道交付：
+   * - 无 jobId：旧路径，直接补记录；
+   * - 通知通道已持有正文：返回状态条目，不 markObserved，让通知交付；
+   * - wait 赢得内容 claim：推进游标、markObserved、返回正文。
    */
-  private finalizeCompletedDelivery(
-    parentSessionId: string,
-    items: ParentSessionState["completed"],
-  ): void {
-    for (const item of items) {
-      if (item.jobId && this.workRegistry) {
-        this.workRegistry.markReported(item.jobId);
-      } else {
-        void this.markRunEnded(
-          item.subSessionId,
-          parentSessionId,
-          item.result,
-        );
-      }
-    }
-  }
 
   /**
    * 等待子 Agent 完成（阻塞）
@@ -1410,12 +1611,11 @@ export class SubAgentManager implements OnModuleInit {
     if (state && state.completed.length > 0) {
       const items = [...state.completed];
       state.completed = [];
-      this.finalizeCompletedDelivery(parentSessionId, items);
 
       // 清理空状态（运行中也为空时才清理）
       this.cleanupParentStateIfEmpty(parentSessionId);
       // 队列中的消息通过 isValid 检测到 state.completed 已清空，processQueue 自动丢弃
-      return items;
+      return this.settleCompletedReadDelivery(parentSessionId, items);
     }
 
     // 无运行中的子 Agent 且无已完成结果 → 立即返回空数组
@@ -1452,8 +1652,10 @@ export class SubAgentManager implements OnModuleInit {
           }
           const completed = [...activeState.completed];
           activeState.completed = [];
-          this.finalizeCompletedDelivery(parentSessionId, completed);
-          resolve(completed);
+          void this.settleCompletedReadDelivery(
+            parentSessionId,
+            completed,
+          ).then(resolve, reject);
         },
         reject: (error) => {
           clearTimeout(timeout);
@@ -1465,6 +1667,81 @@ export class SubAgentManager implements OnModuleInit {
       };
       activeState.completers.push(completer);
     });
+  }
+
+  /**
+   * 拉取交付 claim：wait 和通知可能同时想交付同一结果。只有 claim 成功者
+   * 返回正文；失败方返回状态条目，让通知在下一次请求交付正文。
+   */
+  private async settleCompletedReadDelivery(
+    parentSessionId: string,
+    items: ParentSessionState["completed"],
+  ): Promise<{ subSessionId: string; name: string; result: SubAgentResult }[]> {
+    const delivered: {
+      subSessionId: string;
+      name: string;
+      result: SubAgentResult;
+    }[] = [];
+    for (const item of items) {
+      if (!item.jobId || !this.workRegistry) {
+        delivered.push(item);
+        void this.markRunEnded(
+          item.subSessionId,
+          parentSessionId,
+          item.result,
+        );
+        continue;
+      }
+      const runId = item.jobRunId ?? this.jobRunIds.get(item.subSessionId);
+      if (!runId) {
+        // 老条目没有 runId：按旧语义直接交付并清理。
+        this.workRegistry.markObserved(item.jobId);
+        delivered.push(item);
+        continue;
+      }
+      const ref = { address: item.jobId, runId };
+      const current = this.workRegistry.get(ref, parentSessionId);
+      if (!current) {
+        // 记录已被 TTL 清掉：没有可竞争的 Work 状态，直接交付结果。
+        delivered.push(item);
+        continue;
+      }
+      if (this.workRegistry.isContentDelivered(ref)) {
+        // 通知/其他读取路径已经交付过正文：只返回状态，不再重复。
+        delivered.push({
+          ...item,
+          result: { ...item.result, content: "", reasoningContent: undefined },
+        });
+        continue;
+      }
+      if (!this.workRegistry.tryClaimReadDelivery(ref, parentSessionId)) {
+        // 通知通道已持有正文：只返回状态，不 markObserved，让通知交付。
+        delivered.push({
+          ...item,
+          result: { ...item.result, content: "", reasoningContent: undefined },
+        });
+        continue;
+      }
+      try {
+        await this.workRegistry.advanceReadCursorToLatest(
+          ref,
+          parentSessionId,
+        );
+        this.workRegistry.markContentDelivered(ref);
+        this.workRegistry.markObserved(ref);
+        delivered.push(item);
+      } catch (error) {
+        this.logger.warn(
+          `wait 交付后推进游标失败，按已交付处理: ${item.subSessionId}: ${String(error)}`,
+        );
+        this.workRegistry.markContentDelivered(ref);
+        this.workRegistry.markObserved(ref);
+        delivered.push(item);
+      } finally {
+        this.workRegistry.releaseReadDelivery(ref);
+      }
+    }
+    return delivered;
   }
 
   /**
@@ -1482,6 +1759,8 @@ export class SubAgentManager implements OnModuleInit {
     subSessionId: string,
     signal?: AbortSignal,
   ): Promise<void> {
+    // 先递增 stop 代际：任何已捕获旧代际的 deliver/deferred flush 都失效。
+    const stopGeneration = this.bumpStopGeneration(subSessionId);
     // 主动停止不产生完成通知；同时触发 completed/jobIds 清理。
     this.suppressSubAgentJob(subSessionId);
 
@@ -1498,6 +1777,8 @@ export class SubAgentManager implements OnModuleInit {
     // 停止是本次运行的终态：未消费的接续投递随之丢弃（运行中注入无意义），
     // 清空子会话队列让结算静默门立即就绪
     this.clearInbox(subSessionId, "stop/kill");
+    // settle 封口期间暂存的投递也一并丢弃：停止后不再启动新 run。
+    this.discardDeferredDeliveries(subSessionId);
     this.releaseQuiesceWaiters(subSessionId);
 
     // 如果子 Agent 正在运行，取消流并从运行中集合移除
@@ -1527,29 +1808,36 @@ export class SubAgentManager implements OnModuleInit {
       }
     }
 
-    // 清理 state 中该子 Agent 的残留（completed 中的条目、completers）
-    // 此时 finalizeSubAgent 已被跳过，settle 推入的条目需手动清理
-    // 队列中的消息通过 isValid 检测到 state.completed 已清空，processQueue 自动丢弃
-    const state = this.states.get(parentSessionId);
-    if (state) {
-      state.completed = state.completed.filter(
-        (c) => c.subSessionId !== subSessionId,
-      );
-      // 通知所有等待者，避免挂起
-      for (const completer of state.completers) {
-        completer.resolve();
+    // stop 的 await 窗口内可能已有新 run 启动：只清理本次 stop 捕获的 run，
+    // 不能删新 run 的 completed，也不能把新 run 的 closedAt 覆写成 stopped。
+    const stillSameRun =
+      this.currentStopGeneration(subSessionId) === stopGeneration &&
+      this.lifecycles.get(subSessionId) === lifecycle;
+    if (stillSameRun) {
+      // 清理 state 中该子 Agent 的残留（completed 中的条目、completers）
+      // 此时 finalizeSubAgent 已被跳过，settle 推入的条目需手动清理
+      // 队列中的消息通过 isValid 检测到 state.completed 已清空，processQueue 自动丢弃
+      const state = this.states.get(parentSessionId);
+      if (state) {
+        state.completed = state.completed.filter(
+          (c) => c.subSessionId !== subSessionId,
+        );
+        // 通知所有等待者，避免挂起
+        for (const completer of state.completers) {
+          completer.resolve();
+        }
+        state.completers = [];
+        this.cleanupParentStateIfEmpty(parentSessionId);
       }
-      state.completers = [];
-      this.cleanupParentStateIfEmpty(parentSessionId);
+
+      // 记录本次运行结束并广播事件（手动 stop → stopReason=stopped）
+      await this.recordRunEnd(subSessionId, parentSessionId, {
+        stopReason: "stopped",
+      });
+
+      // 收尾完成后释放屏障（幂等；onSettled 路径可能已释放）
+      this.releaseLifecycle(subSessionId, lifecycle);
     }
-
-    // 记录本次运行结束并广播事件（手动 stop → stopReason=stopped）
-    await this.recordRunEnd(subSessionId, parentSessionId, {
-      stopReason: "stopped",
-    });
-
-    // 收尾完成后释放屏障（幂等；onSettled 路径可能已释放）
-    this.releaseLifecycle(subSessionId, lifecycle);
 
     this.logger.log(`子 Agent 已停止: ${subSessionId}`);
   }
@@ -1644,16 +1932,18 @@ export class SubAgentManager implements OnModuleInit {
         snapshot &&
         (snapshot.status === "running" || snapshot.status === "stopping")
       ) {
+        this.jobRunIds.set(subSessionId, snapshot.runId);
         return existing;
       }
       // 旧记录已终态（尚未被 TTL 清掉）：不能复用——新一轮 run 的 done 必须绑定新记录
       this.jobIds.delete(subSessionId);
+      this.jobRunIds.delete(subSessionId);
     }
 
     const generation = (this.jobGenerations.get(subSessionId) ?? 0) + 1;
     this.jobGenerations.set(subSessionId, generation);
 
-    this.workRegistry.start({
+    const started = this.workRegistry.start({
       source: "subagent",
       address: subSessionId,
       addressKind: "session",
@@ -1702,7 +1992,13 @@ export class SubAgentManager implements OnModuleInit {
     });
 
     this.jobIds.set(subSessionId, jobId);
-    this.attachWorkAddressToCompleted(subSessionId, parentSessionId, jobId);
+    this.jobRunIds.set(subSessionId, started.runId);
+    this.attachWorkAddressToCompleted(
+      subSessionId,
+      parentSessionId,
+      jobId,
+      started.runId,
+    );
     return jobId;
   }
 
@@ -1870,8 +2166,6 @@ export class SubAgentManager implements OnModuleInit {
       startedAt: Date.parse(session.createdAt) || Date.now(),
       ...(Number.isFinite(finishedAtRaw) ? { finishedAt: finishedAtRaw } : {}),
       observed: false,
-      noticeStatus: "none",
-      reported: false,
       recovered: true,
     };
   }
@@ -1898,12 +2192,14 @@ export class SubAgentManager implements OnModuleInit {
     subSessionId: string,
     parentSessionId: string,
     jobId: WorkAddress,
+    jobRunId: string,
   ): void {
     const entry = this.states
       .get(parentSessionId)
       ?.completed.find((c) => c.subSessionId === subSessionId);
     if (!entry) return;
     entry.jobId = jobId;
+    entry.jobRunId = jobRunId;
     entry.result.jobId = jobId;
   }
 
@@ -1923,6 +2219,7 @@ export class SubAgentManager implements OnModuleInit {
     const currentWorkAddress = this.jobIds.get(subSessionId);
     if (currentWorkAddress !== jobId) return;
     this.jobIds.delete(subSessionId);
+    this.jobRunIds.delete(subSessionId);
     const state = this.states.get(parentSessionId);
     const entry = state?.completed.find(
       (c) => c.subSessionId === subSessionId && (!c.jobId || c.jobId === jobId),
@@ -1947,7 +2244,10 @@ export class SubAgentManager implements OnModuleInit {
   private suppressSubAgentJob(subSessionId: string): void {
     const jobId = this.jobIds.get(subSessionId);
     if (!jobId || !this.workRegistry) return;
-    this.workRegistry.markReported(jobId);
+    const runId = this.jobRunIds.get(subSessionId);
+    this.workRegistry.markObserved(
+      runId ? { address: jobId, runId } : jobId,
+    );
   }
 
   /**
@@ -1990,10 +2290,16 @@ export class SubAgentManager implements OnModuleInit {
     result: SubAgentResult,
     parentSessionId: string,
     lifecycle: SubAgentRunLifecycle,
-  ): Promise<void> {
-    if (!lifecycle || lifecycle.stopped || this.lifecycles.get(subSessionId) !== lifecycle) return;
+    forced = false,
+  ): Promise<SubAgentSettleOutcome> {
+    if (!lifecycle || lifecycle.stopped || this.lifecycles.get(subSessionId) !== lifecycle) {
+      return "aborted";
+    }
     const state = this.states.get(parentSessionId);
-    if (!state || !state.running.has(subSessionId)) return;
+    if (!state || !state.running.has(subSessionId)) return "aborted";
+
+    // 从这里开始当前 run 封口：新投递不再进入旧队列，等 done 后另起新 run。
+    lifecycle.settling = true;
 
     const name = await this.getSubAgentName(subSessionId);
     // stopSubAgent may win while the database lookup is pending.
@@ -2001,7 +2307,7 @@ export class SubAgentManager implements OnModuleInit {
       lifecycle.stopped ||
       this.lifecycles.get(subSessionId) !== lifecycle ||
       !state.running.has(subSessionId)
-    ) return;
+    ) return "aborted";
 
     const jobId = this.jobIds.get(subSessionId);
     if (jobId) result.jobId = jobId;
@@ -2016,7 +2322,22 @@ export class SubAgentManager implements OnModuleInit {
       lifecycle.stopped ||
       this.lifecycles.get(subSessionId) !== lifecycle ||
       !state.running.has(subSessionId)
-    ) return;
+    ) return "aborted";
+
+    // 读盘期间可能又启动了补充回合：settle 已封口，但当前 run 还可以继续覆盖
+    // 这些回合，因此放弃本次终态、回填封口期间暂存的投递并重新等待。
+    // 无 Registry/无队列的嵌入场景保持旧的即时结算语义，不看队列积压。
+    const gateEnabled = !!this.workRegistry && !!this.userInputQueue;
+    if (
+      gateEnabled &&
+      (this.hasActiveTurnOrStream(subSessionId) ||
+        (!forced && !this.isSubAgentQuiescent(subSessionId)))
+    ) {
+      lifecycle.settling = false;
+      this.flushDeferredIntoCurrentRun(subSessionId);
+      return "retry";
+    }
+
     if (finalAnswer.content) result.content = finalAnswer.content;
     if (finalAnswer.reasoningContent) {
       result.reasoningContent = finalAnswer.reasoningContent;
@@ -2028,8 +2349,8 @@ export class SubAgentManager implements OnModuleInit {
     state.completed.push({ subSessionId, name, result: verdict, jobId });
 
     // 后台路径的 closedAt 不再推迟到通知投递/TTL 清理：结算即写。
-    // 无等待者时 finalizeSubAgent 会因 jobId 早退（完成通知由 JobRegistry 统一投递），
-    // 这里补记运行结束，恢复读取（JobRecovery）才能按 closedAt/closeReason 判终态。
+    // 无等待者时 finalizeSubAgent 会因 jobId 早退（完成通知由 WorkRegistry 统一投递），
+    // 这里补记运行结束，恢复读取（WorkRecovery）才能按 closedAt/closeReason 判终态。
     if (jobId && state.completers.length === 0) {
       void this.markRunEnded(subSessionId, parentSessionId, verdict);
     }
@@ -2038,6 +2359,7 @@ export class SubAgentManager implements OnModuleInit {
       result: verdict,
       jobId,
     });
+    return "settled";
   }
 
   /**

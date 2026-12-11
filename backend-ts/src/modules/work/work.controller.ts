@@ -13,7 +13,7 @@ import type { WorkReadOptions } from "./work.types";
 /**
  * 前端 work 快照/输出端点。
  *
- * UI 读取终态输出不 markReported（看日志不应吞掉模型完成通知）。
+ * UI 读取终态输出不置 observed（看日志不应吞掉模型完成通知）。
  */
 @Controller()
 export class WorkController {
@@ -73,9 +73,10 @@ export class WorkController {
     }
 
     try {
-      const result = await this.registry.read(target, id, options, {
-        markReported: false,
-      });
+      // viewer 读日志：不认领 work，也不能让执行器把终态标成已观察；
+      // observe:false 会透传给 shell executor，避免吞掉模型完成通知。
+      options.observe = false;
+      const result = await this.registry.read(target, id, options);
       return {
         ...result.output,
         address: target,

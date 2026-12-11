@@ -98,10 +98,12 @@ describe("ProcessManagerService × WorkRegistry", () => {
     const settled = await registry.wait(jobId, SESSION_ID, 10_000);
     expect(settled.status).toBe("completed");
     expect(settled.exitCode).toBe(0);
-    expect(settled.reported).toBe(true);
+    // wait 只返回状态，不交付正文；随后的 read 才算 observed
+    expect(settled.observed).toBe(false);
 
     const read = await registry.read(jobId, SESSION_ID);
     expect(read.output.text).toContain("job-output");
+    expect(read.work.observed).toBe(true);
 
     const settleEvents = eventBus.emit.mock.calls
       .filter((call: any[]) => call[0] === "work.settled")
@@ -130,7 +132,7 @@ describe("ProcessManagerService × WorkRegistry", () => {
 
     expect(registry.kill(jobId, SESSION_ID, "test")).toBe("requested");
     expect(registry.get(jobId, SESSION_ID)?.status).toBe("stopping");
-    expect(registry.get(jobId, SESSION_ID)?.reported).toBe(true);
+    expect(registry.get(jobId, SESSION_ID)?.observed).toBe(true);
 
     const settled = await registry.wait(jobId, SESSION_ID, 10_000);
     expect(settled.status).toBe("killed");

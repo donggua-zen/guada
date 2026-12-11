@@ -26,7 +26,7 @@ describe("SubAgentManager 续聊 accept-only", () => {
         return {} as any;
       }),
       get: jest.fn(() => null),
-      markReported: jest.fn(),
+      markObserved: jest.fn(),
     };
     chatRunner = {
       hasActiveStream: jest.fn().mockReturnValue(false),
@@ -75,6 +75,8 @@ describe("SubAgentManager 续聊 accept-only", () => {
         message: "继续",
       },
       "background",
+      undefined,
+      { stopGeneration: 0 },
     );
     expect(receipt).toMatchObject({
       subSessionId: SUB,
@@ -100,15 +102,120 @@ describe("SubAgentManager 续聊 accept-only", () => {
     });
 
     expect(receipt).toMatchObject({ delivery: "queued" });
-    expect(receipt.detail).toContain("finishing");
-    // 等收尾屏障 resolve 后入队（fire-and-forget）
-    await new Promise((resolve) => setImmediate(resolve));
+    expect(receipt.detail).toContain("current run's next turn");
+    // finishing 窗口立即入队：静默门必须能看到它，当前 run 才能覆盖补充回合
     expect(chatRunner.enqueueMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: SUB,
         source: { kind: "coordinator", senderSessionId: PARENT },
       }),
     );
+  });
+
+  it("settling 窗口内不抢旧队列，done 后重新 deliver 并走新 run", async () => {
+    let resolveDone!: () => void;
+    const lifecycle: any = {
+      finishing: true,
+      settling: true,
+      stopped: false,
+      done: new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      }),
+      resolveDone: () => resolveDone(),
+    };
+    (manager as any).lifecycles.set(SUB, lifecycle);
+    const sendMessage = jest
+      .spyOn(manager as any, "sendMessage")
+      .mockResolvedValue(runningResult());
+
+    const receipt = await manager.deliver({
+      parentSessionId: PARENT,
+      sessionId: SUB,
+      message: "封口后补充",
+    });
+
+    expect(receipt).toMatchObject({ delivery: "queued" });
+    expect(receipt.detail).toContain("settling");
+    // 旧 run 已封口：不能入旧队列
+    expect(chatRunner.enqueueMessage).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    // 旧 run 完成并释放 lifecycle 后，重新 deliver 走 idle 路径（新的 Work run）
+    (manager as any).lifecycles.delete(SUB);
+    resolveDone();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(sendMessage).toHaveBeenCalledWith(
+      {
+        parentSessionId: PARENT,
+        sessionId: SUB,
+        message: "封口后补充",
+      },
+      "background",
+      undefined,
+      { stopGeneration: 0 },
+    );
+  });
+
+  it("stop 期间 settling 投递直接拒绝", async () => {
+    const lifecycle: any = {
+      finishing: true,
+      settling: true,
+      stopped: true,
+      done: Promise.resolve(),
+      resolveDone: () => {},
+    };
+    (manager as any).lifecycles.set(SUB, lifecycle);
+
+    await expect(
+      manager.deliver({
+        parentSessionId: PARENT,
+        sessionId: SUB,
+        message: "停止后补充",
+      }),
+    ).rejects.toThrow(/stopping/);
+  });
+
+  it("stop 代际变化后，旧 deferred flush 不再启动新 run", async () => {
+    let resolveDone!: () => void;
+    const lifecycle: any = {
+      finishing: true,
+      settling: true,
+      stopped: false,
+      done: new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      }),
+      resolveDone: () => resolveDone(),
+    };
+    (manager as any).lifecycles.set(SUB, lifecycle);
+    const sendMessage = jest
+      .spyOn(manager as any, "sendMessage")
+      .mockResolvedValue(runningResult());
+
+    await manager.deliver({
+      parentSessionId: PARENT,
+      sessionId: SUB,
+      message: "旧代际补充",
+    });
+
+    // 模拟 stop 已经递增代际（即使 deferred map 还没来得及清）
+    (manager as any).bumpStopGeneration(SUB);
+    (manager as any).lifecycles.delete(SUB);
+    resolveDone();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("空闲启动窗口 stop：创建 lifecycle 后复核代际，不启动流", async () => {
+    await expect(
+      manager.sendMessage(
+        { parentSessionId: PARENT, sessionId: SUB, message: "启动中" },
+        "background",
+        undefined,
+        { stopGeneration: 99 },
+      ),
+    ).rejects.toThrow(/stopped before it started/);
+    expect(chatRunner.enqueueMessage).not.toHaveBeenCalled();
   });
 
   it("同一地址的新一轮 run 会注册新的 Work 记录", () => {

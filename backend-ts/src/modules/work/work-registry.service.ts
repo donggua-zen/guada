@@ -12,7 +12,6 @@ import {
   WORK_CANCEL_WATCHDOG_MS,
   WORK_LONG_RETENTION_MS,
   WORK_MAX_CONCURRENT_PER_OWNER,
-  WORK_NOTICE_CLAIM_WATCHDOG_MS,
   WORK_NOTICE_MAX_BYTES,
   WORK_READ_DEFAULT_MAX_BYTES,
   WORK_READ_MAX_MAX_BYTES,
@@ -26,7 +25,6 @@ import {
   type WorkCursor,
   type WorkLink,
   type WorkListSnapshot,
-  type WorkNoticeState,
   type WorkOutcome,
   type WorkOutputRead,
   type WorkProgress,
@@ -43,15 +41,6 @@ import {
 import {
   WorkSourceRegistry,
 } from "./work-source.registry";
-
-export interface WorkNoticeClaim {
-  claimId: string;
-  ownerSessionId: string;
-  address: WorkAddress;
-  runId: string;
-  snapshot: WorkSnapshot;
-  cursor: WorkCursor;
-}
 
 export type WorkRef =
   | string
@@ -75,7 +64,6 @@ interface WorkRecord {
     logSize?: number;
     progress?: WorkProgress;
     observed: boolean;
-    notice: WorkNoticeState;
     cursor: WorkCursor;
   };
   link: WorkLink;
@@ -88,12 +76,6 @@ interface WorkRecord {
   settledResolve: () => void;
   cleanupTimer?: NodeJS.Timeout;
   cancelTimer?: NodeJS.Timeout;
-  claimTimer?: NodeJS.Timeout;
-}
-
-interface PendingClaim {
-  claim: WorkNoticeClaim;
-  record: WorkRecord;
 }
 
 /** start() 校验阶段的产物；提交阶段只读它做赋值，不再抛错。 */
@@ -112,7 +94,7 @@ interface PreparedStart {
  * 设计边界：
  * - 不执行实际工作，不持有输出；read/cancel/send 都由生产者通过 start 传入的钩子提供。
  * - 不做存活探测：进程存活由执行器自己负责。
- * - 只做控制面：地址、状态机、归属校验、每 owner 配额、TTL、通知 claim/ack、快照事件。
+ * - 只做控制面：地址、状态机、归属校验、每 owner 配额、TTL、observed/快照事件。
  * - 不持久化：执行类 work 随进程退出消失；会话类 link 的持久事实在 session store +
  *   transcript 里（M2 的 resolver 负责懒恢复）。
  * - `source` 是描述符命名空间，不参与 if/switch；行为由 readModel / descriptor 决定。
@@ -132,10 +114,17 @@ export class WorkRegistryService
   private readonly currentRun = new Map<WorkAddress, string>();
   /** ownerSessionId -> address 集合 */
   private readonly ownerLinks = new Map<string, Set<WorkAddress>>();
-  private readonly claims = new Map<string, PendingClaim>();
 
   private readonly revisions = new Map<string, number>();
   private readonly snapshotTimers = new Map<string, NodeJS.Timeout>();
+  /** runId -> 消费式读取链：同一 run 的并发 work_read 串行，避免重复返回同一段 */
+  private readonly readChains = new Map<string, Promise<unknown>>();
+  /** runId -> 正在向模型交付终态的拉取路径（work_read / wait/read） */
+  private readonly readClaims = new Set<string>();
+  /** runId -> work_read 工具调用正在进行（覆盖 wait 到 readIncremental 的窗口） */
+  private readonly readIntents = new Set<string>();
+  /** runId -> 终态正文已经被某条交付路径取走（通知/read/wait） */
+  private readonly contentDelivered = new Set<string>();
   private shuttingDown = false;
 
   constructor(
@@ -161,7 +150,6 @@ export class WorkRegistryService
     for (const record of this.records.values()) {
       if (record.cleanupTimer) clearTimeout(record.cleanupTimer);
       if (record.cancelTimer) clearTimeout(record.cancelTimer);
-      if (record.claimTimer) clearTimeout(record.claimTimer);
     }
   }
 
@@ -248,15 +236,6 @@ export class WorkRegistryService
     const { descriptor, addressKind, readModel, address, existingLink, current } =
       prepared;
 
-    // 同一 link 的新 run 启动：旧 run 尚未投出的通知不再单独投递。
-    if (
-      current &&
-      current.settled &&
-      current.run.notice.status === "pending"
-    ) {
-      current.run.notice = { ...current.run.notice, status: "superseded" };
-    }
-
     const link: WorkLink =
       existingLink ??
       ({
@@ -300,7 +279,6 @@ export class WorkRegistryService
         status: "running",
         startedAt: Date.now(),
         observed: false,
-        notice: { status: "none", attempts: 0 },
         cursor: {},
         logFilePath: input.logFilePath,
       },
@@ -384,7 +362,6 @@ export class WorkRegistryService
       }
     }
     this.clearCancelTimer(record);
-    if (record.waiters > 0) this.markObserved(record);
     record.settledResolve();
 
     this.scheduleCleanup(record);
@@ -398,12 +375,12 @@ export class WorkRegistryService
 
   /**
    * 非破坏性读取。终态读取会置 observed（抑制完成通知）；running 读取不置。
+   * `observe: false` 表示只读不认领（通知预览 / UI 看日志）。
    */
   async read(
     ref: WorkRef,
     ownerSessionId: string,
     options: WorkReadOptions = {},
-    readOptions: { markReported?: boolean } = {},
   ): Promise<{ output: WorkOutputRead; work: WorkSnapshot }> {
     const record = this.getRecord(ref, ownerSessionId);
     const normalized = normalizeReadOptions(options);
@@ -438,8 +415,8 @@ export class WorkRegistryService
 
     if (output.logFilePath) record.run.logFilePath = output.logFilePath;
     if (record.link.readModel === "byte-log") record.run.logSize = output.size;
-    if (record.settled && readOptions.markReported !== false) {
-      this.markObserved(record);
+    if (record.settled && normalized.observe !== false) {
+      this.observeRecord(record);
     }
 
     return { output, work: this.toSnapshot(record) };
@@ -456,20 +433,106 @@ export class WorkRegistryService
     ref: WorkRef,
     ownerSessionId: string,
     readOptions: {
-      markReported?: boolean;
       observe?: boolean;
       signal?: AbortSignal;
+      /** false = preview，不推进 run/link 游标（通知 outbox 预构建用） */
+      consume?: boolean;
     } = {},
   ): Promise<{ output: WorkOutputRead; work: WorkSnapshot; incremental: boolean }> {
     if (readOptions.signal?.aborted) {
       throw createAbortError("work read aborted");
     }
     const record = this.getRecord(ref, ownerSessionId);
+    if (readOptions.consume === false) {
+      return this.doReadIncremental(record, ownerSessionId, readOptions);
+    }
+    const claimRead =
+      record.settled && readOptions.observe !== false;
+    // 同一 run 的消费式读取串行：两个并发 work_read 不能都从同一游标
+    // 返回同一段正文；第二个会看到第一个提交后的游标。
+    return this.runOnRun(record.run.runId, async () => {
+      let claimed = claimRead;
+      if (
+        claimRead &&
+        !this.tryClaimReadDelivery(record.run.runId, ownerSessionId)
+      ) {
+        // 另一个拉取路径已经在交付终态：本次不得再返回同一段正文。
+        return this.emptyIncrementalResult(record);
+      }
+      try {
+        const result = await this.doReadIncremental(
+          record,
+          ownerSessionId,
+          readOptions,
+        );
+        if (
+          readOptions.observe !== false &&
+          record.settled
+        ) {
+          if (!claimed) {
+            claimed = this.tryClaimReadDelivery(
+              record.run.runId,
+              ownerSessionId,
+            );
+            if (!claimed) {
+              // 读取期间通知通道已经接管正文：本次返回不得再暴露同一段。
+              return this.emptyIncrementalResult(record);
+            }
+          }
+          this.observeRecord(record);
+          this.contentDelivered.add(record.run.runId);
+          return { ...result, work: this.toSnapshot(record) };
+        }
+        return result;
+      } finally {
+        if (claimed) this.readClaims.delete(record.run.runId);
+      }
+    });
+  }
+
+  private emptyIncrementalResult(record: WorkRecord): {
+    output: WorkOutputRead;
+    work: WorkSnapshot;
+    incremental: boolean;
+  } {
+    const size =
+      record.link.readModel === "byte-log"
+        ? (record.run.logSize ?? record.run.cursor.offset ?? 0)
+        : 0;
+    return {
+      output: {
+        text: "",
+        offset: size,
+        nextOffset: size,
+        size,
+        truncated: false,
+      },
+      work: this.toSnapshot(record),
+      incremental: true,
+    };
+  }
+
+  private async doReadIncremental(
+    record: WorkRecord,
+    ownerSessionId: string,
+    readOptions: {
+      observe?: boolean;
+      signal?: AbortSignal;
+      consume?: boolean;
+    },
+  ): Promise<{ output: WorkOutputRead; work: WorkSnapshot; incremental: boolean }> {
+    if (readOptions.signal?.aborted) {
+      throw createAbortError("work read aborted");
+    }
+    const consume = readOptions.consume !== false;
+    // observed 由 readIncremental 在完整成功之后统一提交；执行器读取永远
+    // 只读不认领，避免 abort/两次探测读提前把终态标成已观察。
     const specOptions = {
-      ...(readOptions.observe === false ? { observe: false } : {}),
+      observe: false,
       ...(readOptions.signal ? { signal: readOptions.signal } : {}),
     };
     const readModel = record.link.readModel;
+    const ref: WorkRef = record.run.runId;
 
     if (readModel !== "byte-log") {
       const hadCursor =
@@ -483,9 +546,8 @@ export class WorkRegistryService
           ...(hadCursor ? { cursor: record.link.cursor!.cursor } : {}),
           ...specOptions,
         },
-        readOptions,
       );
-      if (result.output.nextCursor !== undefined) {
+      if (consume && result.output.nextCursor !== undefined) {
         record.link.cursor = {
           ...(record.link.cursor ?? {}),
           cursor: result.output.nextCursor,
@@ -505,7 +567,6 @@ export class WorkRegistryService
       ref,
       ownerSessionId,
       { offset: cursor, maxBytes, ...specOptions },
-      readOptions,
     );
     let droppedBytes = 0;
 
@@ -516,10 +577,9 @@ export class WorkRegistryService
         ref,
         ownerSessionId,
         { offset: start, maxBytes, ...specOptions },
-        readOptions,
       );
     }
-    record.run.cursor.offset = result.output.nextOffset;
+    if (consume) record.run.cursor.offset = result.output.nextOffset;
 
     return {
       output: {
@@ -533,7 +593,84 @@ export class WorkRegistryService
     };
   }
 
-  /** 有界等待。超时返回当前快照（不杀 work）；等待到终态会置 observed。 */
+  /**
+   * 非消费式增量预览（通知 outbox 预构建专用）：返回本次读取的 start/end 游标，
+   * 但不推进 registry 游标。投递成功后再由 commitReadCursor 以 CAS 提交。
+   */
+  async previewIncremental(
+    ref: WorkRef,
+    ownerSessionId: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<{
+    output: WorkOutputRead;
+    work: WorkSnapshot;
+    start: WorkCursor;
+    end: WorkCursor;
+  }> {
+    const start = this.snapshotReadCursor(ref);
+    const result = await this.readIncremental(ref, ownerSessionId, {
+      consume: false,
+      observe: false,
+      signal: options.signal,
+    });
+    return {
+      output: result.output,
+      work: result.work,
+      start,
+      end: {
+        ...(result.output.nextOffset !== undefined
+          ? { offset: result.output.nextOffset }
+          : {}),
+        ...(result.output.nextCursor !== undefined
+          ? { cursor: result.output.nextCursor }
+          : {}),
+      },
+    };
+  }
+
+  /**
+   * 通知投递成功后提交读取游标。
+   *
+   * CAS：只有当前游标仍等于预览起点时才提交；模型并发 work_read 或新 run
+   * 已推进游标时直接跳过，绝不倒退。record 已 TTL/删除则 no-op。
+   */
+  commitReadCursor(
+    ref: WorkRef,
+    ownerSessionId: string,
+    commit: { runId: string; start: WorkCursor; end: WorkCursor },
+  ): void {
+    const record = this.tryResolveRecord(ref);
+    if (!record || record.link.ownerSessionId !== ownerSessionId) return;
+    if (record.run.runId !== commit.runId) return;
+
+    if (record.link.readModel === "byte-log") {
+      const current = record.run.cursor.offset ?? 0;
+      const start = commit.start.offset ?? 0;
+      if (current !== start) return;
+      if (commit.end.offset !== undefined) {
+        record.run.cursor.offset = commit.end.offset;
+      }
+      return;
+    }
+
+    if (record.link.readModel !== "transcript") return;
+    if (record.link.lastRunId !== commit.runId) return;
+    const current = record.link.cursor?.cursor;
+    if (current !== commit.start.cursor) return;
+    if (commit.end.cursor !== undefined) {
+      record.link.cursor = {
+        ...(record.link.cursor ?? {}),
+        cursor: commit.end.cursor,
+      };
+    }
+  }
+
+  /**
+   * 有界等待。超时返回当前快照（不杀 work）。
+   *
+   * 这里不置 observed：等待只返回终态状态，不交付正文。真正的交付由随后的
+   * work_read（读成功并提交游标）或 outbox 通知负责，谁先交付谁 claim。
+   */
   async wait(
     ref: WorkRef,
     ownerSessionId: string,
@@ -559,7 +696,6 @@ export class WorkRegistryService
       }
     }
     if (signal?.aborted) throw createAbortError("work wait aborted");
-    if (record.settled) this.markObserved(record);
     return this.toSnapshot(record);
   }
 
@@ -574,13 +710,13 @@ export class WorkRegistryService
   ): "requested" | "already-finished" {
     const record = this.getRecord(ref, ownerSessionId);
     if (record.settled) {
-      this.markObserved(record);
+      this.observeRecord(record);
       return "already-finished";
     }
 
     record.run.status = "stopping";
     record.link.status = "stopping";
-    this.markObserved(record);
+    this.observeRecord(record);
     void this.emitSnapshot(record.link.ownerSessionId);
     this.armCancelWatchdog(record);
 
@@ -694,116 +830,97 @@ export class WorkRegistryService
     return this.tryResolveRecord(ref) !== undefined;
   }
 
-  /** 兼容投影：observed + 通知 delivered/suppressed。 */
-  markReported(ref: WorkRef): void {
+  /** 模型已看到终态（work_read / wait / 投递成功）。重复调用无副作用。 */
+  markObserved(ref: WorkRef): void {
     const record = this.tryResolveRecord(ref);
     if (!record) return;
-    this.markObserved(record);
-  }
-
-  markNoticePending(ref: WorkRef): void {
-    const record = this.tryResolveRecord(ref);
-    if (!record || record.run.observed || !record.settled) return;
-    if (record.run.notice.status === "none") {
-      record.run.notice = { ...record.run.notice, status: "pending" };
-    }
+    this.observeRecord(record);
   }
 
   /**
-   * 原子 claim 一批待投递通知。
+   * 标记 work_read 工具调用开始/结束。
    *
-   * 与旧 takePendingNotices 的区别：claim 时保留记录、捕获游标、启动 claim watchdog；
-   * 投递成功 ack(delivered)，失败 ack(retry) 恢复 pending + 游标。
-   *
-   * 【`record.run.observed` 过滤 === "已读即不投"，这是唯一的去重闸门】
-   *
-   * 模型用 work_read 读到终态时 markObserved 会置 observed=true，这里直接跳过，
-   * 所以"同一批工具里先读、批次结束再投递"不会重复通知。**不需要再加锁或读取
-   * 租约**：claim 与"正在进行中的 work_read"在真实时序下互斥（三个投递时机都要求
-   * 回合空闲/工具批次结束/回合收尾，而 work_read 只存在于同一回合的进行中），
-   * 详见 markObserved 上的说明。审计时若在 API 层构造出 claim 与 read 的并发，
-   * 那只是"接口可组合"，不是系统里可达的时序。
+   * 覆盖 wait_ms 等待到 readIncremental 真正 claim 之间的窗口：settle 通知看到
+   * 这个 intent 就不再入队，把正文留给正在进行的读取。
    */
-  claimPendingNotices(
+  beginReadIntent(ref: WorkRef, ownerSessionId: string): void {
+    const record = this.tryResolveRecord(ref);
+    if (!record || record.link.ownerSessionId !== ownerSessionId) return;
+    this.readIntents.add(record.run.runId);
+  }
+
+  endReadIntent(ref: WorkRef): void {
+    const record = this.tryResolveRecord(ref);
+    if (record) this.readIntents.delete(record.run.runId);
+  }
+
+  /** settle 时判断是否已有模型读取路径在等待/读取；有则由 read 交付正文。 */
+  hasActiveReadConsumer(ref: WorkRef, ownerSessionId: string): boolean {
+    const record = this.tryResolveRecord(ref);
+    if (!record || record.link.ownerSessionId !== ownerSessionId) return false;
+    return (
+      record.waiters > 0 ||
+      this.readClaims.has(record.run.runId) ||
+      this.readIntents.has(record.run.runId)
+    );
+  }
+
+  /**
+   * 拉取路径交付终态前的 claim：同一 run 只允许一个拉取路径（work_read /
+   * wait_for_complete 等）把正文交给模型；失败方必须返回空内容。
+   *
+   * 这是同步 CAS，调用方必须在产生任何模型可见输出之前调用，并在读取/交付
+   * 完成后 release。
+   *
+   * 与 outbox inject 的关系：inject 只在 STEP_HANDOFF（工具批次已结束）执行，
+   * 同一 owner 不可能同时有 work_read，因此 inject append 不需要在这里 claim；
+   * append 开始后按 delivery-wins 处理。未来任何新的并发读取入口都必须走本方法。
+   */
+  /** 标记该 run 的终态正文已经被一条交付路径取走。 */
+  markContentDelivered(ref: WorkRef): void {
+    const record = this.tryResolveRecord(ref);
+    if (record) this.contentDelivered.add(record.run.runId);
+  }
+
+  isContentDelivered(ref: WorkRef): boolean {
+    const record = this.tryResolveRecord(ref);
+    return record ? this.contentDelivered.has(record.run.runId) : false;
+  }
+
+  tryClaimReadDelivery(ref: WorkRef, ownerSessionId: string): boolean {
+    const record = this.tryResolveRecord(ref);
+    if (!record || record.link.ownerSessionId !== ownerSessionId) return false;
+    if (this.contentDelivered.has(record.run.runId)) return false;
+    if (this.readClaims.has(record.run.runId)) return false;
+    this.readClaims.add(record.run.runId);
+    return true;
+  }
+
+  releaseReadDelivery(ref: WorkRef): void {
+    const record = this.tryResolveRecord(ref);
+    if (record) this.readClaims.delete(record.run.runId);
+  }
+
+  /**
+   * 把 transcript 的读游标推进到当前最新（等待类路径已把最后一条结果交给模型）。
+   * byte-log/snapshot 不适用：等待只交付最后一段，不能吞掉未读字节。
+   */
+  async advanceReadCursorToLatest(
+    ref: WorkRef,
     ownerSessionId: string,
-    consumerId: string,
-  ): WorkNoticeClaim[] {
-    this.expireStaleClaims();
-    const addresses = this.ownerLinks.get(ownerSessionId);
-    if (!addresses || addresses.size === 0) return [];
-    const out: WorkNoticeClaim[] = [];
-    for (const address of addresses) {
-      const record = this.currentRecord(address);
-      if (!record) continue;
-      if (!record.settled || record.run.observed) continue;
-      if (record.run.notice.status !== "pending") continue;
-
-      record.run.notice.status = "claimed";
-      record.run.notice.claimedAt = Date.now();
-      record.run.notice.claimedBy = consumerId;
-      record.run.notice.attempts += 1;
-      const cursor = this.cursorOf(record);
-      record.run.notice.cursorAtClaim = cursor;
-
-      const claim: WorkNoticeClaim = {
-        claimId: mintId("claim-"),
-        ownerSessionId,
-        address,
-        runId: record.run.runId,
-        snapshot: this.toSnapshot(record),
-        cursor,
-      };
-      this.claims.set(claim.claimId, { claim, record });
-      this.armNoticeClaimWatchdog(claim.claimId, record);
-      out.push(claim);
-    }
-    return out;
+  ): Promise<void> {
+    const record = this.tryResolveRecord(ref);
+    if (!record || record.link.ownerSessionId !== ownerSessionId) return;
+    if (record.link.readModel !== "transcript") return;
+    const preview = await this.previewIncremental(ref, ownerSessionId);
+    this.commitReadCursor(ref, ownerSessionId, {
+      runId: record.run.runId,
+      start: preview.start,
+      end: preview.end,
+    });
   }
 
-  ackNotice(
-    claimId: string,
-    result: { delivered: boolean; retry?: boolean; error?: string },
-  ): void {
-    const pending = this.claims.get(claimId);
-    if (!pending) return;
-    this.claims.delete(claimId);
-    const { record, claim } = pending;
-    if (record.claimTimer) {
-      clearTimeout(record.claimTimer);
-      record.claimTimer = undefined;
-    }
-
-    if (result.delivered) {
-      record.run.notice = {
-        ...record.run.notice,
-        status: "delivered",
-      };
-      record.run.observed = true;
-      this.fireReportedHook(record);
-      this.scheduleCleanup(record);
-    } else {
-      record.run.notice = {
-        ...record.run.notice,
-        status: (result.retry ?? true) ? "pending" : "none",
-      };
-      // 按认领时的 record 回滚，不按 address 解析——同一地址可能已开新 run。
-      this.restoreClaimCursor(record, claim.cursor);
-    }
-    void this.emitSnapshot(record.link.ownerSessionId);
-  }
-
-  hasPendingNotices(ownerSessionId: string): boolean {
-    const addresses = this.ownerLinks.get(ownerSessionId);
-    if (!addresses) return false;
-    for (const address of addresses) {
-      const record = this.currentRecord(address);
-      if (!record || record.run.observed || !record.settled) continue;
-      if (record.run.notice.status === "pending") return true;
-    }
-    return false;
-  }
-
-  /** 快照某条记录的读游标（通知认领/回滚用）。 */
+  /** 快照某条记录的读游标（通知预览/提交用）。 */
   private cursorOf(record: WorkRecord): WorkCursor {
     return {
       ...(record.run.cursor.offset !== undefined
@@ -815,69 +932,10 @@ export class WorkRegistryService
     };
   }
 
-  /** 快照当前游标（通知落库失败时回滚用）。 */
+  /** 快照当前游标（通知预览起点）。 */
   snapshotReadCursor(ref: WorkRef): WorkCursor {
     const record = this.tryResolveRecord(ref);
     return record ? this.cursorOf(record) : {};
-  }
-
-  /**
-   * 按认领时捕获的 record 回滚游标。
-   *
-   * - offset 是 run 级：只回写认领的那条 run，天然不会串到新 run；
-   * - cursor（transcript）是 link 级：只有 link 仍指向这条 run 时才回滚。
-   *   否则旧 claim 迟到的 retry / watchdog 会把旧游标写进新 run，造成重复读取
-   *   或把已交付内容重新投递。宁可少回滚一次（最多重复少量内容），不回退新 run。
-   */
-  private restoreClaimCursor(record: WorkRecord, cursor: WorkCursor): void {
-    if (cursor.offset !== undefined) record.run.cursor.offset = cursor.offset;
-    else delete record.run.cursor.offset;
-
-    if (record.link.lastRunId !== record.run.runId) return;
-    if (cursor.cursor !== undefined) {
-      record.link.cursor = {
-        ...(record.link.cursor ?? {}),
-        cursor: cursor.cursor,
-      };
-    } else if (record.link.cursor) {
-      delete record.link.cursor.cursor;
-    }
-  }
-
-  /** 兼容入口：按当前 run 解析后回滚；旧 claim 请走 restoreClaimCursor。 */
-  restoreReadCursor(ref: WorkRef, cursor: WorkCursor): void {
-    const record = this.tryResolveRecord(ref);
-    if (!record) return;
-    this.restoreClaimCursor(record, cursor);
-  }
-
-  /**
-   * 把游标推进到"当前最新"（内容已通过别的途径交付给模型时用）。
-   * 只对 transcript 生效；byte-log 由读取本身推进。
-   */
-  async advanceReadCursorToLatest(ref: WorkRef, ownerSessionId: string): Promise<void> {
-    const record = this.tryResolveRecord(ref);
-    if (!record) return;
-    if (record.link.ownerSessionId !== ownerSessionId) return;
-    if (record.link.readModel === "byte-log") return;
-    try {
-      const output = await record.spec.read({
-        maxBytes: WORK_NOTICE_MAX_BYTES,
-        // transcript 读取器只有增量模式才返回 nextCursor；缺了它游标永远不前进。
-        incremental: true,
-        ...(record.link.cursor?.cursor !== undefined
-          ? { cursor: record.link.cursor.cursor }
-          : {}),
-      });
-      if (output.nextCursor !== undefined) {
-        record.link.cursor = {
-          ...(record.link.cursor ?? {}),
-          cursor: output.nextCursor,
-        };
-      }
-    } catch {
-      // 读失败保持原游标：下次 work_read 顶多重复一次，不会漏
-    }
   }
 
   hasActiveJobs(): boolean {
@@ -972,37 +1030,18 @@ export class WorkRegistryService
   }
 
   /**
-   * 标记模型已看到终态：抑制通知、触发 onReported、重排 TTL。
-   *
-   * 【为什么 claimed 时不改成 suppressed —— 这不是缺陷，请勿"修复"】
-   *
-   * 看起来像漏洞：这里观察到 `claimed` 就不覆盖状态，于是"模型已经读到了，
-   * 但通知仍在投递中"会同时成立，好像会产生"读后重复通知"。**在真实调用时序
-   * 下这个组合不可达**，原因见 claimPendingNotices 的注释：
-   *
-   * - 通知的三个投递时机（work.settled 且会话空闲 / STEP_HANDOFF 且工具批次
-   *   全部结束 / chat.turn_finished 且回合收尾）都与"同一回合内的 work_read
-   *   仍在 await"互斥；
-   * - work_read 又受 ownerSessionId 校验，只能读本会话的 work。
-   *
-   * 因此 claim 之后不可能再出现"读取成功"，也就没有"读到之后还要撤销投递"的
-   * 时序。真正会发生的正向场景是：模型在同一批工具里读完终态 → 批次结束 →
-   * 下次 claim 时该记录 `observed=true`，被 claimPendingNotices 的过滤直接跳过。
-   *
-   * 如果未来出现跨回合/跨会话的旁路读取（例如 bot 直读、外部管理面），上面的
-   * 互斥前提会被打破；到那时**不要**用"读取租约 + TTL"这类新状态兜底，应显式
-   * 指定线性化点（谁先提交算数），并为此写可达性测试。
+   * 标记模型已看到终态：抑制通知（outbox 订阅 work.observed 取消 pending 行）、
+   * 触发 onReported、重排 TTL。
    */
-  private markObserved(record: WorkRecord): void {
+  private observeRecord(record: WorkRecord): void {
     if (record.run.observed) return;
     record.run.observed = true;
-    if (
-      record.run.notice.status !== "delivered" &&
-      record.run.notice.status !== "claimed"
-    ) {
-      record.run.notice = { ...record.run.notice, status: "suppressed" };
-    }
     this.fireReportedHook(record);
+    this.eventBus.emit("work.observed", {
+      ownerSessionId: record.link.ownerSessionId,
+      address: record.run.address,
+      runId: record.run.runId,
+    });
     if (record.settled) this.scheduleCleanup(record);
   }
 
@@ -1010,6 +1049,19 @@ export class WorkRegistryService
     if (record.reportedHookFired) return;
     record.reportedHookFired = true;
     this.invokeHook(record.spec.onReported, `onReported(${record.run.runId})`);
+  }
+
+  private runOnRun<T>(runId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.readChains.get(runId);
+    const next = (previous ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(task);
+    this.readChains.set(runId, next);
+    return next.finally(() => {
+      if (this.readChains.get(runId) === next) {
+        this.readChains.delete(runId);
+      }
+    });
   }
 
   private waitForSettled(
@@ -1063,12 +1115,8 @@ export class WorkRegistryService
 
   private scheduleCleanup(record: WorkRecord): void {
     if (record.cleanupTimer) clearTimeout(record.cleanupTimer);
-    const needsNotice =
-      record.notify &&
-      !record.run.observed &&
-      (record.run.notice.status === "pending" ||
-        record.run.notice.status === "claimed" ||
-        record.run.notice.status === "none");
+    // 未 observed 的终态需要给 outbox 留出投递窗口；已 observed 的按 readModel TTL 回收。
+    const needsNotice = record.notify && !record.run.observed;
     const ttl = needsNotice
       ? WORK_UNREPORTED_MAX_MS
       : record.link.readModel === "byte-log"
@@ -1089,10 +1137,9 @@ export class WorkRegistryService
       record.cleanupTimer = undefined;
     }
     this.clearCancelTimer(record);
-    if (record.claimTimer) {
-      clearTimeout(record.claimTimer);
-      record.claimTimer = undefined;
-    }
+    this.readClaims.delete(record.run.runId);
+    this.readIntents.delete(record.run.runId);
+    this.contentDelivered.delete(record.run.runId);
     this.records.delete(record.run.runId);
 
     const address = record.run.address;
@@ -1152,37 +1199,6 @@ export class WorkRegistryService
     if (!record.cancelTimer) return;
     clearTimeout(record.cancelTimer);
     record.cancelTimer = undefined;
-  }
-
-  private armNoticeClaimWatchdog(claimId: string, record: WorkRecord): void {
-    if (record.claimTimer) clearTimeout(record.claimTimer);
-    record.claimTimer = setTimeout(() => {
-      record.claimTimer = undefined;
-      const pending = this.claims.get(claimId);
-      if (!pending) return;
-      this.claims.delete(claimId);
-      if (record.run.notice.status === "claimed") {
-        record.run.notice = { ...record.run.notice, status: "pending" };
-        this.restoreClaimCursor(record, pending.claim.cursor);
-      }
-    }, WORK_NOTICE_CLAIM_WATCHDOG_MS);
-    record.claimTimer.unref?.();
-  }
-
-  private expireStaleClaims(): void {
-    const now = Date.now();
-    for (const [claimId, pending] of this.claims) {
-      const claimedAt = pending.record.run.notice.claimedAt ?? 0;
-      if (now - claimedAt < WORK_NOTICE_CLAIM_WATCHDOG_MS) continue;
-      this.claims.delete(claimId);
-      if (pending.record.run.notice.status === "claimed") {
-        pending.record.run.notice = {
-          ...pending.record.run.notice,
-          status: "pending",
-        };
-        this.restoreClaimCursor(pending.record, pending.claim.cursor);
-      }
-    }
   }
 
   private assertReadModelAllowed(source: WorkSource, readModel: ReadModel): void {
@@ -1270,10 +1286,6 @@ export class WorkRegistryService
         // 采样失败沿用最后已知值
       }
     }
-    const reported =
-      record.run.observed ||
-      record.run.notice.status === "delivered" ||
-      record.run.notice.status === "suppressed";
     return {
       sessionId: record.link.ownerSessionId,
       address: record.run.address,
@@ -1304,8 +1316,6 @@ export class WorkRegistryService
       ...(record.run.logSize !== undefined ? { logSize: record.run.logSize } : {}),
       ...(record.run.progress !== undefined ? { progress: record.run.progress } : {}),
       observed: record.run.observed,
-      noticeStatus: record.run.notice.status,
-      reported,
       recovered: record.link.recovered,
     };
   }

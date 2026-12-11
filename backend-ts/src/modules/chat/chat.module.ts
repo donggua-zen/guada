@@ -23,6 +23,12 @@ import { KnowledgeBaseModule } from "../knowledge-base/knowledge-base.module";
 import { RemoteWorkspaceModule } from "../remote-workspace/remote-workspace.module";
 import { WorkModule } from "../work/work.module";
 import { WorkNotifierService } from "../work/work-notifier.service";
+import { WorkNoticeBuilder } from "../work/work-notice.builder";
+import { WorkNoticeOutboxService } from "../work/work-notice-outbox.service";
+import {
+  InMemoryWorkNoticeStore,
+  WORK_NOTICE_STORE,
+} from "../work/work-notice.store";
 
 import { SessionStreamManager } from "./session-stream.manager";
 import { SessionEventsService } from "./session-events.service";
@@ -84,6 +90,12 @@ import { TagParserPipeline } from "./parsers/tag-parser-pipeline.service";
     UserInputQueueService,
     ChatRunnerService,
     SideChatService,
+    {
+      provide: WORK_NOTICE_STORE,
+      useFactory: () => new InMemoryWorkNoticeStore(),
+    },
+    WorkNoticeBuilder,
+    WorkNoticeOutboxService,
     WorkNotifierService,
     SessionReplayService,
     // 老会话模型回填（全局默认对话模型移除后的一次性数据收敛）

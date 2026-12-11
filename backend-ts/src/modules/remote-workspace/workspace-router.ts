@@ -262,7 +262,7 @@ export class WorkspaceToolRouter {
   unregisterRemoteProcess(prefixedProcessId: string): void {
     const tracked = this.trackedProcesses.get(prefixedProcessId);
     if (tracked?.jobId) {
-      this.workRegistry?.markReported(tracked.jobId);
+      this.workRegistry?.markObserved(tracked.jobId);
       this.settleTrackedRemote(tracked, {
         status: "killed",
         exitCode: null,
@@ -403,7 +403,7 @@ export class WorkspaceToolRouter {
       const output = decodeAgentOutputBytes(r.outputB64, tracked?.encoding);
       if (tracked?.jobId) {
         // 当前 turn 已交付输出：抑制完成通知，并给 job 一个终态。
-        this.workRegistry?.markReported(tracked.jobId);
+        this.workRegistry?.markObserved(tracked.jobId);
         this.settleTrackedRemote(tracked, {
           status: r.status,
           exitCode: r.exitCode,

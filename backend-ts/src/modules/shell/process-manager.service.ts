@@ -1329,7 +1329,7 @@ export class ProcessManagerService
     entry.status = "killed";
     entry.finishedAt = new Date();
     if (entry.jobId && this.workRegistry) {
-      this.workRegistry.markReported(entry.jobId);
+      this.workRegistry.markObserved(entry.jobId);
     }
 
     this.pollNotifier.notify(entry.id);
@@ -1802,9 +1802,9 @@ export class ProcessManagerService
    * - 可重复调用；entry 已清理时回退磁盘日志；
    * - 读到终态时设置 reported，抑制重复完成通知；读 running 不设置。
    *
-   * `observe`（缺省 true）控制"这次读取是否代表观察者已经看到终态"。通知构建必须传
-   * false：它在 appendMessages 之前读正文，此时把 reported 置位会让落库失败后的
-   * markNoticePending 被 `if (record.reported) return` 拒绝，完成通知永久丢失。
+   * `observe`（缺省 true）控制"这次读取是否代表观察者已经看到终态"。通知预览必须传
+   * false：它在投递之前读正文，此时把 reported 置位会让执行器自己抑制后续通知，
+   * 投递失败后无法重试。
    */
   async readProcessLog(
     processId: string,
@@ -2528,8 +2528,8 @@ export class ProcessManagerService
         const result = await this.readProcessLog(entry.id, entry.sessionId, {
           maxBytes: opts.maxBytes,
           offset: opts.offset,
-          // 通知构建传 observe:false：正文落库成功后才由 notifier 标记 reported
-          ...(opts.observe === false ? { observe: false } : {}),
+          // observed 由 registry 在完整读取成功后统一提交；执行器只读不认领。
+          observe: false,
         });
         if (!result) {
           throw new Error(
@@ -2544,6 +2544,17 @@ export class ProcessManagerService
           truncated: result.truncated,
           logFilePath: result.logFilePath,
         };
+      },
+      onReported: () => {
+        // registry 统一 observed 后回写执行器本地去重标志；终态时补一次幂等结算。
+        entry.reported = true;
+        if (
+          entry.status === "completed" ||
+          entry.status === "killed" ||
+          entry.status === "error"
+        ) {
+          this.settleJob(entry, entry.status);
+        }
       },
       cancel: () => {
         this.kill(entry.id);
@@ -2585,7 +2596,7 @@ export class ProcessManagerService
   private markJobReported(entry: ProcessEntry): void {
     entry.reported = true;
     if (entry.jobId && this.workRegistry) {
-      this.workRegistry.markReported(entry.jobId);
+      this.workRegistry.markObserved(entry.jobId);
     }
   }
 

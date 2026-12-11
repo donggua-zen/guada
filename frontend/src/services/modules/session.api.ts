@@ -437,7 +437,6 @@ export interface UiJobInfo {
   uiGroup?: "process" | "subagent" | "session" | "plugin";
   recovered?: boolean;
   observed?: boolean;
-  noticeStatus?: string;
   readModel?: "byte-log" | "transcript" | "snapshot";
 }
 
@@ -463,8 +462,6 @@ export interface UiWorkInfo {
   logSize?: number;
   progress?: UiJobProgress;
   observed: boolean;
-  noticeStatus: string;
-  reported: boolean;
   recovered: boolean;
 }
 

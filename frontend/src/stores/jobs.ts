@@ -66,7 +66,6 @@ function workToJob(work: UiWorkInfo): UiJobInfo {
     readModel: work.readModel,
     recovered: work.recovered,
     observed: work.observed,
-    noticeStatus: work.noticeStatus,
   };
 }
 

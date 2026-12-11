@@ -108,8 +108,8 @@ describe('ProcessManagerService completion & drain', () => {
     expect(drained[0].status).toBe('completed');
     expect(drained[0].output).toContain('drain-marker-1');
 
-    // drain 消费了终态 → job 置 reported，后续完成通知失效
-    expect(registry.get(jobId, 'sess-drain')?.reported).toBe(true);
+    // drain 消费了终态 → job 置 observed，后续完成通知失效
+    expect(registry.get(jobId, 'sess-drain')?.observed).toBe(true);
     expect(svc.listBySession('sess-drain')).toHaveLength(0);
   });
 
@@ -127,8 +127,8 @@ describe('ProcessManagerService completion & drain', () => {
     expect(result!.status).toBe('completed');
     expect(result!.output).toContain('poll-marker-2');
 
-    // poll 消费并清理 entry → job 已 reported
-    expect(registry.get(jobId, 'sess-poll')?.reported).toBe(true);
+    // poll 消费并清理 entry → job 已 observed
+    expect(registry.get(jobId, 'sess-poll')?.observed).toBe(true);
   });
 
   it('未读取的完成 job 保持可读（无队列消息依赖）', async () => {
@@ -140,13 +140,13 @@ describe('ProcessManagerService completion & drain', () => {
     await waitForSettled(jobId, 'sess-fallback');
     expect(settledEvents.filter((e) => e.work.address === jobId)).toHaveLength(1);
 
-    // 未被读取：job 未 reported（通知仍待投递）、entry 与日志可读
-    expect(registry.get(jobId, 'sess-fallback')?.reported).toBe(false);
+    // 未被读取：job 未 observed（通知仍待投递）、entry 与日志可读
+    expect(registry.get(jobId, 'sess-fallback')?.observed).toBe(false);
     expect(svc.listBySession('sess-fallback')).toHaveLength(1);
 
-    // job_read 读取 → markReported，通知被消费
+    // job_read 读取 → markObserved，通知被消费
     const read = await registry.read(jobId, 'sess-fallback');
     expect(read.output.text).toContain('fallback-marker-3');
-    expect(registry.get(jobId, 'sess-fallback')?.reported).toBe(true);
+    expect(registry.get(jobId, 'sess-fallback')?.observed).toBe(true);
   });
 });

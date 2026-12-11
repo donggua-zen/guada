@@ -12,11 +12,11 @@
  * transcript ：输出按轮次重生成，游标是 link 级 turnId。
  * snapshot   ：每次整体重生成（transfer 进度 / 插件快照），无游标。
  *
- * ── 通知不变量（沿用 JobNotifier 的既有语义）──
+ * ── 通知不变量 ──
  * 1. job/work 退出必须被 AI 知道，且恰好一次；
  * 2. 通知正文 = 一次自动化的 work_read（有游标只给增量）；
- * 3. 读取推进已读游标但不认领终态；markReported/ack 只在投递成功后置位；
- * 4. 同一批次合并成一条消息、多个 text block。
+ * 3. 拉取/推送谁先交付谁提交游标并置 observed；已取消的 pending 通知不会复活；
+ * 4. 同一投递批次的正文与 noticeSources 对齐；enqueue 由 ChatRunner 合并同来源消息。
  *
  * 本文件不持久化：WorkRegistry 是进程内控制面；会话类 link 的持久事实在
  * session store + transcript 里，执行类 work 随进程退出消失。
@@ -112,8 +112,8 @@ export const WORK_UNREPORTED_MAX_MS = WORK_LONG_RETENTION_MS;
 /** 取消看门狗：kill 只置 stopping，执行器漏掉 done 时兜底 killed */
 export const WORK_CANCEL_WATCHDOG_MS = 20_000;
 
-/** 通知 claim 看门狗：claim 后未 ack 超时回 pending，防悬挂 */
-export const WORK_NOTICE_CLAIM_WATCHDOG_MS = 30_000;
+/** 通知行 claim 租约：超时未交付视为失败，可被后续 flush 重新认领 */
+export const WORK_NOTICE_LEASE_MS = 30_000;
 
 export interface WorkReadOptions {
   /** 绝对字节偏移（byte-log）；缺省读尾部 */
@@ -122,7 +122,7 @@ export interface WorkReadOptions {
   maxBytes?: number;
   /**
    * 本次读取是否代表"观察者已看到终态"（缺省 true）。
-   * 通知构建传 false，正文落库成功后才由 notifier ack。
+   * 通知预览 / UI viewer 传 false，不置 observed。
    */
   observe?: boolean;
   /**
@@ -195,24 +195,6 @@ export interface WorkSendResult {
   output?: string;
 }
 
-/** 通知状态机；`reported` 是它的兼容投影。 */
-export type WorkNoticeStatus =
-  | "none"
-  | "pending"
-  | "claimed"
-  | "delivered"
-  | "suppressed"
-  | "superseded";
-
-export interface WorkNoticeState {
-  status: WorkNoticeStatus;
-  attempts: number;
-  claimedAt?: number;
-  claimedBy?: string;
-  /** claim 时捕获的游标；失败时原样 restore */
-  cursorAtClaim?: WorkCursor;
-}
-
 export interface WorkCursor {
   offset?: number;
   cursor?: string;
@@ -253,7 +235,6 @@ export interface WorkRun {
   progress?: WorkProgress;
   /** 模型已读到终态 */
   observed: boolean;
-  notice: WorkNoticeState;
   cursor: WorkCursor;
 }
 
@@ -313,9 +294,6 @@ export interface WorkSnapshot {
   logSize?: number;
   progress?: WorkProgress;
   observed: boolean;
-  noticeStatus: WorkNoticeStatus;
-  /** 兼容投影：observed || delivered || suppressed */
-  reported: boolean;
   /** 仅子代理：来自 parentId 投影 */
   recovered: boolean;
 }

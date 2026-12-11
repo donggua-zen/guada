@@ -144,7 +144,7 @@ describe("WorkRegistryService", () => {
       expect.objectContaining({
         status: "completed",
         exitCode: 0,
-        reported: false,
+        observed: false,
       }),
     );
 
@@ -228,32 +228,39 @@ describe("WorkRegistryService", () => {
     });
   });
 
-  it("claim/ack delivered 抑制通知；ack retry 恢复 pending 与游标", async () => {
+  it("终态读取置 observed 并 emit work.observed；observe:false 不置", async () => {
+    const events: Array<{ event: string; payload: any }> = [];
+    const sources = new WorkSourceRegistry();
+    registerCoreWorkSources(sources);
+    const local = new WorkRegistryService(
+      { emit: (event: string, payload: any) => events.push({ event, payload }) } as any,
+      sources,
+    );
     const { spec, done } = makeSpec();
-    const started = registry.start(spec);
+    const started = local.start(spec);
     done.resolve({ status: "failed", detail: "boom" });
     await flushAsync();
-    registry.markNoticePending(started.address);
 
-    const claims = registry.claimPendingNotices("s1", "test");
-    expect(claims).toHaveLength(1);
-    expect(claims[0]!.snapshot.noticeStatus).toBe("claimed");
+    await local.readIncremental(started.address, "s1", { observe: false });
+    expect(local.get(started.address, "s1")!.observed).toBe(false);
 
-    registry.ackNotice(claims[0]!.claimId, { delivered: false, retry: true });
+    await local.readIncremental(started.address, "s1");
+    expect(local.get(started.address, "s1")!.observed).toBe(true);
+    await flushAsync();
     expect(
-      registry.get(started.address, "s1")!.noticeStatus,
-    ).toBe("pending");
+      events.filter(
+        (event) =>
+          event.event === "work.observed" &&
+          event.payload.runId === started.runId,
+      ),
+    ).toHaveLength(1);
 
-    const retried = registry.claimPendingNotices("s1", "test");
-    expect(retried).toHaveLength(1);
-    registry.ackNotice(retried[0]!.claimId, { delivered: true });
-    expect(registry.get(started.address, "s1")).toEqual(
-      expect.objectContaining({
-        observed: true,
-        noticeStatus: "delivered",
-        reported: true,
-      }),
-    );
+    local.markObserved(started.address);
+    await flushAsync();
+    expect(
+      events.filter((event) => event.event === "work.observed"),
+    ).toHaveLength(1);
+    local.onModuleDestroy();
   });
 
   it("kill 只置 stopping 并抑制通知，watchdog 兜底 killed", async () => {
@@ -265,7 +272,7 @@ describe("WorkRegistryService", () => {
     expect(registry.get(started.address, "s1")).toEqual(
       expect.objectContaining({
         status: "stopping",
-        reported: true,
+        observed: true,
       }),
     );
 
@@ -391,8 +398,8 @@ describe("WorkRegistryService", () => {
     local.onModuleDestroy();
   });
 
-  it("配额满被拒时不清掉旧 run 的 pending 通知", async () => {
-    // 先让一条会话 link 的旧 run 结算并挂起通知
+  it("配额满被拒时不改动旧 run 的终态与观察状态", async () => {
+    // 先让一条会话 link 的旧 run 结算（尚未 observed，通知仍待投递）
     const settled = makeSpec({
       source: "subagent",
       address: "session-quota",
@@ -401,8 +408,6 @@ describe("WorkRegistryService", () => {
     registry.start(settled.spec);
     settled.done.resolve({ status: "completed" });
     await flushAsync();
-    registry.markNoticePending("session-quota");
-    expect(registry.hasPendingNotices("s1")).toBe(true);
 
     // 占满 owner 配额（10 条 running）
     for (let i = 0; i < 10; i++) {
@@ -416,12 +421,13 @@ describe("WorkRegistryService", () => {
       subjectSessionId: "sub-quota",
     });
     expect(() => registry.start(next.spec)).toThrow(/limit reached/);
-    // 关键：旧通知不能被上一次失败的 start 顺手 supersede
-    expect(registry.get("session-quota", "s1")!.noticeStatus).toBe("pending");
-    expect(registry.hasPendingNotices("s1")).toBe(true);
+    // 关键：失败的 start 不能顺手改掉旧 run
+    expect(registry.get("session-quota", "s1")).toEqual(
+      expect.objectContaining({ status: "completed", observed: false }),
+    );
   });
 
-  it("同一地址跨 source 复用被拒，且不改旧通知状态", async () => {
+  it("同一地址跨 source 复用被拒，且不改旧 run 状态", async () => {
     const first = makeSpec({
       source: "subagent",
       address: "session-mixed",
@@ -430,7 +436,6 @@ describe("WorkRegistryService", () => {
     registry.start(first.spec);
     first.done.resolve({ status: "completed" });
     await flushAsync();
-    registry.markNoticePending("session-mixed");
 
     const crossSource = makeSpec({
       source: "session",
@@ -438,82 +443,181 @@ describe("WorkRegistryService", () => {
       addressKind: "session",
     });
     expect(() => registry.start(crossSource.spec)).toThrow(/already used by source/);
-    expect(registry.get("session-mixed", "s1")!.noticeStatus).toBe("pending");
+    expect(registry.get("session-mixed", "s1")).toEqual(
+      expect.objectContaining({ status: "completed", observed: false }),
+    );
   });
 
-  it("旧 claim 的 retry 不会回退新 run 的 transcript 游标", async () => {
-    const read = jest.fn(async (opts: { cursor?: string }) => ({
-      text: "turn",
-      offset: 0,
-      nextOffset: 4,
-      size: 4,
-      truncated: false,
-      nextCursor: opts.cursor === "turn-1" ? "turn-2" : "turn-1",
-    }));
-    const first = makeSpec({
-      source: "subagent",
-      address: "session-cursor",
-      subjectSessionId: "sub-cursor",
-      read,
+  it("同一 run 并发 work_read 串行消费，第二个不会重复同一段", async () => {
+    const read = jest.fn(async (opts: { offset?: number }) => {
+      const offset = opts.offset ?? 0;
+      return {
+        text: offset === 0 ? "abcdef" : "",
+        offset,
+        nextOffset: offset === 0 ? 6 : 6,
+        size: 6,
+        truncated: false,
+      };
     });
-    registry.start(first.spec);
-    await registry.readIncremental("session-cursor", "s1");
-    expect(registry.snapshotReadCursor("session-cursor")).toEqual({
-      cursor: "turn-1",
-    });
+    const { spec } = makeSpec({ read });
+    const started = registry.start(spec);
 
-    first.done.resolve({ status: "completed" });
-    await flushAsync();
-    registry.markNoticePending("session-cursor");
-    const claim = registry.claimPendingNotices("s1", "test")[0]!;
+    const [first, second] = await Promise.all([
+      registry.readIncremental(started.address, "s1"),
+      registry.readIncremental(started.address, "s1"),
+    ]);
 
-    // 新 run 复用同一地址，并把 link 级游标推进到 turn-2
-    const second = makeSpec({
-      source: "subagent",
-      address: "session-cursor",
-      subjectSessionId: "sub-cursor",
-      read,
-    });
-    registry.start(second.spec);
-    await registry.readIncremental("session-cursor", "s1");
-    expect(registry.snapshotReadCursor("session-cursor")).toEqual({
-      cursor: "turn-2",
-    });
-
-    // 旧 claim 迟到失败：只能回滚旧 run，不能把新 run 的游标退回 turn-1
-    registry.ackNotice(claim.claimId, { delivered: false, retry: true });
-    expect(registry.snapshotReadCursor("session-cursor")).toEqual({
-      cursor: "turn-2",
-    });
-    expect(registry.get(claim.runId)!.noticeStatus).toBe("pending");
+    expect(first.output.text).toBe("abcdef");
+    expect(second.output.text).toBe("");
+    expect(read).toHaveBeenLastCalledWith(
+      expect.objectContaining({ offset: 6 }),
+    );
   });
 
-  it("无新 run 时 claim retry 仍能正确回滚游标", async () => {
-    const read = jest.fn(async (opts: { cursor?: string }) => ({
-      text: "turn",
-      offset: 0,
-      nextOffset: 4,
-      size: 4,
-      truncated: false,
-      nextCursor: opts.cursor === "turn-1" ? "turn-2" : "turn-1",
-    }));
-    const work = makeSpec({
-      source: "subagent",
-      address: "session-rollback",
-      subjectSessionId: "sub-rollback",
-      read,
-    });
-    registry.start(work.spec);
-    await registry.readIncremental("session-rollback", "s1");
-    work.done.resolve({ status: "completed" });
-    await flushAsync();
-    registry.markNoticePending("session-rollback");
+  it("read intent 覆盖 wait 到 readIncremental 的窗口", () => {
+    const { spec } = makeSpec();
+    const started = registry.start(spec);
 
-    const claim = registry.claimPendingNotices("s1", "test")[0]!;
-    registry.ackNotice(claim.claimId, { delivered: false, retry: true });
-    expect(registry.snapshotReadCursor("session-rollback")).toEqual({
-      cursor: "turn-1",
+    expect(registry.hasActiveReadConsumer(started.address, "s1")).toBe(false);
+    registry.beginReadIntent(started.address, "s1");
+    expect(registry.hasActiveReadConsumer(started.address, "s1")).toBe(true);
+    registry.endReadIntent(started.address);
+    expect(registry.hasActiveReadConsumer(started.address, "s1")).toBe(false);
+  });
+
+  it("拉取交付 claim：另一个路径已 claim 时 work_read 返回空", async () => {
+    const read = jest.fn(async () => ({
+      text: "abcdef",
+      offset: 0,
+      nextOffset: 6,
+      size: 6,
+      truncated: false,
+    }));
+    const { spec, done } = makeSpec({ read });
+    const started = registry.start(spec);
+    done.resolve({ status: "completed" });
+    await flushAsync();
+
+    expect(
+      registry.tryClaimReadDelivery(started.address, "s1"),
+    ).toBe(true);
+    const second = await registry.readIncremental(started.address, "s1");
+    expect(second.output.text).toBe("");
+    expect(read).not.toHaveBeenCalled();
+
+    registry.releaseReadDelivery(started.address);
+    const third = await registry.readIncremental(started.address, "s1");
+    expect(third.output.text).toBe("abcdef");
+  });
+
+  it("通知 claim 读走剩余内容后，终态 work_read 自然读空", async () => {
+    const read = jest.fn(async (opts: { offset?: number }) => {
+      const offset = opts.offset ?? 0;
+      return {
+        text: offset === 0 ? "abcdef" : "",
+        offset,
+        nextOffset: 6,
+        size: 6,
+        truncated: false,
+      };
     });
-    expect(registry.get("session-rollback", "s1")!.noticeStatus).toBe("pending");
+    const { spec, done } = makeSpec({ read });
+    const started = registry.start(spec);
+    done.resolve({ status: "completed" });
+    await flushAsync();
+
+    expect(
+      registry.tryClaimReadDelivery(started.address, "s1"),
+    ).toBe(true);
+    const noticeRead = await registry.readIncremental(started.address, "s1", {
+      consume: true,
+      observe: false,
+    });
+    registry.releaseReadDelivery(started.address);
+    expect(noticeRead.output.text).toBe("abcdef");
+
+    const laterRead = await registry.readIncremental(started.address, "s1");
+    expect(laterRead.output.text).toBe("");
+  });
+
+  it("contentDelivered 后终态 work_read 不再返回正文", async () => {
+    const read = jest.fn(async () => ({
+      text: "abcdef",
+      offset: 0,
+      nextOffset: 6,
+      size: 6,
+      truncated: false,
+    }));
+    const { spec, done } = makeSpec({ read });
+    const started = registry.start(spec);
+    done.resolve({ status: "completed" });
+    await flushAsync();
+
+    const first = await registry.readIncremental(started.address, "s1");
+    expect(first.output.text).toBe("abcdef");
+    expect(registry.isContentDelivered(started.address)).toBe(true);
+
+    const second = await registry.readIncremental(started.address, "s1");
+    expect(second.output.text).toBe("");
+  });
+
+  it("previewIncremental 不推进游标，commitReadCursor 才推进", async () => {
+    const read = jest.fn(async (opts: { offset?: number }) => {
+      const offset = opts.offset ?? 0;
+      return {
+        text: offset === 0 ? "hello" : "",
+        offset,
+        nextOffset: 5,
+        size: 5,
+        truncated: false,
+      };
+    });
+    const { spec } = makeSpec({ read });
+    const started = registry.start(spec);
+
+    const preview = await registry.previewIncremental(started.address, "s1");
+    expect(preview.start).toEqual({});
+    expect(preview.end).toEqual({ offset: 5 });
+    expect(registry.snapshotReadCursor(started.address)).toEqual({});
+
+    registry.commitReadCursor(started.address, "s1", {
+      runId: started.runId,
+      start: preview.start,
+      end: preview.end,
+    });
+    expect(registry.snapshotReadCursor(started.address)).toEqual({
+      offset: 5,
+    });
+  });
+
+  it("commitReadCursor 在模型已并发读走后跳过，不倒退游标", async () => {
+    let calls = 0;
+    const read = jest.fn(async () => {
+      calls += 1;
+      return {
+        text: "hello",
+        offset: 0,
+        nextOffset: calls === 1 ? 5 : 10,
+        size: calls === 1 ? 5 : 10,
+        truncated: false,
+      };
+    });
+    const { spec } = makeSpec({ read });
+    const started = registry.start(spec);
+
+    const preview = await registry.previewIncremental(started.address, "s1");
+    await registry.readIncremental(started.address, "s1");
+    expect(registry.snapshotReadCursor(started.address)).toEqual({
+      offset: 10,
+    });
+
+    registry.commitReadCursor(started.address, "s1", {
+      runId: started.runId,
+      start: preview.start,
+      end: preview.end,
+    });
+    expect(registry.snapshotReadCursor(started.address)).toEqual({
+      offset: 10,
+    });
   });
 });

@@ -122,29 +122,35 @@ export class WorkPlugin extends PluginBase {
         this.assertNotAborted(signal, "read");
 
         const waitMs = Math.min(args.wait_ms ?? 0, WAIT_MAX_MS);
+        // 覆盖 wait 到 readIncremental 之间的窗口：settle 通知看到 intent 就不再入队。
+        this.registry.beginReadIntent(target, ownerSessionId);
         try {
-          if (waitMs > 0) {
-            await this.registry.wait(target, ownerSessionId, waitMs, signal);
-            // 等待期间用户可能已停止：不要在 abort 后继续读盘。
+          try {
+            if (waitMs > 0) {
+              await this.registry.wait(target, ownerSessionId, waitMs, signal);
+              // 等待期间用户可能已停止：不要在 abort 后继续读盘。
+              this.assertNotAborted(signal, "read");
+            }
+            const result = await this.registry.readIncremental(
+              target,
+              ownerSessionId,
+              { signal },
+            );
+            return this.renderOutput(result.output, result.work, result.incremental);
+          } catch (error) {
+            if ((error as any)?.name === "AbortError") throw error;
+            // 记录已被 TTL/重启清掉：会话类地址仍可经无状态恢复读回。
+            if (!this.isUnknownWorkError(error)) throw error;
+            const handler = this.recovery?.resolve(target);
+            if (!handler) throw error;
+            const recovered = await handler.read(target, ownerSessionId, {
+              signal,
+            });
             this.assertNotAborted(signal, "read");
+            return this.renderOutput(recovered.output, recovered.work, false);
           }
-          const result = await this.registry.readIncremental(
-            target,
-            ownerSessionId,
-            { signal },
-          );
-          return this.renderOutput(result.output, result.work, result.incremental);
-        } catch (error) {
-          if ((error as any)?.name === "AbortError") throw error;
-          // 记录已被 TTL/重启清掉：会话类地址仍可经无状态恢复读回。
-          if (!this.isUnknownWorkError(error)) throw error;
-          const handler = this.recovery?.resolve(target);
-          if (!handler) throw error;
-          const recovered = await handler.read(target, ownerSessionId, {
-            signal,
-          });
-          this.assertNotAborted(signal, "read");
-          return this.renderOutput(recovered.output, recovered.work, false);
+        } finally {
+          this.registry.endReadIntent(target);
         }
       },
       display: {

@@ -1384,6 +1384,102 @@ describe("SubAgentManager", () => {
       expect(ctx.eventBus.of("subagent.run_ended")).toHaveLength(0);
     });
 
+    it("finishing 窗口 deliver 立即入队，当前 run 保持 running 直到补充回合结束", async () => {
+      const ctx = setup({ withRegistry: true });
+      let callbacks: any;
+      ctx.chatRunner.startStreamImpl = (_p, cb) => {
+        callbacks = cb;
+        return new Promise<void>(() => undefined);
+      };
+      (ctx.chatRunner as any).hasActiveTurn = jest.fn(() => true);
+
+      const result = await ctx.manager.spawn(
+        { parentContext: createFakeParentContext(), name: "bg", task: "t" },
+        "background",
+      );
+      const jobId = result.jobId!;
+      await until(() => ctx.chatRunner.activeStreams.has("sub-1"));
+
+      // 首轮结束，但回合仍 active：runSubAgentStream 等 turn_finished；
+      // 之后进入 finishing 窗口，静默门等待补充回合。
+      callbacks.onComplete("completed");
+      ctx.manager.handleSubAgentTurnFinished({
+        sessionId: "sub-1",
+        sessionType: "sub_agent",
+        reason: "stop",
+        normalFinish: true,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(ctx.registry!.get(jobId, "parent-1")?.status).toBe("running");
+
+      const receipt = await ctx.manager.deliver({
+        parentSessionId: "parent-1",
+        sessionId: "sub-1",
+        message: "补充指令",
+      });
+
+      // finishing 分支立即入队；消息对静默门可见，Work 不能因此终态
+      expect(receipt.delivery).toBe("queued");
+      expect(ctx.userInputQueue.getCount("sub-1")).toBe(1);
+      expect(ctx.registry!.get(jobId, "parent-1")?.status).toBe("running");
+
+      // 补充回合结束：队列排空 + 流空闲 → 才结算
+      setQueueState(ctx.userInputQueue, "sub-1", { count: 0 });
+      (ctx.chatRunner as any).hasActiveTurn = jest.fn(() => false);
+      ctx.chatRunner.finishStream("sub-1");
+      ctx.manager.handleSubAgentTurnFinished({
+        sessionId: "sub-1",
+        sessionType: "sub_agent",
+        reason: "stop",
+        normalFinish: true,
+      });
+
+      const settled = await ctx.registry!.wait(jobId, "parent-1", 2000);
+      expect(settled.status).toBe("completed");
+    });
+
+    it("队列 paused 但回合仍 active → 不结算", async () => {
+      const ctx = setup({ withRegistry: true });
+      let callbacks: any;
+      ctx.chatRunner.startStreamImpl = (_p, cb) => {
+        callbacks = cb;
+        return new Promise<void>(() => undefined);
+      };
+      (ctx.chatRunner as any).hasActiveTurn = jest.fn(() => true);
+
+      const result = await ctx.manager.spawn(
+        { parentContext: createFakeParentContext(), name: "bg", task: "t" },
+        "background",
+      );
+      const jobId = result.jobId!;
+      await until(() => ctx.chatRunner.activeStreams.has("sub-1"));
+
+      callbacks.onComplete("completed");
+      ctx.manager.handleSubAgentTurnFinished({
+        sessionId: "sub-1",
+        sessionType: "sub_agent",
+        reason: "stop",
+        normalFinish: true,
+      });
+      setQueueState(ctx.userInputQueue, "sub-1", { count: 0, paused: true });
+      await new Promise((r) => setTimeout(r, 20));
+
+      // paused 不能越过 active turn
+      expect(ctx.registry!.get(jobId, "parent-1")?.status).toBe("running");
+
+      (ctx.chatRunner as any).hasActiveTurn = jest.fn(() => false);
+      ctx.chatRunner.finishStream("sub-1");
+      ctx.manager.handleSubAgentTurnFinished({
+        sessionId: "sub-1",
+        sessionType: "sub_agent",
+        reason: "stop",
+        normalFinish: true,
+      });
+      const settled = await ctx.registry!.wait(jobId, "parent-1", 2000);
+      expect(settled.status).toBe("completed");
+    });
+
     it("队列排空 + 流空闲（turn_finished 触发）→ 结算并投递末轮结果", async () => {
       const ctx = setup({ withRegistry: true });
       completesImmediately(ctx.chatRunner);
@@ -1527,7 +1623,7 @@ describe("SubAgentManager", () => {
 
       const read = await registry!.read(jobId, "parent-1");
       expect(read.output.text).toBe("最终答案");
-      expect(read.work.reported).toBe(true);
+      expect(read.work.observed).toBe(true);
       // jobId 路径不再写信箱，避免双通知
       expect(chatRunner.enqueued).toHaveLength(0);
       await until(() => sessionStore.updateCalls.length > 0);
@@ -1535,7 +1631,7 @@ describe("SubAgentManager", () => {
       expect(typeof sessionStore.updateCalls[0].patch.closedAt).toBe("string");
     });
 
-    it("subagent_manager wait 取走结果后 job reported，不再投递信箱", async () => {
+    it("subagent_manager wait 取走结果后 job observed，不再投递信箱", async () => {
       const { manager, chatRunner, messageStore, registry } = setup({
         withRegistry: true,
       });
@@ -1558,7 +1654,7 @@ describe("SubAgentManager", () => {
       const items = await manager.waitForComplete("parent-1", 1000);
 
       expect(items[0].result.content).toBe("wait 结果");
-      expect(registry!.get(jobId, "parent-1")?.reported).toBe(true);
+      expect(registry!.get(jobId, "parent-1")?.observed).toBe(true);
       expect(chatRunner.enqueued).toHaveLength(0);
     });
 

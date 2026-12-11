@@ -48,8 +48,6 @@ const work = (
   status: "running",
   startedAt,
   observed: false,
-  noticeStatus: "none",
-  reported: false,
   recovered: false,
   ...overrides,
 });
