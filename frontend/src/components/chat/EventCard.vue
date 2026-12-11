@@ -64,22 +64,13 @@
     <div v-else-if="eventType === 'job-notice'" class="event-card__compaction">
       <!-- 整枚 chip 可点击展开；代表「发生了什么」的类型图标固定在左，可展开语义交给 hover
            （不再把展开箭头混在左侧——那个位置是类型图标的位置）。
-           子代理结果另有一个独立的跳转按钮（不嵌进 button，避免按钮套按钮）。 -->
+           跳转入口（子代理面板 / 委托会话）不放胶囊外：整行只留这一枚胶囊，
+           展开后可直接读结果正文。 -->
       <span class="event-card__chip-row">
         <button type="button" class="event-card__chip" :aria-expanded="expanded" @click="expanded = !expanded">
           <EventSubAgentIcon v-if="isSubagentNotice" class="shrink-0 w-3.5 h-3.5" />
           <EventJobIcon v-else class="shrink-0 w-3.5 h-3.5" />
           <span>{{ noticeLabel }}</span>
-        </button>
-        <button v-if="isSubagentNotice && subSessionId && openSubAgentSession" type="button"
-          class="event-card__subagent-btn" v-tooltip="t('chat.toolCalls.openSubAgentPanel')"
-          @click="openSubAgentSession(subSessionId)">
-          <PanelRightExpand20Filled class="w-3.5 h-3.5" />
-        </button>
-        <button v-else-if="isSessionNotice && sessionTargetId" type="button"
-          class="event-card__subagent-btn" v-tooltip="t('chat.turn.viewDelegatedSessionResult')"
-          @click="openDelegatedSession">
-          <PanelRightExpand20Filled class="w-3.5 h-3.5" />
         </button>
       </span>
       <div v-if="expanded && noticeText" class="event-card__summary">{{ noticeText }}</div>
@@ -130,12 +121,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, inject } from "vue";
+import { ref, computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { useRouter } from "vue-router";
-import {
-  PanelRightExpand20Filled,
-} from "@vicons/fluent";
 import {
   EventCommandIcon,
   EventCompactionIcon,
@@ -156,14 +143,7 @@ const props = defineProps<{
 }>();
 
 const { t } = useI18n();
-const router = useRouter();
 const expanded = ref(false);
-
-/** 子代理面板跳转：宿主提供（ChatPage）；Bot 会话面板等无 provide 时按钮不渲染 */
-const openSubAgentSession = inject<((subSessionId: string) => void) | null>(
-  'workspace:openSubAgentSession',
-  null,
-);
 
 const sourceKind = computed(() => {
   const source = (props.event as MessageBundle | null | undefined)?.source;
@@ -184,32 +164,12 @@ const eventType = computed(() =>
 
 const isSubagentNotice = computed(() => sourceKind.value === "sub_agent");
 const isSessionNotice = computed(() => sourceKind.value === "session_work");
-const subSessionId = computed(() => {
-  if (!isSubagentNotice.value) return "";
-  const source = (props.event as MessageBundle | null | undefined)?.source as
-    | { subSessionId?: unknown }
-    | undefined;
-  return typeof source?.subSessionId === "string" ? source.subSessionId : "";
-});
-const sessionTargetId = computed(() => {
-  if (!isSessionNotice.value) return "";
-  const source = (props.event as MessageBundle | null | undefined)?.source as
-    | { targetSessionId?: unknown }
-    | undefined;
-  return typeof source?.targetSessionId === "string" ? source.targetSessionId : "";
-});
 
 const noticeLabel = computed(() => {
   if (isSubagentNotice.value) return t("chat.turn.viewSubagentResult");
   if (isSessionNotice.value) return t("chat.turn.viewDelegatedSessionResult");
   return t("chat.turn.viewProcessOutput");
 });
-
-function openDelegatedSession(): void {
-  if (sessionTargetId.value) {
-    void router.push(`/chat/${encodeURIComponent(sessionTargetId.value)}`);
-  }
-}
 
 const noticeText = computed(() => {
   if (!expanded.value) return "";
@@ -466,18 +426,6 @@ button.event-card__chip:hover {
 /* chip 行：主 chip 与右侧独立跳转按钮并排（按钮不能嵌在 button 里） */
 .event-card__chip-row {
   @apply inline-flex max-w-full items-center gap-1;
-}
-
-.event-card__subagent-btn {
-  @apply flex shrink-0 cursor-pointer items-center rounded-md p-1 text-(--gd-color-text-subtlest)
-    transition-colors;
-  border: 0;
-  background: transparent;
-  font-family: inherit;
-}
-.event-card__subagent-btn:hover {
-  background: var(--gd-color-surface-subtle);
-  color: var(--gd-color-text-subtle);
 }
 </style>
 
