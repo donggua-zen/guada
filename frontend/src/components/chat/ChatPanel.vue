@@ -1,6 +1,6 @@
 <template>
   <!-- 消息+输入 区域容器 -->
-  <div data-gd-slot="conversation" class="flex-1 overflow-hidden w-full relative">
+  <div ref="conversationRef" data-gd-slot="conversation" class="flex-1 overflow-hidden w-full relative">
     <ScrollContainer ref="scrollContainerRef" class="h-full chat-scroll-container transition-opacity duration-300 px-5"
       :auto-scroll="isFollowingScroll" @scroll="handleScroll" @near-top="handleNearTop"
       @following-change="handleFollowingChange" @content-resize="handleContentResizeForScrollRestore"
@@ -141,7 +141,7 @@
                    display:none 同时退出视觉与可访问树 -->
               <div v-show="!hasPendingAsk" class="w-full flex items-center relative">
 
-                <ChatInput ref="chatInputRef" :key="composerKey" v-model:value="inputMessage.content" v-model:files="inputMessage.files"
+                <ChatInput ref="chatInputRef" :key="composerKey" v-model:value="inputMessage.content" v-model:quotes="inputMessage.quotes" v-model:files="inputMessage.files"
                   :session-id="effectiveSessionId" :agent-id="props.session?.agentId || ''"
                   :config="chatInputConfig" :streaming="isStreaming" :stopping="stopRequested && isStreaming" :readonly="readonly" mode="chat"
                   :config-locked="configLocked"
@@ -194,6 +194,9 @@
         <slot name="aside" />
       </div>
     </Transition>
+    <!-- 划词引用浮层：选中助手正文后在选区上方出现（Teleport 到 body，仅定位用） -->
+    <SelectionQuoteButton :visible="quoteSelectionVisible" :position="quoteSelectionPosition"
+      @quote="handleQuoteSelection" />
   </div>
   <!-- 记忆管理弹窗（非模态，锚定上下文使用率圆环） -->
   <GdPopover :show="memoPanelVisible" @update:show="memoPanelVisible = $event" :anchor-el="contextRingRef"
@@ -247,6 +250,7 @@ import type { Turn, TurnContent, MessageBundle } from '@/types/message';
 // 导入新创建的 composables
 import { useSessionChat } from '@/composables/useSessionChat'
 import { useSessionEvents } from '@/composables/useSessionEvents'
+import { useTextQuoteSelection } from '@/composables/useTextQuoteSelection'
 import type { ChatSettingsOverride, ChatStreamParams, ChatStreamResponse } from '@/services/modules/ChatStreamService'
 import {
   buildChatSessionScrollMemoryKey,
@@ -277,12 +281,14 @@ import {
   type LocalSlashCommand,
 } from '@/utils/localSlashCommand'
 import { parseSideChatCommand } from '@/utils/sideChatCommand'
+import { deriveQuoteSpans } from '@/utils/composerQuote'
 import { useSideChat } from '@/composables/useSideChat'
 import type { SnipData } from './workspace/FilePreviewPanel.vue'
 
 // 组件导入
 import TurnItem from "./TurnItem.vue";
 import EventCard from "./EventCard.vue";
+import SelectionQuoteButton from './SelectionQuoteButton.vue';
 import ComposerStatusBar from "./ComposerStatusBar.vue";
 import MessageSkeleton from "./MessageSkeleton.vue";
 import { ChatInput, ScrollContainer, ScrollToBottomButton } from "../ui";
@@ -473,6 +479,33 @@ const {
 // 响应式数据
 const scrollContainerRef = ref<InstanceType<typeof ScrollContainer> | null>(null);
 const chatInputRef = ref<InstanceType<typeof ChatInput> | null>(null);
+
+// ── 划词引用：助手正文选区 → 浮层「引用」→ 输入框 chip ─────────────
+/** 会话根容器：选区必须落在它内部的 assistant-body 正文里 */
+const conversationRef = ref<HTMLElement | null>(null);
+/** 只读/待答/无会话时不提供引用入口 */
+const quoteSelectionEnabled = computed(() =>
+  !props.readonly && !hasPendingAsk.value && !!effectiveSessionId.value,
+);
+const {
+  visible: quoteSelectionVisible,
+  position: quoteSelectionPosition,
+  text: selectedQuoteText,
+  dismiss: dismissQuoteSelection,
+} = useTextQuoteSelection({ containerRef: conversationRef, enabled: quoteSelectionEnabled });
+
+/** 把选区快照插入输入框；成功后清浏览器选区并收起浮层 */
+function handleQuoteSelection(): void {
+  const value = selectedQuoteText.value;
+  if (!value) {
+    dismissQuoteSelection();
+    return;
+  }
+  const inserted = chatInputRef.value?.insertQuote(value);
+  if (inserted === false) return;
+  dismissQuoteSelection();
+  window.getSelection()?.removeAllRanges();
+}
 /** 跟随态镜像（滚动权状态机在 ScrollContainer 内，经 following-change 事件回传）。 */
 const isFollowingScroll = ref(true);
 /**
@@ -2969,6 +3002,8 @@ async function handleEditQueued(item: QueuedMessage) {
     files: item.files,
     knowledgeBaseIds: item.knowledgeBaseIds,
     isWaiting: false,
+    // 队列只存序列化文本：按 `> ` 行派生 span，回填后仍是可删除的 chip
+    quotes: deriveQuoteSpans(item.content),
   };
   // 排队时正在编辑上一轮：回填时一并恢复编辑模式，否则重发会退化成新回合
   if (item.replaceTurnId) {

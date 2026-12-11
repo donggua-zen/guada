@@ -115,6 +115,9 @@ export class TagParserPipeline {
 
     while ((match = regex.exec(text)) !== null) {
       const raw = match[0];
+      // Markdown 引用行（行首 `>`）里的内容按字面处理：划词引用进来的
+      // 助手原文可能包含 [/skill:...] 示例，不应触发命令注入。
+      if (this.isQuotedLine(text, match.index)) continue;
       const trigger = match[1]; // '/' or '@'
       const type = match[2]; // e.g. "skill"
       const name = match[3]; // e.g. "coder"
@@ -133,5 +136,11 @@ export class TagParserPipeline {
     }
 
     return tags;
+  }
+
+  /** 标签起点所在行是否以 Markdown 引用标记开头（最多 3 个前导空格 + `>`）。 */
+  private isQuotedLine(text: string, index: number): boolean {
+    const lineStart = text.lastIndexOf("\n", index - 1) + 1;
+    return /^ {0,3}>/.test(text.slice(lineStart, index));
   }
 }

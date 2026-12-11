@@ -152,6 +152,7 @@ export const useSessionStore = defineStore('session', () => {
                     content: '',
                     files: [],
                     isWaiting: false,
+                    quotes: [],
                 },
                 lastUpdated: Date.now(),
                 settings: {

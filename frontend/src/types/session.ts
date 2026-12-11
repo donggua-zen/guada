@@ -65,6 +65,17 @@ export interface ChatFileView {
 }
 
 /**
+ * 输入框引用 chip 在序列化正文中的位置（offset/length 对应 InputMessageState.content）。
+ * 切会话/编辑回填时按 span 精确重建 chip。
+ */
+export interface ComposerQuoteSpan {
+    offset: number
+    length: number
+    /** 引用原文（不含 `> ` 前缀） */
+    text: string
+}
+
+/**
  * 输入消息状态
  */
 export interface InputMessageState {
@@ -74,6 +85,12 @@ export interface InputMessageState {
     isWaiting: boolean
     /** 忙碌时的投递时机（仅流式中发送时携带） */
     delivery?: DeliveryMode
+    /**
+     * 输入框里原子引用 chip 的 span。
+     * 只有真正的 chip 节点会写入；用户手打的 `> ` blockquote 不在其中，
+     * 因此切会话恢复时仍保持纯文本形态。
+     */
+    quotes?: ComposerQuoteSpan[]
 }
 
 /** 排队消息入队时冻结的发送设置（补发时作为回合级覆盖，不写回会话设置） */

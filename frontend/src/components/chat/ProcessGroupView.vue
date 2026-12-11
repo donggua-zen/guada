@@ -13,8 +13,9 @@
 
   <template v-else-if="group.type === 'content'">
     <template v-for="item in group.items" :key="item.id">
-      <MarkdownContent class="message-item__text markdown-text" :content="item.content || ''"
-        :streaming="isStreaming" :session-id="sessionId" @preview-image="onPreviewImage" />
+      <!-- data-quote-source：划词引用只接受助手正文（think/tool/event 不标记） -->
+      <MarkdownContent class="message-item__text markdown-text" data-quote-source="assistant-body"
+        :content="item.content || ''" :streaming="isStreaming" :session-id="sessionId" @preview-image="onPreviewImage" />
     </template>
   </template>
 

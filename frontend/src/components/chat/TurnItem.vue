@@ -31,7 +31,7 @@
                 <span v-html="userContent"></span>
               </div>
             </template>
-            <span v-else v-html="renderSkillBadges(userContent)"></span>
+            <span v-else v-html="userContentHtml"></span>
           </div>
         </div>
         <!-- 知识库引用 chips（kb-ref 块明细，历史数据回退 metadata.referencedKbs） -->
@@ -198,6 +198,7 @@ import { formatTime } from '../../utils';
 import { toResourceUrl } from '../../utils/url';
 import { isVisionImageMediaType } from '@/utils/media-type';
 import { groupContentsForDisplay, hasVisibleText, isBodyBlock, isEventBlock, type DisplayGroup, toUserMessageView, collectReferencedKbs } from '@/utils/messageUtils';
+import { renderUserTextHtml } from '@/utils/chatQuote';
 import type { Turn, TurnContent, FileAttachment } from '@/types/message';
 import { getModelDisplayName, getModelAvatarPath } from '@/utils/modelUtils';
 import ProcessGroupView from './ProcessGroupView.vue';
@@ -576,6 +577,8 @@ const userContent = computed(() => {
     .filter((t) => t.length > 0)
     .join('\n');
 });
+/** 气泡 HTML：command 徽标 + 引用 chip（连续 `> ` 行折叠成 chip） */
+const userContentHtml = computed(() => renderUserTextHtml(userContent.value));
 // KB 引用 chips 数据源：kb-ref 块明细优先，历史数据回退 metadata（归一化见 collectReferencedKbs）
 const referencedKbs = computed(() => collectReferencedKbs(user.value));
 // 跨块聚合附件（所有 image/file 块的 files 并集，供文件列表渲染）
@@ -629,30 +632,6 @@ const systemMessageLabel = computed(() => {
     default: return t('chat.turn.systemMessage');
   }
 });
-
-const renderSkillBadges = (text: string): string => {
-  if (!text) return text;
-  const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return escaped.replace(
-    /\[([\/@])([a-zA-Z][\w\-\/]*):([\w-]+)((?:\s+\w+="[^"]*")*)\s*\]/g,
-    (_match, prefix, provider, name, attrsStr) => {
-      const attrs: Record<string, string> = { label: '' };
-      if (attrsStr) {
-        const attrRegex = /(\w+)="([^"]*)"/g;
-        let m: RegExpExecArray | null;
-        while ((m = attrRegex.exec(attrsStr)) !== null) {
-          attrs[m[1]] = m[2];
-        }
-      }
-      const displayText = attrs.label || `${prefix}${name}`;
-      const dataAttrs = Object.entries(attrs)
-        .filter(([k]) => k !== 'label')
-        .map(([k, v]) => ` data-${k}="${v}"`)
-        .join('');
-      return `<span data-type="command" data-provider-id="${provider}" data-name="${name}" data-label="${attrs.label || ''}" data-trigger="${prefix}"${dataAttrs} class="command-badge" style="color: var(--gd-color-primary);">${displayText}</span>`;
-    }
-  );
-};
 
 // ============================================
 // Assistant 部分
@@ -1001,6 +980,38 @@ html.gd-resizing-moved .turn-wrapper:not(.turn-wrapper--no-cv) {
 
 .user-section .message-item__text {
   margin: 0;
+}
+
+/* 用户气泡里的引用 chip（v-html 内容，需 :deep 穿透）。
+   单行省略 + 浅色主色底；white-space: nowrap 覆盖父级 break-all。 */
+:deep(.user-quote) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(100%, 360px);
+  padding: 0 6px;
+  margin: 0 2px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--gd-color-primary) 12%, transparent);
+  color: var(--gd-color-text);
+  font-size: 0.92em;
+  line-height: 1.6;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+:deep(.user-quote__icon) {
+  flex: none;
+  color: var(--gd-color-primary);
+}
+
+:deep(.user-quote__text) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  word-break: normal;
+  color: var(--gd-color-text-gray);
 }
 
 .message-item__wrapper {

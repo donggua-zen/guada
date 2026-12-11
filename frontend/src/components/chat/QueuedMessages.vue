@@ -30,7 +30,7 @@
           <span>{{ item.files.length }}</span>
         </div>
         <div class="queue-content" @click="item.status === 'queued' && emit('edit', item)">
-          <span class="queue-text">{{ item.content }}</span>
+          <span class="queue-text" v-html="renderUserTextHtml(item.content)"></span>
         </div>
         <div class="queue-status">
           <span v-if="deliveryBadge(item)" class="queue-delivery">{{ deliveryBadge(item) }}</span>
@@ -97,6 +97,7 @@ import {
 } from '@vicons/fluent'
 import { useI18n } from 'vue-i18n'
 import type { QueuedMessage, QueuePauseReason } from '@/types/session'
+import { renderUserTextHtml } from '@/utils/chatQuote'
 
 const { t } = useI18n()
 
@@ -288,6 +289,36 @@ function pauseLabel(reason: QueuePauseReason): string {
   color: var(--gd-color-text, #333);
   /* 整数行高：13 × 1.5 = 19.5px（.queue-item 的字号）会让文字基线落在半像素 */
   line-height: 20px;
+}
+
+/* 队列行里的引用 chip（v-html 内容，需 :deep 穿透）；紧凑单行，避免撑高抽屉 */
+.queue-text :deep(.user-quote) {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--gd-color-primary) 12%, transparent);
+  color: var(--gd-color-text, #333);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.queue-text :deep(.user-quote__icon) {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--gd-color-primary);
+}
+
+.queue-text :deep(.user-quote__text) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  word-break: normal;
+  color: var(--gd-color-text-gray, #999);
 }
 
 .queue-status {

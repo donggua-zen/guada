@@ -15,6 +15,8 @@
     featureTools: 'Tool Calls',
     featureThinking: 'Hybrid Thinking',
     editorPlaceholder: "Press / for skills, {'@'} to summon agent, Shift+Enter for newline",
+    quoteAdd: 'Quote',
+    quoteRemove: 'Remove quote',
     previewTitle: 'Raw Content Preview - {name}',
     fileTooLarge: '{names} exceeds the per-file size limit ({max}MB) and was skipped',
     emptyFilesSkipped: '{count} item(s) had no content (folders or empty files) and were skipped',

@@ -6,6 +6,7 @@ import type { MessageBundle } from '@/types/message'
 import type { FileUploadApi } from '@/services/modules/file-upload.api'
 import { normalizeMediaType } from '@/utils/media-type'
 import { toUserMessageView, collectReferencedKbs } from '@/utils/messageUtils'
+import { deriveQuoteSpans } from '@/utils/composerQuote'
 import type { FileRef } from '@/types/stream/content-block.types'
 
 /**
@@ -82,7 +83,7 @@ export function useMessageOperations(
             }
             // 非编辑模式或 editMode 未初始化时从 store 获取
             if (!currentSessionId.value) {
-                return { content: '', files: [], knowledgeBaseIds: [], isWaiting: false }
+                return { content: '', files: [], knowledgeBaseIds: [], isWaiting: false, quotes: [] }
             }
             return sessionStore.getInputMessage(currentSessionId.value)
         },
@@ -162,7 +163,7 @@ export function useMessageOperations(
      * 编辑态下清 editMode.inputMessage，否则清当前会话草稿。
      */
     function clearInputMessage(): void {
-        inputMessage.value = { content: "", files: [], knowledgeBaseIds: undefined, isWaiting: false };
+        inputMessage.value = { content: "", files: [], knowledgeBaseIds: undefined, isWaiting: false, quotes: [] };
     }
 
     /**
@@ -181,7 +182,9 @@ export function useMessageOperations(
             content: view.content,
             files: view.files || [],
             knowledgeBaseIds: knowledgeBaseIds,
-            isWaiting: false
+            isWaiting: false,
+            // 已发送消息只有文本；按 `> ` 行派生 span，编辑回填时恢复成 chip
+            quotes: deriveQuoteSpans(view.content),
         }
 
         // turnId 由调用方经渲染链路直接传入(整轮 turn 携带),此处零反查。

@@ -15,6 +15,8 @@ export default {
     featureTools: '工具调用',
     featureThinking: '混合思考',
     editorPlaceholder: "按 / 使用技能，{'@'} 召唤agent，Shift+Enter 换行",
+    quoteAdd: '引用',
+    quoteRemove: '移除引用',
     previewTitle: '原始内容预览 - {name}',
     fileTooLarge: '{names} 超出单文件大小上限（{max}MB），已忽略',
     emptyFilesSkipped: '有 {count} 个条目没有内容（文件夹或空文件），已忽略',

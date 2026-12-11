@@ -160,7 +160,7 @@ import { ref, watch, computed, nextTick, onUnmounted, onMounted, reactive, type 
 import { useI18n } from 'vue-i18n'
 
 import type { UploadResponse } from '@/types/service'
-import type { ChatFileView } from '@/types/session'
+import type { ChatFileView, ComposerQuoteSpan } from '@/types/session'
 import type { KnowledgeBase } from '@/stores/knowledgeBase'
 import type { FileRefType } from '@/types/stream/content-block.types';
 import type { SkillCommand } from '@/types/skills';
@@ -175,6 +175,8 @@ import MaxTokensPopover from './chat-input/MaxTokensPopover.vue';
 import SandboxModePopover from './chat-input/SandboxModePopover.vue';
 import ModelSelectorPanel from './chat-input/ModelSelectorPanel.vue';
 import { CommandNode } from './chat-input/commandNode';
+import { QuoteNode } from './chat-input/quoteNode';
+import { projectQuoteSpans, restoreComposerHtml, sameQuoteSpans, validateQuoteSpans } from '@/utils/composerQuote';
 import CommandPicker from './chat-input/CommandPicker.vue';
 import { getDefaultThinkingEffort, getModelThinkingEfforts, getThinkingEffortLabel } from '@/utils/modelUtils';
 import { toResourceUrl } from '@/utils/url';
@@ -361,6 +363,12 @@ function toChatFileView(file: ChatFileView): ChatFileView {
 const props = defineProps({
   value: { type: String, default: '' },
   files: { type: Array as PropType<ChatFileView[]>, default: () => [] },
+  /**
+   * 输入框引用 chip 的 span（与 value 配套）。
+   * 父组件切会话/队列回填时带上，本组件按 span 精确重建 chip；
+   * 缺省时退化为纯文本恢复。
+   */
+  quotes: { type: Array as PropType<ComposerQuoteSpan[]>, default: () => [] },
   streaming: { type: Boolean, default: false },
   /** 停止请求已发出、等待回合收尾：停止按钮转圈并禁用，避免重复点击 */
   stopping: { type: Boolean, default: false },
@@ -507,11 +515,25 @@ const parseCommandTags = (text: string): string => {
   );
 };
 
+/**
+ * 纯文本正文 → Tiptap HTML：command 标签转徽标、换行转 <br>。
+ * 引用 chip 由 restoreComposerHtml 单独插入，不走这里。
+ */
+const renderPlainText = (text: string): string =>
+  parseCommandTags(text).replace(/\n/g, '<br>');
+
 watch(() => props.value, (val) => {
   if (editor.value && editor.value.getText() !== val) {
-    // 将纯文本中的 \n 转换为 <br>，确保 setContent 作为 HTML 解析时保留换行
-    const htmlContent = parseCommandTags(val).replace(/\n/g, '<br>');
-    editor.value.commands.setContent(htmlContent, { emitUpdate: false });
+    // 先校验 span：错位/污染的 span 不使用，退化为纯文本恢复
+    const spans = validateQuoteSpans(val, props.quotes);
+    editor.value.commands.setContent(restoreComposerHtml(val, spans, renderPlainText), { emitUpdate: false });
+    // 引用边界归一化可能让文本与外部值有微小差异（如首尾换行），同步回去避免下次重复 setContent
+    const normalized = editor.value.getText();
+    if (normalized !== val) {
+      emit('update:value', normalized);
+      const nextSpans = projectQuoteSpans(editor.value.state.doc, normalized);
+      if (!sameQuoteSpans(nextSpans, props.quotes)) emit('update:quotes', nextSpans);
+    }
   }
   // 外部恢复草稿/清空正文不会触发 onUpdate，内部缓存也要同步。
   editorContent.value = editor.value ? editor.value.getText() : val;
@@ -712,6 +734,7 @@ const handleMaxTokensChange = (val: number | null) => {
 const emit = defineEmits([
   'update:value',
   'update:files',
+  'update:quotes',
   'send', 'abort',
   'focus', 'blur',
   'config-change'
@@ -1294,6 +1317,8 @@ const sendBusy = computed(() => sending.value || props.sendPending)
 const sendMessage = async () => {
   if (sendBusy.value) return;
 
+  // 不用 trim：父组件用 sentContent 与输入框当前值做严格比较来决定是否清空，
+  // 这里必须原样上报 editor.getText()；引用节点的首尾换行对模型无害。
   const content = editor.value ? editor.value.getText() : inputContent.value;
   if (!content.trim() && localFiles.value.length === 0) {
     return;
@@ -1607,6 +1632,7 @@ onMounted(() => {
       extensions: [
         StarterKit,
         CommandNode,
+        QuoteNode,
         Placeholder.configure({
           // 只读模式（子代理会话）提示只读文案，不可输入；
           // showOnlyWhenEditable: false —— 默认 true 时不可编辑的编辑器不渲染占位装饰
@@ -1616,7 +1642,11 @@ onMounted(() => {
           showOnlyWhenEditable: false,
         }),
       ],
-      content: parseCommandTags(props.value || ''),
+      content: restoreComposerHtml(
+        props.value || '',
+        validateQuoteSpans(props.value || '', props.quotes),
+        renderPlainText,
+      ),
       editable: !props.readonly,
       editorProps: {
         handleKeyDown: (_view, event) => {
@@ -1660,6 +1690,11 @@ onMounted(() => {
         // 每次文档更新直接同步父层，避免相同文本被 ref/watch 去重后漏写草稿。
         if (inputContent.value !== content) {
           inputContent.value = content;
+        }
+        // 引用 chip 的 span 随文档变化同步给父层（切会话/编辑回填恢复用）
+        const nextQuoteSpans = projectQuoteSpans(ed.state.doc, content);
+        if (!sameQuoteSpans(nextQuoteSpans, props.quotes)) {
+          emit('update:quotes', nextQuoteSpans);
         }
         checkCommandTrigger();
         nextTick(() => {
@@ -1793,7 +1828,22 @@ function focusEditor() {
   editor.value?.commands.focus();
 }
 
-defineExpose({ insertText, insertBadge, focus: focusEditor });
+/**
+ * 在光标处插入一个引用 chip。
+ * 返回 false 表示只读/编辑器未就绪/文本为空，调用方据此决定是否收起浮层。
+ */
+function insertQuote(text: string): boolean {
+  if (props.readonly || !editor.value || !text.trim()) return false;
+  editor.value
+    .chain()
+    .focus()
+    .insertContent({ type: 'quote', attrs: { text } })
+    .run();
+  editorContent.value = editor.value.getText();
+  return true;
+}
+
+defineExpose({ insertText, insertBadge, insertQuote, focus: focusEditor });
 </script>
 <style scoped>
 /* 思考按钮激活状态 - 灯泡亮起 */
