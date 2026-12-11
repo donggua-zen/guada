@@ -869,6 +869,13 @@ async function handleCopyFilePath(): Promise<void> {
     else toast.error(t('chat.workspace.copyFailed'))
 }
 
+/** 复制右键时选中的文本（保留原始缩进/换行，不做 trim） */
+async function handleCopySelection(text: string): Promise<void> {
+    const ok = await writeTextToClipboard(text)
+    if (ok) toast.success(t('common.copySuccess'))
+    else toast.error(t('common.copyFailed'))
+}
+
 /** 在系统文件管理器中打开并选中当前文件（Windows 资源管理器 / macOS 访达） */
 async function handleOpenInFileManager(): Promise<void> {
     if (!selectedFile.value || !isElectron) return
@@ -991,9 +998,16 @@ function showContextMenu(x: number, y: number, selectedText: string, startLine?:
     const items: ContextMenuItem[] = []
 
     if (hasSelection) {
+        // 最基础的复制，置顶；复制原始选区文本（不 trim），保留缩进与换行
+        items.push({
+            label: t('common.copy'),
+            icon: Copy16Regular,
+            onClick: () => handleCopySelection(selectedText),
+        })
         items.push({
             label: t('chat.workspace.addSelectionToSession'),
             icon: DocumentCopy16Regular,
+            divider: true,
             onClick: () => {
                 const snip = buildSnipData(selectedText, startLine, endLine)
                 if (snip) emit('insert-snip', snip)
@@ -1002,7 +1016,6 @@ function showContextMenu(x: number, y: number, selectedText: string, startLine?:
         items.push({
             label: t('chat.workspace.addFileToSession'),
             icon: Add16Regular,
-            divider: true,
             onClick: () => {
                 if (selectedFile.value) emit('insert-to-input', selectedFile.value.path)
             },
