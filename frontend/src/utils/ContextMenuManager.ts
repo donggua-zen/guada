@@ -97,8 +97,10 @@ class ContextMenuManager {
           return;
         }
 
-        // 排除标题栏区域（CustomTitlebar 组件）
-        if (target.closest(".custom-titlebar")) {
+        // 原生拖动区交给系统菜单；no-drag 交互控件仍允许业务菜单。
+        if (target.closest('.custom-titlebar') || (
+          !target.closest('.no-drag') && getComputedStyle(target).getPropertyValue('-webkit-app-region') === 'drag'
+        )) {
           console.log("[ContextMenu] 检测到标题栏区域，跳过全局菜单");
           return;
         }
