@@ -316,9 +316,19 @@ function subSessionIdOf(key: string): string {
     return key.slice('subagent:'.length);
 }
 
-/** 解析子代理会话元数据（ChatPage 的 subSessions；历史回放场景可能暂缺） */
+/** 解析子代理会话元数据（优先 ChatPage 的 subSessions，缺失时回退 session store） */
 function resolveSubSession(id: string): import('@/types/session').Session | null {
-    return props.subSessions?.find(s => s.id === id) || null;
+    const local = props.subSessions?.find(s => s.id === id);
+    const stored = sessionStore.getSession(id);
+    if (!local) return stored || null;
+    if (!stored) return local;
+    // 本地可能是事件最小存根；store 里通常有上次详情 hydrate 的 agent/头像。
+    return {
+        ...stored,
+        ...local,
+        agent: local.agent ?? stored.agent ?? null,
+        avatarUrl: local.avatarUrl ?? stored.avatarUrl ?? undefined,
+    };
 }
 
 /** 子代理是否正在流式运行（驱动标签条状态点；渲染路径必须用纯读，getSessionState 会写缓存 → 递归更新） */

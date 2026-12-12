@@ -495,6 +495,43 @@ const ChatOutline = defineAsyncComponent(() => import("./ChatOutline.vue"));
 // 子会话列表（概览"子代理"区与侧边栏标签解析元数据的数据源，支持动态增改）
 // 含已结束（上一次运行结束）的子代理 —— 记录始终保留仅供回看，与刷新后 fetchSession 的表现一致
 const subSessions = ref<Session[]>([]);
+/** 当前 subSessions 属于哪个父会话；用于区分“同一父会话合并”和“切换父会话替换” */
+const subSessionsParentId = ref<string | null>(null);
+
+function mergeSubSessionDetail(previous: Session, incoming: Session): Session {
+  return {
+    ...previous,
+    ...incoming,
+    // 详情快照可能暂时没有 agent/头像（或旧快照晚到），不要覆盖已知的非空值
+    agent: incoming.agent ?? previous.agent ?? null,
+    avatarUrl: incoming.avatarUrl ?? previous.avatarUrl ?? undefined,
+  };
+}
+
+/**
+ * 同步子会话列表。
+ * - 同一父会话：按 id 合并，保留事件刚创建但详情快照还没返回的条目；
+ * - 父会话变化：整体替换，避免串会话。
+ */
+function syncSubSessions(parentId: string, incoming: Session[]) {
+  if (subSessionsParentId.value !== parentId) {
+    subSessions.value = [...incoming];
+    subSessionsParentId.value = parentId;
+    return;
+  }
+
+  const previousById = new Map(subSessions.value.map((session) => [session.id, session]));
+  const incomingIds = new Set(incoming.map((session) => session.id));
+  const merged = incoming.map((session) => {
+    const previous = previousById.get(session.id);
+    return previous ? mergeSubSessionDetail(previous, session) : session;
+  });
+  // 事件已创建、但当前详情快照可能还没包含它：保留，避免旧响应把它删掉
+  for (const previous of subSessions.value) {
+    if (!incomingIds.has(previous.id)) merged.push(previous);
+  }
+  subSessions.value = merged;
+}
 
 /**
  * 处理子 Agent 创建事件（来自 SSE 全局广播，sessionId = 父会话 id）
@@ -504,19 +541,32 @@ const subSessions = ref<Session[]>([]);
  * 输入区胶囊/侧边栏标签列表（会话切换时的重置只能掩盖切换那一刻，掩盖不了并发会话）。
  */
 function handleSubAgentCreate(event: SessionEvent) {
-  if (event.sessionId !== mainSession.value?.id) return;
+  const parentId = mainSession.value?.id;
+  if (!parentId || event.sessionId !== parentId) return;
   const payload = event.payload || {};
   const subSessionId = payload.subSessionId;
   const name = payload.name || t('chat.panel.subTask');
-  const session = payload.session;
+  const session = payload.session as Session | undefined;
   if (!subSessionId) return;
 
-  if (!subSessions.value.some(s => s.id === subSessionId)) {
-    // 事件未携带会话元数据时构造最小存根（保证胶囊/列表行立即可见），完整数据由 fetchSession 兜底
-    subSessions.value.push(
-      session || ({ id: subSessionId, title: name, isStreaming: true } as Session),
-    );
+  if (subSessionsParentId.value !== parentId) {
+    subSessions.value = [];
+    subSessionsParentId.value = parentId;
   }
+
+  const next = session || ({
+    id: subSessionId,
+    title: name,
+    isStreaming: true,
+    sessionType: 'sub_agent',
+  } as Session);
+  const index = subSessions.value.findIndex(s => s.id === subSessionId);
+  if (index >= 0) {
+    subSessions.value[index] = mergeSubSessionDetail(subSessions.value[index], next);
+  } else {
+    subSessions.value.push(next);
+  }
+  if (session) sessionStore.mergeSession(session);
 }
 
 /**
@@ -753,6 +803,10 @@ const applySessionSnapshot = (
   session: Session,
   epochsAtRequest?: Map<string, number>,
 ) => {
+  // 先同步本地子会话视图：即使 store 中已有等价详情（下面会提前返回），
+  // 切换会话清空后的 subSessions 也必须在这里恢复，否则子代理标签会丢失 agent 名称。
+  syncSubSessions(session.id, session.subSessions || []);
+
   const existing = sessionStore.getSession(session.id)
   if (existing && sameSessionDetail(existing, session)) return
 
@@ -772,7 +826,6 @@ const applySessionSnapshot = (
       epochsAtRequest?.get(child.id),
     );
   }
-  subSessions.value = session.subSessions || [];
 };
 
 const fetchSession = async (
@@ -921,8 +974,6 @@ const updateSelectedSession = async (sessionId: string) => {
   // 用「最近一次成功拉取详情的会话」判断，而不是 mainSession：
   // store 里可能已有侧栏列表项，但缺少 subSessions / 最新设置，仍需拉一次详情。
   if (sessionId !== lastFetchedSessionId) {
-    // 切换会话时重置子会话列表（侧边栏 subagent 标签由 WorkspaceSidebar 的会话切换 watch 统一清空）
-    subSessions.value = [];
     traceSessionOpen(sessionId, 'detail:start');
     const detailSpan = perfStart('session.detailFetch');
     try {

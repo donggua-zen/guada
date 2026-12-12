@@ -296,6 +296,13 @@ export class AgentFileStore {
     const out = new Map<string, AgentDefinition>();
     for (const id of ids) {
       if (!id || out.has(id)) continue;
+      // 与 findById 保持一致：插件虚拟智能体不在磁盘 cache 中，必须走注册表。
+      // 否则子代理 subSessions hydrate 时 plugin-* 会解析为 null，刷新后角色名丢失。
+      if (isPluginAgentId(id)) {
+        const reg = PluginAgentRegistry.findVisibleById(id);
+        if (reg) out.set(id, this.virtualToView(reg));
+        continue;
+      }
       const cached = this.cache.get(id);
       if (cached) {
         out.set(id, this.toView(cached));
