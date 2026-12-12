@@ -168,3 +168,35 @@ export function hasSignedAnthropicThinking(messages: Message[]): boolean {
     );
   });
 }
+
+/**
+ * 该端点是否需要主动校验 thinking 签名与前缀的绑定。
+ *
+ * 实测：官方 Anthropic 会校验；DeepSeek 的 Anthropic 端点、第三方中转站都接受
+ * 前缀变化后的签名。主动校验在后者上只会把仍然可用的思考提前丢掉（压缩后保留的
+ * 思考既不发、又占预算），因此默认只对官方形态启用：
+ * 模型名含 `claude`，或端点是官方 `*.anthropic.com`。
+ *
+ * 显式 compat（true/false）优先于启发式；其余端点靠「签名被拒 → 去掉签名重试一次」
+ * 的修复路径兜底（见 anthropic.adapter 的 chatCompletion）。
+ */
+export function shouldEnforceAnthropicPrefixBinding(input: {
+  model?: string | null;
+  apiUrl?: string | null;
+  compat?: { prefixBoundThinkingSignatures?: boolean } | null;
+}): boolean {
+  const override = input.compat?.prefixBoundThinkingSignatures;
+  if (typeof override === 'boolean') return override;
+  if ((input.model ?? '').toLowerCase().includes('claude')) return true;
+  return isOfficialAnthropicHost(input.apiUrl);
+}
+
+function isOfficialAnthropicHost(apiUrl: string | null | undefined): boolean {
+  if (!apiUrl) return false;
+  try {
+    const host = new URL(apiUrl).hostname.toLowerCase();
+    return host === 'anthropic.com' || host.endsWith('.anthropic.com');
+  } catch {
+    return false;
+  }
+}

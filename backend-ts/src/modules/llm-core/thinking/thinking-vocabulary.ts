@@ -209,6 +209,14 @@ export interface ThinkingCompatConfig {
    */
   allowEmptySignature?: boolean;
   /**
+   * Anthropic：是否按请求前缀摘要主动校验 thinking 签名。
+   * 缺省 = 启发式：模型名含 `claude`，或端点是官方 `*.anthropic.com` 时才校验。
+   * 实测第三方兼容端点（DeepSeek 的 Anthropic 端点、中转站）不校验签名，主动校验
+   * 只会把仍然可用的思考提前丢掉（压缩后保留的思考既不发、又占预算）；这类端点
+   * 由「签名被拒 → 去掉签名重试一次」兜底。true/false 显式覆盖启发式。
+   */
+  prefixBoundThinkingSignatures?: boolean;
+  /**
    * 模型是否接受 temperature。false 时任何情况都不发送；
    * 缺省 true（思考开启时仍会按 Anthropic 语义抑制，见 adapter）。
    */
@@ -262,6 +270,10 @@ export function parseThinkingCompat(
     typeof src.allowEmptySignature === "boolean"
       ? src.allowEmptySignature
       : undefined;
+  const prefixBoundThinkingSignatures =
+    typeof src.prefixBoundThinkingSignatures === "boolean"
+      ? src.prefixBoundThinkingSignatures
+      : undefined;
   const supportsTemperature =
     typeof src.supportsTemperature === 'boolean'
       ? src.supportsTemperature
@@ -279,6 +291,7 @@ export function parseThinkingCompat(
     includeEncryptedReasoning === undefined &&
     anthropicThinkingMode === undefined &&
     allowEmptySignature === undefined &&
+    prefixBoundThinkingSignatures === undefined &&
     supportsTemperature === undefined &&
     geminiThinkingParam === undefined
   ) {
@@ -302,6 +315,9 @@ export function parseThinkingCompat(
       : {}),
     ...(anthropicThinkingMode !== undefined ? { anthropicThinkingMode } : {}),
     ...(allowEmptySignature !== undefined ? { allowEmptySignature } : {}),
+    ...(prefixBoundThinkingSignatures !== undefined
+      ? { prefixBoundThinkingSignatures }
+      : {}),
     ...(supportsTemperature !== undefined ? { supportsTemperature } : {}),
     ...(geminiThinkingParam !== undefined ? { geminiThinkingParam } : {}),
   };

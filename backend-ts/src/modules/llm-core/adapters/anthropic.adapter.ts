@@ -44,6 +44,7 @@ import {
 import {
   computeAnthropicPrefixDigests,
   hasSignedAnthropicThinking,
+  shouldEnforceAnthropicPrefixBinding,
 } from "../thinking/anthropic-prefix";
 import type { AnthropicThinkingMode } from "../thinking/thinking-vocabulary";
 
@@ -183,13 +184,22 @@ export class AnthropicAdapter implements IProtocolAdapter {
 
     // Anthropic thinking signature 绑定生成时的请求前缀：每次请求计算链式摘要，
     // 逐条 assistant 比较 metadata 中记录的摘要；失配/缺失即降级签名。
-    const prefix = computeAnthropicPrefixDigests({
-      providerId,
+    // 只对官方形态启用（模型名含 claude / 官方域名）：第三方兼容端点实测不校验签名，
+    // 主动校验会把仍然可用的思考提前丢掉；它们由签名被拒后的 400 修复兜底。
+    const enforcePrefixBinding = shouldEnforceAnthropicPrefixBinding({
       model: params.model,
-      system: params.system,
-      tools: params.tools,
-      messages: params.messages,
+      apiUrl: providerConfig.apiUrl,
+      compat,
     });
+    const prefix = enforcePrefixBinding
+      ? computeAnthropicPrefixDigests({
+          providerId,
+          model: params.model,
+          system: params.system,
+          tools: params.tools,
+          messages: params.messages,
+        })
+      : undefined;
 
     /**
      * 构建一次请求体。
@@ -200,7 +210,7 @@ export class AnthropicAdapter implements IProtocolAdapter {
     const buildRequest = async (replaySignatures: boolean) => {
       // system 为请求 envelope 独立字段（Anthropic 顶层 system 槽）
       const anthropicMessages = await this.formatMessages(params.messages, {
-        prefixDigests: prefix.digests,
+        prefixDigests: prefix?.digests,
         replaySignatures,
         allowEmptySignature: compat.allowEmptySignature === true,
       });
@@ -271,12 +281,12 @@ export class AnthropicAdapter implements IProtocolAdapter {
     let repaired = false;
     let emitted = false;
 
-    /** finish 统一补前缀摘要；发生修复重试时补持久化复位标记。 */
+    /** finish 统一补前缀摘要（仅主动校验的端点）；发生修复重试时补持久化复位标记。 */
     const decorate = (chunk: StreamChunk): StreamChunk => {
       if (chunk.type !== "finish") return chunk;
       return {
         ...chunk,
-        anthropicPrefixDigest: prefix.finalDigest,
+        ...(prefix ? { anthropicPrefixDigest: prefix.finalDigest } : {}),
         ...(repaired
           ? {
               reasoningReplayReset: {
