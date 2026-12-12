@@ -16,6 +16,7 @@ import { SessionInsightsService } from './butler/session-insights.service';
 import { SessionOrchestrationService } from './butler/session-orchestration.service';
 import { AssistantMcpAdminService } from './butler/mcp-admin.service';
 import { AssistantAgentAdminService } from './butler/agent-admin.service';
+import { AssistantMemoryService } from './butler/assistant-memory.service';
 import { PersonalAssistantCapabilitiesPlugin } from './butler/personal-assistant-capabilities.plugin';
 
 /**
@@ -51,6 +52,7 @@ import { PersonalAssistantCapabilitiesPlugin } from './butler/personal-assistant
     SessionOrchestrationService,
     AssistantMcpAdminService,
     AssistantAgentAdminService,
+    AssistantMemoryService,
     PersonalAssistantCapabilitiesPlugin,
   ],
   exports: [PersonalAssistantService],

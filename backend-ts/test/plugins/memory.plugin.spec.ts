@@ -23,21 +23,27 @@ function capturePluginApi(): PluginApi & {
     description: string;
     content?: (ctx: any) => Promise<string>;
   }>;
+  toolKits: any[];
 } {
   const tools: any[] = [];
   const prompts: any[] = [];
+  const toolKits: any[] = [];
   return {
     tools,
     prompts,
+    toolKits,
     registerTool: (def: any) => tools.push(def),
     registerRawTool: (def: any) => tools.push(def),
     registerPrompt: (def: any) => prompts.push(def),
     registerNls: () => {},
-    registerToolKit: () => ({
-      registerTool: (def: any) => tools.push(def),
-      registerRawTool: (def: any) => tools.push(def),
-      registerPrompt: (def: any) => prompts.push(def),
-    }),
+    registerToolKit: (def: any) => {
+      toolKits.push(def);
+      return {
+        registerTool: (tool: any) => tools.push(tool),
+        registerRawTool: (tool: any) => tools.push(tool),
+        registerPrompt: (prompt: any) => prompts.push(prompt),
+      };
+    },
     registerCommandProvider: () => {},
   } as any;
 }
@@ -56,6 +62,11 @@ describe("MemoryPlugin", () => {
   const subAgentCtx = () =>
     ({
       session: { sessionId: "sub1", sessionType: "sub_agent", workspacePath: tmpDir },
+    }) as any;
+
+  const assistantCtx = () =>
+    ({
+      session: { sessionId: "assistant", sessionType: "assistant", workspacePath: tmpDir },
     }) as any;
 
   const renderPrompt = (ctx: any = webCtx()) => api.prompts[0].content!(ctx);
@@ -87,6 +98,13 @@ describe("MemoryPlugin", () => {
       expect(api.tools).toHaveLength(0);
       expect(api.prompts).toHaveLength(1);
       expect(api.prompts[0].frequency).toBe("VOLATILE");
+    });
+
+    it("does not load the global memory kit for the assistant session", () => {
+      const handler = api.toolKits[0].handler;
+      expect(handler(assistantCtx())).toEqual({ loadMode: "none" });
+      expect(handler(webCtx())).toEqual({ loadMode: "eager" });
+      expect(handler(subAgentCtx())).toEqual({ loadMode: "eager" });
     });
   });
 

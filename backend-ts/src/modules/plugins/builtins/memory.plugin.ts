@@ -61,6 +61,12 @@ export class MemoryPlugin extends PluginBase {
       name: "%memory.toolkitName%",
       description: "%memory.toolkitDescription%",
       loadMode: "eager",
+      // 个人助理使用独立的 assistant_memory 能力包；全局 MemoryPlugin
+      // 对 assistant 会话完全不加载（prompt 与工具都不进入），避免双份记忆。
+      handler: (ctx: PluginContext) => ({
+        loadMode:
+          ctx?.session?.sessionType === "assistant" ? "none" : "eager",
+      }),
     });
 
     // 长期记忆索引：随记忆能力包注入（智能体层禁用该包时一并隐藏）。

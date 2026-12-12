@@ -52,6 +52,12 @@ export const ASSISTANT_AGENT_KIT_ID = 'assistant_agents';
 export const ASSISTANT_AGENT_TOOL_NAME = 'agent_manage';
 /** 智能体管理技能 id */
 export const ASSISTANT_AGENT_SKILL_ID = 'assistant-agents';
+/** 长期记忆能力包（toolkit）id */
+export const ASSISTANT_MEMORY_KIT_ID = 'assistant_memory';
+/** 长期记忆工具名 */
+export const ASSISTANT_MEMORY_TOOL_NAME = 'memory_manage';
+/** 长期记忆技能 id */
+export const ASSISTANT_MEMORY_SKILL_ID = 'assistant-memory';
 /**
  * 助理能力默认值版本：用于一次性补齐 settings.plugins / settings.skills。
  * 升级新增能力时递增；旧版本用户只在版本变化时补一次，用户显式关闭不会被恢复。

@@ -17,6 +17,9 @@ import {
   ASSISTANT_MCP_KIT_ID,
   ASSISTANT_MCP_SKILL_ID,
   ASSISTANT_MCP_TOOL_NAME,
+  ASSISTANT_MEMORY_KIT_ID,
+  ASSISTANT_MEMORY_SKILL_ID,
+  ASSISTANT_MEMORY_TOOL_NAME,
 } from '../personal-assistant.constants';
 import { resolveMcpDir } from '../../mcp-servers/mcp-file.store';
 import { SessionInsightsService, ButlerError } from './session-insights.service';
@@ -41,6 +44,21 @@ import {
   ASSISTANT_AGENT_SKILL,
   ASSISTANT_AGENT_SKILL_DESCRIPTION,
 } from './assistant-agents.skill';
+import {
+  AssistantMemoryError,
+  AssistantMemoryService,
+} from './assistant-memory.service';
+import {
+  ASSISTANT_MEMORY_SKILL,
+  ASSISTANT_MEMORY_SKILL_DESCRIPTION,
+} from './assistant-memory.skill';
+import {
+  formatForgetResult,
+  formatMemoryEntry,
+  formatMemoryList,
+  formatMemorySearch,
+  formatRememberResult,
+} from './assistant-memory.format';
 import {
   formatDelegateResult,
   formatListSessions,
@@ -191,6 +209,44 @@ const agentCapabilitiesSchema = z.object({
   subAgents: agentSubAgentToggleSchema.optional(),
 });
 
+const memoryManageSchema = z.object({
+  action: z
+    .string()
+    .min(1)
+    .describe(
+      'One of: list_entries, search, get_entry, remember, forget',
+    ),
+  params: z
+    .union([z.record(z.string(), z.unknown()), z.string()])
+    .optional()
+    .describe(
+      'Action parameters object (a JSON object string is also accepted); see skill_learn("assistant-memory") for the exact shape',
+    ),
+});
+
+const memoryIdSchema = z.object({ id: z.string().min(1) });
+
+const memorySearchSchema = z.object({
+  query: z.string().min(1),
+  limit: z.coerce.number().int().min(1).max(50).optional(),
+});
+
+const memoryRememberSchema = z.object({
+  id: z.string().min(1).optional(),
+  type: z.enum(['user', 'feedback', 'project', 'reference']).optional(),
+  title: z.string().min(1).max(120).optional(),
+  content: z.string().min(1).max(4000).optional(),
+  why: z.string().max(1000).optional(),
+  howToApply: z.string().max(1000).optional(),
+  source: z.string().max(500).optional(),
+  basis: z.enum(['user_statement', 'user_confirmation']).optional(),
+});
+
+const memoryForgetSchema = z.object({
+  id: z.string().min(1),
+  reason: z.string().max(500).optional(),
+});
+
 function normalizeParams(value: unknown): Record<string, unknown> {
   if (value === undefined || value === null) return {};
   if (typeof value === 'string') {
@@ -228,8 +284,8 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
     id: ASSISTANT_CAPABILITY_PLUGIN_ID,
     name: '个人助理能力包',
     description:
-      '个人助理专属能力：会话查找、审阅、委派与接管，MCP 配置管理，以及智能体查看、新建、修改和复制。',
-    version: '1.4.0',
+      '个人助理专属能力：会话管家、MCP 管理、智能体管理，以及独立的长期记忆。',
+    version: '1.5.0',
     category: 'core' as const,
   };
 
@@ -238,6 +294,7 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
     private readonly orchestration: SessionOrchestrationService,
     private readonly mcpAdmin: AssistantMcpAdminService,
     private readonly agentAdmin: AssistantAgentAdminService,
+    private readonly memory: AssistantMemoryService,
   ) {
     super();
   }
@@ -266,6 +323,16 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
       tags: ['assistant', 'session', 'butler', 'delegate', 'takeover'],
     });
 
+    kit.registerPrompt({
+      frequency: 'REGULAR',
+      description: 'Session butler usage',
+      content: () => `## Session butler
+- When the user asks to summarize recent work, find or review a session, call skill_learn("assistant-butler") first, then use assistant_session.
+- To create a visible task session, use assistant_dispatch(action="delegate_task"). It returns the target session id (its work address); follow up with work_read / work_send / work_stop.
+- To continue an existing Web session, use assistant_dispatch(action="takeover_session"). The default is to queue until the current turn ends; only use interrupt when the user explicitly asks.
+- Do not take over your own session, sub-agent sessions, side chats, or bot sessions; do not escalate delegated session permissions.`,
+    });
+
     // MCP 管理能力包：配置本身仍由模型直接编辑 YAML；
     // 工具只负责校验、应用、刷新工具和测试连接。
     const mcpKit = api.registerToolKit({
@@ -291,6 +358,18 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
       tags: ['assistant', 'mcp', 'manage'],
     });
 
+    mcpKit.registerPrompt({
+      frequency: 'REGULAR',
+      description: 'MCP management usage',
+      content: () => `## MCP management
+- When the user asks to add, modify, delete, or toggle MCP servers, refresh tools, or test a connection, call skill_learn("assistant-mcp") first.
+- Add, modify, delete, and toggle still edit the MCP YAML directly; mcp_manage only validates, applies, refreshes, and tests.
+- After editing, call validate_server. Use refresh_tools for transport, command, args, or env changes; use apply_config for name, description, toggle, or deletion; use test_connection when connectivity matters.
+- refresh_tools and test_connection may start the configured command; tell the user the target and confirm first.
+- Writes outside the config directory still require file-write approval; in an IM-only session without approval, provide the change and do not claim it was written.
+- Never expose secrets in headers, env, URL query parameters, or args.`,
+    });
+
     // 智能体管理能力包：只对助理主会话开放；子代理执行任务时不提供改角色定义的能力。
     const agentKit = api.registerToolKit({
       id: ASSISTANT_AGENT_KIT_ID,
@@ -312,6 +391,47 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
       content: ASSISTANT_AGENT_SKILL,
       version: '1.0.0',
       tags: ['assistant', 'agent', 'manage'],
+    });
+
+    agentKit.registerPrompt({
+      frequency: 'REGULAR',
+      description: 'Agent management usage',
+      content: () => `## Agent management
+- When the user asks to view, create, update, or clone agents, call skill_learn("assistant-agents") first.
+- Only normal, visible agents can be managed; plugin agents are read-only; the personal assistant itself and hidden agents are protected.
+- Call get_agent before editing; change only the fields the user named; preserve the rest.
+- For tools, skills, MCP, or sub-agents, call list_capability_targets first, then update_agent_capabilities; allow/deny replaces the whole group, so confirm intent first.
+- Deletion is not supported; direct the user to agent settings.
+- Changes mainly affect new turns and sessions; existing sessions keep their model and some settings snapshot.`,
+    });
+
+    // 独立长期记忆：助手主会话专属；子代理不共享、不写入。
+    const memoryKit = api.registerToolKit({
+      id: ASSISTANT_MEMORY_KIT_ID,
+      name: '长期记忆',
+      description:
+        'Assistant long-term memory: injected index, remember/forget/search.',
+      loadMode: 'eager',
+      visibleTo: [ASSISTANT_AGENT_ID],
+      handler: async (ctx: PluginContext) => {
+        return this.isAssistantMainSession(ctx)
+          ? { loadMode: 'eager' as const }
+          : { loadMode: 'none' as const };
+      },
+    });
+
+    memoryKit.registerSkill({
+      name: ASSISTANT_MEMORY_SKILL_ID,
+      description: ASSISTANT_MEMORY_SKILL_DESCRIPTION,
+      content: ASSISTANT_MEMORY_SKILL,
+      version: '1.0.0',
+      tags: ['assistant', 'memory', 'long-term'],
+    });
+
+    memoryKit.registerPrompt({
+      frequency: 'VOLATILE',
+      description: '助理长期记忆索引',
+      content: async (ctx: PluginContext) => this.memory.buildMemoryPrompt(ctx),
     });
 
     kit.registerTool({
@@ -611,6 +731,85 @@ PREREQUISITE: call skill_learn("assistant-agents") before using this tool. It is
             `agent_manage ${action} failed: ${(error as Error)?.message ?? error}`,
           );
           return 'ERROR INTERNAL: Agent management failed unexpectedly; see backend logs.';
+        }
+      },
+    });
+
+    memoryKit.registerTool({
+      name: ASSISTANT_MEMORY_TOOL_NAME,
+      description: `Read and maintain the assistant's independent long-term memory.
+
+Actions: list_entries, search, get_entry, remember, forget.
+
+- Memories are durable user facts/preferences, not task state or chat logs.
+- Only user-stated or user-confirmed information; never secrets.
+- remember creates a new entry or updates one by id; forget writes a tombstone.
+
+PREREQUISITE: call skill_learn("assistant-memory") before using this tool. It is the only source of truth for memory types, parameters and safety rules.`,
+      inputSchema: memoryManageSchema,
+      readOnly: false,
+      allowedInPlanMode: false,
+      dangerLevel: 'normal',
+      exemptFromLargeResult: true,
+      execute: async (args, ctx) => {
+        if (!this.isAssistantMainSession(ctx)) {
+          throw new Error(
+            'memory_manage is only available inside the personal assistant main session',
+          );
+        }
+
+        const action = String(args.action ?? '').trim();
+        try {
+          const params = normalizeParams(args.params);
+          switch (action) {
+            case 'list_entries':
+              return formatMemoryList(await this.memory.listEntries());
+            case 'search': {
+              const input = memorySearchSchema.parse(params);
+              return formatMemorySearch(
+                input.query,
+                await this.memory.search(input.query, input.limit),
+              );
+            }
+            case 'get_entry':
+              return formatMemoryEntry(
+                await this.memory.getEntry(memoryIdSchema.parse(params).id),
+              );
+            case 'remember': {
+              const result = await this.memory.remember(
+                memoryRememberSchema.parse(params),
+              );
+              return formatRememberResult(result.action, result.entry);
+            }
+            case 'forget': {
+              const input = memoryForgetSchema.parse(params);
+              return formatForgetResult(
+                await this.memory.forget(input.id, input.reason),
+              );
+            }
+            default:
+              throw new ButlerError(
+                'INVALID_ARGS',
+                `Unknown action "${action}". Use: list_entries, search, get_entry, remember, forget.`,
+              );
+          }
+        } catch (error) {
+          if ((error as { name?: string })?.name === 'AbortError') throw error;
+          if (error instanceof ButlerError) {
+            return `ERROR ${error.code}: ${error.message}`;
+          }
+          if (error instanceof AssistantMemoryError) {
+            return `ERROR ${error.code}: ${error.message}`;
+          }
+          if (error instanceof z.ZodError) {
+            return `ERROR INVALID_ARGS: ${error.issues
+              .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+              .join('; ')}`;
+          }
+          this.logger.error(
+            `memory_manage ${action} failed: ${(error as Error)?.message ?? error}`,
+          );
+          return 'ERROR INTERNAL: Memory management failed unexpectedly; see backend logs.';
         }
       },
     });

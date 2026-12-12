@@ -10,6 +10,9 @@ import {
   ASSISTANT_MCP_KIT_ID,
   ASSISTANT_MCP_SKILL_ID,
   ASSISTANT_MCP_TOOL_NAME,
+  ASSISTANT_MEMORY_KIT_ID,
+  ASSISTANT_MEMORY_SKILL_ID,
+  ASSISTANT_MEMORY_TOOL_NAME,
 } from '../personal-assistant.constants';
 import { PersonalAssistantCapabilitiesPlugin } from './personal-assistant-capabilities.plugin';
 import { SessionInsightsService } from './session-insights.service';
@@ -22,6 +25,10 @@ import {
   AssistantAgentAdminService,
   AgentAdminError,
 } from './agent-admin.service';
+import {
+  AssistantMemoryError,
+  AssistantMemoryService,
+} from './assistant-memory.service';
 
 describe('PersonalAssistantCapabilitiesPlugin', () => {
   const insights = {
@@ -51,6 +58,14 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
     listCapabilityTargets: jest.fn(),
     updateCapabilities: jest.fn(),
   } as unknown as AssistantAgentAdminService;
+  const memoryAdmin = {
+    buildMemoryPrompt: jest.fn(),
+    listEntries: jest.fn(),
+    search: jest.fn(),
+    getEntry: jest.fn(),
+    remember: jest.fn(),
+    forget: jest.fn(),
+  } as unknown as AssistantMemoryService;
 
   const assistantCtx = {
     session: {
@@ -69,18 +84,27 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
     const kit = {
       registerSkill: jest.fn(),
       registerTool: jest.fn(),
+      registerPrompt: jest.fn(),
     };
     const mcpKit = {
       registerSkill: jest.fn(),
       registerTool: jest.fn(),
+      registerPrompt: jest.fn(),
     };
     const agentKit = {
       registerSkill: jest.fn(),
       registerTool: jest.fn(),
+      registerPrompt: jest.fn(),
+    };
+    const memoryKit = {
+      registerSkill: jest.fn(),
+      registerTool: jest.fn(),
+      registerPrompt: jest.fn(),
     };
     const kitDef: any = {};
     const mcpKitDef: any = {};
     const agentKitDef: any = {};
+    const memoryKitDef: any = {};
     const api = {
       registerToolKit: jest.fn((def: any) => {
         if (def.id === ASSISTANT_CAPABILITY_KIT_ID) {
@@ -91,8 +115,12 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
           Object.assign(mcpKitDef, def);
           return mcpKit;
         }
-        Object.assign(agentKitDef, def);
-        return agentKit;
+        if (def.id === ASSISTANT_AGENT_KIT_ID) {
+          Object.assign(agentKitDef, def);
+          return agentKit;
+        }
+        Object.assign(memoryKitDef, def);
+        return memoryKit;
       }),
       registerSkill: jest.fn(),
     } as any;
@@ -101,6 +129,7 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
       orchestration,
       mcpAdmin,
       agentAdmin,
+      memoryAdmin,
     );
     return {
       plugin,
@@ -111,6 +140,8 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
       mcpKitDef,
       agentKit,
       agentKitDef,
+      memoryKit,
+      memoryKitDef,
     };
   }
 
@@ -154,6 +185,9 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
       expect.objectContaining({ name: ASSISTANT_MCP_TOOL_NAME }),
     );
     expect(mcpKit.registerTool).toHaveBeenCalledTimes(1);
+    expect(mcpKit.registerPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ frequency: 'REGULAR' }),
+    );
     expect(api.registerSkill).not.toHaveBeenCalled();
   });
 
@@ -242,6 +276,9 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
       expect.objectContaining({ name: ASSISTANT_AGENT_TOOL_NAME }),
     );
     expect(agentKit.registerTool).toHaveBeenCalledTimes(1);
+    expect(agentKit.registerPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ frequency: 'REGULAR' }),
+    );
   });
 
   it('智能体管理 kit handler 只对助理主会话 eager', async () => {
@@ -281,12 +318,80 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
     expect(toolDef.exemptFromLargeResult).toBe(true);
   });
 
+  it('注册长期记忆 kit：eager + 只对助理智能体可见', async () => {
+    const { plugin, api, memoryKitDef } = setup();
+    await plugin.onLoad(api);
+
+    expect(memoryKitDef.id).toBe(ASSISTANT_MEMORY_KIT_ID);
+    expect(memoryKitDef.loadMode).toBe('eager');
+    expect(memoryKitDef.visibleTo).toEqual([ASSISTANT_AGENT_ID]);
+  });
+
+  it('注册长期记忆技能、索引 prompt 与 memory_manage 工具', async () => {
+    const { plugin, api, memoryKit } = setup();
+    await plugin.onLoad(api);
+
+    expect(memoryKit.registerSkill).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: ASSISTANT_MEMORY_SKILL_ID,
+        tags: expect.arrayContaining(['assistant', 'memory', 'long-term']),
+      }),
+    );
+    expect(memoryKit.registerPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ frequency: 'VOLATILE' }),
+    );
+    expect(memoryKit.registerTool).toHaveBeenCalledWith(
+      expect.objectContaining({ name: ASSISTANT_MEMORY_TOOL_NAME }),
+    );
+    expect(memoryKit.registerTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('长期记忆 kit handler 只对助理主会话 eager', async () => {
+    const { plugin, api, memoryKitDef } = setup();
+    await plugin.onLoad(api);
+
+    await expect(memoryKitDef.handler(assistantCtx)).resolves.toEqual({
+      loadMode: 'eager',
+    });
+    await expect(
+      memoryKitDef.handler(assistantSubAgentCtx),
+    ).resolves.toEqual({ loadMode: 'none' });
+    await expect(
+      memoryKitDef.handler({
+        session: { sessionType: 'web', agentId: ASSISTANT_AGENT_ID },
+      }),
+    ).resolves.toEqual({ loadMode: 'none' });
+    await expect(
+      memoryKitDef.handler({
+        session: { sessionType: 'assistant', agentId: 'other-agent' },
+      }),
+    ).resolves.toEqual({ loadMode: 'none' });
+    await expect(memoryKitDef.handler({})).resolves.toEqual({
+      loadMode: 'none',
+    });
+  });
+
+  it('memory_manage 声明非只读、非 plan mode', async () => {
+    const { plugin, api, memoryKit } = setup();
+    await plugin.onLoad(api);
+    const toolDef = (memoryKit.registerTool as jest.Mock).mock.calls[0][0];
+
+    expect(toolDef.name).toBe(ASSISTANT_MEMORY_TOOL_NAME);
+    expect(toolDef.readOnly).toBe(false);
+    expect(toolDef.allowedInPlanMode).toBe(false);
+    expect(toolDef.dangerLevel).toBe('normal');
+    expect(toolDef.exemptFromLargeResult).toBe(true);
+  });
+
   it('注册 skill 与只读工具，工具声明安全标志', async () => {
     const { plugin, api, kit } = setup();
     await plugin.onLoad(api);
 
     expect(kit.registerSkill).toHaveBeenCalledWith(
       expect.objectContaining({ name: ASSISTANT_CAPABILITY_SKILL_ID }),
+    );
+    expect(kit.registerPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ frequency: 'REGULAR' }),
     );
     expect(kit.registerTool).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -734,5 +839,126 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
         assistantCtx,
       ),
     ).resolves.toBe('ERROR PROTECTED_AGENT: 个人助理自身不能管理');
+  });
+
+  function memoryTool() {
+    const { plugin, api, memoryKit } = setup();
+    return { plugin, api, memoryKit };
+  }
+
+  const memoryEntry = {
+    id: 'm-001',
+    type: 'feedback' as const,
+    title: '回复先给结论',
+    status: 'active' as const,
+    basis: 'user_statement' as const,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+    content: '先给结论，再给细节。',
+    why: '用户多次要求。',
+    howToApply: '第一句给结论。',
+    filePath: 'entries/feedback/m-001-feedback.md',
+  };
+
+  it('memory_manage 分发全部 action', async () => {
+    const { plugin, api, memoryKit } = memoryTool();
+    await plugin.onLoad(api);
+    const toolDef = (memoryKit.registerTool as jest.Mock).mock.calls[0][0];
+
+    (memoryAdmin.listEntries as jest.Mock).mockResolvedValue([]);
+    (memoryAdmin.search as jest.Mock).mockResolvedValue([]);
+    (memoryAdmin.getEntry as jest.Mock).mockResolvedValue(memoryEntry);
+    (memoryAdmin.remember as jest.Mock).mockResolvedValue({
+      action: 'created',
+      entry: memoryEntry,
+    });
+    (memoryAdmin.forget as jest.Mock).mockResolvedValue(memoryEntry);
+
+    await expect(
+      toolDef.execute({ action: 'list_entries' }, assistantCtx),
+    ).resolves.toContain('total=0');
+    await expect(
+      toolDef.execute(
+        { action: 'search', params: { query: '结论' } },
+        assistantCtx,
+      ),
+    ).resolves.toContain('query=结论');
+    await expect(
+      toolDef.execute(
+        { action: 'get_entry', params: { id: 'm-001' } },
+        assistantCtx,
+      ),
+    ).resolves.toContain('id=m-001');
+    await expect(
+      toolDef.execute(
+        {
+          action: 'remember',
+          params: {
+            type: 'feedback',
+            title: '回复先给结论',
+            content: '先给结论，再给细节。',
+            why: '用户多次要求。',
+            howToApply: '第一句给结论。',
+          },
+        },
+        assistantCtx,
+      ),
+    ).resolves.toBe(
+      'OK created id=m-001 type=feedback title=回复先给结论',
+    );
+    await expect(
+      toolDef.execute(
+        { action: 'forget', params: { id: 'm-001' } },
+        assistantCtx,
+      ),
+    ).resolves.toBe('OK forgot id=m-001 title=回复先给结论');
+
+    expect(memoryAdmin.search).toHaveBeenCalledWith('结论', undefined);
+    expect(memoryAdmin.getEntry).toHaveBeenCalledWith('m-001');
+    expect(memoryAdmin.remember).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'feedback',
+        content: '先给结论，再给细节。',
+      }),
+    );
+    expect(memoryAdmin.forget).toHaveBeenCalledWith('m-001', undefined);
+  });
+
+  it('memory_manage 在子代理中不可用，非助理上下文拒绝', async () => {
+    const { plugin, api, memoryKit } = memoryTool();
+    await plugin.onLoad(api);
+    const toolDef = (memoryKit.registerTool as jest.Mock).mock.calls[0][0];
+
+    await expect(
+      toolDef.execute({ action: 'list_entries' }, assistantSubAgentCtx),
+    ).rejects.toThrow(/personal assistant main session/);
+    await expect(
+      toolDef.execute(
+        { action: 'list_entries' },
+        { session: { sessionType: 'web' } },
+      ),
+    ).rejects.toThrow(/personal assistant main session/);
+  });
+
+  it('memory_manage 未知 action 与服务错误', async () => {
+    const { plugin, api, memoryKit } = memoryTool();
+    await plugin.onLoad(api);
+    const toolDef = (memoryKit.registerTool as jest.Mock).mock.calls[0][0];
+
+    const unknown = await toolDef.execute(
+      { action: 'delete_all' },
+      assistantCtx,
+    );
+    expect(unknown).toContain('ERROR INVALID_ARGS:');
+
+    (memoryAdmin.getEntry as jest.Mock).mockRejectedValue(
+      new AssistantMemoryError('NOT_FOUND', '长期记忆 m-404 不存在'),
+    );
+    await expect(
+      toolDef.execute(
+        { action: 'get_entry', params: { id: 'm-404' } },
+        assistantCtx,
+      ),
+    ).resolves.toBe('ERROR NOT_FOUND: 长期记忆 m-404 不存在');
   });
 });
