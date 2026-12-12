@@ -325,7 +325,18 @@ async function bootstrap() {
   if (frontendDistDir) {
     const indexHtml = path.join(frontendDistDir, "index.html");
     if (fs.existsSync(indexHtml)) {
-      app.use(express.static(frontendDistDir, { index: false }));
+      app.use(
+        express.static(frontendDistDir, {
+          index: false,
+          // 移动端浏览器会对无 Cache-Control 的 HTML 做启发式缓存：发版后旧壳
+          // 指向已删除的 hash chunk，刷新也无法自愈。HTML 一律走协商缓存。
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith("index.html")) {
+              res.setHeader("Cache-Control", "no-cache");
+            }
+          },
+        }),
+      );
       // 路由兜底：无扩展名的 GET 一律返回 index.html。这里不能 sendFile 了事 ——
       // Electron 构建产物是 base './'（loadFile 需要相对路径），而浏览器端是
       // history 路由，刷新 /setting/general 时相对资源会被解析成
@@ -349,6 +360,8 @@ async function bootstrap() {
           html = html.replace(/<head>/i, '<head><base href="/">');
         }
         res.setHeader("Content-Type", "text/html; charset=utf-8");
+        // 同上：SPA 壳不缓存，避免移动端拿到旧 index.html 后资源 404
+        res.setHeader("Cache-Control", "no-cache");
         res.send(html);
       });
       console.log(`前端 SPA 目录: ${frontendDistDir}`);

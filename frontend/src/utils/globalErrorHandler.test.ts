@@ -94,6 +94,41 @@ describe("globalErrorHandler 认证跳转", () => {
     expect(router.replace).not.toHaveBeenCalled();
   });
 
+  it("路由已到登录页但地址还没提交：同样不重复跳转", () => {
+    setPage("/chat/abc");
+    const router = makeRouter("/login?redirect=/chat/abc");
+    router.currentRoute.value.name = "Login";
+    initGlobalErrorHandler(router);
+
+    triggerAuthRedirect();
+
+    expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it("401 连发：登录导航在途时只跳一次，settle 后可再次触发", async () => {
+    setPage("/chat/abc");
+    let resolveNav!: () => void;
+    const navigation = new Promise<void>((resolve) => {
+      resolveNav = resolve;
+    });
+    const router = {
+      replace: vi.fn(() => navigation),
+      currentRoute: { value: { fullPath: "/chat/abc", name: undefined } },
+    } as any;
+    initGlobalErrorHandler(router);
+
+    triggerAuthRedirect();
+    triggerAuthRedirect();
+    expect(router.replace).toHaveBeenCalledTimes(1);
+
+    resolveNav();
+    await navigation;
+    await Promise.resolve();
+
+    triggerAuthRedirect();
+    expect(router.replace).toHaveBeenCalledTimes(2);
+  });
+
   it("后端等待页上不跳转（冷启动的 401 是后端未就绪所致，守卫会在就绪后处理）", () => {
     setPage("/empty", "?redirect=%2Fchat%2Fabc");
     const router = makeRouter("/empty?redirect=%2Fchat%2Fabc");

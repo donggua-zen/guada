@@ -31,6 +31,11 @@ export interface AuthResult {
   user: User;
 }
 
+/** 认证探测的超时覆盖：移动端回前台时半开连接可能一直挂到全局 60s */
+export interface AuthProbeOptions {
+  timeout?: number;
+}
+
 /**
  * 认证与账户 API（单账户）
  *
@@ -42,14 +47,14 @@ export interface AuthResult {
  * 浏览器侧不持有任何令牌：请求自动携带会话 Cookie，登出由服务端清除 Cookie。
  */
 export interface AuthApi {
-  getAuthStatus(): Promise<AuthStatus>;
+  getAuthStatus(options?: AuthProbeOptions): Promise<AuthStatus>;
   login(credentials: LoginRequest): Promise<LoginResponse>;
   autoLogin(): Promise<AuthResult>;
   /** 退出登录：服务端清除会话 Cookie（无状态 JWT，不做吊销） */
   logout(): Promise<{ success: boolean }>;
   authorize(methodId?: string): Promise<AuthorizeResult>;
   completeLogin(methodId: string, code: string, state: string): Promise<AuthResult>;
-  getProfile(): Promise<User>;
+  getProfile(options?: AuthProbeOptions): Promise<User>;
   updateProfile(data: UpdateProfilePayload): Promise<User>;
   changePassword(
     oldPassword: string | undefined,
@@ -59,8 +64,8 @@ export interface AuthApi {
 }
 
 export const authApi: AuthApi = {
-  async getAuthStatus(this: ApiContext) {
-    return await this._request<AuthStatus>("/auth/status");
+  async getAuthStatus(this: ApiContext, options?: AuthProbeOptions) {
+    return await this._request<AuthStatus>("/auth/status", options);
   },
 
   async login(this: ApiContext, credentials: LoginRequest) {
@@ -96,8 +101,8 @@ export const authApi: AuthApi = {
     });
   },
 
-  async getProfile(this: ApiContext) {
-    return await this._request<User>("/user/profile");
+  async getProfile(this: ApiContext, options?: AuthProbeOptions) {
+    return await this._request<User>("/user/profile", options);
   },
 
   async updateProfile(this: ApiContext, data: UpdateProfilePayload) {

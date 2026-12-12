@@ -38,6 +38,14 @@ interface PendingRedirect {
 }
 
 /**
+ * 会话探测三态：
+ * - valid：服务端确认 Cookie 有效
+ * - invalid：服务端明确拒绝（401 / 缺用户视图）
+ * - unknown：网络错误、超时、5xx、2xx 非 JSON——这次没问出来，不能当成已登录
+ */
+type SessionProbe = 'valid' | 'invalid' | 'unknown'
+
+/**
  * 只接受站内相对路径，堵住开放重定向：必须以单个 / 开头。
  * `//host` 与 `/\host` 浏览器都会当成绝对地址。
  */
@@ -124,6 +132,8 @@ export const useAuthStore = defineStore('auth', () => {
     // 定时验证定时器引用
     let refreshTimer: number | null = null
     const REFRESH_INTERVAL = 30 * 60 * 1000 // 30分钟
+    // 入口探测超时：移动端回前台/弱网下，半开连接可能一直挂到全局 60s
+    const AUTH_PROBE_TIMEOUT_MS = 15 * 1000
 
     /** 服务端确认进入后的内存落地。账号密码、免密进入、外部登录回调共用 */
     function applyLogin(result: AuthResult): void {
@@ -184,34 +194,29 @@ export const useAuthStore = defineStore('auth', () => {
     }
 
     /**
-     * 用受保护接口确认当前浏览器是否已登录（凭据由浏览器自动携带）。
-     * 401 → 本地登出并返回 false；网络错误 → 保留现状（后端未就绪不等于未登录）。
+     * 用受保护接口探测当前浏览器会话，三态区分「有效 / 已失效 / 无法判断」。
+     *
+     * 关键：网络错误、超时、5xx、2xx 非 JSON 都只说明"这次没问出来"，不能当成
+     * "已登录"——否则入口守卫会拿着一个未落地的 true 把用户弹回应用，和 401
+     * 跳转形成死循环（移动端回前台时 401 与半开连接高发）。
      */
-    async function checkAuth(): Promise<boolean> {
+    async function probeSession(): Promise<SessionProbe> {
         try {
-            const userData = await apiService.getProfile()
+            const userData = await apiService.getProfile({ timeout: AUTH_PROBE_TIMEOUT_MS })
             // 契约：/user/profile 必须返回用户视图。拿不到就当作未登录，
             // 不能把 undefined 当成"验证通过"（否则守卫会误放行）。
             if (!userData || typeof userData !== 'object' || !userData.username) {
                 clearLocalAuth()
-                return false
+                return 'invalid'
             }
             user.value = userData
             authenticated.value = true
             if (typeof userData?.passwordSet === 'boolean') {
                 passwordSet.value = userData.passwordSet
             }
-            return true
+            return 'valid'
         } catch (error) {
             console.error('认证检查失败:', error)
-
-            // 如果是连接错误，不要清除登录状态
-            if (error instanceof NetworkError ||
-                getErrorMessage(error).includes('无法连接到后端服务') ||
-                getErrorMessage(error).includes('API服务初始化中')) {
-                console.warn('后端服务未就绪，保留登录状态')
-                return true
-            }
 
             // 兼容 ApiService 拦截器转换后的 401 错误
             if (getApiErrorStatus(error) === 401 ||
@@ -219,12 +224,25 @@ export const useAuthStore = defineStore('auth', () => {
                 getErrorMessage(error).includes('Missing authentication token') ||
                 getErrorMessage(error).includes('Authentication required')) {
                 clearLocalAuth()
-                return false
+                return 'invalid'
             }
 
-            // 其他错误也保留登录状态
-            return true
+            // 连接错误 / 超时 / 5xx / 2xx 非 JSON：无法判断，保留现状
+            if (error instanceof NetworkError ||
+                getErrorMessage(error).includes('无法连接到后端服务') ||
+                getErrorMessage(error).includes('API服务初始化中')) {
+                console.warn('后端服务未就绪，保留登录状态')
+            }
+            return 'unknown'
         }
+    }
+
+    /**
+     * 布尔兼容层：invalid → false；valid/unknown → true。
+     * unknown 保留 true 是既有语义——网络错误不主动登出，避免后端短暂不可达时误踢。
+     */
+    async function checkAuth(): Promise<boolean> {
+        return (await probeSession()) !== 'invalid'
     }
 
     /**
@@ -262,7 +280,9 @@ export const useAuthStore = defineStore('auth', () => {
         const MAX_ATTEMPTS = 3
         for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
             try {
-                const status = normalizeAuthStatus(await apiService.getAuthStatus())
+                const status = normalizeAuthStatus(
+                    await apiService.getAuthStatus({ timeout: AUTH_PROBE_TIMEOUT_MS }),
+                )
                 authStatus.value = status
                 passwordSet.value = status.passwordSet
                 return status
@@ -375,19 +395,29 @@ export const useAuthStore = defineStore('auth', () => {
      *      （服务端权威：需要登录时返回 400，因此不会误放行）
      */
     async function ensureEntry(): Promise<'entered' | 'login' | 'unavailable'> {
+        let probe: SessionProbe | null = null
+
         if (authenticated.value) {
-            const ok = await checkAuth()
-            if (ok) {
+            probe = await probeSession()
+            if (probe === 'valid') {
                 // 不阻塞进入：状态到了，读它的计算属性会自动更新
                 if (!authStatus.value) void fetchAuthStatus()
                 return 'entered'
             }
+            // 探测无法判断：不能冒充 entered，否则登录守卫会把用户弹回应用，
+            // 与 401 跳转形成死循环
+            if (probe === 'unknown') return 'unavailable'
+            // invalid：继续走状态查询，免密实例可能重新进入
         }
 
         const status = await fetchAuthStatus()
         if (status?.authRequired) {
             // 需要登录：刷新后 Cookie 可能仍然有效，探测一次决定进页面还是去登录页
-            return (await checkAuth()) ? 'entered' : 'login'
+            if (probe === 'invalid') return 'login'
+            probe = await probeSession()
+            if (probe === 'valid') return 'entered'
+            if (probe === 'invalid') return 'login'
+            return 'unavailable'
         }
 
         const result = await attemptAutoLogin()

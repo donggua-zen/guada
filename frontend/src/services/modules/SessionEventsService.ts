@@ -82,6 +82,8 @@ const STATE_PING_INTERVAL_MS = 60_000;
 const RECONNECT_BASE_DELAY_MS = 2_000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
 const RECONNECT_MIN_INTERVAL_MS = 1_000;
+/** 4401 通知节流：同一轮退避重连里只让鉴权流程校验一次，避免每次重试都打 /user/profile */
+const FATAL_NOTIFY_MIN_INTERVAL_MS = 30_000;
 /**
  * 带内快照（历史页 + 在飞尾部）等待上限。
  *
@@ -103,6 +105,8 @@ export class SessionEventsService {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectDelayMs = RECONNECT_BASE_DELAY_MS;
   private lastReconnectAt = 0;
+  /** 上次 4401 fatal 通知时间（节流用；成功握手后清零） */
+  private lastFatalNotifyAt = 0;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private lifecycleInstalled = false;
 
@@ -299,7 +303,13 @@ export class SessionEventsService {
       this.ws = null;
       this.ready = false;
       // 4401 = 未授权：交由鉴权流程处理，同时按退避重试（会话可能已续期）
-      if (event.code === 4401) this.notifyFatal();
+      if (event.code === 4401) {
+        const now = Date.now();
+        if (now - this.lastFatalNotifyAt >= FATAL_NOTIFY_MIN_INTERVAL_MS) {
+          this.lastFatalNotifyAt = now;
+          this.notifyFatal();
+        }
+      }
       this.scheduleReconnect();
     };
   }
@@ -325,6 +335,8 @@ export class SessionEventsService {
         this.ready = true;
         this.lastActivityAt = Date.now();
         this.reconnectDelayMs = RECONNECT_BASE_DELAY_MS;
+        // 新一轮连接已恢复：下一次 4401 需要立即通知鉴权流程
+        this.lastFatalNotifyAt = 0;
         console.log("[SessionEvents] WS 连接已建立");
         this.replayWatchSet();
         this.applySidebarState(message.state, "ready", reconnected);

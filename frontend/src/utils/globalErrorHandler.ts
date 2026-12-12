@@ -55,6 +55,30 @@ function currentPagePath(): string {
 }
 
 /**
+ * 登录跳转单飞：401 往往成批到达（回前台时 WS 重连、侧栏对账、页面补拉同时发）。
+ * 若每个 401 都 router.replace，后一次会取消前一次在途导航，NProgress 跟着
+ * start/done 反复启停，看起来就是进度条一会长一会短。导航 settle 前只跳一次。
+ */
+let redirecting = false
+let releaseTimer: ReturnType<typeof setTimeout> | null = null
+/** 兜底释放：replace 的 Promise 迟迟不 settle 时也不能永久锁死后续跳转 */
+const REDIRECT_RELEASE_TIMEOUT_MS = 15_000
+
+function releaseAuthRedirect(): void {
+  if (releaseTimer !== null) {
+    clearTimeout(releaseTimer)
+    releaseTimer = null
+  }
+  redirecting = false
+}
+
+function isOnLoginRoute(): boolean {
+  // 导航提交前 window.location 仍是旧路径，currentRoute 覆盖在途窗口
+  if (routerInstance?.currentRoute?.value?.name === 'Login') return true
+  return currentPagePath().split(/[?#]/)[0] === '/login'
+}
+
+/**
  * 处理认证错误，执行跳转
  *
  * 带上当前页作为 redirect：登录页登录成功后会跳回来
@@ -75,8 +99,18 @@ function handleAuthError() {
   if (pageRoute === '/login' || pageRoute === '/auth/callback' || pageRoute === '/empty') {
     return
   }
+  if (redirecting || isOnLoginRoute()) return
 
-  routerInstance.replace({ name: 'Login', query: { redirect: pagePath } })
+  redirecting = true
+  releaseTimer = setTimeout(releaseAuthRedirect, REDIRECT_RELEASE_TIMEOUT_MS)
+
+  const navigation = routerInstance.replace({ name: 'Login', query: { redirect: pagePath } })
+  // 同步返回（测试桩/旧实现）立即释放，避免把后续跳转锁死
+  if (navigation && typeof navigation.then === 'function') {
+    navigation.then(releaseAuthRedirect, releaseAuthRedirect)
+  } else {
+    releaseAuthRedirect()
+  }
 }
 
 /**

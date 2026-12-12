@@ -70,6 +70,7 @@ vi.mock("@/services/ApiService", () => ({
 
 import { useAuthStore, isSafeRedirectTarget } from "./auth";
 import { apiService } from "@/services/ApiService";
+import { NetworkError } from "@/utils/errors";
 
 const api = apiService as any;
 
@@ -173,6 +174,28 @@ describe("authStore 免密入口决策", () => {
     const store = useAuthStore();
 
     await expect(store.ensureEntry()).resolves.toBe("login");
+    expect(store.isAuthenticated).toBe(false);
+    expect(api.autoLogin).not.toHaveBeenCalled();
+  });
+
+  it("ensureEntry：已登录但探测网络失败 → unavailable（不能冒充 entered 把用户弹回应用）", async () => {
+    api.getProfile.mockResolvedValueOnce({ username: "guada", passwordSet: true });
+    const store = useAuthStore();
+    await store.checkAuth();
+    expect(store.isAuthenticated).toBe(true);
+
+    api.getProfile.mockRejectedValueOnce(new NetworkError("network down"));
+    await expect(store.ensureEntry()).resolves.toBe("unavailable");
+    // 网络错误不主动登出，保留内存登录态
+    expect(store.isAuthenticated).toBe(true);
+  });
+
+  it("ensureEntry：需要登录且探测网络失败 → unavailable（不误判为登录页）", async () => {
+    api.getAuthStatus.mockResolvedValue({ passwordSet: true, authRequired: true });
+    api.getProfile.mockRejectedValue(new NetworkError("network down"));
+    const store = useAuthStore();
+
+    await expect(store.ensureEntry()).resolves.toBe("unavailable");
     expect(store.isAuthenticated).toBe(false);
     expect(api.autoLogin).not.toHaveBeenCalled();
   });

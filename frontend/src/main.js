@@ -7,7 +7,7 @@ import {
   createWebHashHistory,
 } from "vue-router";
 import { createPinia } from "pinia";
-import { useAuthStore } from "./stores/auth";
+import { isSafeRedirectTarget, useAuthStore } from "./stores/auth";
 import { useLayoutStore } from "./stores/layout";
 import { NEW_SESSION_ID, ASSISTANT_SESSION_ID } from "@/constants";
 import NProgress from "nprogress";
@@ -293,14 +293,27 @@ router.beforeEach(async (to, from, next) => {
   // 免密模式的反向守卫：已免密则不允许停留在登录页，自动进入并重定向。
   // 这同时兜住 401 全局跳转与"退出登录"落入 /login 的情况，避免被锁在门外。
   if (to.name === "Login") {
-    const entry = await authStore.ensureEntry();
-    if (entry === "entered") {
-      isInitialPageLoad = false;
-      const target =
-        typeof to.query.redirect === "string" && to.query.redirect
-          ? to.query.redirect
-          : "/";
-      return next(target);
+    // 已知需要登录且内存里没有有效会话（典型：刚被 401 踢过来）：直接展示登录页，
+    // 不再探测。否则弱网下每个 401 都要等一轮 15s×3 的 status/profile 请求，
+    // 用户看到的就是"刷新了 N 久才回到登录页"。
+    const knownLoggedOut =
+      !authStore.isAuthenticated && authStore.authStatus?.authRequired === true;
+
+    if (!knownLoggedOut) {
+      const entry = await authStore.ensureEntry();
+      // 只有真正确认进入才反向跳回；'unavailable'（探测无法判断）必须留在登录页，
+      // 否则会和 401 跳转形成"应用 ⇄ 登录页"的死循环。
+      if (entry === "entered" && authStore.isAuthenticated) {
+        isInitialPageLoad = false;
+        const rawTarget = to.query.redirect;
+        const target =
+          typeof rawTarget === "string" &&
+          isSafeRedirectTarget(rawTarget) &&
+          rawTarget !== "/empty"
+            ? rawTarget
+            : "/";
+        return next(target);
+      }
     }
   }
 
@@ -332,6 +345,13 @@ router.afterEach((to, from) => {
     !NON_RETURNABLE_PATHS.has(from.path)
   ) {
     rememberSettingsReturnPath(from.fullPath);
+  }
+});
+
+// 懒加载 chunk 失败时 afterEach 不会触发，进度条会一直卡在顶部
+router.onError(() => {
+  if (!isElectron) {
+    NProgress.done();
   }
 });
 
@@ -447,7 +467,12 @@ if (isElectron && !backendReady.value && window.electronAPI?.waitBackendReady) {
 const ensureThemeReady = async () => {
   try {
     const { usePluginSlots } = await import("@/stores/pluginSlots");
-    await usePluginSlots(pinia).init();
+    // 弱网/回前台时 /plugins/slots 可能挂到全局 60s，不能让它一直挡着首屏。
+    // 超时后先挂载，清单到达时 themeRegistryVersion watch 会补应用。
+    await Promise.race([
+      usePluginSlots(pinia).init(),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]);
   } catch (e) {
     console.warn("[theme] plugin slots init failed, degrade to default theme", e);
   }
