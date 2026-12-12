@@ -116,8 +116,12 @@ export class PluginMarketService {
   /**
    * 从市场一键安装：按 id 查索引 → 校验安装源 → 复用既有安装任务。
    * 返回 jobId 供前端轮询 install-log（与手动安装一致）。
+   * overwrite：同 id 已安装时覆盖安装（市场「重新安装」按钮）。
    */
-  async installFromMarket(id: string): Promise<{ jobId: string; source: string }> {
+  async installFromMarket(
+    id: string,
+    options?: { overwrite?: boolean },
+  ): Promise<{ jobId: string; source: string }> {
     if (!this.isValidMarketId(id)) {
       throw new Error(`无效的插件 id: ${id}`);
     }
@@ -129,7 +133,7 @@ export class PluginMarketService {
     if (!isSafeInstallSource(install)) {
       throw new Error(`插件 ${id} 的安装源不受支持: ${install}`);
     }
-    const { jobId } = await this.externalLoader.installPluginJob(install);
+    const { jobId } = await this.externalLoader.installPluginJob(install, options);
     return { jobId, source: install };
   }
 

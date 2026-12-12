@@ -55,10 +55,16 @@ export class PluginMarketController {
    * 返回 jobId 后走既有 GET /plugins/install-log/:jobId 轮询，
    * 安装成功后自动向官网上报计数。
    * 浏览类接口公开，安装会改动本机插件，必须登录。
+   * body.overwrite：已安装时覆盖安装（重新安装），缺省则同 id 已安装直接报错。
    */
   @Post("install/:id")
-  async install(@Param("id") id: string): Promise<{ jobId: string; source: string }> {
-    const { jobId, source } = await this.marketService.installFromMarket(id);
+  async install(
+    @Param("id") id: string,
+    @Body() body?: { overwrite?: boolean },
+  ): Promise<{ jobId: string; source: string }> {
+    const { jobId, source } = await this.marketService.installFromMarket(id, {
+      overwrite: body?.overwrite === true,
+    });
     this.marketService.reportInstall(id);
     return { jobId, source };
   }

@@ -130,11 +130,15 @@ describe("ExternalPluginLoader (install dir naming)", () => {
 
   function makeLoader() {
     const registered: any[] = [];
+    const unregistered: string[] = [];
     const loader = new ExternalPluginLoader(
       {
         getPlugin: () => undefined,
         registerPlugin: async (instance: any) => {
           registered.push(instance);
+        },
+        unregisterPlugin: async (pluginId: string) => {
+          unregistered.push(pluginId);
         },
       } as any,
       {
@@ -143,7 +147,19 @@ describe("ExternalPluginLoader (install dir naming)", () => {
       { registerBundle: () => undefined } as any,
       { emit: () => undefined } as any,
     );
-    return { loader, registered };
+    return { loader, registered, unregistered };
+  }
+
+  /** 在用户目录里放一份已安装的 demo */
+  function writeInstalled() {
+    const dir = path.join(userDir, "demo");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "manifest.json"),
+      JSON.stringify({ id: "demo", name: "Demo", version: "1.0.0", description: "d" }),
+      "utf8",
+    );
+    return dir;
   }
 
   it("installs into <userDir>/<manifest.id>, not the source folder name", async () => {
@@ -186,6 +202,55 @@ describe("ExternalPluginLoader (install dir naming)", () => {
     expect(
       fs.readdirSync(userDir).filter((name) => name.startsWith(".staging-")),
     ).toEqual([]);
+  });
+
+  it("overwrites an existing install when overwrite is set", async () => {
+    const oldDir = writeInstalled();
+    fs.writeFileSync(path.join(oldDir, "stale.txt"), "old", "utf8");
+    const src = writeSource("guada-plugin-demo", { id: "demo", version: "2.0.0" });
+    const { loader } = makeLoader();
+
+    const result = await (loader as any).doInstall(`local:${src}`, undefined, undefined, {
+      overwrite: true,
+    });
+
+    expect(result.dir).toBe(oldDir);
+    expect(JSON.parse(fs.readFileSync(path.join(oldDir, "manifest.json"), "utf8")).version).toBe(
+      "2.0.0",
+    );
+    // 旧目录整体被替换，而不是与新版本合并
+    expect(fs.existsSync(path.join(oldDir, "stale.txt"))).toBe(false);
+    expect(
+      fs.readdirSync(userDir).filter((name) => name.startsWith(".staging-")),
+    ).toEqual([]);
+  });
+
+  it("unregisters the running instance before overwriting its dir", async () => {
+    const oldDir = writeInstalled();
+    const src = writeSource("guada-plugin-demo", { id: "demo" });
+    const { loader, unregistered } = makeLoader();
+    (loader as any).pluginPaths.set("demo", { dir: oldDir, source: "user" });
+
+    await (loader as any).doInstall(`local:${src}`, undefined, undefined, { overwrite: true });
+
+    // 不注销的话新版本会被 loadExternalPlugin 以「id 已注册」跳过
+    expect(unregistered).toEqual(["demo"]);
+  });
+
+  it("keeps the existing install when an overwrite download fails", async () => {
+    const oldDir = writeInstalled();
+    const { loader } = makeLoader();
+
+    await expect(
+      (loader as any).doInstall(
+        `local:${path.join(srcRoot, "missing")}`,
+        undefined,
+        undefined,
+        { overwrite: true },
+      ),
+    ).rejects.toThrow(/路径不存在/);
+    // 旧版本在下载成功后才移除：下载失败时现有插件原样保留
+    expect(fs.readdirSync(oldDir)).toEqual(["manifest.json"]);
   });
 
   it("rejects an install whose manifest has no id", async () => {

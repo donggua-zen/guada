@@ -164,8 +164,11 @@ export interface PluginApi {
   fetchMarketDetail(id: string): Promise<MarketPluginDetail>;
   /** 插件市场标签聚合 */
   fetchMarketTags(): Promise<{ tags: MarketTag[] }>;
-  /** 从市场一键安装（返回 jobId，复用 install-log 轮询） */
-  installFromMarket(id: string): Promise<{ jobId: string; source: string }>;
+  /** 从市场一键安装（返回 jobId，复用 install-log 轮询）；overwrite：已安装时覆盖安装 */
+  installFromMarket(
+    id: string,
+    options?: { overwrite?: boolean },
+  ): Promise<{ jobId: string; source: string }>;
 }
 
 /** 插件市场条目（官网索引序列化形态，见 docs/plugin-market/registry-guide.md） */
@@ -321,10 +324,10 @@ export const pluginApi: PluginApi = {
     return await this._request<{ tags: MarketTag[] }>("/plugins/market/tags");
   },
 
-  async installFromMarket(this: ApiContext, id: string) {
+  async installFromMarket(this: ApiContext, id: string, options?: { overwrite?: boolean }) {
     return await this._request<{ jobId: string; source: string }>(
       `/plugins/market/install/${encodeURIComponent(id)}`,
-      { method: "POST" },
+      { method: "POST", data: { overwrite: options?.overwrite === true } },
     );
   },
 };

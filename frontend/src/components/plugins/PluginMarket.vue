@@ -175,7 +175,7 @@
                     :loading="installing.has(currentPlugin.id)"
                     @click="handleInstall(currentPlugin)"
                 >
-                    {{ t('plugins.market.install') }}
+                    {{ installedIds.has(currentPlugin.id) ? t('plugins.market.reinstall') : t('plugins.market.install') }}
                 </GdButton>
             </template>
         </GdDialog>
@@ -378,7 +378,10 @@ async function handleInstall(plugin: MarketPlugin) {
     installDialogActive.value = true
     installDialogVisible.value = true
     try {
-        const { jobId } = await apiService.installFromMarket(plugin.id)
+        // 已安装时走覆盖安装（重新安装）：不带 overwrite 会被后端以「已安装」拒绝
+        const { jobId } = await apiService.installFromMarket(plugin.id, {
+            overwrite: installedIds.value.has(plugin.id),
+        })
         activeInstallJobId = jobId
         while (!installPollCancelled) {
             const state = await apiService.getInstallLog(jobId)

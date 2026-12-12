@@ -799,11 +799,15 @@ export class ExternalPluginLoader implements OnModuleInit {
    * 卸载/更新按 id 找不到目录、同 id 装两份时后一份被静默跳过。
    *
    * 两阶段：先落到 `.staging-*`（扫描器跳过 `.` 开头目录）→ 读 manifest 定名 → rename 落地。
+   *
+   * overwrite：同 id 已安装时覆盖安装（市场「重新安装」）。旧版本在下载成功后才移除，
+   * 克隆失败时现有插件原样保留。
    */
   private async doInstall(
     source: string,
     onLog?: (line: string) => void,
     signal?: AbortSignal,
+    options?: { overwrite?: boolean },
   ): Promise<{ id: string; dir: string }> {
     const parsed = parsePluginSource(source);
     const userDir = this.userPluginDir();
@@ -839,12 +843,16 @@ export class ExternalPluginLoader implements OnModuleInit {
       // 3) 同 id 是否已安装（含旧版按源名命名的目录）
       const existing = await this.findInstalledDir(userDir, pluginId);
       if (existing) {
-        const existingName = path.basename(existing);
-        throw new Error(
-          existingName === pluginId
-            ? `插件 ${pluginId} 已安装，请先卸载或使用更新`
-            : `插件 ${pluginId} 已安装（目录 ${existingName}），请先卸载或使用更新`,
-        );
+        if (!options?.overwrite) {
+          const existingName = path.basename(existing);
+          throw new Error(
+            existingName === pluginId
+              ? `插件 ${pluginId} 已安装，请先卸载或使用更新`
+              : `插件 ${pluginId} 已安装（目录 ${existingName}），请先卸载或使用更新`,
+          );
+        }
+        push(`[replace] 移除已安装的旧版本: ${path.basename(existing)}`);
+        await this.removeInstalledDir(pluginId, existing);
       }
 
       // 4) 落地到 userDir/<id>
@@ -920,6 +928,21 @@ export class ExternalPluginLoader implements OnModuleInit {
     return null;
   }
 
+  /**
+   * 覆盖安装时移除旧版本：删目录，并在运行态指向的就是这个目录时注销——
+   * 不注销的话 loadExternalPlugin 会以「id 已注册」跳过新版本；
+   * 同 id 若被内建/开发目录的副本占用，那一份不该被连带卸掉。
+   */
+  private async removeInstalledDir(pluginId: string, dir: string): Promise<void> {
+    const loaded = this.pluginPaths.get(pluginId);
+    if (loaded && path.resolve(loaded.dir) === path.resolve(dir)) {
+      await this.pluginManager.unregisterPlugin(pluginId);
+      this.pluginPaths.delete(pluginId);
+      this.loadedFingerprints.delete(pluginId);
+    }
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
+
   /** 同步安装（内部/测试用），无日志回调 */
   async installPlugin(source: string): Promise<{ id: string; dir: string }> {
     return this.doInstall(source);
@@ -928,7 +951,10 @@ export class ExternalPluginLoader implements OnModuleInit {
   /**
    * 后台任务安装：立即返回 jobId，前端轮询 getInstallLog 实时显示进度。
    */
-  async installPluginJob(source: string): Promise<{ jobId: string }> {
+  async installPluginJob(
+    source: string,
+    options?: { overwrite?: boolean },
+  ): Promise<{ jobId: string }> {
     const jobId = `plugin-install-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const job: {
       log: string[];
@@ -942,7 +968,12 @@ export class ExternalPluginLoader implements OnModuleInit {
 
     void (async () => {
       try {
-        const res = await this.doInstall(source, (line) => job.log.push(line), controller.signal);
+        const res = await this.doInstall(
+          source,
+          (line) => job.log.push(line),
+          controller.signal,
+          options,
+        );
         job.result = { success: true, id: res.id };
         job.done = true;
       } catch (err: any) {
