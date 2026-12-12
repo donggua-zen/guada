@@ -67,9 +67,7 @@
               @select-file="triggerFileInput" @toggle-kb="toggleKnowledgeBaseSelection"
               @toggle-attachment="toggleAttachmentSelection" />
           </template>
-          <!-- 语音输入：默认关闭，仅在设置里启用且配置供应商后由组件内部渲染 -->
-          <VoiceInputButton v-if="!props.readonly" @text="insertText" />
-            <slot name="buttons"></slot>
+          <slot name="buttons"></slot>
           <!-- 运行模式按钮 -->
           <template v-if="!props.readonly">
             <button ref="sandboxModeButtonRef" class="tool-btn" :class="{ 'run-mode-unrestricted': isUnrestrictedMode }"
@@ -115,6 +113,8 @@
             </button>
           <MaxTokensPopover v-model:visible="settingsPopoverVisible" :anchor-el="settingsButtonRef"
             :current-value="props.config?.maxTokensLimit ?? null" @change="handleMaxTokensChange" />
+          <!-- 语音输入：默认关闭，仅在设置里启用且配置供应商后由组件内部渲染 -->
+          <VoiceInputButton v-if="!props.readonly" @text="insertText" />
           <!-- 停止/发送按钮（单按钮）：流式中无输入=停止，有输入/附件=发送（投递时机由排队项按钮选择） -->
           <button v-if="streaming && !inputContent.trim() && uploadFiles.length === 0" v-tooltip="props.stopping ? t('chat.input.stopping') : t('chat.input.stopGenerating')" class="send-btn stop-btn" :disabled="props.stopping" @click="abortResponse">
               <SpinnerIcon v-if="props.stopping" class="w-4 h-4 animate-spin" />

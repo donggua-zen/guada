@@ -22,7 +22,15 @@ export interface PluginSlotItem {
 export interface ConfigField {
   key: string;
   label: string;
-  type: "text" | "password" | "number" | "select" | "textarea" | "boolean";
+  type:
+    | "text"
+    | "password"
+    | "number"
+    | "select"
+    | "textarea"
+    | "boolean"
+    | "provider"
+    | "segmented";
   required?: boolean;
   /** 缺省值（插件自定义，形状随字段类型变化） */
   default?: unknown;
@@ -31,7 +39,10 @@ export interface ConfigField {
   showIf?:
     | { field: string; equals: unknown }
     | { anyOf: Array<{ field: string; equals: unknown }> };
-  options?: { label: string; value: unknown }[];
+  /** select / segmented 选项；provider 字段由宿主注入可用供应商 */
+  options?: { label: string; value: unknown; baseUrl?: string }[];
+  /** 文本字段占位提示来源：providerBaseUrl = 按所选供应商推导的基地址 */
+  placeholderFrom?: "providerBaseUrl";
 }
 
 export interface AttachmentTypeInfo {

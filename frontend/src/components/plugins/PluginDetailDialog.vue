@@ -280,6 +280,35 @@
           </div>
         </section>
 
+        <!-- 语音引擎 -->
+        <section v-if="data.counts.speechEngines > 0" class="pd-section">
+          <div class="pd-section-head">
+            <Mic20Regular class="pd-section-icon" />
+            <span>{{ t('plugins.localTools.detail.speechEngines') }}</span>
+            <GdTag size="small" type="info" effect="plain">{{ data.counts.speechEngines }}</GdTag>
+          </div>
+          <div class="pd-list">
+            <div v-for="e in data.contributions.speechEngines" :key="e.id" class="pd-row">
+              <div class="pd-row-main">
+                <span class="pd-name">{{ e.name || e.id }}</span>
+                <span v-if="e.description" class="pd-desc">{{ e.description }}</span>
+                <div class="flex flex-wrap items-center gap-1 mt-0.5">
+                  <GdTag v-if="e.asr" size="small" type="info" effect="plain">
+                    {{ t('plugins.localTools.detail.asr') }}
+                  </GdTag>
+                  <GdTag v-if="e.tts" size="small" type="primary" effect="plain">
+                    {{ t('plugins.localTools.detail.tts') }}
+                  </GdTag>
+                  <GdTag v-if="e.active === false" size="small" type="warning" effect="plain">
+                    {{ t('plugins.localTools.detail.inactive') }}
+                  </GdTag>
+                </div>
+              </div>
+              <span class="pd-meta">{{ e.id }}</span>
+            </div>
+          </div>
+        </section>
+
         <!-- 供应商能力 -->
         <section v-if="data.counts.providerTypes > 0 || data.counts.providerProtocols > 0" class="pd-section">
           <div class="pd-section-head">
@@ -353,6 +382,7 @@ import {
   Code16Regular,
   ChevronRight16Regular,
   PuzzleCube20Regular,
+  Mic20Regular,
 } from '@vicons/fluent'
 import { apiService } from '@/services/ApiService'
 import { getLocale } from '@/locales'
@@ -402,6 +432,7 @@ const overviewChips = computed(() => {
     { key: 'promptSections', label: t('plugins.localTools.detail.chipPrompts') },
     { key: 'skills', label: t('plugins.localTools.detail.chipSkills') },
     { key: 'agents', label: t('plugins.localTools.detail.chipAgents') },
+    { key: 'speechEngines', label: t('plugins.localTools.detail.chipSpeech') },
     { key: 'themes', label: t('plugins.localTools.detail.chipThemes') },
     { key: 'localCommands', label: t('plugins.localTools.detail.chipCommands') },
   ]

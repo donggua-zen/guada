@@ -81,6 +81,13 @@ export class SpeechEngineRegistry {
     return [...this.entries.values()].filter((entry) => entry.active);
   }
 
+  /** 某个插件贡献的全部引擎（含插件停用时的 inactive 条目） */
+  listByPlugin(pluginId: string): RegisteredSpeechEngine[] {
+    return [...this.entries.values()].filter(
+      (entry) => entry.pluginId === pluginId,
+    );
+  }
+
   getActive(id: string | null | undefined): SpeechEngine | undefined {
     if (!id) return undefined;
     const entry = this.entries.get(id);

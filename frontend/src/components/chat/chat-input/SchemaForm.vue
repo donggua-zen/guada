@@ -12,7 +12,7 @@
           v-if="field.type === 'text' || field.type === 'password'"
           :type="field.type === 'password' ? 'password' : 'text'"
           :model-value="modelValue[field.key] ?? field.default ?? ''"
-          :placeholder="field.placeholder"
+          :placeholder="placeholderFor(field)"
           :show-password="field.type === 'password'"
           @update:model-value="updateField(field.key, $event)"
         />
@@ -26,6 +26,15 @@
           @update:model-value="updateField(field.key, $event)"
         />
 
+        <!-- segmented：2-3 个短选项，胶囊切换 -->
+        <div v-else-if="field.type === 'segmented'" class="flex">
+          <PluginViewSwitch
+            :model-value="String(modelValue[field.key] ?? field.default ?? '')"
+            :items="segmentedItems(field)"
+            @update:model-value="updateField(field.key, $event)"
+          />
+        </div>
+
         <!-- select -->
         <GdSelect
           v-else-if="field.type === 'select'"
@@ -35,6 +44,22 @@
         >
           <GdOption
             v-for="opt in field.options"
+            :key="String(opt.value)"
+            :label="opt.label"
+            :value="(opt.value as string | number)"
+          />
+        </GdSelect>
+
+        <!-- provider：复用「模型供应商」实例（options 由宿主注入） -->
+        <GdSelect
+          v-else-if="field.type === 'provider'"
+          :model-value="modelValue[field.key] ?? field.default ?? ''"
+          :placeholder="field.placeholder"
+          filterable
+          @update:model-value="updateField(field.key, $event)"
+        >
+          <GdOption
+            v-for="opt in field.options || []"
             :key="String(opt.value)"
             :label="opt.label"
             :value="(opt.value as string | number)"
@@ -75,6 +100,7 @@ import GdInputNumber from '@/components/ui/GdInputNumber.vue';
 import GdSelect from '@/components/ui/GdSelect.vue';
 import GdOption from '@/components/ui/GdSelectOption';
 import GdSwitch from '@/components/ui/GdSwitch.vue';
+import PluginViewSwitch from '@/components/plugins/PluginViewSwitch.vue';
 
 const props = defineProps<{
   fields: ConfigField[]
@@ -106,5 +132,26 @@ const visibleFields = computed(() => {
 
 function updateField(key: string, value: unknown) {
   emit('update:modelValue', { ...props.modelValue, [key]: value })
+}
+
+function segmentedItems(field: ConfigField): Array<{ value: string; label: string }> {
+  return (field.options ?? []).map((opt) => ({
+    value: String(opt.value),
+    label: opt.label,
+  }))
+}
+
+/** 按当前所选供应商推导占位地址（字段显式声明 placeholderFrom 时生效） */
+function placeholderFor(field: ConfigField): string {
+  if (field.placeholderFrom !== 'providerBaseUrl') return field.placeholder ?? ''
+  const providerField = visibleFields.value.find(
+    (item) => item.type === 'provider' && item.options && item.options.length > 0,
+  )
+  if (!providerField) return field.placeholder ?? ''
+  const providerId = String(props.modelValue[providerField.key] ?? '')
+  const option = providerField.options?.find(
+    (item) => String(item.value) === providerId,
+  )
+  return option?.baseUrl || field.placeholder || ''
 }
 </script>

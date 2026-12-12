@@ -1,4 +1,8 @@
-import { normalizeConfigSchema, resolveConfigSchemaNls } from "./config-schema.util";
+import {
+  normalizeConfigSchema,
+  resolveConfigSchemaNls,
+  withProviderOptions,
+} from "./config-schema.util";
 
 describe("normalizeConfigSchema", () => {
   it("accepts the direct fields form", () => {
@@ -55,6 +59,38 @@ describe("normalizeConfigSchema", () => {
     expect(schema.fields[0].type).toBe("text");
   });
 
+  it("supports segmented and provider fields", () => {
+    const schema = normalizeConfigSchema({
+      fields: [
+        {
+          key: "credentialMode",
+          label: "凭据来源",
+          type: "segmented",
+          options: [
+            { label: "使用供应商", value: "provider" },
+            { label: "手动 Key", value: "manual" },
+          ],
+        },
+        {
+          key: "providerId",
+          label: "供应商",
+          type: "provider",
+          providerTypes: ["openai"],
+          providerProtocols: ["openai", "openai-response"],
+          excludeProviderTypes: ["deepseek"],
+        },
+      ],
+    });
+    expect(schema.fields[0].type).toBe("segmented");
+    expect(schema.fields[0].options).toHaveLength(2);
+    expect(schema.fields[1]).toMatchObject({
+      type: "provider",
+      providerTypes: ["openai"],
+      providerProtocols: ["openai", "openai-response"],
+      excludeProviderTypes: ["deepseek"],
+    });
+  });
+
   it("resolves NLS placeholders in labels", () => {
     const schema = normalizeConfigSchema({
       fields: [{ key: "a", label: "%blender.a%", description: "%blender.a.desc%" }],
@@ -85,5 +121,35 @@ describe("normalizeConfigSchema", () => {
         { field: "b", equals: true },
       ],
     });
+  });
+});
+
+describe("withProviderOptions", () => {
+  const schema = normalizeConfigSchema({
+    fields: [
+      {
+        key: "providerId",
+        label: "供应商",
+        type: "provider",
+        providerTypes: ["openai"],
+      },
+      { key: "model", label: "模型", type: "text" },
+    ],
+  });
+  const providers = [
+    { id: "b", name: "Beta", type: "openai", protocol: "openai", apiUrl: "https://b.test/v1", apiKey: "sk-b" },
+    { id: "a", name: "Alpha", type: "openai", protocol: "openai", apiUrl: "https://a.test/v1", apiKey: "sk-a" },
+    { id: "c", name: "Anthropic", type: "custom", protocol: "anthropic", apiUrl: "https://c.test/v1", apiKey: "sk-c" },
+    { id: "d", name: "No key", type: "openai", protocol: "openai", apiUrl: "https://d.test/v1", apiKey: "" },
+  ];
+
+  it("只注入凭据完整且匹配筛选条件的供应商，并按名称排序", () => {
+    const result = withProviderOptions(schema, providers);
+    expect(result.fields[0].options).toEqual([
+      { label: "Alpha", value: "a", baseUrl: "https://a.test/v1" },
+      { label: "Beta", value: "b", baseUrl: "https://b.test/v1" },
+    ]);
+    // 非 provider 字段不受影响
+    expect(result.fields[1].options).toBeUndefined();
   });
 });

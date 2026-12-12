@@ -399,6 +399,16 @@ export interface PluginApi {
   setValue(key: string, value: any): Promise<void>;
   /** 删除单个 key */
   deleteValue(key: string): Promise<void>;
+
+  /**
+   * 解析宿主「模型供应商」实例的凭据（v5）。
+   *
+   * 只返回启用且 `apiUrl + apiKey` 完整的实例；不存在/不可用时返回 null。
+   * 适用于复用供应商凭据的网络插件（如 OpenAI 兼容生图）。
+   */
+  getProviderCredentials(
+    providerId: string,
+  ): import("../types/plugin.types").PluginProviderCredentials | null;
 }
 
 // ── PluginApi 实现 ──
@@ -494,6 +504,10 @@ export class PluginApiImpl implements PluginApi {
       ) => AsyncGenerator<PluginLlmStreamChunk, void, unknown>;
       listModels: () => Promise<PluginLlmModelInfo[]>;
     },
+    /** v5：供应商凭据解析（由 PluginManager 注入；测试可省略） */
+    private providerResolver?: (
+      providerId: string,
+    ) => import("../types/plugin.types").PluginProviderCredentials | null,
   ) {}
 
   registerTool(def: any): void {
@@ -1186,7 +1200,15 @@ export class PluginApiImpl implements PluginApi {
 
   async deleteValue(key: string): Promise<void> {
     if (!this.settingsStorage) return;
-    await this.settingsStorage.deleteSettingValue(this.dataGroup, key);
+    await this.settingsStorage.deleteSettingValue?.(this.dataGroup, key);
+  }
+
+  getProviderCredentials(
+    providerId: string,
+  ): import("../types/plugin.types").PluginProviderCredentials | null {
+    const id = typeof providerId === "string" ? providerId.trim() : "";
+    if (!id) return null;
+    return this.providerResolver?.(id) ?? null;
   }
 
   /** 注册到 PluginRegistry */

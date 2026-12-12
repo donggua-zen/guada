@@ -321,6 +321,10 @@ describe('SpeechEngineRegistry', () => {
     expect(registry.getActive('dual-engine')).toBeUndefined();
     registry.setPluginEnginesActive('demo', true);
     expect(registry.getActive('dual-engine')?.name).toBe('Dual');
+    expect(registry.listByPlugin('demo').map((entry) => entry.engine.id)).toEqual([
+      'dual-engine',
+    ]);
+    expect(registry.listByPlugin('other')).toEqual([]);
     registry.removePluginEngines('demo');
     expect(registry.getActive('dual-engine')).toBeUndefined();
 

@@ -20,6 +20,8 @@ const ALLOWED_TYPES = new Set([
   "select",
   "textarea",
   "boolean",
+  "provider",
+  "segmented",
 ]);
 
 function normalizeType(raw: any, hasEnum: boolean): PluginConfigField["type"] {
@@ -82,7 +84,22 @@ function normalizeField(key: string, raw: any, requiredSet: Set<string>): Plugin
   const options = coerceOptions(source.options) || (enumValues
     ? enumValues.map((value: unknown) => ({ label: String(value), value }))
     : undefined);
-  if (options && type === "select") field.options = options;
+  if (options && (type === "select" || type === "segmented")) {
+    field.options = options;
+  }
+  for (const key of [
+    "providerTypes",
+    "providerProtocols",
+    "excludeProviderTypes",
+  ] as const) {
+    const value = source[key];
+    if (Array.isArray(value)) {
+      field[key] = value.map((item: unknown) => String(item));
+    }
+  }
+  if (source.placeholderFrom === "providerBaseUrl") {
+    field.placeholderFrom = "providerBaseUrl";
+  }
 
   return field;
 }
@@ -119,6 +136,75 @@ export function normalizeConfigSchema(raw: any): PluginConfigSchema {
     normalizeField(key, value, requiredSet),
   );
   return { fields };
+}
+
+/** provider 字段选项注入所需的最小供应商信息（避免工具层依赖 llm-core 具体类型） */
+export interface ProviderOptionSource {
+  id: string;
+  name?: string;
+  type: string;
+  protocol: string;
+  apiUrl?: string;
+  apiKey?: string;
+}
+
+/**
+ * 供应商在插件配置里的基地址提示：
+ * openai / openai-response 用 apiUrl，其它协议只取 origin。
+ */
+function providerOptionBaseUrl(provider: ProviderOptionSource): string {
+  const apiUrl = provider.apiUrl?.trim() ?? "";
+  if (!apiUrl) return "";
+  if (
+    provider.protocol === "openai" ||
+    provider.protocol === "openai-response"
+  ) {
+    return apiUrl;
+  }
+  try {
+    return new URL(apiUrl).origin;
+  } catch {
+    return apiUrl;
+  }
+}
+
+/**
+ * 给 provider 字段注入可用供应商选项。
+ *
+ * 只下发 `apiUrl + apiKey` 完整的实例（调用方通常已过滤启用态）；
+ * 插件可用 providerTypes / providerProtocols / excludeProviderTypes 进一步筛选。
+ * 选项 value 是供应商 id，凭据不下发；baseUrl 供 placeholderFrom 使用。
+ */
+export function withProviderOptions(
+  schema: PluginConfigSchema,
+  providers: ProviderOptionSource[],
+): PluginConfigSchema {
+  const usable = providers.filter(
+    (provider) => !!provider.apiUrl?.trim() && !!provider.apiKey?.trim(),
+  );
+  return {
+    fields: schema.fields.map((field) => {
+      if (field.type !== "provider") return field;
+      const options = usable
+        .filter((provider) => {
+          if (field.excludeProviderTypes?.includes(provider.type)) return false;
+          if (field.providerTypes && field.providerTypes.length > 0) {
+            return field.providerTypes.includes(provider.type);
+          }
+          if (field.providerProtocols && field.providerProtocols.length > 0) {
+            return field.providerProtocols.includes(provider.protocol);
+          }
+          return true;
+        })
+        .map((provider) => ({
+          label: provider.name || provider.id,
+          value: provider.id,
+          baseUrl: providerOptionBaseUrl(provider),
+        }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+      return { ...field, options };
+    }),
+  };
 }
 
 /** 把 NLS `%key%` 引用就地解析（字段 label/description/placeholder） */

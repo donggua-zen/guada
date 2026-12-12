@@ -23,14 +23,16 @@ import { ExternalPluginLoader } from "./external/external-plugin-loader";
 import { NlsService } from "./i18n/nls.service";
 import { SettingsStorage } from "../../common/utils/settings-storage.util";import { PluginRegistry } from "./registry/plugin-registry";
 import { PluginAgentRegistry } from "./registry/plugin-agent.registry";
-import { RolePluginConfig } from "./types/plugin.types";
-import { normalizeConfigSchema, resolveConfigSchemaNls } from "./config-schema.util";
+import { RolePluginConfig, PluginConfigSchema } from "./types/plugin.types";
+import { normalizeConfigSchema, resolveConfigSchemaNls, withProviderOptions } from "./config-schema.util";
 import { PluginHttpRegistry } from "./http/plugin-http.registry";
 import { PluginHookRegistry } from "./hooks/plugin-hook.registry";
 import { TurnReminderRegistry } from "./turn-reminders/turn-reminder.registry";
 import { LocalSlashCommandRegistry } from "../chat/commands/local-slash-command.registry";
 import { SkillRegistry } from "../skills/core/skill-registry.service";
 import { ProviderContributionCoordinator } from "../llm-core/provider-contribution.coordinator";
+import { ProviderFileStore } from "../llm-core/provider-file.store";
+import { SpeechEngineRegistry } from "../speech/speech-engine.registry";
 
 @Controller("plugins")
 export class PluginsController {
@@ -48,6 +50,12 @@ export class PluginsController {
     /** 供应商包贡献（llm-core 提供；测试环境可省略） */
     @Optional()
     private readonly providerCoordinator?: ProviderContributionCoordinator,
+    /** 供应商实例（provider 字段选项注入；测试环境可省略） */
+    @Optional()
+    private readonly providerStore?: ProviderFileStore,
+    /** 插件语音引擎（详情页贡献展示；测试环境可省略） */
+    @Optional()
+    private readonly speechEngineRegistry?: SpeechEngineRegistry,
   ) {}
 
   /**
@@ -55,6 +63,23 @@ export class PluginsController {
    */
   private toNlsLocale(lang?: string): string {
     return lang === "en-US" || lang === "en" ? "en" : "zh";
+  }
+
+  /**
+   * 给 provider 字段注入可用供应商选项。
+   *
+   * 只下发「启用且 apiUrl/apiKey 完整」的实例；插件可通过 providerTypes /
+   * providerProtocols / excludeProviderTypes 进一步筛选。凭据本身不下发，
+   * 插件运行时用 api.getProviderCredentials(id) 取。
+   */
+  private attachProviderOptions(schema: PluginConfigSchema): PluginConfigSchema {
+    if (!this.providerStore) return schema;
+    return withProviderOptions(
+      schema,
+      this.providerStore
+        .listEnabledProviders()
+        .filter((provider) => provider.enabled !== false),
+    );
   }
 
   /**
@@ -161,7 +186,10 @@ export class PluginsController {
             promptCount: k.promptCount,
           })),
           // v2.1：通用插件配置页（manifest.configSchema → fields）
-          configSchema: resolvedSchema.fields.length > 0 ? resolvedSchema : undefined,
+          configSchema:
+            resolvedSchema.fields.length > 0
+              ? this.attachProviderOptions(resolvedSchema)
+              : undefined,
           config: configByPlugin.get(r.plugin.id),
           };
         }),
@@ -323,6 +351,18 @@ export class PluginsController {
       active: providerActive,
     }));
 
+    // ── 语音引擎（TTS / ASR）──
+    const speechEngines = (
+      this.speechEngineRegistry?.listByPlugin(pluginId) ?? []
+    ).map((entry) => ({
+      id: entry.engine.id,
+      name: nls(entry.engine.name),
+      description: nls(entry.engine.description || ""),
+      asr: Boolean(entry.engine.capabilities.asr),
+      tts: Boolean(entry.engine.capabilities.tts),
+      active: entry.active,
+    }));
+
     const contributions = {
       tools,
       toolkits,
@@ -342,6 +382,7 @@ export class PluginsController {
       turnReminders,
       providerTypes,
       providerProtocols,
+      speechEngines,
     };
     const counts = Object.fromEntries(
       Object.entries(contributions).map(([k, v]) => [k, v.length]),

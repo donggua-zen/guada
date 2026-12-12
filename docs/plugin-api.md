@@ -121,6 +121,17 @@ module.exports = MyPlugin;
 
 `permissions` 可用值：`prompt` `fs` `net` `shell` `policy` `session` `http` `llm`。
 
+### 2.1 configSchema 字段
+
+`fields[]` 支持 `text` `password` `number` `select` `textarea` `boolean`，以及两种联动字段：
+
+- `segmented`：胶囊分段切换，需提供 `options`，适合 2-3 个短选项（如凭据来源）；
+- `provider`：复用「模型供应商」实例。宿主只把「启用且 `apiUrl + apiKey` 完整」的实例注入为
+  `options`，可用 `providerTypes` / `providerProtocols` / `excludeProviderTypes` 进一步筛选；
+  配置里只保存供应商 id，运行时用 `api.getProviderCredentials(id)` 取凭据。
+
+字段可用 `showIf: { field, equals }` 控制显隐，例如仅在「手动 Key」时显示地址与 Key。
+
 ---
 
 ## 3. 能力矩阵（PluginApi v4 完整方法）
@@ -209,6 +220,7 @@ module.exports = MyPlugin;
 | `getValue(key, defaultValue?)` | v1 | 读单键（可带默认值） |
 | `setValue(key, value)` | v1 | 写单键 |
 | `deleteValue(key)` | v1 | 删单键 |
+| `getProviderCredentials(providerId)` | v5 | 取启用中的模型供应商凭据（`id/name/type/protocol/apiUrl/apiKey/headers`）；不存在或不可用返回 `null` |
 | `getApiVersion()` | v2 | 返回宿主版本（当前 4） |
 
 ### 3.9 进阶

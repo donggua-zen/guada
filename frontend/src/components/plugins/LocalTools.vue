@@ -90,6 +90,19 @@
               <GdTag v-else-if="tool.source === 'user'" size="small" type="success" effect="plain">{{ t('plugins.localTools.sourceUser') }}</GdTag>
             </template>
             <template #actions>
+              <!-- 有配置表单的插件：行内直接给入口，与「…」并排 -->
+              <GdButton
+                v-if="tool.configSchema?.fields?.length"
+                circle
+                size="tiny"
+                v-tooltip="t('plugins.localTools.config')"
+                :aria-label="t('plugins.localTools.config')"
+                @click.stop="openConfig(tool)"
+              >
+                <template #icon>
+                  <Settings16Regular class="size-4" />
+                </template>
+              </GdButton>
               <!-- 系统插件恒启用、后端拒绝禁用，不提供启停控件 -->
               <GdSwitch
                 v-if="!isPluginLocked(tool)"
@@ -149,7 +162,8 @@ import {
   ArrowClockwise16Regular,
   ArrowUpRight16Regular,
   Info24Regular,
-  Search16Regular
+  Search16Regular,
+  Settings16Regular
 } from '@vicons/fluent'
 import { apiService } from '@/services/ApiService'
 import { getLocale } from '@/locales'

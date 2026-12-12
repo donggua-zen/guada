@@ -679,7 +679,11 @@ export type PluginConfigFieldType =
   | "number"
   | "select"
   | "textarea"
-  | "boolean";
+  | "boolean"
+  /** 复用「模型供应商」实例：宿主注入可用实例列表，运行时用 getProviderCredentials 取凭据 */
+  | "provider"
+  /** 胶囊分段切换（2-3 个短选项） */
+  | "segmented";
 
 export interface PluginConfigField {
   key: string;
@@ -691,10 +695,29 @@ export interface PluginConfigField {
   placeholder?: string;
   /** 条件显示 */
   showIf?: PluginConfigShowIf;
-  /** select 选项 */
-  options?: Array<{ label: string; value: unknown }>;
+  /** select / segmented 选项；provider 字段由宿主注入 */
+  options?: Array<{ label: string; value: unknown; baseUrl?: string }>;
+  /** provider 字段：只允许这些供应商 type（空 = 不按 type 限制） */
+  providerTypes?: string[];
+  /** provider 字段：只允许这些 wire 协议（空 = 不按协议限制） */
+  providerProtocols?: string[];
+  /** provider 字段：排除这些供应商 type */
+  excludeProviderTypes?: string[];
+  /** 文本字段占位提示来源：providerBaseUrl = 按所选供应商推导的基地址 */
+  placeholderFrom?: "providerBaseUrl";
   /** 帮助文本 */
   description?: string;
+}
+
+/** 插件运行时拿到的供应商凭据（getProviderCredentials 返回值） */
+export interface PluginProviderCredentials {
+  id: string;
+  name: string;
+  type: string;
+  protocol: string;
+  apiUrl: string;
+  apiKey: string;
+  headers?: Record<string, string>;
 }
 
 /**

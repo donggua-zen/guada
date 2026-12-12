@@ -11,6 +11,7 @@ import {
   RolePluginEntryConfig,
   ToolKitLoadMode,
   ResolvedPluginInfo,
+  PluginProviderCredentials,
 } from "./types/plugin.types";
 import { PluginApiImpl } from "./api/plugin-api";
 import { SettingsStorage } from "../../common/utils/settings-storage.util";
@@ -30,6 +31,7 @@ import {
 } from "./registry/plugin-agent.registry";
 import { normalizeKitRefs } from "./registry/plugin-agent-settings";
 import { ProviderContributionCoordinator } from "../llm-core/provider-contribution.coordinator";
+import { ProviderFileStore } from "../llm-core/provider-file.store";
 import { PluginPathsService } from "./paths/plugin-paths.service";
 import { PluginHookRegistry } from "./hooks/plugin-hook.registry";
 import { LocalSlashCommandRegistry } from "../chat/commands/local-slash-command.registry";
@@ -113,6 +115,9 @@ export class PluginManager {
     /** 语音引擎注册表（speech 模块提供；测试可省略） */
     @Optional()
     private readonly speechEngineRegistry?: SpeechEngineRegistry,
+    /** 供应商实例（插件凭据复用；测试可省略） */
+    @Optional()
+    private readonly providerStore?: ProviderFileStore,
   ) {
     // Hook 启用态由本管理器裁决（禁用插件不执行 hook，但保留注册避免抖动）
     this.hookRegistry?.setEnabledResolver((pluginId) => this.isPluginEnabled(pluginId));
@@ -126,6 +131,28 @@ export class PluginManager {
     PluginAgentRegistry.setAvailabilityChecker((pluginId) =>
       this.isPluginEnabled(pluginId),
     );
+  }
+
+  /** 插件凭据复用：只暴露启用且 apiUrl/apiKey 完整的实例 */
+  private resolveProviderCredentials(
+    providerId: string,
+  ): PluginProviderCredentials | null {
+    const provider = this.providerStore?.getProvider(providerId);
+    if (!provider || provider.enabled === false) return null;
+    const apiUrl =
+      typeof provider.apiUrl === "string" ? provider.apiUrl.trim() : "";
+    const apiKey =
+      typeof provider.apiKey === "string" ? provider.apiKey.trim() : "";
+    if (!apiUrl || !apiKey) return null;
+    return {
+      id: provider.id,
+      name: provider.name || provider.id,
+      type: provider.type,
+      protocol: provider.protocol,
+      apiUrl,
+      apiKey,
+      headers: provider.headers,
+    };
   }
 
   // ── 生命周期 ──
@@ -178,6 +205,7 @@ export class PluginManager {
       this.workSources,
       this.httpRegistry,
       this.pluginLlm,
+      (providerId) => this.resolveProviderCredentials(providerId),
     );
     if (plugin.onLoad) {
       let onLoadError: any = null;

@@ -139,6 +139,7 @@ export interface PluginContributionCounts {
   turnReminders: number
   providerTypes: number
   providerProtocols: number
+  speechEngines: number
 }
 
 export interface PluginContributions {
@@ -225,6 +226,14 @@ export interface PluginContributions {
       protocol: string
       displayName?: string
       capabilities?: Record<string, unknown> | null
+      active?: boolean
+    }>
+    speechEngines: Array<{
+      id: string
+      name?: string
+      description?: string
+      asr?: boolean
+      tts?: boolean
       active?: boolean
     }>
   }
