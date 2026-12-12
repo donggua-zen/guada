@@ -160,10 +160,31 @@ export function summarizeAssistantPartial(
   return summary;
 }
 
+/**
+ * SSE 流里的 JSON 解析失败：SDK 对空/截断的 `data:` 事件执行 JSON.parse
+ * （如上游只发 `event: response.created` 没有 data 行）会抛
+ * `SyntaxError: Unexpected end of JSON input`。这是上游流损坏，不是业务
+ * 错误，应按可重试处理；仅认 openai SDK 的流解析栈，避免把工具参数/配置的
+ * JSON.parse 误判为流损坏。
+ */
+function isMalformedStreamJSONError(error: unknown): boolean {
+  if (!(error instanceof SyntaxError)) return false;
+  const message = error.message || "";
+  if (
+    !/Unexpected end of JSON input|Unexpected token|is not valid JSON/i.test(
+      message,
+    )
+  ) {
+    return false;
+  }
+  return /openai[\\/]core[\\/]streaming/.test(String(error.stack ?? ""));
+}
+
 /** 流恢复是否可重试：用户中止永远 false。 */
 export function isRetryableStreamRecoveryFailure(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   if (isUserAbort(error)) return false;
+  if (isMalformedStreamJSONError(error)) return true;
 
   // 结构化错误优先：adapter 已经给出可重试结论，不再用 message 猜。
   if (error instanceof UpstreamResponseFailedError) {

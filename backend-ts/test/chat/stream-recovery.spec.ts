@@ -242,6 +242,31 @@ describe('stream-recovery', () => {
       expect(isRetryableStreamRecoveryFailure(business)).toBe(false);
     });
 
+    it('SSE 数据解析失败（SDK JSON.parse）视为上游流损坏，可重试', () => {
+      // 复现 2026-12-12：上游只发 `event: response.created`、没有 data 行，
+      // openai-node SSEDecoder 对空 data 执行 JSON.parse('') 抛 SyntaxError，
+      // 未产生可见输出，应丢弃重试而不是直接报错结束。
+      const emptyData = new SyntaxError('Unexpected end of JSON input');
+      emptyData.stack = [
+        'SyntaxError: Unexpected end of JSON input',
+        '    at JSON.parse (<anonymous>)',
+        '    at SSEDecoder.decode (node_modules/openai/core/streaming.js:1:1)',
+      ].join('\n');
+      expect(isRetryableStreamRecoveryFailure(emptyData)).toBe(true);
+    });
+
+    it('非 SDK 栈的 JSON 解析失败不当作流损坏', () => {
+      // 工具参数、配置文件解析失败等业务侧 SyntaxError 不能触发流恢复。
+      const toolArgs = new SyntaxError(
+        'Unexpected token } in JSON at position 3',
+      );
+      toolArgs.stack = [
+        'SyntaxError: Unexpected token } in JSON at position 3',
+        '    at parseToolArguments (src/modules/chat/agent-engine.ts:1:1)',
+      ].join('\n');
+      expect(isRetryableStreamRecoveryFailure(toolArgs)).toBe(false);
+    });
+
     it('分类用于 telemetry', () => {
       expect(
         classifyStreamRecoveryFailure(new UpstreamTimeoutError('timeout')),
