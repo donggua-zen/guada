@@ -97,6 +97,8 @@ pnpm install
 cd backend-ts && pnpm install && cd ../frontend && pnpm install
 ```
 
+只在子目录分别安装时，Git 钩子（提交前 lint、提交信息校验）不会挂上；在根目录执行一次 `pnpm install` 即可，钩子做了什么见[代码规范](#代码规范)。
+
 ---
 
 ## 项目结构
@@ -194,6 +196,16 @@ cd frontend && npx eslint src
 第三方 ambient 声明（partial-json / plugin-runtime）在 eslint.config.mjs 配置级豁免。
 未配置 Prettier，格式请与周边代码保持一致。
 
+### Git 钩子
+
+前端 lint 由 `pre-commit` 钩子自动执行（husky + lint-staged，配置见 `frontend/.lintstagedrc.json`）：
+只检查本次暂存的前端文件，有 error 或 warning 就中止提交，并打印 ESLint 的报错。
+部分暂存的文件按**暂存区里的内容**检查，未暂存的修改不参与。
+
+- 改到存量里还有 `any` 的文件时，钩子会把它们一并拦下：在同一次提交里按上面的豁免规则处理，不要绕过
+- 类型检查不在钩子里（`vue-tsc` 全量约 60 秒），提交前仍需手动执行
+- 确需跳过（如紧急热修）：`git commit --no-verify`
+
 ### 编码约定
 
 - **命名**：后端使用 PascalCase 类名 + camelCase 方法名；前端 Vue 组件使用 PascalCase，组合式函数使用 `use` 前缀（如 `useTheme`、`useStreamResponse`）
@@ -215,20 +227,28 @@ cd frontend && npx eslint src
 
 ### Commit Message
 
-使用**简明中文**描述变更，格式：
+首行使用 `type(scope): 描述` 格式：
 
 ```
-<简短描述>（不超过 50 字）
+<type>(<scope>)?: <简短描述>
 ```
 
-如需补充说明，空一行后写详细描述。示例：
+- **type**（必填）：`feat` | `fix` | `docs` | `style` | `refactor` | `perf` | `test` | `build` | `ci` | `chore` | `revert`
+- **scope**（可选）：受影响的模块，如 `chat`、`plugins`、`markdown`
+- **描述**：简明中文，说清改了什么；标题尽量不超过 50 个字（钩子的硬上限是 100 个字符）
+- **破坏性变更**：在冒号前加 `!`，如 `feat(api)!: ...`，并在正文写迁移说明
+
+如需补充说明，空一行后写详细描述（为什么这样改放这里）。示例：
 
 ```
-修复流式响应结束判断逻辑
+fix(chat): 修复流式响应结束判断逻辑
 
 turn_end 事件在 do-while 循环退出后只应 yield 一次，
 之前在 catch 块中重复触发导致前端收到两次 finish。
 ```
+
+首行的格式由 `commit-msg` 钩子校验（规则实现在 `scripts/check-commit-msg.mjs`），
+不符合会中止提交；`git merge` / `git revert` 自动生成的提交信息不受影响。
 
 ### 分支命名
 
@@ -457,6 +477,7 @@ docker compose up -d --build
 
 - [ ] `tsc --noEmit`（后端）零错误
 - [ ] `vue-tsc --noEmit`（前端）零错误
+- [ ] 涉及前端改动时，`pre-commit` 钩子的 lint 检查通过（没有用 `--no-verify` 跳过）
 - [ ] `npm test`（后端）通过
 - [ ] 新功能附带测试
 - [ ] Bug 修复包含复现测试
