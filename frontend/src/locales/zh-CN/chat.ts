@@ -309,10 +309,14 @@ export default {
       tierDisabled: '压缩已关闭',
       unknown: '原因未知',
     },
-    // TurnItem.vue 通知类折叠（process_monitor / sub_agent）
-    viewProcessOutput: '查看进程输出',
-    viewDelegatedSessionResult: '查看委派会话结果',
-    viewSubagentResult: '查看子代理结果',
+    // EventCard.vue 通知类折叠（job-notice）：陈述"发生了什么"，动作提示交给 hover tooltip。
+    // 带任务名时用 *Named 变体（{name} 来自 source.agentName / source.title）。
+    viewProcessOutput: '后台作业已完成',
+    viewDelegatedSessionResult: '委派会话已完成',
+    viewDelegatedSessionResultNamed: '「{name}」已完成',
+    viewSubagentResult: '子代理任务已完成',
+    viewSubagentResultNamed: '「{name}」任务已完成',
+    openSubagentHint: '点击展开结果正文',
     collapseOutput: '收起输出',
   },
 

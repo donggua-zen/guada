@@ -309,10 +309,14 @@
       tierDisabled: 'compression is off',
       unknown: 'reason unknown',
     },
-    // TurnItem.vue notification fold (process_monitor / sub_agent)
-    viewProcessOutput: 'View process output',
-    viewDelegatedSessionResult: 'View delegated session result',
-    viewSubagentResult: 'View sub-agent result',
+    // EventCard.vue notification fold (job-notice): state, not an action label.
+    // *Named variants are used when a task name is available (source.agentName / source.title).
+    viewProcessOutput: 'Background job completed',
+    viewDelegatedSessionResult: 'Delegated session completed',
+    viewDelegatedSessionResultNamed: '"{name}" completed',
+    viewSubagentResult: 'Sub-agent task completed',
+    viewSubagentResultNamed: '"{name}" task completed',
+    openSubagentHint: 'Click to expand the result',
     collapseOutput: 'Collapse output',
   },
 

@@ -67,7 +67,8 @@
            跳转入口（子代理面板 / 委托会话）不放胶囊外：整行只留这一枚胶囊，
            展开后可直接读结果正文。 -->
       <span class="event-card__chip-row">
-        <button type="button" class="event-card__chip" :aria-expanded="expanded" @click="expanded = !expanded">
+        <button type="button" class="event-card__chip" :aria-expanded="expanded"
+          v-tooltip="t('chat.turn.openSubagentHint')" @click="expanded = !expanded">
           <EventSubAgentIcon v-if="isSubagentNotice" class="shrink-0 w-3.5 h-3.5" />
           <EventJobIcon v-else class="shrink-0 w-3.5 h-3.5" />
           <span>{{ noticeLabel }}</span>
@@ -165,9 +166,36 @@ const eventType = computed(() =>
 const isSubagentNotice = computed(() => sourceKind.value === "sub_agent");
 const isSessionNotice = computed(() => sourceKind.value === "session_work");
 
+/** 任务名（子代理 agentName / 委派会话 title）：有则用来把胶囊写成"「xxx」任务已完成" */
+const taskName = computed(() => {
+  const source = (props.event as MessageBundle | null | undefined)?.source as
+    | { agentName?: unknown; title?: unknown }
+    | undefined;
+  const name =
+    typeof source?.agentName === "string"
+      ? source.agentName
+      : typeof source?.title === "string"
+        ? source.title
+        : "";
+  return name.trim();
+});
+
+/**
+ * 胶囊文案：陈述"发生了什么"（而不是"点这里能干什么"）。
+ * 动作提示（点击展开）交给 tooltip，胶囊本身保持简短。
+ */
 const noticeLabel = computed(() => {
-  if (isSubagentNotice.value) return t("chat.turn.viewSubagentResult");
-  if (isSessionNotice.value) return t("chat.turn.viewDelegatedSessionResult");
+  const name = taskName.value;
+  if (isSubagentNotice.value) {
+    return name
+      ? t("chat.turn.viewSubagentResultNamed", { name })
+      : t("chat.turn.viewSubagentResult");
+  }
+  if (isSessionNotice.value) {
+    return name
+      ? t("chat.turn.viewDelegatedSessionResultNamed", { name })
+      : t("chat.turn.viewDelegatedSessionResult");
+  }
   return t("chat.turn.viewProcessOutput");
 });
 
