@@ -158,6 +158,43 @@ describe("loadBrowserSettings", () => {
   });
 });
 
+describe("trackBrowserSettingsLoad", () => {
+  beforeEach(() => {
+    // 单飞状态在模块级：每个用例拿一份干净的模块实例
+    vi.resetModules();
+    setActivePinia(createPinia());
+    fetchMock.mockReset();
+  });
+
+  it("挂到启动批上：不再单发请求，并复用同一份归一化结果", async () => {
+    const { trackBrowserSettingsLoad, loadBrowserSettings, getBrowserSettings } =
+      await import("./browserViewport");
+    trackBrowserSettingsLoad(Promise.resolve({ viewportWidth: 1600, viewportHeight: 900 }));
+
+    const result = await loadBrowserSettings();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      viewport: { width: 1600, height: 900 },
+      viewportMode: "fixed",
+    });
+    expect(getBrowserSettings()).toEqual(result);
+  });
+
+  it("启动批失败（null 或 reject）：返回 null 且不留缓存，下次调用改走单组请求重试", async () => {
+    const { trackBrowserSettingsLoad, loadBrowserSettings } = await import("./browserViewport");
+    trackBrowserSettingsLoad(Promise.resolve(null));
+    expect(await loadBrowserSettings()).toBeNull();
+
+    trackBrowserSettingsLoad(Promise.reject(new Error("boot batch failed")));
+    expect(await loadBrowserSettings()).toBeNull();
+
+    fetchMock.mockResolvedValueOnce({ linkOpenMode: "external" });
+    expect(await loadBrowserSettings()).toEqual({ linkOpenMode: "external" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("isValidViewportSize", () => {
   it("接受边界整数，拒绝小数/越界/非有限值", () => {
     expect(isValidViewportSize(320, 240)).toBe(true);

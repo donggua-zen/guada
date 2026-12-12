@@ -13,7 +13,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { BadRequestException, Logger } from "@nestjs/common";
 import { SettingsStorage } from "../../src/common/utils/settings-storage.util";
+import { SettingsController } from "../../src/modules/settings/settings.controller";
 import { SettingsService } from "../../src/modules/settings/settings.service";
+import { SG_SPEECH, SPEECH_SECRET_KEEP } from "../../src/modules/speech/speech.types";
 import {
   DEFAULT_CHAT_UPLOAD_SUBDIR,
   SG_APPEARANCE,
@@ -236,6 +238,79 @@ describe("SettingsService", () => {
 
     it("键不存在时静默 no-op", async () => {
       await expect(service.onModuleInit()).resolves.toBeUndefined();
+    });
+  });
+
+  describe("getGroupsSettings 批量读取", () => {
+    it("按分组名归档返回，没写过的分组是空对象", async () => {
+      await storage.updateSettings(SG_APPEARANCE, { language: "zh-CN" });
+      await storage.updateSettings("lab", { assistantEnabled: true });
+
+      await expect(
+        service.getGroupsSettings(["appearance", "lab", "pet"]),
+      ).resolves.toEqual({
+        appearance: { language: "zh-CN" },
+        lab: { assistantEnabled: true },
+        pet: {},
+      });
+    });
+
+    it("重复项去重、空白项跳过、首尾空白裁掉，每组只读一次", async () => {
+      const getSpy = jest.spyOn(service, "getGroupSettings");
+
+      const result = await service.getGroupsSettings([
+        " appearance ",
+        "appearance",
+        "",
+        "pet",
+      ]);
+
+      expect(Object.keys(result)).toEqual(["appearance", "pet"]);
+      expect(getSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it("非法分组名抛 BadRequestException", async () => {
+      await expect(service.getGroupsSettings(["../appearance"])).rejects.toThrow(
+        BadRequestException,
+      );
+      await expect(service.getGroupsSettings(["a/b"])).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+
+    it("speech 分组沿用单组读取的密钥脱敏", async () => {
+      await storage.updateSettings(SG_SPEECH, {
+        asrEnabled: true,
+        engineConfigs: { demo: { apiKey: "sk-secret", baseUrl: "http://x" } },
+      });
+
+      const result = await service.getGroupsSettings([SG_SPEECH]);
+
+      expect(result[SG_SPEECH].engineConfigs.demo.apiKey).toBe(SPEECH_SECRET_KEEP);
+      expect(result[SG_SPEECH].engineConfigs.demo.baseUrl).toBe("http://x");
+      expect(result[SG_SPEECH].asrEnabled).toBe(true);
+    });
+  });
+
+  describe("GET /settings 的 groups 参数（controller 接线）", () => {
+    const createController = () => new SettingsController(service, {} as any, {} as any);
+
+    it("带 groups：走批量读取，响应按分组名归档", async () => {
+      await storage.updateSettings("lab", { assistantEnabled: true });
+
+      await expect(createController().getSettings("appearance,lab")).resolves.toEqual({
+        appearance: {},
+        lab: { assistantEnabled: true },
+      });
+    });
+
+    it("不带 groups：保持旧的合并格式", async () => {
+      await storage.updateSettings(SG_APPEARANCE, { blurRadius: 8 });
+
+      const all = await createController().getSettings();
+
+      expect(all.appearance).toEqual({ blurRadius: 8 });
+      expect(all).not.toHaveProperty("lab");
     });
   });
 

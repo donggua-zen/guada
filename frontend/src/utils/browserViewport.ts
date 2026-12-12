@@ -14,8 +14,9 @@
  * - 单个网页覆盖：browserWebview store 的 viewportOverrides（预览工具栏入口），
  *   仅内存保存、按网页隔离、不持久化，关闭标签即失效
  *
- * 本模块同时承载 `browser` 分组的启动期唯一读取入口 `loadBrowserSettings()`
- * （视口/模式 + 链接打开方式 + 侧边栏自动展开同组下发，只发一次请求）。
+ * 本模块同时承载 `browser` 分组的读取入口 `loadBrowserSettings()`：启动期由
+ * stores/layout 的 `loadBootSettings()` 随其它分组同批读取，经 `trackBrowserSettingsLoad`
+ * 回填到这里；已回填则复用，设置页不再单发请求。
  */
 
 import {
@@ -134,19 +135,33 @@ export function getBrowserSettings(): BrowserGroupSettings | null {
   return appliedSettings
 }
 
+/** 归一化、应用并记为最近一次结果；响应为空视为读取失败，不产出 */
+function acceptBrowserSettings(
+  response: Record<string, unknown> | null | undefined,
+): BrowserGroupSettings | null {
+  if (!response) return null
+  const extracted = extractBrowserSettings(response)
+  appliedSettings = extracted
+  applyBrowserSettings(extracted)
+  return extracted
+}
+
+/** 失败不留缓存：下次调用（如稍后打开设置页）重新尝试 */
+function settleLoad(result: BrowserGroupSettings | null): BrowserGroupSettings | null {
+  if (!result) pendingLoad = null
+  return result
+}
+
 /**
  * 应用启动时调用一次：加载后端保存的 browser 分组并应用（失败保持内置默认值与本地缓存）。
- * 由 main.js 在后端就绪后调用；设置页也调它复用同一份结果（幂等，同一启动内只真正请求一次）。
+ * 设置页也调它复用同一份结果（幂等，同一启动内只真正请求一次）；
+ * 启动批已回填（见 trackBrowserSettingsLoad）时不再发请求。
  *
  * @returns 归一化后的分组；失败（后端不可用）返回 null，调用方退回默认值
  */
 export function loadBrowserSettings(): Promise<BrowserGroupSettings | null> {
   if (!pendingLoad) {
-    pendingLoad = fetchBrowserSettings().then((result) => {
-      // 失败不留缓存：下次调用（如稍后打开设置页）重新尝试
-      if (!result) pendingLoad = null
-      return result
-    })
+    pendingLoad = fetchBrowserSettings().then(settleLoad)
   }
   return pendingLoad
 }
@@ -155,14 +170,24 @@ async function fetchBrowserSettings(): Promise<BrowserGroupSettings | null> {
   try {
     const { apiService } = await import('@/services/ApiService')
     const response = await apiService.fetchGroupSettings(SETTINGS_GROUP)
-    const extracted = extractBrowserSettings(response)
-    appliedSettings = extracted
-    applyBrowserSettings(extracted)
-    return extracted
+    return acceptBrowserSettings(response)
   } catch {
     // 后端不可用时保持 store 默认值 + localStorage 缓存
     return null
   }
+}
+
+/**
+ * 由启动期批量读取接管（stores/layout 的 loadBootSettings）：browser 分组随其它分组
+ * 同批下发，这里挂到那一次请求上，不再单发。source 解析为分组原始响应，失败为 null。
+ */
+export function trackBrowserSettingsLoad(
+  source: Promise<Record<string, unknown> | null>,
+): void {
+  pendingLoad = source
+    .catch(() => null)
+    .then(acceptBrowserSettings)
+    .then(settleLoad)
 }
 
 /** 设置中心保存默认渲染视口：立即生效（store），并异步落盘后端（同时切回固定模式） */

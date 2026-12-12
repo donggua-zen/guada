@@ -168,7 +168,7 @@ import {
 import { apiService } from '@/services/ApiService'
 import { getLocale } from '@/locales'
 import { usePopup } from '@/composables/usePopup'
-import { groupPlugins, isPluginLocked } from '@/utils/pluginGroups'
+import { groupPlugins, isLabHiddenPlugin, isPluginLocked } from '@/utils/pluginGroups'
 import { resolvePluginIconUrl } from '@/utils/pluginIcon'
 import { openInExternalBrowser } from '@/utils/browserUtils'
 import GdDialog from '@/components/ui/GdDialog.vue'
@@ -182,10 +182,12 @@ import type { PluginRowMenuItem, PluginViewSwitchItem } from './pluginList.types
 import type { PluginQueryPlugin } from '@/services/modules/settings.api'
 import { usePluginViewQuery } from '@/composables/usePluginViewQuery'
 import { usePluginSlots } from '@/stores/pluginSlots'
+import { useLayoutStore } from '@/stores/layout'
 
 const { t } = useI18n()
 const { confirm } = usePopup()
 const pluginSlots = usePluginSlots()
+const layoutStore = useLayoutStore()
 
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -208,7 +210,10 @@ function handleOpenMarketSite() {
 }
 
 const globalTools = ref<PluginQueryPlugin[]>([])
-const pluginGroups = computed(() => groupPlugins(globalTools.value))
+// 个人助理能力包是实验功能：实验室开关关闭时不在列表里显示
+const pluginGroups = computed(() =>
+  groupPlugins(globalTools.value.filter((tool) => !isLabHiddenPlugin(tool, layoutStore.labAssistantEnabled))),
+)
 
 // Detail dialog
 const detailVisible = ref(false)

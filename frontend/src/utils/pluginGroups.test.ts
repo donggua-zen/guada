@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { groupPlugins, groupSkills, isPluginLocked } from "./pluginGroups";
+import { groupPlugins, groupSkills, isLabHiddenPlugin, isPluginLocked } from "./pluginGroups";
 import type { PluginQueryPlugin } from "@/services/modules/settings.api";
 import type { Skill } from "@/types/skills";
 
@@ -82,6 +82,17 @@ describe("isPluginLocked", () => {
 
   it("essential=false 且非 system 时不受锁", () => {
     expect(isPluginLocked(plugin({ category: "core", essential: false }))).toBe(false);
+  });
+});
+
+describe("isLabHiddenPlugin", () => {
+  it("实验室开关关闭：个人助理能力包隐藏，其它插件不受影响", () => {
+    expect(isLabHiddenPlugin(plugin({ pluginId: "assistant_capabilities" }), false)).toBe(true);
+    expect(isLabHiddenPlugin(plugin({ pluginId: "computer" }), false)).toBe(false);
+  });
+
+  it("实验室开关打开：个人助理能力包照常显示", () => {
+    expect(isLabHiddenPlugin(plugin({ pluginId: "assistant_capabilities" }), true)).toBe(false);
   });
 });
 

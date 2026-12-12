@@ -6,12 +6,23 @@
  * - 技能：plugins.skills.groups.{builtin|plugin|user|shared|workspace}
  */
 
+import { ASSISTANT_CAPABILITY_PLUGIN_ID } from '@/constants'
 import type { PluginQueryPlugin } from '@/services/modules/settings.api'
 import type { Skill } from '@/types/skills'
 
 export interface ItemGroup<T> {
   key: string
   items: T[]
+}
+
+/**
+ * 实验室开关关闭时不展示的内置插件。
+ *
+ * 个人助理能力包随「个人助理」入口一起属于实验功能：开关关闭时入口不显示，
+ * 插件页也不列出它，避免出现一个没有对应功能的插件。
+ */
+export function isLabHiddenPlugin(plugin: PluginQueryPlugin, labAssistantEnabled: boolean): boolean {
+  return plugin.pluginId === ASSISTANT_CAPABILITY_PLUGIN_ID && !labAssistantEnabled
 }
 
 /**

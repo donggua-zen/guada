@@ -4,6 +4,7 @@ import { useStorage, useWindowSize } from '@vueuse/core'
 import { watch, ref, computed } from 'vue'
 import { apiService } from '@/services/ApiService'
 import { NEW_SESSION_ID, SIDEBAR_AUTO_COLLAPSE_WIDTH } from '@/constants'
+import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar'
 import { useTheme } from '@/composables/useTheme'
 import { applyLanguageFromAppearance } from '@/composables/useLanguage'
 import {
@@ -12,8 +13,11 @@ import {
   panelFits,
   resolveTopReserve,
 } from '@/composables/useFloatingChatPanel'
-import type { AppearanceGroupSettings } from '@/types/service'
+import type { AppearanceGroupSettings, BootSettingsGroups } from '@/types/service'
 import { useSessionStore } from '@/stores/session'
+
+/** 启动期同批读取的设置分组（GET /settings?groups=...），见 useLayoutStore 的 loadBootSettings */
+const BOOT_SETTINGS_GROUPS = ['browser', 'appearance', 'pet', 'lab']
 
 /**
  * 全局布局状态 Store
@@ -124,7 +128,7 @@ export const useLayoutStore = defineStore('layout', () => {
     const h = windowHeight.value
     // 尺寸未知（非浏览器环境）时不判定为放不下，别把开关钉死在"关"
     if (w <= 0 || h <= 0) return false
-    return !panelFits({ w, h }, resolveTopReserve({ isElectron: isElectronEnv, isMac: isMacEnv }))
+    return !panelFits({ w, h }, resolveTopReserve({ isElectron: isElectronEnv, isMac: isMacEnv, isWindows: isWindowsTitlebar }))
   })
 
   /** 悬浮面板此刻是否应当可见（页面级条件——是否在会话页、会话是否有效——由面板自己再收敛） */
@@ -158,6 +162,10 @@ export const useLayoutStore = defineStore('layout', () => {
    * 全局而不是按形象：这是「看着累不累」的个人偏好，不随素材变。
    */
   const petAnimationSpeed = useStorage<number>('petAnimationSpeed', 1)
+
+  // 实验室开关（后端 `lab` 分组为单一真相；这里是启动期缓存，首帧不闪）。
+  // 个人助理是实验功能：关闭时侧边栏入口、/assistant 路由与能力包插件行都不显示
+  const labAssistantEnabled = useStorage<boolean>('labAssistantEnabled', false)
 
   /** 当前形象的显示比例（缺省 1） */
   const petScale = computed<number>(() => {
@@ -328,47 +336,43 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 
   /**
-   * 读取桌宠设置（独立分组 `pet`）
+   * 应用一次 pet 分组响应（独立分组 `pet`）
    *
    * 兼容迁移：老版本把开关/透明度存在 appearance 组（floatWidget*），
-   * 新分组为空时回退读取一次，避免升级后桌宠莫名消失。
+   * 新分组为空时从同一批的 appearance 里取（legacyAppearance），避免升级后桌宠莫名消失。
+   * 旧键不在 AppearanceGroupSettings 类型里，所以按 Record 透传。
    */
-  const loadPetSettings = async (): Promise<void> => {
-    try {
-      const saved = await apiService.fetchGroupSettings<Record<string, unknown>>('pet')
-      if (typeof saved?.enabled === 'boolean') petEnabled.value = saved.enabled
-      if (typeof saved?.opacity === 'number') petOpacity.value = saved.opacity
-      if (typeof saved?.animationSpeed === 'number' && Number.isFinite(saved.animationSpeed)) {
-        petAnimationSpeed.value = Math.min(4, Math.max(0.25, saved.animationSpeed))
-      }
-      if (typeof saved?.avatarId === 'string' && saved.avatarId) {
-        petAvatarId.value = saved.avatarId
-      }
-      // 每形象的大小记忆：只接受合法数字，坏值忽略（保持本地的）
-      if (saved?.scales && typeof saved.scales === 'object') {
-        const clean: Record<string, number> = {}
-        for (const [id, value] of Object.entries(saved.scales as Record<string, unknown>)) {
-          if (typeof value === 'number' && Number.isFinite(value)) {
-            clean[id] = Math.min(2, Math.max(0.6, value))
-          }
+  const applyPetGroup = (
+    saved: Record<string, unknown> | null | undefined,
+    legacyAppearance?: Readonly<Record<string, unknown>> | null,
+  ): void => {
+    if (typeof saved?.enabled === 'boolean') petEnabled.value = saved.enabled
+    if (typeof saved?.opacity === 'number') petOpacity.value = saved.opacity
+    if (typeof saved?.animationSpeed === 'number' && Number.isFinite(saved.animationSpeed)) {
+      petAnimationSpeed.value = Math.min(4, Math.max(0.25, saved.animationSpeed))
+    }
+    if (typeof saved?.avatarId === 'string' && saved.avatarId) {
+      petAvatarId.value = saved.avatarId
+    }
+    // 每形象的大小记忆：只接受合法数字，坏值忽略（保持本地的）
+    if (saved?.scales && typeof saved.scales === 'object') {
+      const clean: Record<string, number> = {}
+      for (const [id, value] of Object.entries(saved.scales as Record<string, unknown>)) {
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          clean[id] = Math.min(2, Math.max(0.6, value))
         }
-        petScales.value = clean
       }
+      petScales.value = clean
+    }
 
-      // 迁移：新分组还没写过任何值 → 读老键
-      if (saved?.enabled === undefined && saved?.opacity === undefined) {
-        const legacy = await apiService.fetchGroupSettings<Record<string, unknown>>('appearance')
-        if (typeof legacy?.floatWidgetEnabled === 'boolean') {
-          petEnabled.value = legacy.floatWidgetEnabled
-        }
-        if (typeof legacy?.floatWidgetOpacity === 'number') {
-          petOpacity.value = legacy.floatWidgetOpacity
-        }
+    // 迁移：新分组还没写过任何值 → 读老键
+    if (saved?.enabled === undefined && saved?.opacity === undefined) {
+      if (typeof legacyAppearance?.floatWidgetEnabled === 'boolean') {
+        petEnabled.value = legacyAppearance.floatWidgetEnabled
       }
-    } catch (error) {
-      console.error('读取桌宠设置失败:', error)
-    } finally {
-      applyPetSettings()
+      if (typeof legacyAppearance?.floatWidgetOpacity === 'number') {
+        petOpacity.value = legacyAppearance.floatWidgetOpacity
+      }
     }
   }
 
@@ -443,20 +447,111 @@ export const useLayoutStore = defineStore('layout', () => {
    */
   const appearanceSettings = ref<AppearanceGroupSettings | null>(null)
 
-  /** 在途请求：并发调用（启动加载 + 设置页挂载）复用同一个 Promise */
+  /** 在途请求：启动批失败后的单组重试，并发调用复用同一个 Promise */
   let appearancePending: Promise<void> | null = null
 
+  /** 应用一次 appearance 分组响应（启动批与单组读取共用） */
+  const applyAppearanceSettings = (response: AppearanceGroupSettings): void => {
+    appearanceSettings.value = response
+
+    if (response.wallpaperUrl !== undefined) {
+      wallpaperUrl.value = response.wallpaperUrl || null
+    }
+    if (response.sidebarOpacity !== undefined) {
+      sidebarOpacity.value = response.sidebarOpacity
+    }
+    if (response.contentOpacity !== undefined) {
+      contentOpacity.value = response.contentOpacity
+    }
+
+    // 语言与外观同组下发：只在这里消费（App.vue 不再单独拉一次 appearance）
+    applyLanguageFromAppearance(response.language)
+
+    // 同步主题预设（后端优先，覆盖本地 localStorage）
+    const { setLightThemePreset, setDarkThemePreset } = useTheme()
+    if (response.lightThemePreset) {
+      setLightThemePreset(response.lightThemePreset)
+    }
+    if (response.darkThemePreset) {
+      setDarkThemePreset(response.darkThemePreset)
+    }
+
+    applyWallpaperSettings()
+  }
+
+  // ── 启动设置：四个分组同批下发，只请求一次 ──
+  // browser（默认渲染视口/链接打开方式）、appearance、pet、lab 启动时都要读，
+  // 逐组请求是 3~4 次；GET /settings?groups=... 一次带回，各分组的应用逻辑不变。
+
+  /** 在途请求：启动加载与设置页兜底重试复用同一个 Promise */
+  let bootPending: Promise<boolean> | null = null
+
+  /** 本地保存计数：启动批响应早于用户保存到达时，不拿旧值覆盖开关 */
+  let labSaveSeq = 0
+
   /**
-   * 从后端加载外观配置并应用（幂等：同一启动内只真正请求一次）
+   * 启动期一次读取 browser / appearance / pet / lab（幂等：同一启动内只真正请求一次）。
+   * 失败不留缓存：下次调用（如打开实验室设置页）重新尝试。
    */
-  const loadAppearanceSettings = (): Promise<void> => {
+  const loadBootSettings = (): Promise<boolean> => {
+    if (!bootPending) {
+      bootPending = fetchBootSettings().then((ok) => {
+        if (!ok) bootPending = null
+        return ok
+      })
+    }
+    return bootPending
+  }
+
+  const fetchBootSettings = async (): Promise<boolean> => {
+    const labSeq = labSaveSeq
+    try {
+      const response = apiService.fetchSettingsGroups<BootSettingsGroups>(BOOT_SETTINGS_GROUPS)
+      // browser 分组的缓存与单飞状态在 utils/browserViewport：把这次请求挂上去，
+      // 设置页随后的 loadBrowserSettings() 复用同一份结果。动态导入避免循环依赖
+      // （browserViewport → workspacePreview → 本 store）
+      const { trackBrowserSettingsLoad } = await import('@/utils/browserViewport')
+      trackBrowserSettingsLoad(
+        response.then((groups) => groups?.browser ?? null, () => null),
+      )
+      const groups = await response
+      if (groups.lab && labSeq === labSaveSeq) {
+        labAssistantEnabled.value = groups.lab.assistantEnabled === true
+      }
+      if (groups.appearance) applyAppearanceSettings(groups.appearance)
+      applyPetGroup(groups.pet, groups.appearance)
+      return true
+    } catch (error) {
+      console.error('读取启动设置失败:', error)
+      // 各分组退回本地存储的值
+      applyWallpaperSettings()
+      return false
+    } finally {
+      // 把桌宠设置推给主进程（读取失败时用的是本地缓存）
+      applyPetSettings()
+    }
+  }
+
+  /** 实验室开关保存后更新本地缓存（后端 `lab` 分组为单一真相） */
+  const setLabAssistantEnabled = (enabled: boolean): void => {
+    labSaveSeq += 1
+    labAssistantEnabled.value = enabled
+  }
+
+  /**
+   * 加载外观配置并应用。
+   * 启动批成功（或在途）时 appearance 已随批到位，不再单发请求；
+   * 启动批失败则回退到单组读取（失败不留缓存，下次调用重新尝试）。
+   */
+  const loadAppearanceSettings = async (): Promise<void> => {
+    if (bootPending && (await bootPending)) return
     if (!appearancePending) {
       appearancePending = fetchAndApplyAppearance().then((ok) => {
         // 失败不留缓存：下次调用（如稍后打开设置页）重新尝试
         if (!ok) appearancePending = null
       })
     }
-    return appearancePending
+    await appearancePending
   }
 
   /**
@@ -470,31 +565,7 @@ export const useLayoutStore = defineStore('layout', () => {
   const fetchAndApplyAppearance = async (): Promise<boolean> => {
     try {
       const response = await apiService.fetchGroupSettings<AppearanceGroupSettings>('appearance')
-      appearanceSettings.value = response
-
-      if (response.wallpaperUrl !== undefined) {
-        wallpaperUrl.value = response.wallpaperUrl || null
-      }
-      if (response.sidebarOpacity !== undefined) {
-        sidebarOpacity.value = response.sidebarOpacity
-      }
-      if (response.contentOpacity !== undefined) {
-        contentOpacity.value = response.contentOpacity
-      }
-
-      // 语言与外观同组下发：只在这里消费（App.vue 不再单独拉一次 appearance）
-      applyLanguageFromAppearance(response.language)
-
-      // 同步主题预设（后端优先，覆盖本地 localStorage）
-      const { setLightThemePreset, setDarkThemePreset } = useTheme()
-      if (response.lightThemePreset) {
-        setLightThemePreset(response.lightThemePreset)
-      }
-      if (response.darkThemePreset) {
-        setDarkThemePreset(response.darkThemePreset)
-      }
-
-      applyWallpaperSettings()
+      applyAppearanceSettings(response)
       return true
     } catch (error) {
       console.error('加载外观设置失败:', error)
@@ -534,7 +605,9 @@ export const useLayoutStore = defineStore('layout', () => {
     petScales,
     petScale,
     petAnimationSpeed,
-    loadPetSettings,
+    loadBootSettings,
+    labAssistantEnabled,
+    setLabAssistantEnabled,
     applyPetSettings,
     setPetEnabled,
     setPetOpacity,

@@ -8,6 +8,7 @@ import {
 } from "vue-router";
 import { createPinia } from "pinia";
 import { useAuthStore } from "./stores/auth";
+import { useLayoutStore } from "./stores/layout";
 import { NEW_SESSION_ID, ASSISTANT_SESSION_ID } from "@/constants";
 import NProgress from "nprogress";
 
@@ -48,15 +49,14 @@ if (import.meta.env.DEV) {
 }
 
 // 平台标记挂到 <html>：布局按平台差异处理
-// （Electron-Windows 有独立标题栏行，内容卡片顶/左不留边距；Web/Mac 卡片顶部留缝防吸顶）
+// （Windows 自绘按钮并入面板首行；Linux 独立标题栏；Web/Mac 沿用各自的卡片几何）
 // 注意：classList.add 不接受空格分隔的多个类名（会抛 InvalidCharacterError），
 // 所以多标记要用数组展开。
 const platformClasses = isElectron
   ? window.electronAPI?.platform === "darwin"
     ? ["platform-mac"]
     : window.electronAPI?.platform === "linux"
-      // Linux 沿用 Windows 的布局规则（独立标题栏行、卡片不留顶边距），
-      // 另外补一个 platform-linux 供平台专属样式使用
+      // 保留 platform-win 共享基础样式；platform-linux 区分独立标题栏布局。
       ? ["platform-win", "platform-linux"]
       : ["platform-win"]
   : ["platform-web"];
@@ -115,6 +115,11 @@ const routes = [
         name: "Assistant",
         meta: { titleKey: "common.route.assistant", requiresAuth: true },
         component: () => import("./components/assistant/AssistantPage.vue"),
+        // 实验功能：实验室开关（settings 的 lab 分组）关闭时回到新建任务
+        beforeEnter: () =>
+          useLayoutStore().labAssistantEnabled
+            ? true
+            : { name: "Chat", params: { sessionId: NEW_SESSION_ID } },
       },
       {
         path: "agents/:tab?",
@@ -399,15 +404,9 @@ watch(
 // 初始化全局错误处理器（在 router 挂载后）
 initGlobalErrorHandler(router);
 
-// 加载 browser 分组设置（默认渲染视口 + 链接打开方式 + 侧边栏自动展开，
-// 三项同组下发，只请求一次；见 utils/browserViewport 的 loadBrowserSettings）。
-// 必须在后端就绪后调用：冷启动时若抢在 NestJS 监听端口之前发请求，
-// 会产生 ERR_CONNECTION_REFUSED 噪音日志（功能无影响，但干扰排查）。
-function loadBrowserSettingsWhenReady() {
-  import("@/utils/browserViewport").then(({ loadBrowserSettings }) => {
-    loadBrowserSettings();
-  });
-}
+// 启动设置（browser / appearance / pet / lab）由 MainLayout 挂载时的
+// layoutStore.loadBootSettings() 一次取回。Electron 冷启动时页面停在 /empty，
+// 后端就绪后主界面才挂载，天然满足「后端就绪后再发请求」。
 
 // 后端未就绪时才注册异步等待（已就绪说明是刷新场景，无需再监听）
 if (isElectron && !backendReady.value && window.electronAPI?.waitBackendReady) {
@@ -415,8 +414,6 @@ if (isElectron && !backendReady.value && window.electronAPI?.waitBackendReady) {
   const timeoutId = setTimeout(() => {
     if (!backendReady.value) {
       backendError.value = "后端启动超时，请检查后端进程或重启应用";
-      // 兜底：后端超时仍尝试加载（内部 catch 会降级到 localStorage 缓存）
-      loadBrowserSettingsWhenReady();
     }
   }, 60000);
 
@@ -428,7 +425,6 @@ if (isElectron && !backendReady.value && window.electronAPI?.waitBackendReady) {
       // API 走同源相对路径（桌面由 guada-app:// 协议代理），无需设置 baseURL
       await ensureThemeReady();
       backendReady.value = true;
-      loadBrowserSettingsWhenReady();
       // 如果当前在加载页，跳回原始目标
       if (router.currentRoute.value.path === "/empty") {
         const redirect = router.currentRoute.value.query.redirect || "/";
@@ -439,9 +435,6 @@ if (isElectron && !backendReady.value && window.electronAPI?.waitBackendReady) {
       backendError.value = data.error || "后端启动失败";
     }
   });
-} else {
-  // 非 Electron（Web 直连）或后端已就绪（刷新场景）：直接加载
-  loadBrowserSettingsWhenReady();
 }
 
 // ── 主题就绪前置（防首帧主题闪烁）──

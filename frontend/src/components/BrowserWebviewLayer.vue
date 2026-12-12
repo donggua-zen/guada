@@ -481,7 +481,7 @@ function handlePointerLockChanged(_event: unknown, data: BrowserPointerLockPaylo
 
 onMounted(() => {
   window.addEventListener('resize', updateHostViewport)
-  // 默认渲染视口由启动流程统一加载（main.js → loadBrowserSettings，browser 分组只拉一次），
+  // 默认渲染视口由启动流程统一加载（MainLayout → loadBootSettings，与其它分组同批只拉一次），
   // 本组件只读 store 现值，不再自己发请求。
   const api = window.electronAPI
   if (!api) return

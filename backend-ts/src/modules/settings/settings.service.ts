@@ -60,6 +60,27 @@ export class SettingsService implements OnModuleInit {
   }
 
   /**
+   * 按分组批量读取（仅用于初始化）：启动期一次带回多个分组，替代逐组请求。
+   * 每组仍走 getGroupSettings，脱敏与单组读取一致。
+   */
+  async getGroupsSettings(rawGroups: string[]): Promise<Record<string, any>> {
+    const seen = new Set<string>();
+    const entries: Array<[string, any]> = [];
+    for (const raw of rawGroups) {
+      const group = raw.trim();
+      if (!group) continue;
+      // 分组名直接拼进设置文件路径（`${group}.json`），只放行安全的名字
+      if (!SETTINGS_GROUP_NAME_RE.test(group)) {
+        throw new BadRequestException(`非法的设置分组名: ${group}`);
+      }
+      if (seen.has(group)) continue;
+      seen.add(group);
+      entries.push([group, await this.getGroupSettings(group)]);
+    }
+    return Object.fromEntries(entries);
+  }
+
+  /**
    * 设置变更时的校验钩子：kbStorageRoot 必须可用（本地绝对路径），
    * 否则整组设置有被反复持久化的风险（前端表单会原样回写）。
    */
@@ -201,6 +222,9 @@ export class SettingsService implements OnModuleInit {
 }
 
 const SPEECH_SECRET_KEY_RE = /(apikey|api_key|secret|token|password)/i;
+
+/** 设置分组名：字母/数字/下划线/连字符（会拼进设置文件路径，不能含分隔符或上跳） */
+const SETTINGS_GROUP_NAME_RE = /^[A-Za-z0-9_-]+$/;
 
 /**
  * 语音设置的密钥脱敏。

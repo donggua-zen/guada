@@ -1,9 +1,8 @@
 <template>
   <div class="global-sidebar flex flex-col h-full sidebar-transparent-bg overflow-hidden">
-    <!-- 标题栏左侧面板 -->
-    <!-- macOS：为系统红绿灯按钮预留左侧空间，避免遮挡 logo/菜单 -->
-    <!-- Windows(Electron)：隐藏——logo/图标按钮已移入 MainLayout 的独立标题栏行 -->
-    <div v-if="!isElectron || isMac" :class="{ 'mac-sidebar-title-padding': isMac && !isFullscreen }">
+    <!-- Windows 与 Web 的品牌/工具入口放回侧栏；macOS 为系统红绿灯预留左侧空间。
+         Linux 仍由独立标题栏承载这些入口。 -->
+    <div v-if="!isElectron || isMac || isWindowsTitlebar" :class="{ 'mac-sidebar-title-padding': isMac && !isFullscreen }">
       <TitlebarLeftPanel />
     </div>
     <!-- 导航菜单 -->
@@ -24,8 +23,8 @@
 
     <!-- 分组模式切换：普通分组 / 按工作目录；右侧快捷操作默认隐藏，hover 本行时显示 -->
     <div class="px-2 pb-1 flex items-center gap-1 group/mode-row">
-      <SegmentedToggle :model-value="sessionGroupStore.groupingMode" :options="groupingModeOptions"
-        variant="ghost" class="flex-1" @update:model-value="handleGroupingModeChange" />
+      <PluginViewSwitch :model-value="sessionGroupStore.groupingMode" :items="groupingModeOptions"
+        size="small" class="ml-2 mr-auto" @update:model-value="handleGroupingModeChange" />
       <div
         class="flex items-center gap-1 shrink-0 opacity-0 pointer-events-none transition-opacity duration-200 group-hover/mode-row:opacity-100 group-hover/mode-row:pointer-events-auto">
         <!-- 全部展开 / 全部收起 -->
@@ -382,7 +381,8 @@ import { isMobileDevice } from '../composables/useDevice'
 import { usePopup } from '../composables/usePopup'
 import { toast } from '@/components/ui/toastService';
 import { useFullscreen } from '../composables/useFullscreen'
-import { Avatar, ScrollContainer, SegmentedToggle } from './ui'
+import { Avatar, ScrollContainer } from './ui'
+import PluginViewSwitch from './plugins/PluginViewSwitch.vue'
 import SessionTitle from './SessionTitle.vue'
 import ThinkingStatus from './chat/ThinkingStatus.vue'
 import DropdownMenu from './ui/DropdownMenu.vue'
@@ -433,6 +433,7 @@ import {
 } from '@vicons/fluent'
 import { MoreHorizontal20Filled, ArrowSync16Regular } from '@vicons/fluent'
 import TitlebarLeftPanel from './TitlebarLeftPanel.vue'
+import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar'
 
 const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 const isMac = isElectron && window.electronAPI?.platform === 'darwin'
@@ -823,7 +824,8 @@ const navItems = computed(() => [
       icon: PuzzlePiece20Regular,
       shortcut: '' as string,
     })),
-])
+  // 个人助理是实验功能：实验室开关关闭时不显示
+  ].filter((item) => item.key !== 'assistant' || layoutStore.labAssistantEnabled))
 
 // 当前激活的 tab（根据路由）
 const currentActiveTab = computed(() => {

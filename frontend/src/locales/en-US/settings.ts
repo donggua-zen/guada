@@ -490,6 +490,7 @@ export default {
       dataManagement: 'Data Management',
       account: 'Account',
       plugins: 'Plugins',
+      lab: 'Lab',
     },
     tabs: {
       general: 'General Settings',
@@ -513,6 +514,13 @@ export default {
       security: 'Security Settings',
       community: 'Feedback / Community',
       policy: 'Command Policy',
+      lab: 'Experimental Features',
+    },
+    lab: {
+      title: 'Experimental Features',
+      hint: 'Experimental features are still being polished: they may be unstable and can change or be removed at any time.',
+      assistantTitle: 'Personal Assistant',
+      assistantDesc: 'Show the "Personal Assistant" entry in the sidebar: a long-term working partner across sessions with its own long-term memory.',
     },
     community: {
       feedback: 'Feedback',

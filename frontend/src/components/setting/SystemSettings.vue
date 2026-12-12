@@ -116,6 +116,9 @@
                             <template v-else-if="currentTabValue === 'mobile-access'">
                                 <MobileAccessSettings />
                             </template>
+                            <template v-else-if="currentTabValue === 'lab'">
+                                <LabSettings />
+                            </template>
                             <template v-else-if="isPluginTab">
                                 <component
                                     :is="activePluginItem?._item.component"
@@ -157,6 +160,7 @@ import ConnectionSettings from './ConnectionSettings.vue'
 import CommandPolicySettings from './CommandPolicySettings.vue'
 import CommunityPanel from './CommunityPanel.vue'
 import MobileAccessSettings from './MobileAccessSettings.vue'
+import LabSettings from './LabSettings.vue'
 import ScrollContainer from '../ui/ScrollContainer.vue'
 
 import {
@@ -182,6 +186,7 @@ import {
     ArrowUpload20Regular,
     AnimalCat24Regular,
     Mic24Regular,
+    Beaker16Regular,
 } from '@vicons/fluent'
 
 import PageHeader from '@/components/PageHeader.vue'
@@ -223,6 +228,7 @@ const groupMap = computed<Record<string, string>>(() => ({
     plugin: t('settings.system.groups.system'),
     profile: t('settings.system.groups.account'),
     security: t('settings.system.groups.account'),
+    lab: t('settings.system.groups.lab'),
 }))
 
 // ── 插件 slots（v2）：把已启用插件的设置页并入侧边栏 ──
@@ -350,6 +356,11 @@ const sidebarItems = computed(() => [
         path: 'security',
         icon: ShieldCheckmark20Regular,
     },
+    {
+        label: t('settings.system.tabs.lab'),
+        path: 'lab',
+        icon: Beaker16Regular,
+    },
 ])
 
 // 单账户：菜单全量显示（原按 role 过滤已移除）
@@ -369,6 +380,8 @@ const groupedSidebarItems = computed(() => {
         t('settings.system.groups.account'),
         // 插件注册的设置页（settings slot）统一归入「插件」分组，不混入系统组
         pluginsGroupLabel,
+        // 实验室：实验功能开关。排在系统组之前，保证「关于」仍是最后一项
+        t('settings.system.groups.lab'),
         t('settings.system.groups.system'),
     ]
     const groups: Record<string, typeof items> = {}

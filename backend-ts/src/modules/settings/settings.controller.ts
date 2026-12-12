@@ -51,12 +51,14 @@ export class SettingsController {
   }
 
   /**
-   * 获取所有设置（合并所有分组，仅用于初始化）
-   * @deprecated 建议使用 getGroupSettings 按分组获取
+   * 获取设置。
+   * 带 `groups`（逗号分隔）：按组批量读取，响应按分组名归档 —— 启动期一次取回多个分组。
+   * 不带：合并固定几组的旧格式，前端已无调用方。
    */
   @Public()
   @Get("settings")
-  async getSettings() {
+  async getSettings(@Query('groups') groups?: string) {
+    if (groups) return this.settingsService.getGroupsSettings(groups.split(','));
     return this.settingsService.getSettings();
   }
 

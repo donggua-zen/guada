@@ -2,13 +2,13 @@
   <!-- 全屏模式下悬浮对话面板（必须在 SidebarLayout 之前确保 #floating-chat 先于 Teleport 挂载） -->
   <FloatingChatPanel />
 
-  <!-- Windows 标题栏行：左 logo/图标按钮，右窗口控制。
-       Mac 无此行（红绿灯悬浮侧栏顶部），Web 无窗口按钮需求 -->
-  <CustomTitlebar v-if="isElectron && !isMac" />
+  <!-- Linux 保留独立标题栏；Windows 自绘按钮并入面板首行，macOS 沿用系统红绿灯。 -->
+  <CustomTitlebar v-if="isElectron && !isMac && !isWindowsTitlebar" />
 
   <SidebarLayout :sidebarVisible="layoutStore.sidebarEffectiveVisible" @update:sidebarVisible="handleSidebarUpdate"
     :sidebarWidth="layoutStore.sidebarWidth" resizable @update:sidebarWidth="layoutStore.setSidebarWidth"
-    :showToggleButton="false" sidebarPosition="left" :z-index="20" class="flex-1">
+    :showToggleButton="false" sidebarPosition="left" :z-index="20" class="flex-1"
+    :class="{ 'windows-integrated-titlebar': isWindowsTitlebar }">
     <template #sidebar>
       <div data-gd-slot="sidebar" class="h-full">
         <GlobalSidebar v-if="!isSettingsRoute" />
@@ -43,6 +43,7 @@ import { apiService } from '@/services/ApiService'
 import { getLocale } from '@/locales'
 import { useSessionEvents } from '@/composables/useSessionEvents'
 import { useSchedulerNotifications } from '@/composables/useSchedulerNotifications'
+import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar'
 import { setPluginToolDisplays } from '@/utils/toolDisplay'
 import SidebarLayout from './ui/SidebarLayout.vue'
 import GlobalSidebar from './GlobalSidebar.vue'
@@ -132,11 +133,9 @@ onMounted(() => {
   // 插件槽（含插件主题注册表）需在主界面即初始化：
   // 否则冷启动落在聊天页时无人触发 init，插件主题会一直 pending 不加载
   usePluginSlots().init()
-  // 外观分组（壁纸/透明度/主题预设/语言）只在这里读一次：语言也由这次响应派生，
-  // 不再由 App.vue 单独拉一份。applyWallpaperSettings 只写 documentElement，不依赖元素存在。
-  layoutStore.loadAppearanceSettings()
-  // 桌宠是独立设置项（pet 分组），启动时单独拉一次并把配置推给主进程
-  layoutStore.loadPetSettings()
+  // 启动设置一次取回：browser / appearance / pet / lab 同批下发，只请求一次。
+  // 语言由 appearance 派生；applyWallpaperSettings 只写 documentElement，不依赖元素存在。
+  layoutStore.loadBootSettings()
 
   loadToolDisplays()
 

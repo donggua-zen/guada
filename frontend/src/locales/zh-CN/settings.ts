@@ -485,6 +485,7 @@ export default {
       dataManagement: '数据管理',
       account: '账户',
       plugins: '插件',
+      lab: '实验室',
     },
     tabs: {
       general: '通用设置',
@@ -508,6 +509,13 @@ export default {
       security: '安全设置',
       community: '反馈/社区',
       policy: '命令策略',
+      lab: '实验功能',
+    },
+    lab: {
+      title: '实验功能',
+      hint: '实验功能还在打磨中，可能不稳定，也可能随时调整或下线。',
+      assistantTitle: '个人助理',
+      assistantDesc: '在侧边栏显示「个人助理」入口：跨会话的长期工作伙伴，带独立的长期记忆。',
     },
     community: {
       feedback: '问题反馈',

@@ -249,11 +249,26 @@ export interface AppearanceGroupSettings {
     contentOpacity?: number
     // 注：桌宠已独立到 `pet` 分组（enabled/opacity/avatarId）。
     // 历史版本存在本组的 floatWidgetEnabled/floatWidgetOpacity 只作为迁移来源，
-    // 由 stores/layout.ts 的 loadPetSettings 读取，不再出现在类型里。
+    // 由 stores/layout.ts 的 applyPetGroup 读取，不再出现在类型里。
     lightThemePreset?: string
     darkThemePreset?: string
     /** 界面语言（前端写、后端只存；随本组一起下发，见 composables/useLanguage） */
     language?: string
+}
+
+/** lab 分组：实验室的实验功能开关（前端写、后端只存；随启动批一起下发） */
+export interface LabGroupSettings {
+    /** 是否显示个人助理入口，缺省 false */
+    assistantEnabled?: boolean
+}
+
+/** 启动期一次取回的设置分组（GET /settings?groups=...），响应按分组名归档 */
+export interface BootSettingsGroups {
+    browser?: Record<string, unknown>
+    /** 与 Record 取交集：pet 的旧键迁移要从本组读历史键（floatWidget*），类型里没有声明 */
+    appearance?: AppearanceGroupSettings & Record<string, unknown>
+    pet?: Record<string, unknown>
+    lab?: LabGroupSettings
 }
 
 /** system 分组：工作目录/上传子目录/知识库存储/对话引擎参数 */

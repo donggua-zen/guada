@@ -8,6 +8,8 @@ export interface SettingsApi {
   /** 分组设置：调用方以泛型给出该组的已知键形状（见 types/service.ts 的 *GroupSettings） */
   fetchGroupSettings<T = Record<string, unknown>>(group: string): Promise<T>;
   updateGroupSettings(group: string, data: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /** 启动期批量读取多个分组（GET /settings?groups=a,b）：一次请求带回，响应按分组名归档 */
+  fetchSettingsGroups<T = Record<string, Record<string, unknown>>>(groups: string[]): Promise<T>;
   fetchWorkspaceBaseDir(): Promise<{ workspaceBaseDir: string | null }>;
   updateWorkspaceBaseDir(workspaceBaseDir: string | null): Promise<{ success: boolean }>;
   /**
@@ -265,6 +267,11 @@ export const settingsApi: SettingsApi = {
 
   async updateGroupSettings(this: ApiContext, group: string, data: Record<string, unknown>) {
     return await this._request<Record<string, unknown>>(`/settings/${group}`, { method: "PUT", data });
+  },
+
+  async fetchSettingsGroups<T = Record<string, Record<string, unknown>>>(this: ApiContext, groups: string[]) {
+    const query = groups.map(encodeURIComponent).join(",");
+    return await this._request<T>(`/settings?groups=${query}`);
   },
 
   async fetchWorkspaceBaseDir(this: ApiContext) {
