@@ -28,6 +28,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   maximizeWindow: () => ipcRenderer.send('window-maximize'),
   closeWindow: () => ipcRenderer.send('window-close'),
   isMaximized: () => ipcRenderer.invoke('is-window-maximized'),
+  onMaximizedChange: (callback: (isMaximized: boolean) => void) => {
+    const listener = (_event: unknown, isMaximized: boolean) => callback(isMaximized)
+    ipcRenderer.on('window-maximized-changed', listener)
+    return () => ipcRenderer.removeListener('window-maximized-changed', listener)
+  },
   // 全屏状态：macOS 原生全屏会隐藏红绿灯，标题栏需据此取消为其预留的左侧留白
   isFullScreen: () => ipcRenderer.invoke('is-window-fullscreen'),
   onFullscreenChange: (callback: (isFullscreen: boolean) => void) => {

@@ -209,8 +209,15 @@ describe('toRelative / fromRelative', () => {
 })
 
 describe('resolveTopReserve', () => {
-  it('Windows / Linux：预留独立标题栏行，内容区不再是拖拽区', () => {
+  it('Linux：预留独立标题栏行，内容区不再是拖拽区', () => {
     expect(resolveTopReserve({ isElectron: true, isMac: false })).toBe(FLOATING_CHAT_TITLEBAR_H)
+  })
+
+  it('Windows：自绘按钮与拖窗区域共用固定40px首行', () => {
+    const reserve = resolveTopReserve({ isElectron: true, isMac: false, isWindows: true })
+    expect(reserve).toBe(40)
+    const anchor = clampAnchor({ x: 0, y: 0 }, S(430, 700), DESKTOP, reserve)
+    expect(anchor.y - 700).toBe(FLOATING_CHAT_MARGIN + reserve)
   })
 
   it('macOS：无独立标题栏行，预留内容首行（那一行保留 drag-region）', () => {
@@ -221,7 +228,7 @@ describe('resolveTopReserve', () => {
     expect(resolveTopReserve({ isElectron: false, isMac: false })).toBe(0)
   })
 
-  it('mac 预留比 Windows 标题栏高（内容首行 40 > h-9）', () => {
+  it('内容首行比 Linux 独立标题栏高（40 > h-9）', () => {
     expect(FLOATING_CHAT_CONTENT_DRAG_ROW_H).toBeGreaterThan(FLOATING_CHAT_TITLEBAR_H)
   })
 

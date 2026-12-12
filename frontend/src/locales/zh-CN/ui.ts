@@ -116,6 +116,10 @@ export default {
 
   // ── 标题栏 ──
   titlebar: {
+    minimize: '最小化',
+    maximize: '最大化',
+    restoreWindow: '还原窗口',
+    closeWindow: '关闭窗口',
     searchSession: '搜索会话',
     debugTools: '调试工具',
     devConsole: '开发者控制台',

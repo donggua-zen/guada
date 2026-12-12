@@ -143,6 +143,7 @@ export interface ElectronAPI {
   maximizeWindow: () => void
   closeWindow: () => void
   isMaximized: () => Promise<boolean>
+  onMaximizedChange: (callback: (isMaximized: boolean) => void) => () => void
   isFullScreen: () => Promise<boolean>
   onFullscreenChange: (callback: (isFullscreen: boolean) => void) => void
   setWindowControlsColor: (colors: { symbolColor: string }) => void

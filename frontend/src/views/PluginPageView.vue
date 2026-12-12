@@ -1,5 +1,8 @@
 <template>
   <div data-gd-slot="plugin-page" class="h-full w-full overflow-hidden flex flex-col">
+    <!-- 插件全页由宿主保障 Windows 拖窗与窗口按钮，不依赖插件自行实现。 -->
+    <PageHeader v-if="isWindowsTitlebar" />
+    <div class="flex-1 min-h-0 overflow-hidden flex flex-col">
     <div v-if="!target" class="flex-1 flex flex-col items-center justify-center gap-2 text-sm text-(--gd-color-text-gray)">
       <span>{{ t('plugins.pageView.missing') }}</span>
       <span class="text-xs opacity-70">{{ pluginId }}{{ slotKey ? ':' + slotKey : '' }}</span>
@@ -13,6 +16,7 @@
       :key="resolved.pluginId + ':' + resolved.component"
       v-bind="resolved.slotProps"
     />
+    </div>
   </div>
 </template>
 
@@ -24,6 +28,8 @@ import { useI18n } from 'vue-i18n'
 import { usePluginSlots } from '@/stores/pluginSlots'
 import { usePluginHost } from '@/services/plugin-host'
 import { buildSlotProps } from '@/utils/pluginSlotProps'
+import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar'
+import PageHeader from '@/components/PageHeader.vue'
 
 /**
  * 插件全页工作台（v3 `main` slot）

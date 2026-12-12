@@ -1,12 +1,10 @@
 <template>
-  <!-- 空白处充当窗口拖拽区**仅限 macOS**（与 WorkspaceSidebar 的 isMacDragRegion 同一规则）：
-       mac 没有 CustomTitlebar 那一行，内容首行必须能拖窗口；Windows/Linux 已由 h-9 的
-       CustomTitlebar 整行承担拖拽，这里再挂一次是重复实现——拖会话标题栏会意外拖走窗口，
-       且 Electron 拖拽区按布局算、不看层叠顺序，浮窗盖在这行上时会收不到鼠标事件。
-       注：这不是 platform-win 特判，Web 下 app-region 本就无效，isMac 即为唯一需要的条件。 -->
-  <div data-gd-slot="titlebar" class="flex items-center justify-between gap-2 h-10"
+  <!-- Windows/macOS 的内容首行承担拖窗；交互槽必须 no-drag。
+       Windows 自绘窗口按钮作为真实 flex 子项，只在最右侧标题行显示。 -->
+  <div data-gd-slot="titlebar" class="flex items-center justify-between gap-2 h-10 shrink-0"
     :class="{
-      'drag-region': isMac,
+      'drag-region': isMac || isWindowsTitlebar,
+      'windows-titlebar-row': isWindowsTitlebar,
       'mac-sidebar-collapsed-padding': isMac && !layoutStore.sidebarEffectiveVisible && !isFullscreen,
     }">
     <!-- 左侧：侧边栏切换按钮 -->
@@ -23,19 +21,23 @@
       </slot>
       <!-- 标题后缀操作区（紧跟标题）：no-drag 收在组件内部，
            否则落在 .drag-region 上会被 Electron 当作窗口拖拽区、点击不生效 -->
-      <div v-if="$slots['title-actions']" class="flex items-center shrink-0 ml-1 no-drag">
+      <div v-if="$slots['title-actions']" class="flex items-center min-w-0 ml-1 no-drag overflow-hidden">
         <slot name="title-actions" />
       </div>
     </div>
 
     <!-- 右侧：操作按钮组 -->
-    <div class="flex items-center justify-end min-w-10 gap-2 no-drag mr-3">
+    <div class="flex items-center justify-end shrink-0 min-w-10 no-drag"
+      :class="isWindowsTitlebar ? 'gap-0.5 mr-2' : 'gap-2 mr-3'">
       <slot name="actions" />
+      <WindowControls v-if="!hideWindowControls" />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar'
+import WindowControls from './WindowControls.vue'
 import { useLayoutStore } from '@/stores/layout'
 import { useI18n } from 'vue-i18n'
 import LeftBarIcon from '@/assets/icons/misc/left-bar.svg?component'
@@ -52,13 +54,15 @@ const { isFullscreen } = useFullscreen()
 /**
  * 页面通用标题栏组件
  * 提供侧边栏切换、标题展示和操作按钮插槽
- * （Electron 窗口控制按钮统一由 MainLayout 的 CustomTitlebar 承载）
+ * Windows 自绘按钮直接占据右侧布局空间，无测量避让。
  */
 const layoutStore = useLayoutStore()
 
 defineProps<{
   title?: string
   hideSidebarToggle?: boolean
+  /** 聊天工作区展开时由右侧工具栏承载，避免出现两组窗口按钮。 */
+  hideWindowControls?: boolean
 }>()
 </script>
 

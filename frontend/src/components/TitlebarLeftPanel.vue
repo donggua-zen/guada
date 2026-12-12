@@ -1,5 +1,5 @@
 <template>
-  <div class="flex items-center px-2 h-10 select-none drag-region shrink-0">
+  <div class="flex items-center px-2 h-10 select-none drag-region shrink-0" :class="{ 'titlebar-left--compact': compact }">
     <div class="flex items-center h-full no-drag">
       <!-- macOS 下红绿灯占用左上角，隐藏 logo 与文案为侧边栏腾出空间；
            移动端省掉 logo/文案/更新胶囊的宽度，保证搜索等按钮不被挤出视口 -->
@@ -80,6 +80,9 @@ import { useAuthStore } from '@/stores/auth'
 import { useUpdateStore } from '@/stores/update'
 const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 const isMac = isElectron && window.electronAPI?.platform === 'darwin'
+
+// 仅独立 Windows 标题栏启用；主侧栏和其他平台保留原来的密度。
+defineProps<{ compact?: boolean }>()
 
 const authStore = useAuthStore()
 const updateStore = useUpdateStore()
@@ -221,6 +224,17 @@ onUnmounted(() => {
   outline: none;
   font-family: inherit;
   white-space: nowrap;
+}
+
+/* 与 Windows 右侧窗控统一命中盒、间距和圆角，图标仍为 16px。 */
+.titlebar-left--compact .titlebar-menu-btn {
+  width: 28px;
+  height: 28px;
+  justify-content: center;
+  padding: 6px;
+  margin: 0 1px;
+  box-sizing: border-box;
+  border-radius: 8px;
 }
 
 .titlebar-menu-btn:hover {

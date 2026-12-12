@@ -22,7 +22,7 @@ export const FLOATING_CHAT_MIN_H = 320
 export const FLOATING_CHAT_DEFAULT_W = 430
 export const FLOATING_CHAT_DEFAULT_H = 700
 /**
- * Windows/Linux 顶部自定义标题栏行高度（CustomTitlebar 为 h-9）。
+ * Linux 顶部独立标题栏行高度（CustomTitlebar 为 h-9）。
  * 面板不得越过它，否则会盖住窗口控制按钮。
  */
 export const FLOATING_CHAT_TITLEBAR_H = 36
@@ -33,20 +33,12 @@ export const FLOATING_CHAT_TITLEBAR_H = 36
 export const FLOATING_CHAT_CONTENT_DRAG_ROW_H = 40
 
 /**
- * 顶部禁入带高度：面板、悬浮球、恢复条都不得压住窗口拖拽区。
- *
- * 这一条不是美观问题而是功能问题：Electron 的拖拽区按**布局**计算，不看层叠顺序
- * （`-webkit-app-region: drag` 的元素即使被别的元素盖住，那片区域照样拖窗口）。
- * 浮窗一旦被拖进那条带子里，它自己的鼠标事件就再也收不到 —— 抓手拖不动，
- * 只剩窗口被拖走，表现为「拖上去就回不来了」。
- *
- * - Windows/Linux：有独立标题栏行（h-9）承担拖拽，内容区不再有拖拽区
- * - macOS：无独立标题栏行，内容首行（h-10）承担拖拽
- * - Web：`-webkit-app-region` 无效，无需预留
+ * 顶部禁入带：Electron drag 区按布局命中，不按 z-index 命中；浮窗盖住后会收不到鼠标事件。
+ * Windows/macOS：40px 内容首行承担拖窗；Linux 保留 36px 独立栏。
  */
-export function resolveTopReserve(platform: { isElectron: boolean; isMac: boolean }): number {
+export function resolveTopReserve(platform: { isElectron: boolean; isMac: boolean; isWindows?: boolean }): number {
   if (!platform.isElectron) return 0
-  return platform.isMac ? FLOATING_CHAT_CONTENT_DRAG_ROW_H : FLOATING_CHAT_TITLEBAR_H
+  return platform.isMac || platform.isWindows ? FLOATING_CHAT_CONTENT_DRAG_ROW_H : FLOATING_CHAT_TITLEBAR_H
 }
 
 export interface FloatingSize {

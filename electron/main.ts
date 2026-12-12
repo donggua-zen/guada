@@ -2146,14 +2146,10 @@ function createWindow() {
     height: 800,
     minWidth: 800,
     minHeight: 600,
-    // 不用 frame: false —— 完全无边框会移除原生 caption，丢失 Win11 贴靠布局
-    // （snap layouts）、贴靠键盘动画等 DWM 能力；hidden 保留不可见原生标题栏，
-    // 自绘标题栏照常覆盖其上
-    titleBarStyle: "hidden", // Windows：隐藏但保留原生 caption；macOS：隐藏红绿灯栏
-    // Windows：原生窗口按钮（Win11 贴靠布局 flyout 的前提）。overlay 底色全透明，
-    // 去掉系统灰底，按钮符号直接画在主题标题栏上；
-    // 符号色由渲染进程按主题经 IPC（titlebar-overlay-color）同步，高度来自 TITLEBAR_HEIGHT
-    titleBarOverlay: {
+    // 保持现有 hidden 与原生边缘配置，不设置 frame:false。
+    // Windows 只关闭 overlay 按钮，由面板内 DOM 控件承载；Linux 保持原生 overlay。
+    titleBarStyle: "hidden",
+    titleBarOverlay: process.platform === "win32" ? false : {
       color: "#00000000",
       symbolColor: "#ffffff",
       height: TITLEBAR_HEIGHT,
@@ -2284,6 +2280,14 @@ function createWindow() {
   };
   mainWindow.on("enter-full-screen", () => sendFullscreenState(true));
   mainWindow.on("leave-full-screen", () => sendFullscreenState(false));
+
+  // 双击拖动区、系统快捷键、拖动还原也会改变最大化状态，不能只在点击按钮后更新。
+  const sendMaximizedState = () => {
+    if (mainWindow && !mainWindow.isDestroyed())
+      mainWindow.webContents.send("window-maximized-changed", mainWindow.isMaximized());
+  };
+  mainWindow.on("maximize", sendMaximizedState);
+  mainWindow.on("unmaximize", sendMaximizedState);
 
   mainWindow.on("closed", () => {
     // 清理窗口管理器
@@ -2873,11 +2877,12 @@ function setupIpcHandlers() {
     return mainWindow?.isFullScreen() || false;
   });
 
-  // 主题切换时同步 Windows 原生窗口按钮（titleBarOverlay）配色；
-  // height 用常量兜底重申（渲染层只传配色，不传高度）
+  // 主题切换时仅 Linux 仍可能使用原生 overlay；Windows 已关闭 overlay。
   ipcMain.on(
     "titlebar-overlay-color",
     (_e, c: { color?: string; symbolColor?: string; height?: number }) => {
+      // Windows 已关闭 overlay，忽略旧渲染进程的调色消息，避免调用禁用的 API。
+      if (process.platform !== "linux") return;
       if (c && typeof c === "object")
         mainWindow?.setTitleBarOverlay({ color: "#00000000", height: TITLEBAR_HEIGHT, ...c });
     },

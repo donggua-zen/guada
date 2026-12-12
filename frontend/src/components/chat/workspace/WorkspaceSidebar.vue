@@ -1,17 +1,13 @@
 <template>
     <div class="workspace-sidebar h-full flex flex-col relative">
-        <!-- 顶部工具栏：资源管理器按钮 + 浏览器标签 + 窗口控制。
-             空白处充当窗口拖拽区**仅限 macOS**：mac 没有独立标题栏行，内容首行必须能拖窗口；
-             Windows/Linux 已有 CustomTitlebar 那一整行预留标题区，这里再挂一个拖拽区是多余的，
-             而且 Electron 的拖拽区按布局计算、不看层叠顺序——浮窗/弹窗盖在这些空白处上会收不到
-             鼠标事件，反而把窗口拖走。 -->
-        <div
+        <!-- 面板首行空白可拖窗，自绘窗口按钮直接参与布局。 -->
+        <div data-gd-window-titlebar
             class="flex items-center h-10 shrink-0 border-b border-(--gd-color-surface-border) dark:border-[#2e3035]"
-            :class="{ 'drag-region': isMacDragRegion }">
+            :class="{ 'drag-region': isContentDragRegion, 'windows-titlebar-row': isWindowsTitlebar }">
             <!-- 所有类型标签统一一行（文件 / 浏览器 / Git 审阅） -->
 
             <!-- 标签栏（可横向滚动）+ 新建按钮（固定，不随标签滚出视野） -->
-            <div v-if="props.sessionId" class="flex items-center min-w-0">
+            <div v-if="props.sessionId" class="flex items-center min-w-0 overflow-hidden">
                 <div ref="tabBarRef"
                     class="flex items-center min-w-0 overflow-x-auto no-drag browser-tabs-scroll"
                     @wheel="onTabBarWheel">
@@ -116,6 +112,7 @@
                     <span class="w-4 h-4"><FullScreenMaximize16Regular v-if="!layoutStore.workspaceFullscreen" />
                         <ArrowMinimize16Regular v-else /></span>
                 </button>
+            <WindowControls class="mr-2" />
         </div>
         <!-- 内容区：主内容（左）+ 目录树（右，目录树已归入 FilePreviewPanel 的 pane2） -->
         <div class="flex-1 min-h-0 flex overflow-hidden">
@@ -194,6 +191,8 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onUnmounted, nextTick } from 'vue';
+import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar';
+import WindowControls from '@/components/WindowControls.vue';
 import { useI18n } from 'vue-i18n';
 import { apiService, type FileChangeEvent } from '@/services/ApiService';
 import { Branch20Regular, Pulse20Regular, Bot20Regular, PeopleTeam20Regular, Flowchart20Regular, ArrowMinimize16Regular, FullScreenMaximize16Regular, Chat16Regular, Code20Regular, Notepad20Regular, Add16Regular, Dismiss12Regular, DataUsage20Regular, ChatMultiple20Regular } from '@vicons/fluent';
@@ -339,8 +338,8 @@ function isSubAgentRunning(tabKey: string): boolean {
 // 检测是否为 Electron 环境
 const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined;
 
-/** 工具栏空白处是否当窗口拖拽区：仅 macOS（无独立标题栏行，见模板注释） */
-const isMacDragRegion = isElectron && window.electronAPI?.platform === 'darwin';
+// Windows/macOS 无独立标题栏，首行空白处承担拖窗。
+const isContentDragRegion = isWindowsTitlebar || (isElectron && window.electronAPI?.platform === 'darwin');
 
 // 浏览器 webview store（用于预览占位与文件预览互斥）
 const browserStore = useBrowserWebviewStore();

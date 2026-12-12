@@ -88,7 +88,8 @@
             <div ref="paneContentRef" class="chat-pane-content"
               style="position: relative; height: 100%; display: flex; flex-direction: column;">
               <!-- 页面标题栏 -->
-              <PageHeader :title="mainSession?.title || ''">
+              <PageHeader :title="mainSession?.title || ''"
+                :hide-window-controls="!!(layoutStore.workspaceVisible && mainSession && mainSession.id === routeSessionId)">
                 <!-- 标题后缀操作区：更多操作紧跟标题（不再随右侧操作组右对齐） -->
                 <template #title-actions>
                   <AssistantHeaderActions
@@ -137,7 +138,7 @@
                           <!-- WindowsExplorer / Finder 是 <img>（尺寸走 font-size），VsCode 是 <svg>（走 w/h） -->
                           <component :is="openWithCurrent.icon" class="w-5 h-5" style="font-size: 20px" />
                         </div>
-                      <div v-tooltip:bottom="t('chat.workspace.openWith')" ref="openWithBtnRef" class="header-icon-btn" style="padding: 4px 2px"
+                      <div v-tooltip:bottom="t('chat.workspace.openWith')" ref="openWithBtnRef" class="header-icon-btn header-chevron-btn" style="padding: 4px 2px"
                           @click="openWithMenuVisible = !openWithMenuVisible">
                           <ChevronDown16Regular class="w-3.5 h-3.5" />
                         </div>
@@ -155,7 +156,7 @@
                   <!-- 概览面板开关（常驻，不自动隐藏）：点击展开/收起；激活态=面板展示中 -->
                   <div v-if="mainSession" v-tooltip:bottom="overviewPanelShown ? t('chat.workspace.collapseOverview') : t('chat.workspace.openOverview')" class="header-icon-btn" :class="{ active: overviewPanelShown }" data-overview-pin
                       @click="overviewPanelShown ? handleOverviewCollapse() : handleOverviewRestore()">
-                      <AppsListDetail20Regular class="w-5 h-5" />
+                      <HeaderOverview class="w-4 h-4" />
                     </div>
                   <!-- v3：插件侧栏面板入口（仅当有插件注册 conversation.side.panel 时出现） -->
                   <div v-if="mainSession && pluginPanelsList.length" v-tooltip:bottom="pluginPanelOpen ? t('plugins.sidePanel.close') : t('plugins.sidePanel.open')" class="header-icon-btn" :class="{ active: pluginPanelOpen }"
@@ -165,7 +166,7 @@
                   <!-- 工作目录切换 -->
                   <div v-if="mainSession?.id" v-tooltip:bottom="layoutStore.workspaceVisible ? t('chat.header.closeWorkspace') : t('chat.header.openWorkspace')" class="header-icon-btn" :class="{ active: layoutStore.workspaceVisible }"
                     @click="layoutStore.toggleWorkspace()">
-                    <PanelRightExpand20Filled class="w-5 h-5" />
+                    <HeaderWorkspacePanel :expanded="layoutStore.workspaceVisible" class="w-4 h-4" />
                   </div>
                 </template>
               </PageHeader>
@@ -312,10 +313,12 @@ import PageHeader from "@/components/PageHeader.vue";
 import DropdownMenu from "@/components/ui/DropdownMenu.vue";
 import DropdownMenuItem from "@/components/ui/DropdownMenuItem.vue";
 import {
-  PanelRightExpand20Filled, AppsListDetail20Regular, ChevronDown16Regular, MoreHorizontal24Regular, Dismiss24Regular,
+  ChevronDown16Regular, MoreHorizontal24Regular, Dismiss24Regular,
   Delete16Regular, Copy16Regular, Dismiss16Regular, PuzzlePiece20Regular,
   ArrowAutofitWidth20Regular, Add16Regular,
 } from "@vicons/fluent";
+import HeaderOverview from '@/components/icons/HeaderOverview.vue';
+import HeaderWorkspacePanel from '@/components/icons/HeaderWorkspacePanel.vue';
 import { VsCode, WindowsExplorer, Finder, SystemTerminal } from "@/components/icons";
 
 import { useStorage } from '@vueuse/core';

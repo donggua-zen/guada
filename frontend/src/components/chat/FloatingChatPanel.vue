@@ -46,6 +46,7 @@ import { useRoute } from 'vue-router'
 import { Chat16Regular, Dismiss16Regular } from '@vicons/fluent'
 import { useLayoutStore } from '@/stores/layout'
 import { useSessionStore } from '@/stores/session'
+import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar'
 import { NEW_SESSION_ID } from '@/constants'
 import {
   FLOATING_CHAT_DEFAULT_H,
@@ -72,7 +73,7 @@ const { viewport } = useFloatingChatViewport()
 const isElectron = typeof window !== 'undefined' && !!window.electronAPI
 const isMac = isElectron && window.electronAPI?.platform === 'darwin'
 /** 顶部禁入带：压住窗口拖拽区会让浮窗收不到鼠标事件（见 resolveTopReserve） */
-const reserveTop = computed(() => resolveTopReserve({ isElectron, isMac }))
+const reserveTop = computed(() => resolveTopReserve({ isElectron, isMac, isWindows: isWindowsTitlebar }))
 
 const panelRef = ref<HTMLElement | null>(null)
 const isDragging = ref(false)

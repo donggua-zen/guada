@@ -1,8 +1,9 @@
 <template>
   <div class="startup-loading">
-    <!-- 36px 拖拽条：与画布同色浑然一体，仅承担窗口拖拽；
-         右上角窗口按钮由 Windows 原生 titleBarOverlay 绘制 -->
-    <div class="startup-dragbar"></div>
+    <!-- Windows 为自绘按钮预留 40px，其他平台保留 36px 拖拽条。 -->
+    <div class="startup-dragbar" :class="{ 'startup-dragbar--win': isWindows }">
+      <WindowControls />
+    </div>
 
     <main class="startup-stage">
       <!-- 加载视图 -->
@@ -44,14 +45,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { fixFrontendAssetUrl } from '@/utils/url'
-import { useTheme } from '@/composables/useTheme'
 import { backendError } from '@/composables/useBackendStatus'
+import WindowControls from '@/components/WindowControls.vue'
 
 const { t } = useI18n()
-const { isDark } = useTheme()
+const isWindows = window.electronAPI?.platform === 'win32'
 
 // 直接读全局后端状态：main.js 在超时（60s）/启动失败时写入 backendError，
 // 此处自动切换为错误视图
@@ -68,17 +69,7 @@ const hintTimer = setTimeout(() => {
 }, 8000)
 onUnmounted(() => clearTimeout(hintTimer))
 
-// 拖拽条上不再挂 CustomTitlebar，需在此按暗/浅（而非主题）同步窗口按钮符号色，
-// 避免浅色画布上默认白色符号不可见
-function syncWindowControlsColor(): void {
-  if (window.electronAPI?.platform !== 'win32') return
-  window.electronAPI?.setWindowControlsColor?.({
-    symbolColor: isDark.value ? '#ffffff' : '#000000',
-  })
-}
-
 onMounted(() => {
-  syncWindowControlsColor()
   window.electronAPI
     ?.getAppInfo()
     .then((info) => {
@@ -86,8 +77,6 @@ onMounted(() => {
     })
     .catch(() => {})
 })
-
-watch(isDark, syncWindowControlsColor)
 
 function retry(): void {
   window.location.reload()
@@ -103,6 +92,11 @@ function retry(): void {
    同款先例见 style.css 壁纸遮罩层。 */
 
 .startup-loading {
+  /* 子组件窗控使用局部色值，不随异步自定义主题变化。 */
+  --window-control-color: #909399;
+  --window-control-hover-bg: rgba(0, 0, 0, 0.06);
+  --window-control-hover-color: #222222;
+  --window-control-focus-color: #fb7299;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -110,11 +104,19 @@ function retry(): void {
   color: #222222;
 }
 
-/* 高度与 electron/main.ts 的 TITLEBAR_HEIGHT 对应，两侧需同步修改 */
+/* Linux/macOS 保留原有拖拽条高度；Windows 容纳自绘窗口按钮。 */
 .startup-dragbar {
   height: 36px;
   flex-shrink: 0;
   -webkit-app-region: drag;
+}
+
+.startup-dragbar--win {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 8px;
+  height: 40px;
 }
 
 .startup-stage {
@@ -233,6 +235,9 @@ function retry(): void {
 /* ── 暗色：仅按 html.dark 门控切换写死色值 ── */
 
 .dark .startup-loading {
+  --window-control-color: #909399;
+  --window-control-hover-bg: rgba(255, 255, 255, 0.09);
+  --window-control-hover-color: #d3d3d3;
   background: #222222;
   color: #d3d3d3;
 }

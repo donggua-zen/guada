@@ -116,6 +116,10 @@
 
   // ── 标题栏 ──
   titlebar: {
+    minimize: 'Minimize',
+    maximize: 'Maximize',
+    restoreWindow: 'Restore Window',
+    closeWindow: 'Close Window',
     searchSession: 'Search Sessions',
     debugTools: 'Debug Tools',
     devConsole: 'Developer Console',
