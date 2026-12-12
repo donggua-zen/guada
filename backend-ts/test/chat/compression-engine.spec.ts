@@ -11,9 +11,14 @@
  *   写经 dataSource 窄接口（引擎不读 store）
  * - 4a：一级裁剪后二级摘要输入中被裁剪消息还原原文（前缀缓存命中）
  */
-import { CompressionEngine, SummaryMode } from '../../src/modules/chat/compaction/compression-engine';
+import {
+  CompressionEngine,
+  MIN_RETAINED_MESSAGES,
+  SummaryMode,
+} from '../../src/modules/chat/compaction/compression-engine';
 import { CompactionCancelledError } from '../../src/modules/chat/compaction/compaction-cancelled.error';
 import { toolPairingBalancedBefore } from '../../src/modules/chat/compaction/tool-pairing';
+import { TokenMeterService } from '../../src/modules/chat/token-meter.service';
 import type { Turn, Message, ContentBlock } from '../../src/common/types/conversation.types';
 
 /// <reference types="jest" />
@@ -304,6 +309,139 @@ describe('CompressionEngine', () => {
       });
       expect(result.compacted).toBe(false);
       expect(result.skipReason).toBe('no-summary-provider');
+    });
+  });
+
+  describe('强制路径不依赖估算（溢出恢复）', () => {
+    // 事故回归（等比缩小）：上游报告 900K，本地估算只有约 100 —— 差额是估算器看不到的内容。
+    // 保留预算被 maxRetain 压到 47.5K，仍大于整段历史 → 旧口径边界 0 → 空跑。
+    const incident = {
+      requestTokens: 900_000,
+      contextWindow: 979_000,
+      triggerRatio: 0.9,
+      retainRatio: 0.4,
+      summaryInputBudgetTokens: 948_000,
+      force: true,
+      summaryProvider: { generate: async () => ({ summary: 's' }) },
+    };
+
+    it('trigger=overflow：上游已确认溢出，保留预算不再拦路，遮蔽到尾部', async () => {
+      const history = makeMessages(40);
+      const { ds, compacted } = createDataSource();
+      const result = await createEngine().execute('s1', {
+        ...incident,
+        trigger: 'overflow',
+        messages: history,
+        dataSource: ds as any,
+      });
+      expect(result.compacted).toBe(true);
+      expect(history.length - (result.shadowedCount ?? 0)).toBeLessThanOrEqual(
+        MIN_RETAINED_MESSAGES,
+      );
+      expect(compacted.length).toBe(1);
+    });
+
+    it('手动强制：占用已过触发线而估算给不出可遮蔽区间 → 同样遮蔽到尾部', async () => {
+      const history = makeMessages(40);
+      const { ds, compacted } = createDataSource();
+      const result = await createEngine().execute('s1', {
+        ...incident,
+        trigger: 'manual',
+        messages: history,
+        dataSource: ds as any,
+      });
+      expect(result.compacted).toBe(true);
+      expect(history.length - (result.shadowedCount ?? 0)).toBeLessThanOrEqual(
+        MIN_RETAINED_MESSAGES,
+      );
+      expect(compacted.length).toBe(1);
+    });
+
+    it('手动强制：占用未过触发线时保持配置比例（不压到尾部）', async () => {
+      const history = makeMessages(40);
+      const { ds } = createDataSource();
+      const result = await createEngine().execute('s1', {
+        messages: history,
+        requestTokens: 150,
+        contextWindow: 1_000_000,
+        retainRatio: 0.4,
+        force: true,
+        trigger: 'manual',
+        summaryProvider: { generate: async () => ({ summary: 's' }) },
+        dataSource: ds as any,
+      });
+      expect(result.compacted).toBe(true);
+      expect(history.length - (result.shadowedCount ?? 0)).toBeGreaterThan(
+        MIN_RETAINED_MESSAGES,
+      );
+    });
+
+    it('自动路径：占用已过触发线但估算给不出可遮蔽区间 → 维持空跑（不越权压到尾部）', async () => {
+      const history = makeMessages(40);
+      const { ds } = createDataSource();
+      const result = await createEngine().execute('s1', {
+        messages: history,
+        requestTokens: incident.requestTokens,
+        contextWindow: incident.contextWindow,
+        triggerRatio: incident.triggerRatio,
+        retainRatio: incident.retainRatio,
+        summaryInputBudgetTokens: incident.summaryInputBudgetTokens,
+        summaryProvider: incident.summaryProvider,
+        dataSource: ds as any,
+      });
+      expect(result.compacted).toBe(false);
+      expect(result.skipReason).toBe('retain-budget-exceeds-history');
+    });
+
+    it('估算计入回放载荷后，同一份视图在自动路径上就能找到可压区间', async () => {
+      // 文本极小、每条 assistant 带 45K 字符回放密文：上游报告 920,982
+      const engine = new CompressionEngine(
+        new TokenMeterService({
+          countTextTokens: async (_model: string, text: string) => text.length,
+        } as any),
+      );
+      const history: Message[] = [];
+      for (let i = 0; i < 20; i++) {
+        history.push({ ...makeMessages(1)[0], id: `u${i}` });
+        history.push({
+          id: `a${i}`,
+          role: 'assistant',
+          kind: 'model',
+          source: { kind: 'model', provider: 'test', model: 'm' },
+          metadata: {
+            reasoningItems: [
+              { item: { type: 'reasoning', encrypted_content: 'X'.repeat(45_000) } },
+            ],
+          },
+          content: [{ type: 'text', text: 'ok' }],
+        });
+      }
+      const base = {
+        messages: history,
+        requestTokens: 920_982,
+        contextWindow: 979_000,
+        triggerRatio: 0.9,
+        retainRatio: 0.4,
+        summaryInputBudgetTokens: 948_000,
+        summaryProvider: { generate: async () => ({ summary: 's' }) },
+      };
+
+      const autoDs = createDataSource();
+      const auto = await engine.execute('s1', { ...base, dataSource: autoDs.ds as any });
+      expect(auto.compacted).toBe(true);
+      expect(auto.shadowedCount).toBeGreaterThan(0);
+
+      const overflowDs = createDataSource();
+      const overflow = await engine.execute('s1', {
+        ...base,
+        force: true,
+        trigger: 'overflow',
+        dataSource: overflowDs.ds as any,
+      });
+      expect(overflow.compacted).toBe(true);
+      expect(history.length - (overflow.shadowedCount ?? 0)).toBeLessThanOrEqual(
+        MIN_RETAINED_MESSAGES,
+      );
     });
   });
 

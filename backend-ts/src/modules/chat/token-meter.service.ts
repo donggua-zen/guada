@@ -18,6 +18,7 @@
 import { Injectable } from '@nestjs/common';
 import { TokenizerService } from '../../common/utils/tokenizer.service';
 import { kbRefsToText } from '../../common/utils/kb-ref.util';
+import { readReplayPayloadTexts } from '../llm-core/thinking/reasoning-relay';
 import type {
   Message,
   Turn,
@@ -86,15 +87,24 @@ export class TokenMeterService {
     return this.tokenizer.countTextTokens(modelName, text, useCache);
   }
 
-  /** 单消息估算（逐块累计） */
+  /** 单消息估算（逐块累计；assistant 另计思考回放载荷） */
   private async estimateMessage(
     modelName: string,
     msg: Message,
   ): Promise<number> {
-    if (!Array.isArray(msg.content) || msg.content.length === 0) return 0;
     let total = 0;
-    for (const block of msg.content) {
-      total += await this.countBlock(modelName, block);
+    if (Array.isArray(msg.content)) {
+      for (const block of msg.content) {
+        total += await this.countBlock(modelName, block);
+      }
+    }
+    // OpenAI Responses 的思考回放载荷挂在 metadata 上（不是 content 块），请求组装器
+    // 会原样发出：不计的话本地估算与上游报告的占用差出整段密文，压缩会认为没有东西可压。
+    // 载荷不可变、每次全量重建快照都会重算 → 走分词缓存（按文本哈希做键，不存在改写后失效）
+    if (msg.role === 'assistant') {
+      for (const text of readReplayPayloadTexts(msg)) {
+        total += await this.tokenizer.countTextTokens(modelName, text, true);
+      }
     }
     return total;
   }

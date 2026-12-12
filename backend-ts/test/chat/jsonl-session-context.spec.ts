@@ -13,6 +13,7 @@
  */
 import { JsonlSessionContext } from '../../src/modules/chat/jsonl-session-context';
 import { turnApprovalMemory } from '../../src/common/services/turn-approval-memory';
+import { TokenMeterService } from '../../src/modules/chat/token-meter.service';
 import type { Message } from '../../src/common/types/conversation.types';
 
 /// <reference types="jest" />
@@ -763,6 +764,42 @@ describe('JsonlSessionContext 上下文占用锚点', () => {
     // heuristicNow = 150，锚点即该消息本身 → heuristicAtAnchor = 150 → 700
     expect(await ctx.getTokenCount()).toBe(700);
   });
+
+  it('回放载荷计入逐消息估算：perMessageTokens 与纯启发式口径的 getTokenCount 都含 encrypted_content', async () => {
+    const session = makeSession();
+    // 模型可思考且消息身份一致 → reasoning 策略保留 metadata.reasoningItems
+    // （快照视图即请求组装器实际发出的内容）
+    session.model.thinkingEfforts = ['low'];
+    // 夹具按方法名合并替身：这里用真实估算器逐个方法覆盖（分词按字符数，隔离 tiktoken）
+    const realMeter = new TokenMeterService({
+      countTextTokens: async (_model: string, text: string) => text.length,
+    } as any);
+    const { ctx, messageStore } = createContext({
+      session,
+      tokenMeter: {
+        estimatePerMessage: realMeter.estimatePerMessage.bind(realMeter),
+        estimateMessages: realMeter.estimateMessages.bind(realMeter),
+        estimateTextTokens: realMeter.estimateTextTokens.bind(realMeter),
+      },
+    });
+    await ctx.initialize();
+    messageStore.loadContext.mockResolvedValue([
+      makeMsg('u1', 'user'),
+      makeMsg('a1', 'assistant', {
+        metadata: {
+          reasoningItems: [
+            { item: { type: 'reasoning', encrypted_content: 'E'.repeat(1000) } },
+          ],
+        },
+      }),
+    ]);
+    await ctx.getHistory(); // 建快照
+
+    const per = await ctx.getPerMessageTokens();
+    expect(per[1] - per[0]).toBe(1000);
+    // 无 usage 锚点 → 纯启发式口径：视图文本 2 + 密文 1000（另加 prelude）
+    expect(await ctx.getTokenCount()).toBeGreaterThan(1000);
+  });
 });
 
 describe('JsonlSessionContext 压缩配置档位', () => {
@@ -782,7 +819,7 @@ describe('JsonlSessionContext 压缩配置档位', () => {
     });
   });
 
-  it('旧 summaryMode=disabled → OFF 档（enabled=false）；无配置 → 默认档（保守）', async () => {
+  it('旧 summaryMode=disabled → OFF 档（enabled=false）；无配置 → 默认档（激进）', async () => {
     const legacy = createContext(sessionWithMemory({ summaryMode: 'disabled' }));
     await legacy.ctx.initialize();
     expect(legacy.ctx.getCompressionConfig()).toMatchObject({
@@ -795,7 +832,7 @@ describe('JsonlSessionContext 压缩配置档位', () => {
     expect(fallback.ctx.getCompressionConfig()).toMatchObject({
       enabled: true,
       compressionTriggerRatio: 0.9,
-      compressionRetainRatio: 0.4,
+      compressionRetainRatio: 0.2,
       summaryMode: 'fast',
     });
   });

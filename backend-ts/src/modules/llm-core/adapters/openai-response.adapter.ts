@@ -22,7 +22,10 @@ import { insecureFetch } from "../utils/tls.util";
 import { withRequestBodyCompression } from "../utils/compression.util";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
 import {
+  hasReasoningPayload,
   isSameReasoningIdentity,
+  readReplayReasoningItems,
+  reasoningSummaryText,
   type ReasoningModelIdentity,
 } from "../thinking/reasoning-relay";
 import { attachmentToPart, fileBlockToText } from "../utils/attachment.util";
@@ -100,50 +103,6 @@ function isEncryptedReasoningUnsupportedError(error: any): boolean {
     );
   }
   return false;
-}
-
-/** 读取消息上可回放的推理条目（完整 item 或旧版加密条目） */
-function readReplayReasoningItems(msg: Message): ReasoningReplayItem[] {
-  const raw = (msg.metadata as any)?.reasoningItems;
-  if (!Array.isArray(raw)) return [];
-  return raw.filter((item): item is ReasoningReplayItem => {
-    if (!item || typeof item !== "object") return false;
-    const full = (item as ReasoningReplayItem).item;
-    if (full && typeof full === "object") return hasReasoningPayload(full);
-    const encrypted = (item as ReasoningReplayItem).encryptedContent;
-    return typeof encrypted === "string" && encrypted.length > 0;
-  });
-}
-
-/** summary 字段可能是字符串或 summary_text 数组 */
-function reasoningSummaryText(value: any): string {
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) {
-    return value
-      .map((part) =>
-        typeof part?.text === "string"
-          ? part.text
-          : typeof part?.summary_text?.text === "string"
-            ? part.summary_text.text
-            : "",
-      )
-      .filter(Boolean)
-      .join("");
-  }
-  if (typeof value?.text === "string") return value.text;
-  return "";
-}
-
-/** reasoning item 是否带可回放载荷（非空 summary 或非空 encrypted_content）。 */
-function hasReasoningPayload(item: any): boolean {
-  if (!item || typeof item !== "object") return false;
-  if (reasoningSummaryText(item.summary) || reasoningSummaryText(item.content)) {
-    return true;
-  }
-  return (
-    typeof item.encrypted_content === "string" &&
-    item.encrypted_content.length > 0
-  );
 }
 
 /**

@@ -380,7 +380,11 @@ export interface CompressionOptions {
   onBeforeCompaction?: () => Promise<void>;
   /** 用户中止信号：阶段边界检查（中止后快速退出，不落任何写入） */
   abortSignal?: AbortSignal;
-  /** 强制压缩（手动/上下文溢出恢复路径）：跳过 triggerRatio 阈值判断；retain 仍按配置比例 */
+  /**
+   * 强制压缩（手动/上下文溢出恢复路径）：跳过 triggerRatio 阈值判断，retain 仍按配置比例。
+   * 例外见 execute 内的「保留预算归零」：上游确认溢出后，或占用已过触发线而估算给不出
+   * 可遮蔽区间时，只留尾部、其余全部遮蔽。
+   */
   force?: boolean;
   /**
    * 压缩写入数据源（CompactionDataSource 的写子接口）：二级遮蔽经此落库，
@@ -543,6 +547,18 @@ export class CompressionEngine {
       retainRatio,
       budget: effectiveBudget,
     });
+    /**
+     * 保留预算归零：computeBoundary 只留最近 MIN_RETAINED_MESSAGES 条并回退到工具配对
+     * 平衡点，其余全部遮蔽。用于「估算不可信但必须压出进展」的强制路径——本地估算
+     * 与上游报告的占用可以差出整段回放载荷，保留预算再大也拦不住恢复。
+     */
+    const cutToTail = (reason: string): RetainBudgetState => {
+      this.logger.log(`[compress] cut to tail: ${reason}`);
+      return { ...budgetState, retainTokens: 0 };
+    };
+    // 上游已确认溢出 → 不再看保留预算（溢出恢复不依赖估算）
+    const overflowConfirmed = options.trigger === 'overflow';
+    if (overflowConfirmed) budgetState = cutToTail('upstream context overflow');
     // 预算驱动的边界（可重试）：先按 retainTokens 回退，再按"遮蔽区装得下"精确校正
     // （computeBoundary 可能在"下一条装不下"处停下，使遮蔽区超预算最多一条消息）。
     // 附加指令（/compact <instructions>）也要占摘要输入预算：按实际文本估算，
@@ -581,6 +597,22 @@ export class CompressionEngine {
       effectiveBudget,
       budgetState,
     );
+    // 手动强制：估算说「没有可遮蔽」，但上游占用已过触发线 → 估算失真，同样按溢出处理。
+    // 未过触发线时保持配置比例（内容确实不大，不需要压到尾部）。
+    if (
+      !overflowConfirmed &&
+      options.force &&
+      initialBoundary.boundary === 0 &&
+      total >= thresholdTokens
+    ) {
+      budgetState = cutToTail(
+        'forced compaction over threshold with no compactable range',
+      );
+      initialBoundary = await resolveBudgetedBoundary(
+        effectiveBudget,
+        budgetState,
+      );
+    }
     // 预算不可行（两侧约束无法同时满足）不再直接失败：boundary 已按 maxRetain 取最小遮蔽区，
     // 先对摘要输入做极致剥离，再按轮丢弃最旧内容——只有连降级都装不下才报错。
     const budgetInfeasible =

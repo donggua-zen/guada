@@ -1,4 +1,7 @@
-import type { Message } from '../../../common/types/conversation.types';
+import type {
+  Message,
+  ReasoningReplayItem,
+} from '../../../common/types/conversation.types';
 import type { ThinkingCompatConfig } from './thinking-vocabulary';
 
 /**
@@ -137,4 +140,95 @@ export function isSameReasoningModel(
   if (!currentModel) return false;
   const producer = producingModel(message);
   return producer !== '' && producer === currentModel;
+}
+
+/** summary 字段可能是字符串或 summary_text 数组 */
+export function reasoningSummaryText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((part: unknown) => {
+        const p = part as
+          | { text?: unknown; summary_text?: { text?: unknown } }
+          | null;
+        return typeof p?.text === 'string'
+          ? p.text
+          : typeof p?.summary_text?.text === 'string'
+            ? p.summary_text.text
+            : '';
+      })
+      .filter(Boolean)
+      .join('');
+  }
+  const obj = value as { text?: unknown } | null | undefined;
+  return typeof obj?.text === 'string' ? obj.text : '';
+}
+
+/** reasoning item 是否带可回放载荷（非空 summary 或非空 encrypted_content）。 */
+export function hasReasoningPayload(item: unknown): boolean {
+  if (!item || typeof item !== 'object') return false;
+  const record = item as {
+    summary?: unknown;
+    content?: unknown;
+    encrypted_content?: unknown;
+  };
+  if (
+    reasoningSummaryText(record.summary) ||
+    reasoningSummaryText(record.content)
+  ) {
+    return true;
+  }
+  return (
+    typeof record.encrypted_content === 'string' &&
+    record.encrypted_content.length > 0
+  );
+}
+
+/** 读取消息上可回放的推理条目（完整 item 或旧版加密条目） */
+export function readReplayReasoningItems(
+  message: Pick<Message, 'metadata'>,
+): ReasoningReplayItem[] {
+  const raw = (
+    message.metadata as { reasoningItems?: unknown } | undefined
+  )?.reasoningItems;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is ReasoningReplayItem => {
+    if (!item || typeof item !== 'object') return false;
+    const full = (item as ReasoningReplayItem).item;
+    if (full && typeof full === 'object') return hasReasoningPayload(full);
+    const encrypted = (item as ReasoningReplayItem).encryptedContent;
+    return typeof encrypted === 'string' && encrypted.length > 0;
+  });
+}
+
+/**
+ * 回放载荷里实际发到线上的文本（encrypted_content 与 summary）。
+ *
+ * 载荷挂在 assistant 消息的 metadata 上，不是 content 块：块级 token 计数看不到它，
+ * 而 Responses 适配器会把完整 item 原样回放。TokenMeterService 据此把它计入估算，
+ * 否则压缩边界（本地估算）与触发线（上游报告的占用）是两套量级。
+ */
+export function readReplayPayloadTexts(
+  message: Pick<Message, 'metadata'>,
+): string[] {
+  const out: string[] = [];
+  for (const item of readReplayReasoningItems(message)) {
+    const full = item.item;
+    if (full && typeof full === 'object') {
+      const encrypted = full.encrypted_content;
+      if (typeof encrypted === 'string' && encrypted) out.push(encrypted);
+      const summary = reasoningSummaryText(full.summary);
+      if (summary) out.push(summary);
+      const content = reasoningSummaryText(full.content);
+      if (content) out.push(content);
+      continue;
+    }
+    if (typeof item.encryptedContent === 'string' && item.encryptedContent) {
+      out.push(item.encryptedContent);
+    }
+    if (typeof item.summary === 'string' && item.summary) {
+      out.push(item.summary);
+    }
+  }
+  return out;
 }

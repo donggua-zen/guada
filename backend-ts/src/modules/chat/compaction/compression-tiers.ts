@@ -21,8 +21,8 @@ export enum CompressionTier {
   AGGRESSIVE = 'aggressive',
 }
 
-/** 缺省档位（旧配置映射与非法值回退目标） */
-export const DEFAULT_COMPRESSION_TIER = CompressionTier.CONSERVATIVE;
+/** 缺省档位（旧配置映射与非法值回退目标）：激进 = 90% 触发、压缩后保留 20% */
+export const DEFAULT_COMPRESSION_TIER = CompressionTier.AGGRESSIVE;
 
 /** 档位预设 */
 export interface TierPreset {

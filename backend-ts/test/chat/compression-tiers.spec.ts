@@ -55,8 +55,8 @@ describe('COMPRESSION_TIER_PRESETS', () => {
     );
   });
 
-  it('默认档位为保守', () => {
-    expect(DEFAULT_COMPRESSION_TIER).toBe(CompressionTier.CONSERVATIVE);
+  it('默认档位为激进', () => {
+    expect(DEFAULT_COMPRESSION_TIER).toBe(CompressionTier.AGGRESSIVE);
   });
 });
 
