@@ -148,7 +148,7 @@
                进程行点击开日志标签；子代理行点击开子代理标签，行尾同一套停止协议
                （subagent job 的 kill 协议与进程完全同构）。
                两类平铺在同一张列表里，不设分组小标题：身份块已经把类型区分得很清楚
-               （终端线条图标 vs 子代理脸/自定义头像），标题只会多一层视觉噪音。
+               （终端线条图标 vs 通用 Bot 图标），标题只会多一层视觉噪音。
                排序按「进程在前、子代理在后」，与胶囊里两段的顺序一致。 -->
           <section v-if="backgroundJobCount" class="csb-section">
             <header class="csb-sec-head">
@@ -190,14 +190,11 @@
                 </div>
               </div>
 
-              <!-- 子代理：头像（subSessions 按 handle 富集）+ 名称 + 已运行时长 + 停止 -->
+              <!-- 子代理：统一通用图标 + 名称 + 已运行时长 + 停止 -->
               <div v-for="s in subagentJobs" :key="s.id" v-tooltip:bottom="tip(s.label)" class="csb-task"
                 :class="{ 'csb-task--clickable': !!openSubAgent }" @click="handleOpenSubAgent(s)">
-                <!-- 自定义头像与大纲图标同尺寸；无自定义头像时用智能体专属头像
-                     （与胶囊段、对话流同一个组件），不再回落机器人图标 -->
-                <img v-if="subagentAvatar(s)" :src="subagentAvatar(s)" class="csb-task-avatar" alt="" />
-                <span v-else class="csb-task-face">
-                  <SubAgentFace :running="s.status === 'running'" />
+                <span class="csb-task-badge">
+                  <Bot20Regular class="w-3.5 h-3.5" />
                 </span>
                 <div class="csb-task-body">
                   <span class="csb-task-title">{{ s.label }}</span>
@@ -255,12 +252,9 @@ import { apiService } from "@/services/ApiService";
 import { toast } from "@/components/ui/toastService";
 import { shortCommand } from "@/utils/processDisplay";
 import type { UiJobInfo } from "@/services/ApiService";
-import type { Session } from "@/types/session";
 
 const props = defineProps<{
   sessionId?: string;
-  /** 子会话列表（ChatPage 维护，经 ChatPanel 下传）：仅用于按 job.handle 富集子代理头像 */
-  subSessions?: Session[];
 }>();
 
 const { t } = useI18n();
@@ -309,13 +303,6 @@ function jobPercent(job: UiJobInfo): number {
 /** 子代理 job.handle = 子会话 id：点击打开子代理标签的入参 */
 function subSessionIdOf(job: UiJobInfo): string {
   return typeof job.handle === "string" ? job.handle : job.id;
-}
-
-/** 按 handle（= 子会话 id）从 subSessions 查头像；查不到回落机器人图标 */
-function subagentAvatar(job: UiJobInfo): string | undefined {
-  const sid = subSessionIdOf(job);
-  const sub = props.subSessions?.find((s) => s.id === sid);
-  return sub?.avatarUrl || sub?.agent?.avatarUrl || undefined;
 }
 
 /** stopping 时元信息行追加「停止中」：按钮已转禁用，靠这段文字说明为什么点不动 */
@@ -770,7 +757,7 @@ function handleActivateBrowser(windowId: string): void {
 }
 
 /* 进程身份块：只占位、不画底色——与对话流工具组的图标一样是纯线条（无灰底方块），
-   20px 槽位里放 16px 原生网格图标，与子代理脸同宽对齐。
+   20px 槽位里放 16px 原生网格图标，与子代理图标同宽对齐。
    颜色用 text-subtle，对齐 MessageToolCalls 的 .tool-call-icon。 */
 .csb-task-badge {
   display: flex;
@@ -780,22 +767,6 @@ function handleActivateBrowser(windowId: string): void {
   height: 20px;
   flex: 0 0 auto;
   color: var(--gd-color-text-subtle);
-}
-/* 子代理脸：SubAgentFace 自带 16×16，这里垫到 20px 槽位与进程块对齐 */
-.csb-task-face {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  flex: 0 0 auto;
-}
-.csb-task-avatar {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  object-fit: cover;
-  flex: 0 0 auto;
 }
 
 .csb-task-body {

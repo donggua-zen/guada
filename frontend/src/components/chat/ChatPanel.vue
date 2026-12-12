@@ -126,7 +126,7 @@
                    子代理段数据由 ChatPage 经 props 下传（含已结束项，胶囊内部只取活跃项）。 -->
               <div class="composer-status-row">
                 <ComposerStatusBar v-if="!props.readonly"
-                  :session-id="currentSessionId || undefined" :sub-sessions="props.subSessions" />
+                  :session-id="currentSessionId || undefined" />
                 <!-- 0 宽插槽：按钮在插槽内绝对定位，插槽本身不占宽度。
                      行的居中因此只由胶囊决定 → 按钮出现/消失（到达或离开底部）不再把胶囊横移
                      （实测 18px：胶囊与图标一起跳，与"到底部时图标动了"的现象一致）。
