@@ -135,6 +135,7 @@
           <ModelSelectorPanel v-model:visible="modelPopoverVisible" :anchor-el="modelButtonRef" :models="models"
             :providers="providers" :current-model-id="modelValue.modelId || null"
             :thinking-effort-options="thinkingEffortOptions" :thinking-effort-value="displayThinkingEffort"
+            :thinking-effort-explicit="!!modelValue.thinkingEffort"
             @select="handleModelSelect" @select-thinking-effort="handleThinkingEffortChange" />
         </div>
       </div>

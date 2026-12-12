@@ -137,6 +137,7 @@
         :model-source="props.config?.modelSource ?? null"
         :source-hint="modelSourceHint"
         :thinking-effort-options="thinkingEffortOptions" :thinking-effort-value="localThinkingEffort"
+        :thinking-effort-disabled="props.readonly || props.configLocked" :thinking-effort-explicit="thinkingEffortChosen"
         @select="handleModelSelect" @select-default="handleSelectDefault" @favorite-changed="handleFavoriteChanged"
         @select-thinking-effort="handleThinkingEffortChange" />
 
@@ -558,6 +559,12 @@ watch(() => currentModel.value?.thinkingEfforts, (efforts) => {
 const thinkingEffortChosen = ref(false);
 const localThinkingEffort = ref<string>('none');
 
+// 切换会话或运行时锁定时关闭旧面板，丢弃未完成的滑块预览。
+watch(() => [props.sessionId, props.readonly, props.configLocked] as const, () => {
+  modelPanelVisible.value = false;
+  collapseModelButton();
+}, { flush: 'sync' });
+
 // 运行模式相关
 const sandboxModeButtonRef = ref<HTMLElement | null>(null);
 const sandboxModePopoverVisible = ref(false);
@@ -852,9 +859,11 @@ const openModelPanel = () => {
     modelButtonWidth.value = `${MODEL_BUTTON_MAX_WIDTH}px`
   })
 
+  const openingSessionId = props.sessionId
   modelOpenTimer = setTimeout(() => {
-    modelPanelVisible.value = true
     modelOpenTimer = null
+    if (props.readonly || props.configLocked || props.sessionId !== openingSessionId) return
+    modelPanelVisible.value = true
   }, MODEL_BUTTON_TRANSITION_MS)
 };
 

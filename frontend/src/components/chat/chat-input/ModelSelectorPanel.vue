@@ -46,19 +46,11 @@
         </div>
       </template>
 
-      <!-- 推理强度 - 级联 -->
-      <template v-if="thinkingEffortOptions.length > 0">
-        <div ref="thinkingRef" class="cascade-trigger" @mouseenter="openCascade('thinking', thinkingRef)"
-          @mouseleave="scheduleCloseCascade">
-
-          <span class="text-sm flex-1">{{ t('chat.input.reasoningEffort') }}</span>
-          <span class="text-xs text-gray-400">
-            {{ thinkingEffortLabel }}</span>
-          
-            <ChevronRight24Regular class="text-gray-400 w-3.5 h-3.5"  />
-          
-        </div>
-      </template>
+      <!-- 主面板内嵌：动态档位吸附，拖动预览、结束后提交。 -->
+      <ThinkingEffortSlider v-if="visible && thinkingEffortOptions.length > 0"
+        :key="currentModelId ?? ''" :options="thinkingEffortOptions" :model-value="thinkingEffortValue"
+        :disabled="thinkingEffortDisabled" :explicit="thinkingEffortExplicit" @mouseenter="closeCascade" @interaction-start="closeCascade"
+        @change="$emit('select-thinking-effort', $event)" />
 
       <!-- 收藏模型 -->
       <template v-if="favoriteModels.length > 0">
@@ -142,30 +134,18 @@
     </template>
   </GdPopover>
 
-  <!-- 级联：推理强度列表 -->
-  <GdPopover :show="cascadeMenu.visible && cascadeMenu.type === 'thinking'" @update:show="onCascadeShowChange"
-    :width="180" :max-height="300" :position="cascadePosition" align-item-selector=".te-item"
-    @mouseenter="cancelCloseCascade" @mouseleave="scheduleCloseCascade">
-    <div v-for="effort in thinkingEffortOptions" :key="effort"
-      class="te-item flex items-center justify-between px-2 py-1 mb-0.5 last:mb-0 rounded-xl cursor-pointer transition-all text-sm"
-      :class="{
-        'te-item-active': thinkingEffortValue === effort
-      }" @click.stop="$emit('select-thinking-effort', effort)">
-      <span>{{ getThinkingEffortLabel(effort) }}</span>
-      <span class="text-xs text-(--gd-color-text-disabled)">{{ effort }}</span>
-    </div>
-  </GdPopover>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, reactive } from 'vue'
+import { computed, ref, watch, reactive, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 
 import { WrenchScrewdriver24Regular, LightbulbFilament24Regular, ChevronRight24Regular, Star24Regular, Star24Filled, ArrowReset20Regular } from '@vicons/fluent'
 import GdPopover from '../../ui/GdPopover.vue'
 import Avatar from '../../ui/Avatar.vue'
-import { getModelDisplayName, getModelAvatarPath, getThinkingEffortLabel } from '@/utils/modelUtils'
+import ThinkingEffortSlider from './ThinkingEffortSlider.vue'
+import { getModelDisplayName, getModelAvatarPath } from '@/utils/modelUtils'
 import { apiService } from '@/services/ApiService'
 
 interface Model {
@@ -201,6 +181,8 @@ const props = defineProps<{
   sourceHint?: string
   thinkingEffortOptions: string[]
   thinkingEffortValue: string
+  thinkingEffortDisabled?: boolean
+  thinkingEffortExplicit?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -217,11 +199,10 @@ const router = useRouter()
 
 const favoriteIds = ref<Set<string>>(new Set())
 const currentModelRef = ref<HTMLElement | null>(null)
-const thinkingRef = ref<HTMLElement | null>(null)
 
 const cascadeMenu = reactive({
   visible: false,
-  type: '' as 'browse' | 'thinking' | '',
+  type: '' as 'browse' | '',
 })
 const cascadePosition = ref<{ left: number; top: number } | null>(null)
 let closeTimer: ReturnType<typeof setTimeout> | null = null
@@ -238,10 +219,6 @@ const currentModelProviderName = computed(() => {
 
 const favoriteModels = computed(() => {
   return props.models.filter(m => m.isFavorite)
-})
-
-const thinkingEffortLabel = computed(() => {
-  return getThinkingEffortLabel(props.thinkingEffortValue)
 })
 
 const filteredProviders = computed(() => {
@@ -294,7 +271,7 @@ async function handleToggleFavorite(modelId: string) {
   }
 }
 
-async function openCascade(type: 'browse' | 'thinking', triggerEl: HTMLElement | null) {
+function openCascade(type: 'browse', triggerEl: HTMLElement | null) {
   if (closeTimer) {
     clearTimeout(closeTimer)
     closeTimer = null
@@ -306,7 +283,7 @@ async function openCascade(type: 'browse' | 'thinking', triggerEl: HTMLElement |
   // 按实测尺寸处理：用假定高度收缩会把矮菜单顶到离触发项很远的视口边缘
   if (triggerEl) {
     const rect = triggerEl.getBoundingClientRect()
-    const menuWidth = type === 'browse' ? 300 : 180
+    const menuWidth = 300
     const gap = 5
 
     const spaceRight = window.innerWidth - rect.right
@@ -351,14 +328,21 @@ function cancelCloseCascade() {
   }
 }
 
+function closeCascade() {
+  cancelCloseCascade()
+  cascadeMenu.visible = false
+  cascadeMenu.type = ''
+}
+
+onBeforeUnmount(cancelCloseCascade)
+
 watch(() => props.visible, (newVal) => {
   if (newVal) {
     favoriteIds.value = new Set(
       props.models.filter(m => m.isFavorite).map(m => m.id)
     )
   } else {
-    cascadeMenu.visible = false
-    cascadeMenu.type = ''
+    closeCascade()
   }
 })
 </script>
@@ -404,24 +388,15 @@ watch(() => props.visible, (newVal) => {
    否则深灰字压深蓝底只有 2.4:1 对比；sidebar-text-active 在默认主题 = 正文色，视觉不变。
    行内元素各自写了颜色类，用后代选择器整行反色（特异性高于工具类）；
    已收藏的橙星是 !important 语义色，不参与反色。
-   选择器要叠上基类：上面的 .model-item-compact:hover / .te-item:hover 同为 (0,2,0)，
-   单写 .model-item-active 会被后面的 hover 抢走底色——hover 时「白底白字」就是这么来的
-   （默认主题下 hover==active 同色所以看不出来）。 */
+   选择器要叠上基类，避免 hover 抢走选中底色。 */
 .model-item-compact.model-item-active,
-.te-item.te-item-active,
-.model-item-compact.model-item-active:hover,
-.te-item.te-item-active:hover {
+.model-item-compact.model-item-active:hover {
   background: var(--gd-color-sidebar-bg-active);
   color: var(--gd-color-sidebar-text-active);
 }
 
-.model-item-active :is(div, span, svg),
-.te-item-active :is(div, span, svg) {
+.model-item-active :is(div, span, svg) {
   color: inherit;
-}
-
-.te-item:hover {
-  background: var(--gd-color-sidebar-bg-hover);
 }
 
 /* 收藏图标 */
