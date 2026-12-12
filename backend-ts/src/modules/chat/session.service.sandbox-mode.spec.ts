@@ -34,7 +34,7 @@ function createService(initialSettings: Record<string, any>) {
   };
   const service = new SessionService(
     store as any,
-    { findById: async () => null } as any,
+    { findById: async () => null, findManyByIds: async () => new Map() } as any,
     {} as any,
     {} as any,
     {} as any,

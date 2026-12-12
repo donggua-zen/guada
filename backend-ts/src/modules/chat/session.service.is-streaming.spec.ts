@@ -20,7 +20,7 @@ function createService(hasActiveStream: () => boolean): SessionService {
       get: () => current,
       childrenOf: () => [],
     } as any,
-    { findById: async () => null } as any,
+    { findById: async () => null, findManyByIds: async () => new Map() } as any,
     {} as any,
     {} as any,
     {} as any,
