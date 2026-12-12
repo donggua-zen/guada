@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from "@nestjs/common";
+import { createReadStream } from "fs";
 import { wrapSystemReminder } from "../../common/utils/system-reminder.util";
 import type { MessageSource } from "../../common/types/conversation.types";
 import type { RolePluginConfig } from "../plugins/types/plugin.types";
@@ -7,7 +8,11 @@ import type { QueueSource } from "../chat/chat-runner.service";
 import { PluginManager } from "../plugins/plugin.manager";
 import { SessionService } from "../chat/session.service";
 import { WorkRegistryService } from "./work-registry.service";
-import type { WorkSnapshot } from "./work.types";
+import {
+  WORK_NOTICE_INLINE_MAX_BYTES,
+  WORK_NOTICE_INLINE_MAX_LINES,
+  type WorkSnapshot,
+} from "./work.types";
 import type { WorkNoticePayload } from "./work-notice.types";
 
 export interface WorkNoticeContentClaim {
@@ -64,6 +69,7 @@ export class WorkNoticeBuilder {
 
     let outputText = "";
     let outputTruncated = false;
+    let pointerNote = "";
     let readFailureHint = "";
     let contentClaim: WorkNoticeContentClaim | undefined;
 
@@ -80,7 +86,38 @@ export class WorkNoticeBuilder {
         { consume: true, observe: false, signal },
       );
       const text = (result.output.text ?? "").trim();
-      if (text) {
+      const logFilePath = result.output.logFilePath ?? work.logFilePath;
+      const bytes = Buffer.byteLength(text, "utf8");
+      const lines = countLines(text);
+
+      if (
+        text &&
+        (bytes > WORK_NOTICE_INLINE_MAX_BYTES ||
+          lines > WORK_NOTICE_INLINE_MAX_LINES)
+      ) {
+        if (logFilePath) {
+          // 超出内联上限：不携带正文，只给文件指针（大小 + 总行数）。
+          const totalLines = await countFileLines(logFilePath).catch(
+            () => undefined,
+          );
+          pointerNote =
+            `\nOutput too large to inline (file size: ${result.output.size} bytes, ` +
+            `total lines: ${totalLines ?? "unknown"}). ` +
+            `Read the full output with a file read tool: ${logFilePath}`;
+          outputTruncated = true;
+        } else {
+          // 没有可读文件（transcript/snapshot）：保留尾部，避免几十 KB 正文。
+          outputText = clipTail(
+            text,
+            WORK_NOTICE_INLINE_MAX_BYTES,
+            WORK_NOTICE_INLINE_MAX_LINES,
+          );
+          outputTruncated = true;
+          pointerNote =
+            `\nOutput was truncated to the last ${WORK_NOTICE_INLINE_MAX_BYTES / 1024}KB / ` +
+            `${WORK_NOTICE_INLINE_MAX_LINES} lines; no log file is available.`;
+        }
+      } else if (text) {
         outputText = text;
         outputTruncated = result.output.truncated === true;
       }
@@ -108,19 +145,24 @@ export class WorkNoticeBuilder {
       : "";
     const worksVisible = await this.isWorkToolkitVisible(work.ownerSessionId);
     let readHint = "";
-    if (worksVisible) {
+    if (worksVisible && !pointerNote) {
       if (!outputSection) {
         readHint =
           readFailureHint ||
           `\nUse work_read ${work.address} to read the output.`;
       } else if (outputTruncated) {
-        readHint = `\nUse work_read ${work.address} to read earlier output beyond this tail.`;
+        readHint = `\nEarlier output was truncated; read the log file if you need it.`;
       } else {
         readHint = `\nThe output above is complete — no need to work_read.`;
       }
     }
-    const log = work.logFilePath ? `\nLog file: ${work.logFilePath}` : "";
-    const text = wrapSystemReminder(`${head}${outputSection}${readHint}${log}`);
+    const log =
+      !pointerNote && work.logFilePath
+        ? `\nLog file: ${work.logFilePath}`
+        : "";
+    const text = wrapSystemReminder(
+      `${head}${outputSection}${pointerNote}${readHint}${log}`,
+    );
 
     return {
       payload: {
@@ -223,4 +265,44 @@ export class WorkNoticeBuilder {
       sessionPlugins ?? (session as any)?.agent?.settings?.plugins ?? undefined
     );
   }
+}
+
+function countLines(text: string): number {
+  if (!text) return 0;
+  let lines = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) lines += 1;
+  }
+  return text.endsWith("\n") ? lines : lines + 1;
+}
+
+/** 保留尾部：先按行数截尾，再按 UTF-8 字节数截尾。 */
+function clipTail(
+  text: string,
+  maxBytes: number,
+  maxLines: number,
+): string {
+  const lines = text.split("\n");
+  const byLines =
+    lines.length > maxLines ? lines.slice(-maxLines).join("\n") : text;
+  const buf = Buffer.from(byLines, "utf8");
+  if (buf.length <= maxBytes) return byLines;
+  let start = buf.length - maxBytes;
+  // 不从 UTF-8 多字节字符中间开始。
+  while (start > 0 && (buf[start] & 0xc0) === 0x80) start += 1;
+  return buf.subarray(start).toString("utf8");
+}
+
+/** 流式统计文件总行数；文件不可读时由调用方降级为 unknown。 */
+async function countFileLines(filePath: string): Promise<number> {
+  let lines = 0;
+  let lastByte = -1;
+  for await (const chunk of createReadStream(filePath)) {
+    for (let i = 0; i < chunk.length; i++) {
+      if (chunk[i] === 10) lines += 1;
+    }
+    if (chunk.length > 0) lastByte = chunk[chunk.length - 1];
+  }
+  if (lastByte !== -1 && lastByte !== 10) lines += 1;
+  return lines;
 }

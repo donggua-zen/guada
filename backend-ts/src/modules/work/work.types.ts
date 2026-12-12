@@ -97,6 +97,11 @@ export const WORK_READ_MAX_MAX_BYTES = 512 * 1024;
 /** 完成通知正文里携带的输出上限（尾部切片，关键信息在尾部）。 */
 export const WORK_NOTICE_MAX_BYTES = 64 * 1024;
 
+/** 完成通知内联正文上限：超过则不再携带正文，只给日志文件指针 */
+export const WORK_NOTICE_INLINE_MAX_BYTES = 16 * 1024;
+/** 完成通知内联正文行数上限 */
+export const WORK_NOTICE_INLINE_MAX_LINES = 600;
+
 /** 每个 owner 会话并发 running/stopping run 上限 */
 export const WORK_MAX_CONCURRENT_PER_OWNER = 10;
 

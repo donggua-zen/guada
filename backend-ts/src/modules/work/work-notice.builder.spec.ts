@@ -2,6 +2,9 @@ import { WorkNoticeBuilder } from "./work-notice.builder";
 import { WorkRegistryService } from "./work-registry.service";
 import { PluginManager } from "../plugins/plugin.manager";
 import { SessionService } from "../chat/session.service";
+import { promises as fs } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 
 function work(overrides: any = {}) {
   return {
@@ -23,7 +26,14 @@ function makeBuilder(overrides?: {
   readError?: Error;
   pluginManager?: any;
   sessionService?: any;
+  output?: {
+    text?: string;
+    size?: number;
+    truncated?: boolean;
+    logFilePath?: string;
+  };
 }) {
+  const outputText = overrides?.output?.text ?? "hello from work";
   const registry = {
     get: jest.fn(() => work()),
     hasActiveReadConsumer: jest.fn(() => overrides?.hasConsumer ?? false),
@@ -34,11 +44,16 @@ function makeBuilder(overrides?: {
       if (overrides?.readError) throw overrides.readError;
       return {
         output: {
-          text: "hello from work",
+          text: outputText,
           offset: 0,
-          nextOffset: 16,
-          size: 16,
-          truncated: false,
+          nextOffset: Buffer.byteLength(outputText, "utf8"),
+          size:
+            overrides?.output?.size ??
+            Buffer.byteLength(outputText, "utf8"),
+          truncated: overrides?.output?.truncated ?? false,
+          ...(overrides?.output?.logFilePath
+            ? { logFilePath: overrides.output.logFilePath }
+            : {}),
         },
         work: work(),
         incremental: true,
@@ -155,5 +170,44 @@ describe("WorkNoticeBuilder", () => {
     const text = (built.payload!.blocks[0] as any).text as string;
 
     expect(text).toContain("no need to work_read");
+  });
+
+  it("超过 600 行且有日志文件：不携带正文，只给路径/大小/总行数", async () => {
+    const dir = await fs.mkdtemp(join(tmpdir(), "notice-"));
+    const logFile = join(dir, "job.log");
+    const body =
+      Array.from({ length: 601 }, (_, index) => `line-${index + 1}`).join(
+        "\n",
+      ) + "\n";
+    await fs.writeFile(logFile, body, "utf8");
+    const size = (await fs.stat(logFile)).size;
+
+    const { builder } = makeBuilder({
+      output: { text: body, size, logFilePath: logFile },
+    });
+    const built = await builder.build(work({ logFilePath: logFile }));
+    const text = (built.payload!.blocks[0] as any).text as string;
+
+    expect(text).not.toContain("--- output ---");
+    expect(text).not.toContain("line-601");
+    expect(text).toContain("Output too large to inline");
+    expect(text).toContain(`file size: ${size} bytes`);
+    expect(text).toContain("total lines: 601");
+    expect(text).toContain(
+      `Read the full output with a file read tool: ${logFile}`,
+    );
+
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it("超过 16KB 且没有日志文件：只保留尾部 16KB/600 行", async () => {
+    const big = "x".repeat(20 * 1024);
+    const { builder } = makeBuilder({ output: { text: big } });
+    const built = await builder.build(work());
+    const text = (built.payload!.blocks[0] as any).text as string;
+
+    expect(text).toContain("truncated to the last 16KB / 600 lines");
+    expect(text).not.toContain("Use work_read");
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThan(17 * 1024);
   });
 });
