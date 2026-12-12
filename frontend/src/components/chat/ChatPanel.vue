@@ -3611,6 +3611,7 @@ async function scrollToMessage(messageId: string) {
      的横向可滚动区。全局 border-box 下 width:100% 的内容宽 = 行宽 − 72px。 */
   padding-inline: 36px;
   width: 100%;
+  container: composer-status / inline-size;
   pointer-events: none;
 }
 

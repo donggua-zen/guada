@@ -27,7 +27,8 @@
         <span class="csb-icon">
           <Target20Regular class="w-4 h-4 csb-icon--muted" />
         </span>
-        <span class="csb-text">{{ goal.objective }}</span>
+        <span class="csb-text csb-text--detail">{{ goal.objective }}</span>
+        <span class="csb-text csb-text--compact">{{ goalPhaseText }}</span>
         <span class="csb-count">{{ goalCapsuleText }}</span>
         <button v-if="goal.phase === 'active' && goalState?.armed !== false" class="csb-goal-btn" v-tooltip="tip(t('chat.goal.pause'))"
           :aria-label="t('chat.goal.pause')" @click.stop="pauseGoal">
@@ -42,13 +43,14 @@
       </span>
 
       <!-- ── 待办段 ── -->
-      <span v-if="todoItems.length" class="csb-seg">
+      <span v-if="hasActiveTodo" class="csb-seg">
         <span class="csb-icon">
           <ArrowRight16Regular v-if="currentTodo?.status === 'in_progress'" class="w-4 h-4 csb-icon--active" />
           <Checkmark16Regular v-else-if="currentTodo?.status === 'completed'" class="w-4 h-4 csb-icon--done" />
           <span v-else class="csb-ring"></span>
         </span>
-        <span class="csb-text">{{ currentTodo?.content }}</span>
+        <span class="csb-text csb-text--detail">{{ currentTodo?.content }}</span>
+        <span class="csb-text csb-text--compact">{{ todoCapsuleStatus }}</span>
         <span class="csb-count csb-count--done">{{ todoDoneCount }}/{{ todoItems.length }}</span>
       </span>
 
@@ -122,7 +124,7 @@
           </section>
 
           <!-- 待办 -->
-          <section v-if="todoItems.length" class="csb-section">
+          <section v-if="hasActiveTodo" class="csb-section">
             <header class="csb-sec-head">
               <span class="csb-sec-title">{{ t('chat.workspace.todoList') }}</span>
               <span class="csb-sec-count">{{ todoDoneCount }}/{{ todoItems.length }}</span>
@@ -267,6 +269,13 @@ const goal = computed(() => goalState.value?.goal ?? null);
 const { items: todoItems, doneCount: todoDoneCount, currentItem: currentTodo } = useTodoStatus(
   () => props.sessionId,
 );
+// 运行时胶囊只展示未完成待办；全部完成后段与详情一起退出。
+const hasActiveTodo = computed(() => todoItems.value.length > todoDoneCount.value);
+const todoCapsuleStatus = computed(() => {
+  if (currentTodo.value?.status === 'in_progress') return t('chat.todo.inProgress');
+  return t('chat.todo.pending');
+});
+
 const { processJobs, subagentJobs, elapsedParts, killJob, openProcessLog } = useBackgroundJobs(
   () => props.sessionId,
 );
@@ -382,7 +391,7 @@ function clearGoal(): void {
 const hasAny = computed(
   () =>
     !!goal.value ||
-    todoItems.value.length > 0 ||
+    hasActiveTodo.value ||
     backgroundJobCount.value > 0 ||
     browserWindows.value.length > 0,
 );
@@ -524,8 +533,9 @@ function handleActivateBrowser(windowId: string): void {
 /* ── 外壳（唯一一条药丸）：与回到底部按钮同形（改这里要同步 ScrollToBottomButton） ── */
 .csb-capsule {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  height: 28px;
+  min-height: 28px;
   border-radius: 8px;
   border: 1px solid var(--gd-color-border);
   background: var(--gd-color-surface);
@@ -553,7 +563,7 @@ function handleActivateBrowser(windowId: string): void {
   gap: 6px;
   min-width: 0;
   padding: 0 10px;
-  height: 100%;
+  height: 26px;
 }
 /* 段间细竖线分隔；胶囊两端统一留 12px，避免末段是计数时数字贴住圆角
    （后台任务段也走这两条规则；8px 是给 16px 图标算的，但末段实际以计数收尾） */
@@ -570,6 +580,8 @@ function handleActivateBrowser(windowId: string): void {
    收紧段内间距，避免拆成两段后把胶囊撑长。段内 8px 只作用于非首末位置——
    首末段由上面的 :first-child/:last-child 统一抬到 12px（末段以计数收尾，8px 会贴圆角）。 */
 .csb-seg--bg {
+  /* 只含图标和计数，没有可截断文本，整段不可收缩；否则数字会溢出到圆角外。 */
+  flex: 0 0 auto;
   gap: 4px;
   padding: 0 8px;
 }
@@ -633,6 +645,32 @@ function handleActivateBrowser(windowId: string): void {
   font-size: 13px;
   color: var(--gd-color-text-gray);
 }
+/* 摘要与详情分开：手机直接显示状态，不浪费宽度截断任务正文。
+   桌面窄聊天列由父状态行的容器查询采用相同策略。 */
+.csb-text--compact {
+  display: none;
+}
+.composer-status-bar.is-mobile .csb-text--detail {
+  display: none;
+}
+.composer-status-bar.is-mobile .csb-text--compact {
+  display: block;
+}
+.composer-status-bar.is-mobile .csb-seg {
+  flex-shrink: 0;
+}
+@container composer-status (max-width: 440px) {
+  .csb-text--detail {
+    display: none;
+  }
+  .csb-text--compact {
+    display: block;
+  }
+  .csb-seg {
+    flex-shrink: 0;
+  }
+}
+
 .csb-count {
   flex: 0 0 auto;
   font-family: var(--font-mono, "SF Mono", Consolas, monospace);
@@ -989,11 +1027,13 @@ function handleActivateBrowser(windowId: string): void {
    为什么不用 @media (pointer: coarse)：组件态的点击开关已经由 isMobile 决定，
    样式再走另一套判据会出现「点击态生效但样式没生效」的错位。 */
 
-/* 胶囊：整条是点击开关，触屏命中区抬高到 36px（28px 对拇指偏小）。
-   宽度不设上限——移动端胶囊内容短，max-width 420px 用不到 */
+/* 胶囊：整条是点击开关，触屏命中区抬高到 36px；极窄多段时向上换行而非压扁计数。 */
 .composer-status-bar.is-mobile .csb-capsule {
-  height: 36px;
+  min-height: 36px;
   border-radius: 10px;
+}
+.composer-status-bar.is-mobile .csb-seg {
+  height: 34px;
 }
 /* 触屏没有 hover：胶囊不做悬停底色反馈，改用「面板打开」态表达（见下） */
 .composer-status-bar.is-mobile .csb-capsule:hover {

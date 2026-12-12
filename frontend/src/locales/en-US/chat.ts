@@ -418,6 +418,8 @@
   todo: {
     label: 'Todo',
     managing: 'Updating…',
+    inProgress: 'In progress',
+    pending: 'Pending',
     allDone: 'All completed',
     failed: 'Update failed',
     expand: 'Expand todo',

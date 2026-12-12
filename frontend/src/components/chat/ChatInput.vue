@@ -92,7 +92,7 @@
 
         </div>
         <div class="right-actions flex items-center gap-1">
-          <!-- 次要操作（上下文用量环等）：窄容器下整体让位，只留必要按钮 -->
+          <!-- 上下文用量环保持可用；窄容器按档位让上限、模型选择让位 -->
           <div class="right-actions-before-slot">
             <slot name="right-actions-before" />
           </div>
@@ -159,6 +159,7 @@ import SpinnerIcon from '@/assets/icons/ui/spinner.svg?component'
 import { getErrorMessage } from '@/utils/errorMessage'
 import { ref, watch, computed, nextTick, onUnmounted, onMounted, reactive, type PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useResizeObserver } from '@vueuse/core'
 
 import type { UploadResponse } from '@/types/service'
 import type { ChatFileView, ComposerQuoteSpan } from '@/types/session'
@@ -866,6 +867,20 @@ const openModelPanel = () => {
     modelPanelVisible.value = true
   }, MODEL_BUTTON_TRANSITION_MS)
 };
+
+// 缩窄跨档时锚点会 display:none；关闭对应弹层，避免弹到屏幕原点。
+// 观察按钮实际尺寸，不在 JS 再维护一套断点；VueUse 随组件卸载清理。
+useResizeObserver([modelButtonRef, settingsButtonRef], (entries) => {
+  for (const entry of entries) {
+    if (entry.contentRect.width > 0) continue
+    if (entry.target === modelButtonRef.value) {
+      modelPanelVisible.value = false
+      if (modelButtonExpanded.value) collapseModelButton()
+    } else if (entry.target === settingsButtonRef.value) {
+      settingsPopoverVisible.value = false
+    }
+  }
+})
 
 // 外部点击或 ESC 关闭弹窗时，反向收起按钮
 watch(modelPanelVisible, (val) => {
@@ -1938,15 +1953,22 @@ defineExpose({ insertText, insertBadge, insertQuote, focus: focusEditor });
   margin-right: 4px;
 }
 
+/* 两组之间保留空隙，右组允许模型名收缩，图标按钮不能被 flex 挤扁。 */
+.input-actions {
+  gap: 8px;
+}
+
 .left-tools {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
 }
 
 .right-actions {
   display: flex;
   align-items: center;
   gap: 2px;
+  min-width: 0;
 }
 
 .right-tools {
@@ -1959,6 +1981,7 @@ defineExpose({ insertText, insertBadge, insertQuote, focus: focusEditor });
   display: flex;
   align-items: center;
   gap: 2px;
+  flex-shrink: 0;
 }
 
 
@@ -1974,6 +1997,7 @@ defineExpose({ insertText, insertBadge, insertQuote, focus: focusEditor });
   justify-content: center;
   gap: 4px;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.2s;
   background: transparent;
   border: none;
@@ -2028,7 +2052,7 @@ defineExpose({ insertText, insertBadge, insertQuote, focus: focusEditor });
   align-items: center;
   justify-content: center;
   max-width: 200px;
-  min-width: 80px;
+  min-width: 0;
   overflow: hidden;
   transition: all 0.2s;
   outline: none;
@@ -2145,23 +2169,31 @@ defineExpose({ insertText, insertBadge, insertQuote, focus: focusEditor });
   color: var(--gd-color-text, #303133);
 }
 
-/* 窄容器（窄窗口 / 悬浮窗 / 侧栏）：模型按钮改为缩短显示（省略号截断）而非隐藏，
-   小窗下仍可点击换模型；上下文用量环（16px）与 Token 上限（文字很短）保留。
-   权限与计划模式收起文字，仅留图标。
-   模型按钮基样式的 min-width:80px 由此处的 min-width:0 覆盖，让 truncate 生效。 */
-@container composer (max-width: 380px) {
-  .right-actions .model-selector-btn {
-    min-width: 0;
-    max-width: 96px;
-  }
-
+/* 按输入框内容宽度逐级让位（不按 viewport，桌面窄栏同样生效）。
+   520：收起权限/计划文案，模型名限宽；覆盖计划 + 语音 + 长文案组合。
+   340：先隐藏上下文上限，保留用量环与模型选择。
+   280：再隐藏模型选择，优先保证附件、权限、计划、语音及发送/停止。
+   展开模型也保持同一上限，不能用 40vw 把窄聊天列再次撑开。 */
+@container composer (max-width: 520px) {
+  .right-actions .model-selector-btn,
   .right-actions .model-selector-btn.is-open {
-    /* 展开宽度同样受容器钳制：过渡目标 200px 被压回容器内，显示更多模型名 */
-    max-width: 40vw;
+    max-width: 96px;
   }
 
   .left-tools .run-mode-label,
   .left-tools .plan-mode-label {
+    display: none;
+  }
+}
+
+@container composer (max-width: 340px) {
+  .right-actions .token-limit-control {
+    display: none;
+  }
+}
+
+@container composer (max-width: 280px) {
+  .right-actions .model-selector-btn {
     display: none;
   }
 }

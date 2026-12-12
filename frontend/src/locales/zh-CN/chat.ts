@@ -418,6 +418,8 @@ export default {
   todo: {
     label: '待办',
     managing: '正在整理…',
+    inProgress: '进行中',
+    pending: '待开始',
     allDone: '全部完成',
     failed: '更新失败',
     expand: '展开待办',
