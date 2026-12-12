@@ -120,6 +120,7 @@ export class CompactionService {
     this.throwIfCancelled(opts.abortSignal);
     const config = ds.getCompressionConfig();
     // 档位关闭（enabled=false）：非 force 直接旁路（协调器已门控，此处防御）
+    // 空跑也带占用：结果卡照常渲染，环形指示器同步到当前窗口（调小上限后不等到下一次请求）
     if (!opts.force && config.enabled === false) {
       this.logger.log('Skipping compression: disabled by compression tier');
       return {
@@ -128,6 +129,7 @@ export class CompactionService {
         replaced: false,
         shadowedCount: 0,
         skipReason: 'tier-disabled',
+        contextStats: await ds.getContextStats(),
       };
     }
     const currentTokens = await ds.getTokenCount();
@@ -147,6 +149,7 @@ export class CompactionService {
         replaced: false,
         shadowedCount: 0,
         skipReason: 'below-threshold',
+        contextStats: await ds.getContextStats(),
       };
     }
 
@@ -233,6 +236,11 @@ export class CompactionService {
 
     // 压缩后占用（两路径统一）：供 live 广播压缩事件，前端即时更新环形指示器
     const contextStats = await ds.getContextStats();
+    // 压缩后占用留痕：压缩前实测 vs 压缩后结算值，供「压缩卡已出、环形指示器未动」对照
+    this.logger.log(
+      `[compaction] post before=${currentTokens} used=${contextStats.usedTokens} ` +
+        `window=${contextStats.effectiveContextWindow} compacted=${result.compacted} shadowed=${result.shadowedCount}`,
+    );
 
     // 广播压缩完成（供记忆缓存等模块清除状态；携带 sessionContext 供订阅者
     // 注入压缩后提醒——如 todo 遗忘防护）。压缩历史由 JSONL compaction 事件聚合，无 DB 写入。

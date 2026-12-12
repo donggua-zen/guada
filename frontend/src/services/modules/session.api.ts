@@ -1,5 +1,5 @@
 import type { ApiContext } from "./api-context";
-import type { Session, SessionGroup, SessionListResponse, SearchSessionResponse, SidebarSessionsResponse, SidebarProjectSessionsResponse, ProjectGroup, GroupStats, ArchiveSessionGroupResult, ArchiveProjectGroupResult, DeleteProjectGroupResult, CreateSessionRequest, UpdateSessionRequest, SessionPlanItem, GoalStateResponse, SessionCreatedResponse } from "@/types/session";
+import type { Session, SessionGroup, SessionListResponse, SearchSessionResponse, SidebarSessionsResponse, SidebarProjectSessionsResponse, ProjectGroup, GroupStats, ArchiveSessionGroupResult, ArchiveProjectGroupResult, DeleteProjectGroupResult, CreateSessionRequest, UpdateSessionRequest, SessionPlanItem, GoalStateResponse, SessionCreatedResponse, ContextWindowBudget } from "@/types/session";
 
 /**
  * 目录分组行的接口归一化。
@@ -348,6 +348,14 @@ export interface SessionApi {
     sessionId: string,
     limit?: number,
   ): Promise<{ items: SessionSummaryItem[]; total: number }>;
+  /**
+   * 上下文窗口预算（与下一回合会话上下文同一口径）。
+   * @param maxTokensLimit 尚未落库的滑块新值（0 = 不限）；缺省用会话已存设置
+   */
+  fetchSessionContextBudget(
+    sessionId: string,
+    maxTokensLimit?: number,
+  ): Promise<ContextWindowBudget>;
   getWorkspacePath(sessionId: string): Promise<{ workspacePath: string }>;
   getSessionTodo(sessionId: string): Promise<{ items: Array<{ content: string; status: string }> }>;
   /** 会话目标全量状态（REST 基线；SSE goal_updated 不补发，重连需重拉） */
@@ -749,6 +757,13 @@ export const sessionApi: SessionApi = {
   async fetchSessionSummaries(this: ApiContext, sessionId: string, limit?: number) {
     const params = limit ? `?limit=${limit}` : '';
     return await this._request(`/sessions/${sessionId}/summaries${params}`, {
+      method: "GET",
+    });
+  },
+
+  async fetchSessionContextBudget(this: ApiContext, sessionId: string, maxTokensLimit?: number) {
+    const params = maxTokensLimit === undefined ? "" : `?maxTokensLimit=${maxTokensLimit}`;
+    return await this._request<ContextWindowBudget>(`/sessions/${sessionId}/context-budget${params}`, {
       method: "GET",
     });
   },

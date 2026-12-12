@@ -63,7 +63,7 @@ import { resolveContextWindowBudget } from './compaction/window-budget';
 import { ToolExecutor } from '../tools/tool-executor.service';
 import { toRuntimeProviderConfig } from '../llm-core/utils/provider-runtime.util';
 import { acceptsImageInput } from '../llm-core/utils/model-config.helper';
-import { ModelNotResolvedError } from '../llm-core/model-not-resolved.error';
+import { resolveSessionModel } from './session-model.resolver';
 import {
   clampThinkingEffort,
   defaultThinkingEffort,
@@ -1781,26 +1781,10 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
    *
    * 全部解析不到即抛 ModelNotResolvedError（fail-loud）——静默换用另一个模型
    * 会让模型、成本与行为在用户不知情时改变，比直接报错危险得多。
+   * 解析链与只读查询（SessionService 上下文窗口预算）共用，见 session-model.resolver。
    */
   private async resolveModel(): Promise<any> {
-    if (this.session.model) return this.session.model;
-
-    const sessionModelId = this.session.modelId as string | undefined;
-    if (sessionModelId) {
-      const model = this.modelStore.findModel(sessionModelId);
-      if (model) return model;
-      throw new ModelNotResolvedError(this.sessionId, sessionModelId);
-    }
-
-    // 老会话未绑定模型时回退智能体默认模型（角色级），不再有全局默认。
-    const agentModelId = this.session.agent?.modelId as string | undefined;
-    if (agentModelId) {
-      const model = this.modelStore.findModel(agentModelId);
-      if (model) return model;
-      throw new ModelNotResolvedError(this.sessionId, agentModelId);
-    }
-
-    throw new ModelNotResolvedError(this.sessionId, null);
+    return resolveSessionModel(this.session, this.modelStore);
   }
 
   /**

@@ -613,6 +613,49 @@ describe("StreamProjector 折叠器", () => {
     });
   });
 
+  it("context_window_changed：提示卡与环形指示器同步换分母（不等压缩或下一次请求）", () => {
+    foldEvents(store as any, "s1", turnPage("T1", "你好", "回答"));
+    // 调小上限前的占用：按旧窗口计
+    applyLiveChunk(store as any, "s1", {
+      type: "context_stats",
+      turnId: "T1",
+      contextStats: {
+        usedTokens: 450,
+        effectiveContextWindow: 1000,
+        totalContextWindow: 1100,
+        outputReserveTokens: 100,
+        messageCount: 2,
+      },
+    } as any);
+    const tokenStats = useSessionTokenStats(ref("s1")).tokenStats;
+    expect(tokenStats.value?.percentage).toBe(45);
+
+    applyLiveChunk(store as any, "s1", {
+      type: "context_window_changed",
+      reason: "token-limit",
+      modelName: "short",
+      previousEffectiveContextWindow: 1000,
+      effectiveContextWindow: 500,
+      totalContextWindow: 600,
+      outputReserveTokens: 100,
+      usedTokens: 450,
+      triggerRatio: 0.9,
+      willAutoCompact: true,
+      overWindow: false,
+    } as any);
+
+    // 占用不变、分母换成新窗口；细分/消息数沿用上一条锚点
+    expect(tokenStats.value).toMatchObject({
+      usedTokens: 450,
+      totalTokens: 500,
+      remainingTokens: 50,
+      percentage: 90,
+      totalContextWindow: 600,
+      outputReserveTokens: 100,
+      messageCount: 2,
+    });
+  });
+
   it("compaction_summary 携带 degraded：摘要卡 metadata 保留降级信息", () => {
     foldEvents(store as any, "s1", turnPage("T1", "你好", "回答"));
     const degraded = {

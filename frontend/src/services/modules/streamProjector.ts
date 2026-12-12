@@ -1216,6 +1216,14 @@ function applyChunkToStore(
   // 上下文窗口变化提示（模型切换/会话上限调整）：对话流内只保留最近一条
   if (chunk.type === "context_window_changed") {
     upsertContextNotice(sessionStore, sessionId, chunk);
+    // 提示帧自带「当前占用 × 新窗口」→ 环形指示器同步换分母。否则调小上限后
+    // 圆环仍按旧窗口显示，要等压缩结束或下一次请求的统计事件才刷新。
+    updateTokenStatsFromSSE(sessionId, {
+      usedTokens: chunk.usedTokens,
+      effectiveContextWindow: chunk.effectiveContextWindow,
+      totalContextWindow: chunk.totalContextWindow,
+      outputReserveTokens: chunk.outputReserveTokens,
+    });
     return;
   }
   if (chunk.type === "compression_start") {

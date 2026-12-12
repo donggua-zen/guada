@@ -249,6 +249,16 @@ export interface GoalStateResponse {
     armed: boolean
 }
 
+/** 会话上下文窗口预算（GET /sessions/:id/context-budget）：与下一回合会话上下文同一口径 */
+export interface ContextWindowBudget {
+    /** 输入 + 输出共享总窗口（min(模型窗口, 会话 Token 上限)） */
+    totalContextWindow: number
+    /** 压缩决策/环形指示器使用的有效输入窗口（总窗口 − 封顶输出预留） */
+    effectiveContextWindow: number
+    /** 实际扣掉的输出预留（0..21K） */
+    outputReserveTokens: number
+}
+
 /** 一次挂起中的交互（会话级统一交互卡队列的元素） */
 export interface PendingAsk {
     /** 临时凭证 id（uuid，应答提交时回传匹配等待者） */

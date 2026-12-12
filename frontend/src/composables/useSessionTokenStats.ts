@@ -1,4 +1,5 @@
 import { ref, computed, type Ref } from 'vue'
+import type { ContextWindowBudget } from '@/types/session'
 import type { RequestMetrics } from '@/types/stream/request-metrics.types'
 
 export interface TokenBreakdown {
@@ -98,18 +99,21 @@ function pickRequest(value: unknown): RequestMetrics | undefined {
   return Object.keys(out).length > 0 ? out : undefined
 }
 
+/** 占用百分比：约束两位小数（浮点直除会产生 0.24789999999999998 之类的脏值）并封顶 100 */
+function usedPercentage(usedTokens: number, effectiveContextWindow: number): number {
+  return parseFloat(
+    Math.min((usedTokens / effectiveContextWindow) * 100, 100).toFixed(2),
+  )
+}
+
 /** 会话内共享合并：填充环形指示器字段；messageCount/breakdown 事件携带时才覆盖（旧锚点缺省保留旧值） */
 function applyContextStats(sessionId: string, stats: ContextStatsInput) {
   const prev = tokenStatsBySession.value.get(sessionId)
-  // 百分比约束两位小数（浮点直除会产生 0.24789999999999998 之类的脏值）
-  const percentage = parseFloat(
-    Math.min((stats.usedTokens / stats.effectiveContextWindow) * 100, 100).toFixed(2),
-  )
   tokenStatsBySession.value.set(sessionId, {
     usedTokens: stats.usedTokens,
     totalTokens: stats.effectiveContextWindow,
     remainingTokens: Math.max(0, stats.effectiveContextWindow - stats.usedTokens),
-    percentage,
+    percentage: usedPercentage(stats.usedTokens, stats.effectiveContextWindow),
     modelName: prev?.modelName || '',
     messageCount: stats.messageCount ?? prev?.messageCount ?? 0,
     breakdown: stats.breakdown ?? prev?.breakdown,
@@ -135,6 +139,54 @@ function applyContextStats(sessionId: string, stats: ContextStatsInput) {
  */
 export function updateTokenStatsFromSSE(sessionId: string, stats: ContextStatsInput) {
   applyContextStats(sessionId, stats)
+}
+
+/**
+ * 按新的窗口预算重算分母（占用不变）：调整 Token 上限 / 切换模型后即时反映到环形指示器，
+ * 不等后端下一次统计事件。预算由后端按会话当前模型与上限结算，与下一回合实际窗口同口径。
+ *
+ * 没有切片时什么都不做：分子（当前占用）只有后端统计能给，单靠窗口建不出切片。
+ */
+export function rebaseTokenStatsWindow(sessionId: string, budget: ContextWindowBudget): void {
+  const prev = tokenStatsBySession.value.get(sessionId)
+  if (!prev) return
+  const effective = budget.effectiveContextWindow
+  // 非法/零窗口不算：极小窗口会被输出预留扣成 0（后端确实会给 0），除出来是 NaN
+  if (!Number.isFinite(effective) || effective <= 0) return
+  tokenStatsBySession.value.set(sessionId, {
+    ...prev,
+    totalTokens: effective,
+    remainingTokens: Math.max(0, effective - prev.usedTokens),
+    percentage: usedPercentage(prev.usedTokens, effective),
+    totalContextWindow: budget.totalContextWindow,
+    outputReserveTokens: budget.outputReserveTokens,
+  })
+}
+
+/** 从扁平对象读取「占用 × 窗口」（窗口变化提示的 live 帧与持久化事件同形）；缺字段返回 null */
+function readWindowNoticeStats(
+  source: Record<string, unknown> | undefined,
+): ContextStatsInput | null {
+  if (
+    !source ||
+    typeof source.usedTokens !== 'number' ||
+    typeof source.effectiveContextWindow !== 'number' ||
+    source.effectiveContextWindow <= 0
+  ) {
+    return null
+  }
+  return {
+    usedTokens: source.usedTokens,
+    effectiveContextWindow: source.effectiveContextWindow,
+    totalContextWindow:
+      typeof source.totalContextWindow === 'number'
+        ? source.totalContextWindow
+        : undefined,
+    outputReserveTokens:
+      typeof source.outputReserveTokens === 'number'
+        ? source.outputReserveTokens
+        : undefined,
+  }
 }
 
 /** 归一后的上下文锚点（live chunk 与领域事件两种载体） */
@@ -185,7 +237,20 @@ function readContextStatsAnchor(event: unknown): ContextStatsAnchor | null {
     }
   }
 
+  // 上下文窗口变化提示（live 帧 context_window_changed / 持久化 context/window_changed）：
+  // 自带「当前占用 × 新窗口」，展示口径与统计事件等价——调小上限后若不认它，
+  // 重开记忆弹窗重扫会把圆环盖回旧窗口的锚点
+  if (e.type === 'context_window_changed') {
+    const stats = readWindowNoticeStats(e as unknown as Record<string, unknown>)
+    return stats ? { stats } : null
+  }
+
   const domain = e.data
+  if (e.type === 'context/window_changed') {
+    const stats = readWindowNoticeStats(domain)
+    return stats ? { stats } : null
+  }
+
   if (
     domain &&
     // Token 收敛：占用快照锚点源收敛为 context/stats（主）+ compaction/end（压缩后）。
@@ -227,6 +292,8 @@ function readContextStatsAnchor(event: unknown): ContextStatsAnchor | null {
  * - live chunk（turn_end / context_stats / compaction_summary / compression_end）：`e.contextStats`
  * - 领域事件（**仅 context/stats / compaction/end**）：`e.data.usedTokens + e.data.effectiveContextWindow`
  *   （Token 收敛：turn/finish 不再携带 token 字段，也不再作为锚点源）
+ * - 上下文窗口变化提示（live `context_window_changed` / 领域 `context/window_changed`）：
+ *   占用与窗口在顶层 / `e.data`，是「当前占用 × 新窗口」的最新快照，同样参与逆扫
  *
  * 后端在「占用稳定点」（每次小轮次请求、每次压缩后）把权威 usedTokens/
  * effectiveContextWindow（含 messageCount/breakdown）落进 context/stats →

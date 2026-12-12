@@ -49,6 +49,8 @@ import {
   SK_MOD_TITLE_MODEL,
 } from "../../constants/settings.constants";
 import { SessionContextFactory } from "./session-context.factory";
+import { resolveSessionModel } from "./session-model.resolver";
+import { resolveContextWindowBudget } from "./compaction/window-budget";
 import { WorkspaceWatcherService } from "../../common/services/workspace-watcher.service";
 import { SessionStreamManager } from "./session-stream.manager";
 import { WorkRegistryService } from "../work/work-registry.service";
@@ -693,6 +695,35 @@ export class SessionService {
     }
 
     return this.sessionReplayService.getCompactionHistory(sessionId, limit);
+  }
+
+  /**
+   * 会话上下文窗口预算（只读，不建会话上下文）。
+   *
+   * 与下一回合 JsonlSessionContext.initialize 同一模型解析、同一预算公式：
+   * 总窗口 = min(模型窗口, 会话上限)，有效窗口 = 总窗口 − 封顶输出预留。
+   * 前端在调整 Token 上限 / 切换模型后据此即时换算环形指示器分母，不等后端下一次统计事件。
+   *
+   * @param maxTokensLimit 尚未落库的滑块新值（0 = 不限）；缺省用会话已存设置
+   */
+  async getSessionContextWindowBudget(
+    sessionId: string,
+    maxTokensLimit?: number | null,
+  ) {
+    const session = await this.hydrateSession(sessionId);
+    if (!session) {
+      throw new Error("Session not found");
+    }
+
+    const model = resolveSessionModel(session, this.modelStore);
+    const storedLimit = (
+      session.settings as Record<string, any> | undefined
+    )?.maxTokensLimit;
+    return resolveContextWindowBudget({
+      contextWindow: model?.config?.contextWindow,
+      maxOutputTokens: model?.config?.maxOutputTokens,
+      maxTokensLimit: maxTokensLimit !== undefined ? maxTokensLimit : storedLimit,
+    });
   }
 
   /**

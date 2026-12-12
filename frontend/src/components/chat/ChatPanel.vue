@@ -262,7 +262,7 @@ import {
 } from '@/composables/chatSessionScrollMemory'
 import { useMessageOperations, toPayloadFileRefs } from '@/composables/useMessageOperations'
 import { useSessionSettingsSync } from '@/composables/useSessionSettingsSync'
-import { useSessionTokenStats, applyContextStatsFromEvents } from '@/composables/useSessionTokenStats'
+import { useSessionTokenStats, applyContextStatsFromEvents, rebaseTokenStatsWindow } from '@/composables/useSessionTokenStats'
 import { isHiddenBlock, toUserMessageView, collectReferencedKbs, hasVisibleText } from '@/utils/messageUtils'
 import { getErrorMessage, getApiErrorStatus } from '@/utils/errorMessage'
 import { shouldClearComposerAfterSend } from '@/utils/sendResult'
@@ -1938,9 +1938,11 @@ const handleConfigChange = (config: ChatInputConfigChange) => {
   }
 
   // 处理 Token 上限（会话级别独立配置；null = 恢复不限）
+  let tokenLimitChanged = false;
   if (typeof config.maxTokensLimit !== 'undefined') {
     sessionStore.patchSessionSettings(sessionId, { maxTokensLimit: config.maxTokensLimit });
     settingsChanged = true;
+    tokenLimitChanged = true;
   }
 
   // 处理思考强度变更
@@ -1990,7 +1992,46 @@ const handleConfigChange = (config: ChatInputConfigChange) => {
     ...(modelIdChanged ? { modelId: latest?.modelId ?? config.modelId ?? null } : {}),
     ...(settingsChanged && latest?.settings ? { settings: latest.settings } : {}),
   });
+
+  // 上下文使用率圆环：改上限 / 换模型后分母即时换算（占用不变），不等后端下一次统计事件。
+  // 换模型要等保存落库——预算接口按会话已存的 modelId 解析模型。
+  if (modelIdChanged || tokenLimitChanged) {
+    void (modelIdChanged ? flushSession(sessionId) : Promise.resolve())
+      .catch(() => undefined)
+      .then(() => rebaseContextRing(sessionId));
+  }
 };
+
+/** 同一会话并发重算的代数：只应用最后一次（连续拖动滑块时旧响应不得覆盖新值） */
+const contextRingRebaseGeneration = new Map<string, number>()
+
+/**
+ * 上下文使用率圆环：按会话当前模型 + Token 上限重算分母（占用不变）。
+ *
+ * 圆环数字只来自后端统计事件，锚点存的是写入当时的窗口——改上限 / 换模型后要等下一次
+ * 请求（或压缩）才刷新。这里让视图先行一步；预算由后端结算，与下一回合实际窗口同口径。
+ *
+ * 回合进行中不改：本回合后端仍用建流时的窗口，其统计事件带的是旧窗口，改了会被盖回去；
+ * 下一回合的统计事件自带新窗口。
+ */
+async function rebaseContextRing(sessionId: string): Promise<void> {
+  if (!sessionId || sessionStore.sessionIsStreaming(sessionId)) return
+  const generation = (contextRingRebaseGeneration.get(sessionId) ?? 0) + 1
+  contextRingRebaseGeneration.set(sessionId, generation)
+  // 上限取本地当前值：保存可能还在途，不等它落库也能按滑块新值换算（0 = 不限）
+  const limit = sessionStore.getSession(sessionId)?.settings?.maxTokensLimit
+  try {
+    const budget = await apiService.fetchSessionContextBudget(
+      sessionId,
+      typeof limit === 'number' && limit > 0 ? limit : 0,
+    )
+    if (contextRingRebaseGeneration.get(sessionId) !== generation) return
+    if (sessionStore.sessionIsStreaming(sessionId)) return
+    rebaseTokenStatsWindow(sessionId, budget)
+  } catch {
+    // 预算只是展示增强：取不到就保持现状，等后端下一次统计事件
+  }
+}
 
 // 监听器
 watch(() => props.session?.id || props.sessionId, async (newSessionId: string | undefined, oldSessionId: string | undefined) => {
@@ -2059,6 +2100,8 @@ async function loadSession(
     statsSpan?.end({ events: eventLog.length });
     traceSessionOpen(sessionId, 'panel:context-stats-done');
   }
+  // 锚点存的是写入当时的窗口：其后若调过 Token 上限 / 换过模型，分母按当前设置重算
+  void rebaseContextRing(sessionId);
 }
 
 /**

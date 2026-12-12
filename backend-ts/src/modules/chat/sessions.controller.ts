@@ -314,6 +314,29 @@ export class SessionsController {
     return this.sessionService.getSessionSummaries(id, limit ? parseInt(limit, 10) : undefined);
   }
 
+  /**
+   * 上下文窗口预算（只读）：调整 Token 上限 / 切换模型后，前端据此即时换算环形指示器分母。
+   * maxTokensLimit 传入尚未落库的滑块新值（0 = 不限）；缺省用会话已存设置。
+   */
+  @Get("sessions/:id/context-budget")
+  async getSessionContextBudget(
+    @Param("id") id: string,
+    @Query("maxTokensLimit") maxTokensLimit?: string,
+  ) {
+    let override: number | undefined;
+    if (maxTokensLimit !== undefined) {
+      const parsed = Number(maxTokensLimit);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        throw new BadRequestException({
+          error: "maxTokensLimit must be a non-negative number",
+          code: "INVALID_MAX_TOKENS_LIMIT",
+        });
+      }
+      override = parsed;
+    }
+    return this.sessionService.getSessionContextWindowBudget(id, override);
+  }
+
   @Post("sessions/:id/compress")
   async compressSession(
     @Param("id") id: string,

@@ -125,6 +125,35 @@ describe('CompactionService', () => {
       expect(eventBus.emit).not.toHaveBeenCalled();
     });
 
+    it('空跑（未超阈值 / 档位关闭）也带占用：结果卡渲染的同时环形指示器同步', async () => {
+      const { service } = createService();
+      const stats = {
+        usedTokens: 100,
+        effectiveContextWindow: 1000,
+        messageCount: 2,
+        breakdown: { systemPrompt: 10, history: 80, tools: 10 },
+      };
+
+      const below = await service.compress(
+        createDataSource({ getTokenCount: jest.fn(async () => 100) }),
+      );
+      expect(below.skipReason).toBe('below-threshold');
+      expect(below.contextStats).toEqual(stats);
+
+      const dsOff = createDataSource({
+        getTokenCount: jest.fn(async () => 900),
+        getCompressionConfig: jest.fn(() => ({
+          enabled: false,
+          compressionTriggerRatio: 0.9,
+          compressionRetainRatio: 0.4,
+          summaryMode: SummaryMode.MEMORY_SYNC,
+        })),
+      });
+      const disabled = await service.compress(dsOff);
+      expect(disabled.skipReason).toBe('tier-disabled');
+      expect(disabled.contextStats).toEqual(stats);
+    });
+
     it('完整编排：pre_compact → 引擎(messages=history) → refresh → memory.compacted（无 DB 写入）', async () => {
       const { service, engine, eventBus } = createService();
       const ds = createDataSource({ getTokenCount: jest.fn(async () => 900) }); // > target 500

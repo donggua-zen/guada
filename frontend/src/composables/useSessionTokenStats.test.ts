@@ -7,6 +7,7 @@ import {
   useSessionTokenStats,
   applyContextStatsFromEvents,
   updateTokenStatsFromSSE,
+  rebaseTokenStatsWindow,
   clearTokenStats,
 } from "./useSessionTokenStats";
 
@@ -303,5 +304,151 @@ describe("applyContextStatsFromEvents（上下文占用锚点逆向扫描）", (
     expect(applyContextStatsFromEvents("s1", events as any)).toBe(true);
     expect(tokenStats.value?.usedTokens).toBe(480);
     expect(tokenStats.value?.totalTokens).toBe(8000);
+  });
+});
+
+/**
+ * 调整 Token 上限 / 切换模型后的分母重算：圆环数字只来自后端统计事件，
+ * 没有这一步就要等下一次请求（或压缩）才反映新窗口。
+ */
+describe("rebaseTokenStatsWindow（按新窗口预算重算分母）", () => {
+  let tokenStats: ReturnType<typeof useSessionTokenStats>["tokenStats"];
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    clearTokenStats();
+    tokenStats = useSessionTokenStats(ref("s1")).tokenStats;
+  });
+
+  it("占用不变，只换窗口并重算百分比；细分/消息数/媒体负载沿用", () => {
+    const breakdown = { systemPrompt: 10, history: 60, tools: 20 };
+    const request = { mediaBytes: 2048, retainedImages: 2 };
+    updateTokenStatsFromSSE("s1", {
+      usedTokens: 90,
+      effectiveContextWindow: 1000,
+      totalContextWindow: 1200,
+      outputReserveTokens: 200,
+      messageCount: 4,
+      breakdown,
+      request,
+    });
+
+    // 调小上限：128K 总窗口 − 21K 输出预留
+    rebaseTokenStatsWindow("s1", {
+      totalContextWindow: 128_000,
+      effectiveContextWindow: 107_000,
+      outputReserveTokens: 21_000,
+    });
+
+    expect(tokenStats.value).toMatchObject({
+      usedTokens: 90,
+      totalTokens: 107_000,
+      remainingTokens: 106_910,
+      percentage: 0.08,
+      totalContextWindow: 128_000,
+      outputReserveTokens: 21_000,
+      messageCount: 4,
+      breakdown,
+      request,
+    });
+  });
+
+  it("占用超出新窗口时封顶 100，剩余为 0", () => {
+    updateTokenStatsFromSSE("s1", { usedTokens: 900, effectiveContextWindow: 1000 });
+
+    rebaseTokenStatsWindow("s1", {
+      totalContextWindow: 500,
+      effectiveContextWindow: 400,
+      outputReserveTokens: 100,
+    });
+
+    expect(tokenStats.value?.percentage).toBe(100);
+    expect(tokenStats.value?.remainingTokens).toBe(0);
+  });
+
+  it("没有切片时什么都不做（分子只有后端统计能给）", () => {
+    rebaseTokenStatsWindow("s1", {
+      totalContextWindow: 500,
+      effectiveContextWindow: 400,
+      outputReserveTokens: 100,
+    });
+
+    expect(tokenStats.value).toBeNull();
+  });
+
+  it("非法/零窗口忽略，不用 NaN 污染切片", () => {
+    updateTokenStatsFromSSE("s1", { usedTokens: 900, effectiveContextWindow: 1000 });
+
+    rebaseTokenStatsWindow("s1", {
+      totalContextWindow: 0,
+      effectiveContextWindow: 0,
+      outputReserveTokens: 0,
+    });
+
+    expect(tokenStats.value?.totalTokens).toBe(1000);
+    expect(tokenStats.value?.percentage).toBe(90);
+  });
+});
+
+/**
+ * 上下文窗口变化提示自带「当前占用 × 新窗口」：逆扫不认它的话，
+ * 提示卡刷新了圆环，重开记忆弹窗重扫又会盖回旧窗口的锚点。
+ */
+describe("窗口变化提示参与逆扫", () => {
+  let tokenStats: ReturnType<typeof useSessionTokenStats>["tokenStats"];
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    clearTokenStats();
+    tokenStats = useSessionTokenStats(ref("s1")).tokenStats;
+  });
+
+  it("live 帧 context_window_changed：取当前占用 × 新窗口", () => {
+    const events = [
+      { type: "context/stats", data: { turnId: "t1", usedTokens: 300, effectiveContextWindow: 1000 } },
+      {
+        type: "context_window_changed",
+        reason: "token-limit",
+        usedTokens: 310,
+        effectiveContextWindow: 500,
+        totalContextWindow: 600,
+        outputReserveTokens: 100,
+      },
+    ];
+
+    expect(applyContextStatsFromEvents("s1", events as any)).toBe(true);
+    expect(tokenStats.value).toMatchObject({
+      usedTokens: 310,
+      totalTokens: 500,
+      percentage: 62,
+      totalContextWindow: 600,
+      outputReserveTokens: 100,
+    });
+  });
+
+  it("持久化 context/window_changed 同样生效；其后有更新的统计则以后者为准", () => {
+    const stale = [
+      {
+        type: "context/window_changed",
+        data: { reason: "token-limit", usedTokens: 310, effectiveContextWindow: 500 },
+      },
+    ];
+    expect(applyContextStatsFromEvents("s1", stale as any)).toBe(true);
+    expect(tokenStats.value?.usedTokens).toBe(310);
+
+    const withLaterStats = [
+      ...stale,
+      { type: "context/stats", data: { turnId: "t2", usedTokens: 200, effectiveContextWindow: 500 } },
+    ];
+    applyContextStatsFromEvents("s1", withLaterStats as any);
+    expect(tokenStats.value?.usedTokens).toBe(200);
+  });
+
+  it("缺窗口字段的提示帧不作锚点", () => {
+    expect(
+      applyContextStatsFromEvents("s1", [
+        { type: "context_window_changed", reason: "model-switch" },
+      ] as any),
+    ).toBe(false);
   });
 });
