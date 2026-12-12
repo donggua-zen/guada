@@ -1,6 +1,7 @@
 <template>
     <div
         class="plugins-view-switch"
+        :data-size="size"
         role="tablist"
         @keydown.left.prevent="move(-1)"
         @keydown.right.prevent="move(1)"
@@ -32,10 +33,14 @@ import type { PluginViewSwitchItem } from './pluginList.types'
 //
 // 胶囊分段风格 + 滑动指示器（与侧边栏颜色主题切换同款视觉，但补上了位移动画）：
 // 容器浅底圆角，选中项是浮起的表面色小块，切换时小块滑过去而不是瞬间跳变。
-const props = defineProps<{
+const props = withDefaults(defineProps<{
     modelValue: string
     items: PluginViewSwitchItem[]
-}>()
+    /** medium 为市场原尺寸；small 用于侧栏紧凑切换。 */
+    size?: 'small' | 'medium'
+}>(), {
+    size: 'medium',
+})
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 
@@ -83,6 +88,11 @@ watch(() => props.items, async () => {
     measure()
 })
 
+watch(() => props.size, async () => {
+    await nextTick()
+    measure()
+})
+
 /**
  * 方向键只在焦点落在切换钮时生效：不挂全局监听，就不会和搜索框、全局快捷键抢键。
  * 切完把焦点交给新选中的那一项，继续按方向键才能连着走。
@@ -98,6 +108,9 @@ function move(step: number) {
 
 <style scoped>
 .plugins-view-switch {
+    --view-switch-item-height: 26px;
+    --view-switch-item-padding: 10px;
+    --view-switch-font-size: var(--gd-size-text-sm);
     position: relative;
     display: flex;
     align-items: center;
@@ -112,11 +125,17 @@ function move(step: number) {
     /* margin-left: -8px; */
 }
 
+.plugins-view-switch[data-size='small'] {
+    --view-switch-item-height: 24px;
+    --view-switch-item-padding: 8px;
+    --view-switch-font-size: calc(var(--gd-size-text-sm) - 2px);
+}
+
 .plugins-view-switch__indicator {
     position: absolute;
     top: 2px;
     left: 0;
-    height: 26px;
+    height: var(--view-switch-item-height);
     border-radius: 6px;
     background-color: var(--gd-color-surface);
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
@@ -132,13 +151,13 @@ function move(step: number) {
     z-index: 1;
     display: inline-flex;
     align-items: center;
-    height: 26px;
-    padding: 0 10px;
+    height: var(--view-switch-item-height);
+    padding: 0 var(--view-switch-item-padding);
     border: 0;
     border-radius: 6px;
     background: transparent;
     cursor: pointer;
-    font-size: var(--gd-size-text-sm);
+    font-size: var(--view-switch-font-size);
     line-height: 18px;
     color: var(--gd-color-text-gray);
     transition: color 0.15s;
