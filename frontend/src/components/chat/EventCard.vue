@@ -1,5 +1,5 @@
 <template>
-  <div class="event-card w-full py-1.5">
+  <div class="event-card w-full">
     <!-- 命令执行事件 -->
     <div v-if="eventType === 'command'" class="event-card__command">
       <div class="flex items-center gap-1.5">
