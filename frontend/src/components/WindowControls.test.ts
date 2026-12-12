@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { h, nextTick } from 'vue'
+import { tooltipDirective } from '@/directives/tooltip'
+import { showTooltip } from '@/components/ui/tooltip'
 import WindowControls from './WindowControls.vue'
 
 // Mock the import-time platform gate instead of resetting modules: the component
@@ -9,6 +11,9 @@ import WindowControls from './WindowControls.vue'
 const titlebar = vi.hoisted(() => ({ isWindowsTitlebar: true }))
 vi.mock('@/composables/useWindowsTitlebar', () => ({
   get isWindowsTitlebar() { return titlebar.isWindowsTitlebar },
+}))
+vi.mock('@/components/ui/tooltip', () => ({
+  showTooltip: vi.fn(), hideTooltip: vi.fn(), refreshTooltip: vi.fn(),
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/assets/icons/misc/window-maximize.svg?component', () => ({
@@ -49,7 +54,7 @@ function createApi() {
 }
 
 function mountControls() {
-  wrapper = mount(WindowControls)
+  wrapper = mount(WindowControls, { global: { directives: { tooltip: tooltipDirective } } })
   return wrapper
 }
 
@@ -57,7 +62,9 @@ function expectMaximized(value: boolean) {
   const button = wrapper!.findAll('button')[1]
   const label = value ? 'ui.titlebar.restoreWindow' : 'ui.titlebar.maximize'
   expect(button.attributes('aria-label')).toBe(label)
-  expect(button.attributes('title')).toBe(label)
+  expect(button.attributes('title')).toBeUndefined()
+  button.element.dispatchEvent(new MouseEvent('mouseenter'))
+  expect(showTooltip).toHaveBeenLastCalledWith(button.element, label, 'bottom', 'dark')
   expect(button.find('[data-testid="restore-icon"]').exists()).toBe(value)
   expect(button.find('[data-testid="maximize-icon"]').exists()).toBe(!value)
 }
@@ -67,6 +74,7 @@ beforeEach(() => {
   query = deferred<boolean>()
   maximizedListener = undefined
   unsubscribe.mockClear()
+  vi.mocked(showTooltip).mockClear()
   api = createApi()
   vi.stubGlobal('electronAPI', api)
 })
@@ -86,6 +94,11 @@ describe('WindowControls', () => {
     expect(buttons.map(button => button.attributes('aria-label'))).toEqual([
       'ui.titlebar.minimize', 'ui.titlebar.maximize', 'ui.titlebar.closeWindow',
     ])
+    expect(buttons.map(button => button.attributes('title'))).toEqual([undefined, undefined, undefined])
+    for (const button of buttons) {
+      await button.trigger('mouseenter')
+      expect(showTooltip).toHaveBeenLastCalledWith(button.element, button.attributes('aria-label'), 'bottom', 'dark')
+    }
     expect(api.onMaximizedChange).toHaveBeenCalledExactlyOnceWith(expect.any(Function))
     expect(api.isMaximized).toHaveBeenCalledOnce()
     expectMaximized(false)

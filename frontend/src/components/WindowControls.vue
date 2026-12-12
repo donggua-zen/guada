@@ -1,14 +1,14 @@
 <template>
   <!-- 真实 flex 子项：首帧就占宽。28px 按钮盒、16px 图标、2px 间距。 -->
   <div v-if="isWindowsTitlebar" class="window-controls" @dblclick.stop>
-    <button type="button" :aria-label="t('ui.titlebar.minimize')" :title="t('ui.titlebar.minimize')" @click="api?.minimizeWindow()">
+    <button type="button" :aria-label="t('ui.titlebar.minimize')" v-tooltip:bottom="t('ui.titlebar.minimize')" @click="api?.minimizeWindow()">
       <WindowMinimize />
     </button>
-    <button type="button" :aria-label="maximizeLabel" :title="maximizeLabel" @click="api?.maximizeWindow()">
+    <button type="button" :aria-label="maximizeLabel" v-tooltip:bottom="maximizeLabel" @click="api?.maximizeWindow()">
       <WindowRestore v-if="maximized" />
       <WindowMaximize v-else />
     </button>
-    <button type="button" class="window-close" :aria-label="t('ui.titlebar.closeWindow')" :title="t('ui.titlebar.closeWindow')" @click="api?.closeWindow()">
+    <button type="button" class="window-close" :aria-label="t('ui.titlebar.closeWindow')" v-tooltip:bottom="t('ui.titlebar.closeWindow')" @click="api?.closeWindow()">
       <WindowClose />
     </button>
   </div>
