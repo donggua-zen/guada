@@ -1,4 +1,5 @@
 import { IlinkJsonTransport } from "./ilink-json-transport";
+import { GatewayFault } from "../internal/errors";
 
 const originalFetch = global.fetch;
 
@@ -171,10 +172,10 @@ describe("iLink transport 协议校准", () => {
     });
 
     it("服务根地址强制 HTTPS（回环例外）并去除尾斜杠", () => {
-        expect(() => createTransport({ baseUrl: "http://evil.test" })).toThrow(/HTTPS/);
-        expect(() => createTransport({ baseUrl: "https://user:pw@example.test" })).toThrow(
-            /凭据/,
-        );
+        expect(() => createTransport({ baseUrl: "http://evil.test" })).toThrow(GatewayFault);
+        expect(() =>
+            createTransport({ baseUrl: "https://user:pw@example.test" }),
+        ).toThrow(GatewayFault);
         expect(createTransport({ baseUrl: "http://127.0.0.1:8080" }).baseUrl).toBe(
             "http://127.0.0.1:8080",
         );

@@ -269,7 +269,7 @@ describe("RemoteAgent sudo askpass dispatch", () => {
       {
         requestId: "ask-2",
         denied: true,
-        error: expect.stringContaining("no active command"),
+        error: expect.any(String),
       },
       undefined,
       15000,

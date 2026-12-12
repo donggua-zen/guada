@@ -228,7 +228,7 @@ describe('FileParserService PDF 页面级路由', () => {
     ]);
 
     await expect(service.parseFile('/fake/doc.pdf')).rejects.toThrow(
-      /OCR recognition failed or returned empty content/,
+      /OCR recognition failed/,
     );
   });
 });

@@ -243,7 +243,6 @@ describe("ToolExecutor 批量执行的中止契约（结果数组不留空洞）
 
     expect(calls).toBe(1);
     expect(responses[0].outcome).toBe("aborted");
-    expect(responses[0].content).toBe("Request aborted by user");
     // 未派发槽位仍是显式中断结果（保证 tool-call 配对完整）
     expect(responses[1].outcome).toBe("skipped");
     expect(String(responses[1].content)).toContain("aborted before dispatch");

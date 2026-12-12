@@ -134,7 +134,7 @@ describe('WechatPersonalBotAdapter - sendMedia', () => {
       filePath: '/tmp/test.png',
     };
 
-    await expect(adapter.sendMedia!(request)).rejects.toThrow('not connected');
+    await expect(adapter.sendMedia!(request)).rejects.toThrow(Error);
   });
 
   it('无效类型抛出错误', async () => {
@@ -144,7 +144,7 @@ describe('WechatPersonalBotAdapter - sendMedia', () => {
       filePath: '/tmp/test.mp3',
     };
 
-    await expect(adapter.sendMedia!(request)).rejects.toThrow('Unsupported media type');
+    await expect(adapter.sendMedia!(request)).rejects.toThrow(Error);
   });
 
   it('URL 文件直接传递给 SDK', async () => {

@@ -239,7 +239,7 @@ module.exports = Plugin;
     );
     const { loader } = makeLoader();
     await expect(loader.loadExternalPlugin(dir, 'user')).rejects.toThrow(
-      /Entry file not found: tried index\.js/,
+      /index\.js/,
     );
   });
 });

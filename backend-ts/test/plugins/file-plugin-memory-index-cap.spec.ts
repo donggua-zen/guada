@@ -218,7 +218,7 @@ describe("FilePlugin 记忆索引上限守卫", () => {
 
       await expect(
         tool("write").execute({ file_path: indexAbs, content: longLines }, webCtx()),
-      ).rejects.toThrow(/bytes >/);
+      ).rejects.toThrow(/hard cap/);
     });
 
     it("超软上限未超硬 → 放行并附带整理提醒", async () => {

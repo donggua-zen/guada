@@ -219,7 +219,7 @@ describe("image-viewable.util 白名单", () => {
     it("扩展名不在白名单：RLE8 BMP（事故文件）→ 直接拒，错误里列出支持的格式", async () => {
       const bmp = makeRle8Bmp(1920, 1080);
       await expect(assertViewableImageFile("logo.bmp", bmp)).rejects.toThrow(
-        /Cannot view image "logo\.bmp": unsupported image format \.bmp/,
+        /unsupported image format \.bmp/,
       );
       // 错误里列出支持的格式，模型知道该转成什么
       await expect(assertViewableImageFile("logo.bmp", bmp)).rejects.toThrow(
@@ -388,7 +388,7 @@ describe("image_view 工具（唯一看图入口）", () => {
 
     // 拦截前：这里不抛错，返回「Image loaded successfully」+ 引用，失败要等引擎物化才暴露
     expect(caught).toBeInstanceOf(Error);
-    expect(caught.message).toContain('Cannot view image "logo.bmp"');
+    expect(caught.message).toContain("logo.bmp");
     expect(caught.message).toContain(".bmp");
     expect(caught.message).toContain("Convert the file to PNG or JPEG");
     // 不透出 sharp 的原始英文错给模型

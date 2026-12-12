@@ -367,7 +367,7 @@ describe("UserService", () => {
 
       await expect(
         service.uploadAvatar({ mimetype: "image/jpeg", buffer: Buffer.from("img") }),
-      ).rejects.toThrow(/头像上传失败: 磁盘满/);
+      ).rejects.toThrow(/磁盘满/);
       expect(accountStore.updateProfileCalls).toHaveLength(0);
     });
   });

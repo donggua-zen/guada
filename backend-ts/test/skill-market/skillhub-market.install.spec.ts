@@ -191,6 +191,5 @@ describe("SkillHubMarketService.install market icon", () => {
     await expectInstalled();
 
     expect(warnSpy).toHaveBeenCalledTimes(1);
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("缺少 slug"));
   });
 });

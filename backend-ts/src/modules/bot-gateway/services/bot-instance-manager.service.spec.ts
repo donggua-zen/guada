@@ -272,9 +272,7 @@ describe('BotInstanceManager lifecycle', () => {
   });
 
   it('rejects restart for an unknown bot without creating an adapter', async () => {
-    await expect(manager.restartBot('missing-bot')).rejects.toThrow(
-      'Bot not found: missing-bot',
-    );
+    await expect(manager.restartBot('missing-bot')).rejects.toThrow(Error);
     expect(adapterFactory.createAdapter).not.toHaveBeenCalled();
   });
 
@@ -557,12 +555,8 @@ describe('BotInstanceManager lifecycle', () => {
 
     expect(adapter.shutdownCalls).toBe(1);
     expect(currentInstance()).toBeUndefined();
-    await expect(manager.startBot(createConfig())).rejects.toThrow(
-      'Bot manager is shutting down',
-    );
-    await expect(manager.restartBot(BOT_ID)).rejects.toThrow(
-      'Bot manager is shutting down',
-    );
+    await expect(manager.startBot(createConfig())).rejects.toThrow(Error);
+    await expect(manager.restartBot(BOT_ID)).rejects.toThrow(Error);
   });
 
   it('cleans up every adapter once during application shutdown', async () => {

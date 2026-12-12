@@ -95,16 +95,16 @@ describe("WorkSourceRegistry", () => {
         label: "Session reader",
         readModel: "transcript" as any,
       }),
-    ).toThrow(/cannot use readModel/);
+    ).toThrow(expect.objectContaining({ code: "WORK_SOURCE_INVALID" }));
     expect(() =>
       registry.registerForPlugin("acme.installer", {
         name: "installer",
         label: "Duplicate",
       }),
-    ).toThrow(/already registered/);
+    ).toThrow(expect.objectContaining({ code: "WORK_SOURCE_DUPLICATE" }));
     expect(registry.unregisterByPlugin("acme.installer")).toBe(1);
     expect(() => registry.resolve("plugin:acme.installer:installer")).toThrow(
-      /not registered/,
+      expect.objectContaining({ code: "WORK_SOURCE_UNKNOWN" }),
     );
   });
 });

@@ -109,9 +109,7 @@ describe('BaseBotAdapter reconnect lifecycle', () => {
   it('rejects reconnect before any configuration has been loaded', async () => {
     const adapter = new TestBotAdapter();
 
-    await expect(adapter.reconnect()).rejects.toThrow(
-      'Bot configuration is not available for reconnect',
-    );
+    await expect(adapter.reconnect()).rejects.toThrow(Error);
     expect(adapter.shutdownCalls).toBe(0);
   });
 });

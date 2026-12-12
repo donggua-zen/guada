@@ -367,16 +367,15 @@ describe("FilePlugin path jail", () => {
 
     it("does not write outside the workspace when the user denies", async () => {
       const outside = path.join(tmpDir, "..", "escaped-denied.txt");
-      writeApproval.mockRejectedValueOnce(
-        new Error("AskDeniedError: 用户拒绝写入该路径"),
-      );
+      const denied = new Error("用户拒绝写入该路径");
+      writeApproval.mockRejectedValueOnce(denied);
 
       await expect(
         getTool("write").execute(
           { file_path: path.join(tmpDir, "..", "escaped-denied.txt"), content: "x" },
           sessionCtx({ jail: null, sandbox: "workspace-write" }),
         ),
-      ).rejects.toThrow(/AskDeniedError/);
+      ).rejects.toBe(denied);
       await expect(fs.access(outside)).rejects.toThrow();
     });
 

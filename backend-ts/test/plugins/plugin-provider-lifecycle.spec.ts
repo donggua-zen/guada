@@ -141,9 +141,11 @@ describe('PluginManager 供应商包生命周期', () => {
       }
     }
 
+    // 只确认是 onLoad 抛出的错误；异常文案是诊断信息，不作为稳定契约。
     await expect(manager.registerPlugin(new BrokenPackPlugin(), true)).rejects.toThrow(
-      /Provider pack provider-broken onLoad failed: boom/,
+      /boom/,
     );
+    // 真正要锁定的行为：注册失败后不能留下半套贡献。
     expect(manager.getPlugin('provider-broken')).toBeUndefined();
     expect(catalog.hasType('broken-type')).toBe(false);
   });

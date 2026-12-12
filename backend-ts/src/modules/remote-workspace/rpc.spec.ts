@@ -83,7 +83,7 @@ describe("RpcClient disconnect notification", () => {
     const call = rpc.call("ping");
     for (const client of server.clients) client.terminate();
 
-    await expect(call).rejects.toThrow("WebSocket closed");
+    await expect(call).rejects.toMatchObject({ code: RPC_ERROR_WS_CLOSED });
   });
 
   test("heartbeat declares dead when no messages within deadline", async () => {
@@ -136,9 +136,9 @@ describe("RpcClient disconnect notification", () => {
     rpc.onDisconnect(() => {});
 
     const start = Date.now();
-    await expect(rpc.call("execute", {}, undefined, 200)).rejects.toThrow(
-      /RPC timeout after 200ms: execute/,
-    );
+    await expect(
+      rpc.call("execute", {}, undefined, 200),
+    ).rejects.toMatchObject({ code: RPC_ERROR_TIMEOUT });
     const elapsed = Date.now() - start;
     expect(elapsed).toBeGreaterThanOrEqual(150);
     expect(elapsed).toBeLessThan(5000); // 不会无限挂起
@@ -238,7 +238,9 @@ describe("RpcClient disconnect notification", () => {
     rpc.onDisconnect(disconnected);
 
     const start = Date.now();
-    await expect(rpc.call("execute")).rejects.toThrow("Agent shutting down");
+    await expect(rpc.call("execute")).rejects.toMatchObject({
+      code: RPC_ERROR_AGENT_SHUTDOWN,
+    });
     const elapsed = Date.now() - start;
     expect(elapsed).toBeLessThan(5000); // 立即失败,不无限挂
     expect(disconnected).toHaveBeenCalledTimes(1);

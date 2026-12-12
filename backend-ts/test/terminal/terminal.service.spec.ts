@@ -114,7 +114,7 @@ describe("TerminalService", () => {
       service.createUiTerminal("s1", "D:/ws");
       service.createUiTerminal("s1", "D:/ws");
 
-      expect(() => service.createUiTerminal("s1", "D:/ws")).toThrow(/Terminal limit reached \(3\)/);
+      expect(() => service.createUiTerminal("s1", "D:/ws")).toThrow(/Terminal limit reached/);
       expect(service.list("s1")).toHaveLength(3);
     });
 

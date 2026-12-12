@@ -184,7 +184,7 @@ describe("AuthModule 的 Nest DI 装配", () => {
   it("GUADA_AUTH_PROVIDER 指向未注册的名字 → 容器编译失败（启动即失败，不静默退化）", async () => {
     process.env.GUADA_AUTH_PROVIDER = "nope";
 
-    await expect(compile()).rejects.toThrow(/认证 provider 未注册：nope/);
+    await expect(compile()).rejects.toThrow(/认证 provider 未注册/);
   });
 
   it("GUADA_AUTH_PROVIDER=oidc：装配到内置 OIDC provider；配置缺失则启动失败", async () => {

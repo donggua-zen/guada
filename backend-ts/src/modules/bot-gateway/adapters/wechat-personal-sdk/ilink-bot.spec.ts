@@ -75,13 +75,15 @@ describe("IlinkBot 接收与去重", () => {
     it("ingest 拒绝无法定位或无法回复的畸形事件", async () => {
         const bot = new IlinkBot();
         await expect(bot.ingest(null)).rejects.toMatchObject({ code: "INVALID_EVENT" });
-        await expect(bot.ingest({ message_id: 1 })).rejects.toThrow("from_user_id");
-        await expect(bot.ingest({ message_type: 1, message_id: 1 })).rejects.toThrow(
-            "from_user_id",
-        );
-        await expect(bot.ingest({ message_type: 1, from_user_id: "peer" })).rejects.toThrow(
-            "message_id、seq 或 client_id",
-        );
+        await expect(bot.ingest({ message_id: 1 })).rejects.toMatchObject({
+            code: "INVALID_EVENT",
+        });
+        await expect(
+            bot.ingest({ message_type: 1, message_id: 1 }),
+        ).rejects.toMatchObject({ code: "INVALID_EVENT" });
+        await expect(
+            bot.ingest({ message_type: 1, from_user_id: "peer" }),
+        ).rejects.toMatchObject({ code: "INVALID_EVENT" });
         await expect(
             bot.ingest({
                 message_type: 1,
@@ -89,7 +91,7 @@ describe("IlinkBot 接收与去重", () => {
                 client_id: "client",
                 item_list: {},
             }),
-        ).rejects.toThrow("item_list 必须是数组");
+        ).rejects.toMatchObject({ code: "INVALID_EVENT" });
     });
 
     it("使用 client_id 定位无数值 ID 的宿主事件", async () => {

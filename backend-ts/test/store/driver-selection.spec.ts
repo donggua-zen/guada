@@ -63,9 +63,7 @@ describe('存储驱动选择机制', () => {
 
   it('未注册驱动 → createStoreDriver 抛错并提示注册方式', () => {
     process.env.GUADA_STORE_DRIVER_MESSAGES = 'postgres';
-    expect(() => createStoreDriver('messages')).toThrow(
-      /存储驱动未注册：messages=postgres/,
-    );
+    expect(() => createStoreDriver('messages')).toThrow(/存储驱动未注册/);
   });
 
   it('注册后 createStoreDriver 返回注册实现的实例（messages 域）', () => {

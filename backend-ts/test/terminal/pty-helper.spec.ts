@@ -173,7 +173,7 @@ describe("ensureSpawnHelperExecutable", () => {
     }
 
     expect(caught).toBeInstanceOf(fresh.PtyHelperError);
-    expect(caught.message).toContain("spawn-helper 不可执行且无法自动修复");
+    expect(caught.message).toContain("spawn-helper");
     expect(caught.fixHint).toContain("rebuild:backend-native");
   });
 

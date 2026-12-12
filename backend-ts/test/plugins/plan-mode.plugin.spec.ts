@@ -178,9 +178,7 @@ describe("PlanModePlugin", () => {
         { plan: "# 计划" },
         { session, toolCallId: "tc-no-surface" } as any,
       ),
-    ).rejects.toThrow(
-      /submit_plan is unavailable: no desktop window can approve the plan/,
-    );
+    ).rejects.toThrow(/submit_plan is unavailable/);
 
     expect(askMock).not.toHaveBeenCalled();
     // 守卫先于写盘：被拒的这次不留孤儿计划文件

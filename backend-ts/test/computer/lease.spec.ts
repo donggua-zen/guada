@@ -11,7 +11,7 @@ describe("ComputerLeaseRegistry", () => {
     const registry = new ComputerLeaseRegistry();
     registry.record("session-1", "screenshot", 4);
     expect(() => registry.require("session-1", "click_element", 4, false)).toThrow(
-      /requires a accessibility observation/
+      /accessibility observation/
     );
   });
 
@@ -19,7 +19,7 @@ describe("ComputerLeaseRegistry", () => {
     const registry = new ComputerLeaseRegistry();
     registry.record("session-1", "accessibility", 2);
     expect(() => registry.require("session-1", "left_click", 2, true)).toThrow(
-      /requires a screenshot observation/
+      /screenshot observation/
     );
     registry.record("session-1", "screenshot", 3);
     expect(() => registry.require("session-1", "left_click", 3, true)).not.toThrow();

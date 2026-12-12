@@ -190,14 +190,13 @@ describe("FilePlugin 工作区外写入审批", () => {
   });
 
   it("用户拒绝：抛错且不写入", async () => {
-    writeApproval.mockRejectedValueOnce(
-      new Error("AskDeniedError: 用户拒绝写入该路径"),
-    );
+    const denied = new Error("用户拒绝写入该路径");
+    writeApproval.mockRejectedValueOnce(denied);
     const target = path.join(outsideDir, "g.txt");
 
     await expect(
       getTool("write").execute({ file_path: target, content: "x" }, sessionCtx()),
-    ).rejects.toThrow(/AskDeniedError/);
+    ).rejects.toBe(denied);
     await expect(fs.access(target)).rejects.toThrow();
   });
 

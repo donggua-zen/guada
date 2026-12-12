@@ -198,13 +198,14 @@ describe("loadOidcConfigFromEnv", () => {
 
   it("必填项缺失 → config 错误，并点名缺的是哪个变量", () => {
     expect(() => loadOidcConfigFromEnv({})).toThrow(/GUADA_AUTH_OIDC_ISSUER_URL/);
-    expect(() =>
+    const missingBoth = () =>
       loadOidcConfigFromEnv({
         ...base,
         GUADA_AUTH_OIDC_CLIENT_ID: "",
         GUADA_AUTH_OIDC_REDIRECT_URI: " ",
-      }),
-    ).toThrow(/GUADA_AUTH_OIDC_CLIENT_ID、GUADA_AUTH_OIDC_REDIRECT_URI/);
+      });
+    expect(missingBoth).toThrow(/GUADA_AUTH_OIDC_CLIENT_ID/);
+    expect(missingBoth).toThrow(/GUADA_AUTH_OIDC_REDIRECT_URI/);
   });
 
   it("白名单为空 → 拒绝（能登录 IdP ≠ 应该拥有本实例）", () => {

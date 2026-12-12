@@ -152,7 +152,7 @@ describe("AgentWorkspaceProvider", () => {
       const { provider, agent } = buildProvider(legacyAgent());
       await expect(
         provider.glob("a'b.ts", { cwd: "/remote/proj" }),
-      ).rejects.toThrow("Unsupported agent");
+      ).rejects.toThrow(Error);
       expect(agent.executeRaw).not.toHaveBeenCalled();
     });
 

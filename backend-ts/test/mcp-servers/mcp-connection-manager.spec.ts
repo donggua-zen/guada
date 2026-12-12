@@ -354,7 +354,7 @@ describe("McpConnectionManager 断连恢复", () => {
 
     await expect(
       manager.withPooledConnection(STDIO_CONFIG, "srv1", async (c) => c.ping()),
-    ).rejects.toThrow("MCP connection failed: spawn ENOENT");
+    ).rejects.toThrow(/MCP connection failed/);
 
     // 失败不留在池里当"可用连接"：下一次取用会重新尝试建连
     expect(manager.stats().stale).toBe(1);

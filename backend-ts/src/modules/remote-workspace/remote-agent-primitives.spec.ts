@@ -4,6 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import { RemoteAgent } from "./remote-workspace-agent-manager";
 import { RpcClient, WsRpcTransport } from "./rpc";
+import { RemoteLimitError } from "./remote-limits";
 
 /**
  * RemoteAgent 原语层测试（真实 WebSocket 回环）：
@@ -175,7 +176,7 @@ describe("RemoteAgent 原语层", () => {
       const agent = await buildAgent();
       try {
         await expect(agent.upload(file, "big.bin")).rejects.toThrow(
-          /exceeds the single-transfer limit/,
+          RemoteLimitError,
         );
       } finally {
         await fs.promises.unlink(file).catch(() => {});
@@ -200,7 +201,7 @@ describe("RemoteAgent 原语层", () => {
       const agent = await buildAgent();
       const localPath = path.join(os.tmpdir(), `guada-gate-download-${process.pid}.bin`);
       await expect(agent.download("big.bin", localPath)).rejects.toThrow(
-        /exceeds the single-transfer limit/,
+        RemoteLimitError,
       );
       expect(seen).toContain("downloadEnd");
       await fs.promises.unlink(localPath).catch(() => {});
@@ -217,7 +218,7 @@ describe("RemoteAgent 原语层", () => {
       };
       const agent = await buildAgent();
       await expect(agent.readFileRaw("big.log")).rejects.toThrow(
-        /exceeds the whole-file limit/,
+        RemoteLimitError,
       );
     });
 
@@ -231,7 +232,7 @@ describe("RemoteAgent 原语层", () => {
       const agent = await buildAgent();
       await expect(
         agent.writeFileRaw("big.txt", "x".repeat(2 * 1024 * 1024)),
-      ).rejects.toThrow(/exceeds the whole-file limit/);
+      ).rejects.toThrow(RemoteLimitError);
       expect(methods).not.toContain("writeFile");
     });
   });

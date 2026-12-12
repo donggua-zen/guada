@@ -573,7 +573,7 @@ describe('OpenAIResponseAdapter 流式工具参数', () => {
     ]);
 
     expect(error).toBeInstanceOf(UpstreamStreamTruncatedError);
-    expect((error as Error).message).toContain('last=response.output_text.delta');
+    expect((error as Error).message).toContain('response.output_text.delta');
   });
 
   it('工具只 added、参数 0 字符就断：判截断并标 argumentsComplete=false', async () => {

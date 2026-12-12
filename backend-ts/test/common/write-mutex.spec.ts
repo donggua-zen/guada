@@ -206,7 +206,9 @@ describe("CorruptSessionLogError 方向区分", () => {
     );
 
     const s2 = new JsonlMessageService(backend);
-    await expect((s2 as any).getState(sid)).rejects.toThrow(/重复\/回退/);
+    await expect((s2 as any).getState(sid)).rejects.toMatchObject({
+      details: { expectedSeq: lastSeq + 1, gotSeq: lastSeq },
+    });
     await expect((s2 as any).getState(sid)).rejects.toBeInstanceOf(CorruptSessionLogError);
   });
 
@@ -220,7 +222,9 @@ describe("CorruptSessionLogError 方向区分", () => {
     );
 
     const s2 = new JsonlMessageService(backend);
-    await expect((s2 as any).getState(sid)).rejects.toThrow(/seq 缺口（期望 2，实际 999）/);
+    await expect((s2 as any).getState(sid)).rejects.toMatchObject({
+      details: { expectedSeq: 2, gotSeq: 999 },
+    });
     await expect((s2 as any).getState(sid)).rejects.toBeInstanceOf(CorruptSessionLogError);
   });
 });

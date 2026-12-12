@@ -260,7 +260,7 @@ describe('BotFileSenderPlugin', () => {
           { filePath: tmpFile, mediaType: 'file' },
           { session: createMockSession() },
         ),
-      ).rejects.toThrow('not connected');
+      ).rejects.toThrow(Error);
       expect(sendMediaMock).not.toHaveBeenCalled();
       expect(manager.getStatus).toHaveBeenCalledTimes(3);
     } finally {

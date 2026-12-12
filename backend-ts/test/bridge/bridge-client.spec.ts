@@ -152,7 +152,9 @@ describe("BridgeClient", () => {
 
       await expect(client.ready).resolves.toBeUndefined();
       // 未连接 → request 直接拒绝
-      await expect(client.request("m", {})).rejects.toThrow("Bridge not connected");
+      await expect(client.request("m", {})).rejects.toMatchObject({
+        code: "BRIDGE_DISCONNECTED",
+      });
     });
 
     it("连接成功后立即发送 auth 消息，携带 env 里的 token", async () => {
@@ -270,7 +272,9 @@ describe("BridgeClient", () => {
       client.onModuleInit();
       await client.ready;
 
-      await expect(client.request("m", {})).rejects.toThrow("Bridge not connected");
+      await expect(client.request("m", {})).rejects.toMatchObject({
+        code: "BRIDGE_DISCONNECTED",
+      });
     });
 
     it("已中止的 AbortSignal → 同步抛 Aborted", async () => {
@@ -278,7 +282,10 @@ describe("BridgeClient", () => {
       const controller = new AbortController();
       controller.abort();
 
-      await expect(client.request("m", {}, controller.signal)).rejects.toThrow("Aborted: m");
+      await expect(client.request("m", {}, controller.signal)).rejects.toMatchObject({
+        code: "CANCELLED",
+        method: "m",
+      });
     });
 
     it("等待过程中 abort → reject Aborted", async () => {
@@ -289,7 +296,10 @@ describe("BridgeClient", () => {
       await waitUntil(() => bridge!.received.some((m) => m.type === "request"));
       controller.abort();
 
-      await expect(pending).rejects.toThrow("Aborted: slow");
+      await expect(pending).rejects.toMatchObject({
+        code: "CANCELLED",
+        method: "slow",
+      });
     });
 
     it("120s 无响应 → 超时 reject 并清理 pending", async () => {
@@ -304,7 +314,10 @@ describe("BridgeClient", () => {
 
         jest.advanceTimersByTime(120_001);
 
-        await expect(pending).rejects.toThrow("Bridge request timeout");
+        await expect(pending).rejects.toMatchObject({
+          code: "BRIDGE_TIMEOUT",
+          details: { timeoutMs: 120_000 },
+        });
       } finally {
         jest.useRealTimers();
       }

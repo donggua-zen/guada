@@ -76,7 +76,7 @@ describe("FileService upload routing", () => {
 
     await expect(
       service.uploadFile("session-1", makeFile("note.txt", "a")),
-    ).rejects.toThrow("Session not found");
+    ).rejects.toMatchObject({ status: 404 });
   });
 
   it("accepts a file without an extension（没有白名单，路径引用不关心格式）", async () => {

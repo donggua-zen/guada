@@ -64,7 +64,7 @@ describe('content.util', () => {
     it('不支持图片且含 image 块 → 抛 UNSUPPORTED_CONTENT（含定位信息）', () => {
       expect(() =>
         assertNoImageContent([msgWithImage(true)], false, 'openai', 'deepseek-chat'),
-      ).toThrow(/UNSUPPORTED_CONTENT.*deepseek-chat.*openai/s);
+      ).toThrow(/^UNSUPPORTED_CONTENT:/);
     });
 
     it('不支持图片但无 image 块 → 不抛错', () => {
@@ -92,7 +92,7 @@ describe('content.util', () => {
       };
       expect(() =>
         assertNoImageContent([msg], false, 'openai', 'deepseek-chat'),
-      ).toThrow(/UNSUPPORTED_CONTENT.*deepseek-chat.*openai/s);
+      ).toThrow(/^UNSUPPORTED_CONTENT:/);
     });
   });
 });

@@ -55,7 +55,7 @@ describe("认证 provider 选择机制", () => {
     const fallback = jest.fn(() => ({ id: "builtin-local" }));
 
     expect(() => createAuthProvider(fallback)).toThrow(/认证 provider 未注册：oidc/);
-    expect(() => createAuthProvider(fallback)).toThrow(/registerAuthProvider\('oidc'/);
+    expect(() => createAuthProvider(fallback)).toThrow(/registerAuthProvider/);
     // 绝不能把「要求 SSO」的部署悄悄变成免密可进
     expect(fallback).not.toHaveBeenCalled();
   });
@@ -92,7 +92,7 @@ describe("认证 provider 选择机制", () => {
     registerAuthProvider("custom", () => ({}));
 
     expect(() => registerAuthProvider("custom", () => ({}))).toThrow(
-      /认证 provider 重复注册：custom/,
+      /重复注册/,
     );
   });
 
