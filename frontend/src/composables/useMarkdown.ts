@@ -8,6 +8,8 @@ import hljs from "highlight.js/lib/core";
 import markdownCssRaw from "@/assets/markdown.css?raw";
 import hljsCssRaw from "highlight.js/styles/foundation.css?raw";
 import styleCssRaw from "@/style.css?raw";
+import { codeActionSvg } from "@/components/icons/codeActionIcons";
+import { writeTextToClipboard } from "@/utils/clipboard";
 
 // 导入语言包
 import javascript from "highlight.js/lib/languages/javascript";
@@ -154,9 +156,8 @@ export interface MarkdownOptions {
 /** 代码块超过该行数即折叠为 --gd-md-code-max-height 高度，出现底部展开条 */
 const CODE_COLLAPSE_MIN_LINES = 12;
 
-const copySvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><g fill="none"><path d="M4 4.085V10.5a2.5 2.5 0 0 0 2.336 2.495L6.5 13h4.414A1.5 1.5 0 0 1 9.5 14H6a3 3 0 0 1-3-3V5.5a1.5 1.5 0 0 1 1-1.415zM11.5 2A1.5 1.5 0 0 1 13 3.5v7a1.5 1.5 0 0 1-1.5 1.5h-5A1.5 1.5 0 0 1 5 10.5v-7A1.5 1.5 0 0 1 6.5 2h5zm0 1h-5a.5.5 0 0 0-.5.5v7a.5.5 0 0 0 .5.5h5a.5.5 0 0 0 .5-.5v-7a.5.5 0 0 0-.5-.5z" fill="currentColor"></path></g></svg>`;
-
-const wrapSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11"/><path d="M2.5 8h7.5a2.4 2.4 0 0 1 0 4.8H7.2"/><path d="M2.5 12.8h3.6"/><path d="m10.6 10.4 2.2 2.4-2.2 2.4"/></svg>`;
+const copySvg = codeActionSvg('copy');
+const wrapSvg = codeActionSvg('wrap');
 
 const chevronSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><path d="M8 10.9 3.6 6.5l1-1L8 8.9l3.4-3.4 1 1z"/></svg>`;
 
@@ -179,15 +180,15 @@ export function delegateMarkdownCodeClick(
   const copyBtn = target.closest(".copy-code-button") as HTMLElement | null;
   if (copyBtn) {
     const text = block.querySelector("code")?.textContent ?? "";
-    navigator.clipboard
-      ?.writeText(text)
-      .then(() => {
+    // 与消息复制共用 IPC 优先的链路；桌面 Web Clipboard 会受 session 权限策略影响。
+    void writeTextToClipboard(text).then((ok) => {
+      if (ok) {
         // 图标自身给一次短暂强调色反馈
         copyBtn.classList.add("is-copied");
         setTimeout(() => copyBtn.classList.remove("is-copied"), 1200);
-        onCopyResult?.(true);
-      })
-      .catch(() => onCopyResult?.(false));
+      }
+      onCopyResult?.(ok);
+    });
     return;
   }
 

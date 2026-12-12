@@ -14,7 +14,8 @@
 import { computed } from 'vue'
 import type { Code } from 'mdast'
 import hljs from 'highlight.js/lib/common'
-import { CODE_COLLAPSE_MIN_LINES, IconChevronDown, IconCopy, IconWrap } from './markdownIcons'
+import { CODE_COLLAPSE_MIN_LINES, IconChevronDown, IconWrap } from './markdownIcons'
+import TurnActionIcon from '../icons/TurnActionIcon.vue'
 
 const props = defineProps<{ node: Code }>()
 
@@ -45,7 +46,7 @@ const highlighted = computed(() => {
           <IconWrap />
         </button>
         <button class="copy-code-button" title="复制代码">
-          <IconCopy />
+          <TurnActionIcon name="copy" />
         </button>
       </span>
     </div>

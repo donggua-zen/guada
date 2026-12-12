@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TurnItem · 末尾图标重绘预览</title>
+  <link rel="stylesheet" href="./preview.css">
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <div><div class="eyebrow">GUADA / ICON STUDY 01</div><h1>小图标，清晰一点。</h1><p>TurnItem 末尾操作栏 · 统一线宽与视觉尺寸的临时设计稿</p></div>
+      <button id="theme" class="control" aria-pressed="false">切换深色</button>
+    </header>
+    <div class="spec-bar"><span><i></i> 原生 16 × 16</span><span>1.25px 线宽</span><span>圆角端点</span><span>单色 · currentColor</span><span class="draft">仅预览，未替换正式组件</span></div>
+    <section class="comparison" aria-label="新旧实际尺寸对比">
+      <article class="message-card old"><div class="card-caption"><span>BEFORE</span><span>当前图标 · 原组件尺寸</span></div><div class="message-body"><div class="assistant"><span class="avatar">G</span><strong>智能助手</strong><span>deepseek-v4.1-flash</span></div><div class="worked">已工作 38.8 秒 <span>›</span></div><p>已提交（<code>dadca7b1</code>，1 文件 / +1 −1，eslint 通过）。</p><p>内容就是支持 <code>&lt;div class="event-card w-full py-1.5"&gt;</code>，<br>间的间距从约 37px 回落到 <code>.event-turn</code> 的 25px。</p><p>如果实际看下来还是偏松，下一处可调的是<br>测试数据，改的时候要注意。</p><div id="old-toolbar" class="toolbar" data-version="old"></div></div></article>
+      <article class="message-card new"><div class="card-caption"><span>AFTER <b>推荐</b></span><span>重绘图标 · 实际 16px</span></div><div class="message-body"><div class="assistant"><span class="avatar">G</span><strong>智能助手</strong><span>deepseek-v4.1-flash</span></div><div class="worked">已工作 38.8 秒 <span>›</span></div><p>已提交（<code>dadca7b1</code>，1 文件 / +1 −1，eslint 通过）。</p><p>内容就是支持 <code>&lt;div class="event-card w-full py-1.5"&gt;</code>，<br>间的间距从约 37px 回落到 <code>.event-turn</code> 的 25px。</p><p>如果实际看下来还是偏松，下一处可调的是<br>测试数据，改的时候要注意。</p><div id="new-toolbar" class="toolbar" data-version="new"></div></div></article>
+    </section>
+    <section class="detail-section"><div class="section-header"><div><h2>同一套笔触，九种语义</h2><p>上方放大看轮廓，下方 16px 看真实可读性。操作图标与信息图标采用同一网格。</p></div><span class="micro">4× DETAIL / 1× ACTUAL</span></div><div class="icon-grid" id="icon-grid"></div></section>
+    <section class="sandbox"><div class="section-header"><div><h2>交互与密度</h2><p>悬停查看反馈；复制、更多和朗读均为演示，不会操作真实对话。</p></div><label class="switch"><input id="speech" type="checkbox">显示朗读</label></div><div class="demo-strip"><span class="strip-label">助手回复</span><div id="demo-toolbar" class="toolbar" data-version="new"></div></div><div class="demo-strip"><span class="strip-label">用户消息</span><div id="user-toolbar" class="toolbar" data-version="new"></div></div><div class="demo-strip muted-strip"><span class="strip-label">分支不可用</span><div id="disabled-toolbar" class="toolbar" data-version="new"></div></div></section>
+    <footer><span>设计重点：减少小尺寸细节堆叠，去掉混合 viewBox 的缩放。</span><span>PREVIEW ONLY · NO PRODUCTION CHANGES</span></footer>
+  </main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="./preview.js"></script>
+</body>
+</html>

@@ -415,9 +415,14 @@
   color: var(--gd-color-success);
 }
 
-.code-actions button svg,
+.code-actions button svg {
+  /* 按原生 16px 网格显示，与回合操作栏一致，避免再次缩放。 */
+  width: 16px;
+  height: 16px;
+}
+
 .code-expand svg {
-  /* 14px：24px 按钮内居中余量 5px 整数 */
+  /* 底部展开箭头保留原尺寸。 */
   width: 14px;
   height: 14px;
 }

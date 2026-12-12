@@ -4,18 +4,18 @@
     :class="[isAssistant ? 'justify-start -translate-x-1' : 'justify-end translate-x-1']">
 
     <div v-tooltip="t('chat.messageActions.copy')" class="message-action-button" @click="$emit('copy')">
-        <Copy16Regular class="w-4 h-4" />
+        <TurnActionIcon name="copy" class="w-4 h-4" />
       </div>
 
     <template v-if="!isAssistant && allowGenerate">
       <div v-tooltip="t('chat.messageActions.edit')" class="message-action-button" @click="$emit('generate')">
-          <Edit16Regular class="w-4 h-4" />
+          <TurnActionIcon name="edit" class="w-4 h-4" />
         </div>
     </template>
 
     <template v-if="isAssistant && isLast">
       <div v-tooltip="t('chat.messageActions.regenerate')" class="message-action-button" @click="$emit('regenerate')">
-          <ArrowClockwise16Regular class="w-4 h-4" />
+          <TurnActionIcon name="regenerate" class="w-4 h-4" />
         </div>
     </template>
 
@@ -39,13 +39,13 @@
         >
           <i v-for="bar in barCount" :key="bar" />
         </span>
-        <Speaker224Regular v-else class="w-4 h-4" />
+        <TurnActionIcon v-else name="speaker" class="w-4 h-4" />
       </button>
       <!-- 真 button 而非 div：让 .message-action-button 预置的 disabled: 工具类生效 -->
       <button v-tooltip="branching ? t('chat.messageActions.branching') : t('chat.messageActions.branchFromHere')" type="button" class="message-action-button"
           :disabled="branching || branchDisabled" @click="handleBranch">
           <ArrowSync16Regular v-if="branching" class="w-4 h-4 animate-spin" />
-          <BranchFork16Regular v-else class="w-4 h-4" />
+          <TurnActionIcon v-else name="branch" class="w-4 h-4" />
         </button>
     </template>
 
@@ -53,11 +53,11 @@
         <!-- v-tooltip 必须挂在真实元素上：DropdownMenu 是 div + Teleport 双根，
              运行时指令挂在组件上无法定位根元素（Vue 会告警且 tooltip 失效） -->
         <div v-tooltip="t('chat.messageActions.more')" class="message-action-button">
-          <MoreHorizontal16Regular class="w-4 h-4 pointer-events-none" />
+          <TurnActionIcon name="more" class="w-4 h-4 pointer-events-none" />
         </div>
       <template #dropdown>
         <DropdownMenuItem command="delete">
-          <Delete16Regular class="w-3.5 h-3.5 mr-2" />
+          <TurnActionIcon name="delete" class="w-4 h-4 mr-2" />
           {{ t('chat.messageActions.deleteTurn') }}
         </DropdownMenuItem>
       </template>
@@ -65,13 +65,13 @@
 
     <!-- 用量：只常显总量，明细走 tooltip（窄屏优先截断这一段） -->
     <div v-if="isAssistant && tokenUsage" v-tooltip="tokenDetail" class="ml-2 flex min-w-0 items-center gap-1 text-xs text-gray-500 dark:text-gray-400 min-w-0">
-        <ChartMultiple20Regular class="w-3.5 h-3.5 shrink-0" />
+        <TurnActionIcon name="usage" class="w-4 h-4 shrink-0" />
         <span class="truncate">{{ tokenSummary }}</span>
       </div>
 
     <template v-if="isAssistant">
       <div v-if="durationText" class="ml-2 flex shrink-0 items-center justify-center text-gray-500">
-        <Clock12Regular class="w-3 h-3 mr-1" />
+        <TurnActionIcon name="clock" class="w-4 h-4 mr-1" />
         <span class="text-xs">{{ durationText }}</span>
       </div>
       <span class="ml-2 shrink-0 text-xs text-gray-500" v-tooltip="props.timeFull">{{ props.timeFriendly }}</span>
@@ -87,19 +87,10 @@ import DropdownMenuItem from '../../ui/DropdownMenuItem.vue';
 import { formatCompactTokens } from '@/utils/usageFormat';
 import { formatTurnDuration } from '@/utils/turnDuration';
 
+import TurnActionIcon from '../../icons/TurnActionIcon.vue';
+import { ArrowSync16Regular } from '@vicons/fluent';
+
 const { t } = useI18n();
-import {
-  Copy16Regular,
-  ArrowClockwise16Regular,
-  ArrowSync16Regular,
-  ChartMultiple20Regular,
-  Clock12Regular,
-  MoreHorizontal16Regular,
-  Delete16Regular,
-  Edit16Regular,
-  BranchFork16Regular,
-  Speaker224Regular,
-} from '@vicons/fluent';
 
 interface TokenUsageLike {
   promptTokens: number;
