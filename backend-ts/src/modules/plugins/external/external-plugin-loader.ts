@@ -428,23 +428,42 @@ export class ExternalPluginLoader implements OnModuleInit {
       // 添加 backend-ts/node_modules 作为 fallback 搜索路径
       const pluginModule = await this.requireWithFallback(entryPath);
 
-      // 支持 default 导出 / 命名导出 / CommonJS 直出类（module.exports = class）
-      let PluginClass = pluginModule?.default;
-      if (!PluginClass && typeof pluginModule === "function" && pluginModule.prototype) {
-        // CommonJS 直出类：module.exports = class Valid { ... }
-        PluginClass = pluginModule;
-      }
-      if (!PluginClass) {
-        PluginClass = pluginModule[Object.keys(pluginModule).find((k) => {
-          const val = pluginModule[k];
-          return typeof val === "function" && val.prototype;
-        }) || ""];
-      }
+      // v6：函数/对象插件直接导出 apply(ctx) / inject；不要求 class。
+      // 必须先看 manifest.apiVersion：v5 插件即使碰巧带一个 apply 属性，
+      // 也不能被误判成 v6（否则会绕过 onLoad）。
+      const v6Export =
+        Number(manifest.apiVersion ?? 0) >= 6
+          ? findV6PluginExport(pluginModule)
+          : undefined;
+      if (v6Export) {
+        instance = createV6PluginInstance(v6Export);
+      } else {
+        // 支持 default 导出 / 命名导出 / CommonJS 直出类（module.exports = class）
+        let PluginClass = pluginModule?.default;
+        if (!PluginClass && typeof pluginModule === "function" && pluginModule.prototype) {
+          // CommonJS 直出类：module.exports = class Valid { ... }
+          PluginClass = pluginModule;
+        }
+        if (!PluginClass) {
+          PluginClass = pluginModule[Object.keys(pluginModule).find((k) => {
+            const val = pluginModule[k];
+            return typeof val === "function" && val.prototype;
+          }) || ""];
+        }
 
-      if (!PluginClass) {
-        throw new Error("No plugin class export found in entry file");
+        if (!PluginClass) {
+          throw new Error("No plugin class export found in entry file");
+        }
+        instance = new PluginClass();
+        // v6 类插件常用 static inject；把声明复制到实例，PluginRuntime 只读实例。
+        const staticInject = (PluginClass as any).inject;
+        if (
+          !Array.isArray((instance as any).inject) &&
+          Array.isArray(staticInject)
+        ) {
+          (instance as any).inject = [...staticInject];
+        }
       }
-      instance = new PluginClass();
     } else {
       instance = new DataProviderPackPlugin(
         {
@@ -1068,4 +1087,45 @@ export class ExternalPluginLoader implements OnModuleInit {
       return null;
     }
   }
+}
+
+/**
+ * 识别 v6 函数/对象插件导出。
+ *
+ * 不能用 `typeof c.apply === "function"` 单独判断：class 函数继承
+ * Function.prototype.apply。这里要求 `apply` 是对象自有属性，
+ * class（含 static inject）仍走原来的 class 实例化路径。
+ */
+function findV6PluginExport(mod: any): any | undefined {
+  const candidates = [mod?.default, mod].filter(Boolean);
+  return candidates.find(
+    (candidate) =>
+      candidate &&
+      typeof candidate.apply === "function" &&
+      (typeof candidate === "object" ||
+        Object.prototype.hasOwnProperty.call(candidate, "apply")),
+  );
+}
+
+/** 把 v6 函数/对象插件包装成 PluginBase 结构；manifest 随后会被 manifest.json 覆盖。 */
+function createV6PluginInstance(mod: any): PluginBase {
+  const manifest = mod.manifest ?? {
+    id: "",
+    name: "",
+    description: "",
+    version: "0.0.0",
+    category: "user",
+  };
+  return {
+    manifest,
+    _enabled: true,
+    apply: mod.apply.bind(mod),
+    inject: Array.isArray(mod.inject) ? [...mod.inject] : undefined,
+    onStart:
+      typeof mod.onStart === "function" ? mod.onStart.bind(mod) : undefined,
+    onStop:
+      typeof mod.onStop === "function" ? mod.onStop.bind(mod) : undefined,
+    onUnload:
+      typeof mod.onUnload === "function" ? mod.onUnload.bind(mod) : undefined,
+  } as unknown as PluginBase;
 }

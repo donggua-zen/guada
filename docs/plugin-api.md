@@ -1,14 +1,16 @@
 ---
 status: current
-verified: 2026-12-03
+verified: 2026-12-13
 verified-at: 5938d26c
 covers: backend-ts/src/modules/plugins/
 ---
 
-# GuaDa 插件 API 参考（PluginApi v5）
+# GuaDa 插件 API 参考（PluginApi v6，v5 兼容）
 
 > **本文是三方插件开发的唯一权威入口。**
-> 适用宿主：`PLUGIN_API_VERSION = 5`（含 v4.1 能力包技能、v5 语音引擎条件配置）。
+> 适用宿主：`PLUGIN_API_VERSION = 6`。v6 新增 `apply(ctx)` 服务容器；本文主体仍描述
+> v5 `PluginApi`（v6 中作为 deprecated 兼容层保留），新插件请优先阅读
+> [`plugin-runtime-v6.md`](./plugin-runtime-v6.md)。
 >
 > 维护约定：本文声明的方法与字段**必须**与
 > `backend-ts/src/modules/plugins/api/plugin-api.ts`、
@@ -175,6 +177,14 @@ module.exports = MyPlugin;
 
 已消费的 slot 名：`settings`、`main`、`conversation.side.panel`、`overlay`。
 
+前端公共组件由宿主 `registerUiPrimitives` 全局注册，插件模板可按组件名解析；公共组件的统一出口为 `frontend/src/components/ui/index.ts`。优先复用公共组件及 `--gd-*` token，不复制组件样式。视图切换控件的区别：
+
+- **`GdViewSwitch`**：侧栏「分组 / 目录」同款灰底、表面色滑动选中块。`v-model: string`，`items: { value: string; label: string; icon?: Component }[]`，`size: 'small' | 'medium'`（默认 `medium`）。只发 `update:modelValue`；支持左右方向键循环与焦点转移。选项高度分别为 24px / 26px，容器额外有上下各 2px 内距。适合紧凑的互斥视图、模式切换。
+- **`GdTabs`**：带下划线的导航标签。`v-model: string`、`tabs: { name; label; icon? }[]`；标签高 44px。
+- **`GdSegmented`**：带单选圆点的选项组，不等同于以上滑动视图切换。
+
+旧 `PluginViewSwitch` 作为兼容包装转发给 `GdViewSwitch`；新代码直接使用公共组件。不要从插件业务目录导入公共原语。
+
 `overlay` 是 **v4 起接线的全局浮层**（`shell.overlay` 为历史别名）：
 
 - 容器固定在视口上、`pointer-events:none`，跨路由常驻；插件根节点必须自己声明
@@ -221,7 +231,15 @@ module.exports = MyPlugin;
 | `setValue(key, value)` | v1 | 写单键 |
 | `deleteValue(key)` | v1 | 删单键 |
 | `getProviderCredentials(providerId)` | v5 | 取启用中的模型供应商凭据（`id/name/type/protocol/apiUrl/apiKey/headers`）；不存在或不可用返回 `null` |
-| `getApiVersion()` | v2 | 返回宿主版本（当前 4） |
+| `getApiVersion()` | v2 | 返回宿主版本（当前 6） |
+
+> **存储位置说明**：`getData()` / `setValue()` 的持久化由宿主固定为
+> `$SETTINGS_DIR/plugin:<id>.json`（`SETTINGS_DIR` 即数据根，生产为 `~/.guada`）。
+> Windows 上 `:` 不能做文件名，实际会变成 NTFS 备用数据流：
+> `<SETTINGS_DIR>/plugin` 文件的 `:<id>.json` 流。不要按普通文件路径写死，
+> 也不要只备份那个 0 字节的 `plugin` 文件。
+> 需要可写文件时用 `getDataDir()`；凭据只应写入 `getDataDir()`（0600）或通过
+> `setValue()` 保存，不要写安装目录、仓库或日志。
 
 ### 3.9 进阶
 
@@ -476,11 +494,11 @@ node --test test/*.test.js
 **上线前必查**：
 
 - [ ] `manifest.id` 合法且与目录名一致
-- [ ] `apiVersion` ≤ 宿主（当前 4）
+- [ ] `apiVersion` ≤ 宿主（当前 6）
 - [ ] 工具名不与内置工具（`web_search`、`read`、`write`…）冲突
 - [ ] `readOnly` / `allowedInPlanMode` 如实声明
 - [ ] `onLoad` 无 I/O；`onStart` 才建连接
-- [ ] 数据只写 `getDataDir()`，不写安装目录
+- [ ] 数据只写 `getDataDir()`，不写安装目录；凭据只走 `getDataDir()`（0600）或 `setValue()`
 - [ ] 单测覆盖：参数校验失败、空结果、外部依赖失败降级
 
 ---

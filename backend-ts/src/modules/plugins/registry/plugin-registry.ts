@@ -52,6 +52,15 @@ class PluginRegistryImpl {
     return this.registrations.get(pluginId)?.tools || [];
   }
 
+  /** v6：直接注册一个已归一化的顶层工具（同名幂等）。 */
+  registerTool(pluginId: string, def: ToolHandlerDef) {
+    const pReg = this.registrations.get(pluginId);
+    if (!pReg) return;
+    if (!pReg.tools.find((tool) => tool.name === def.name)) {
+      pReg.tools.push(def);
+    }
+  }
+
   /** 注册 ToolKit */
   registerToolKit(pluginId: string, reg: ToolKitRegistration) {
     const pReg = this.registrations.get(pluginId);
@@ -288,6 +297,60 @@ class PluginRegistryImpl {
 
   getManifest(pluginId: string): PluginManifest | undefined {
     return this.registrations.get(pluginId)?.manifest;
+  }
+
+  // ── v6：单项注销（供 ctx.effect disposer 使用） ──
+
+  unregisterTool(pluginId: string, name: string): void {
+    const pReg = this.registrations.get(pluginId);
+    if (!pReg) return;
+    pReg.tools = pReg.tools.filter((tool) => tool.name !== name);
+  }
+
+  unregisterToolKit(pluginId: string, id: string): void {
+    const pReg = this.registrations.get(pluginId);
+    if (!pReg) return;
+    pReg.toolKits = pReg.toolKits.filter((kit) => kit.def.id !== id);
+  }
+
+  unregisterPromptSection(pluginId: string, name: string, scope?: string): void {
+    const pReg = this.registrations.get(pluginId);
+    if (!pReg) return;
+    pReg.promptSections = pReg.promptSections.filter(
+      (section) =>
+        !(
+          section.name === name &&
+          (scope === undefined || (section.scope || "global") === scope)
+        ),
+    );
+  }
+
+  unregisterPromptTransform(pluginId: string, id: string): void {
+    const pReg = this.registrations.get(pluginId);
+    if (!pReg) return;
+    pReg.promptTransforms = pReg.promptTransforms.filter((item) => item.id !== id);
+  }
+
+  unregisterSlot(pluginId: string, name: string, component: string): void {
+    const pReg = this.registrations.get(pluginId);
+    if (!pReg) return;
+    pReg.slots = pReg.slots.filter(
+      (slot) => !(slot.name === name && slot.component === component),
+    );
+  }
+
+  unregisterTheme(pluginId: string, id: string): void {
+    const pReg = this.registrations.get(pluginId);
+    if (!pReg) return;
+    pReg.themes = pReg.themes.filter((theme) => theme.id !== id);
+  }
+
+  unregisterRpc(pluginId: string, methods: string[]): void {
+    const pReg = this.registrations.get(pluginId);
+    if (!pReg) return;
+    for (const method of methods) {
+      delete pReg.rpcHandlers[method];
+    }
   }
 
   /** 清除插件注册的所有数据（用于禁用插件时清理） */

@@ -14,6 +14,15 @@ import {
   PluginProviderCredentials,
 } from "./types/plugin.types";
 import { PluginApiImpl } from "./api/plugin-api";
+import { LLMService } from "../llm-core/llm.service";
+import { LlmService } from "./llm/llm-service";
+import {
+  PluginContextImpl,
+  type PluginContext as V6PluginContext,
+} from "./runtime/plugin-context";
+import { PluginRuntime } from "./runtime/plugin-runtime";
+import { ProviderHttpService } from "./runtime/provider-http.service";
+import { ServiceRegistry } from "./runtime/service-registry";
 import { SettingsStorage } from "../../common/utils/settings-storage.util";
 import { EventBusService } from "../../common/events/event-bus.service";
 import { SG_PLUGINS } from "../../constants/settings.constants";
@@ -64,6 +73,10 @@ export interface PluginInstance {
   source?: "builtin" | "dev" | "user";
   /** 插件目录绝对路径（仅外部插件） */
   pluginPath?: string;
+  /** v6：服务容器运行时（v5 插件没有） */
+  runtime?: PluginRuntime;
+  /** v6：当前上下文（重载/诊断用） */
+  context?: V6PluginContext;
 }
 
 /**
@@ -78,6 +91,10 @@ export interface PluginInstance {
 export class PluginManager {
   private readonly logger = new Logger(PluginManager.name);
   private instances = new Map<string, PluginInstance>();
+  /** v6：全局服务容器；目前注册 host-owned 基础服务。 */
+  private readonly serviceRegistry: ServiceRegistry;
+  private readonly baseLlm: LlmService;
+  private readonly providerHttp: ProviderHttpService;
 
   constructor(
     private readonly settingsStorage: SettingsStorage,
@@ -118,7 +135,18 @@ export class PluginManager {
     /** 供应商实例（插件凭据复用；测试可省略） */
     @Optional()
     private readonly providerStore?: ProviderFileStore,
+    /** v6：底层 LLM seam；测试可省略 */
+    @Optional()
+    private readonly llmService?: LLMService,
   ) {
+    this.serviceRegistry = new ServiceRegistry((name, error) => {
+      this.logger.error(`Plugin service "${name}" failed: ${String(error)}`);
+    });
+    this.baseLlm = new LlmService(llmService, providerStore);
+    this.serviceRegistry.register("llm", this.baseLlm);
+    this.providerHttp = new ProviderHttpService(providerStore);
+    this.serviceRegistry.register("providerHttp", this.providerHttp);
+
     // Hook 启用态由本管理器裁决（禁用插件不执行 hook，但保留注册避免抖动）
     this.hookRegistry?.setEnabledResolver((pluginId) => this.isPluginEnabled(pluginId));
     // HTTP 路由同理：禁用后请求 404，但保留注册避免反复启停抖动
@@ -191,6 +219,12 @@ export class PluginManager {
     } catch (err: any) {
       this.logger.warn(`Plugin ${id} data dir unavailable: ${err?.message ?? err}`);
     }
+
+    if (this.isV6Plugin(plugin)) {
+      await this.registerV6Plugin(plugin, finalEnabled, dataDir);
+      return;
+    }
+
     const api = new PluginApiImpl(
       id,
       plugin.manifest.name,
@@ -296,6 +330,110 @@ export class PluginManager {
     this.eventBus.emit("plugins.changed", { pluginId: id, action: "registered" });
   }
 
+  private isV6Plugin(plugin: PluginBase): boolean {
+    const candidate = plugin as any;
+    return (
+      Number(plugin.manifest.apiVersion ?? 0) >= 6 &&
+      typeof candidate.apply === "function"
+    );
+  }
+
+  /**
+   * v6 插件注册路径：apply(ctx) + inject 等待 + effect 回收。
+   * 与 v5 的 onLoad(api)/flush 路径分开，避免把新生命周期塞进旧 facade。
+   */
+  private async registerV6Plugin(
+    plugin: PluginBase,
+    finalEnabled: boolean,
+    dataDir?: string,
+  ): Promise<void> {
+    const id = plugin.manifest.id;
+
+    // v6 注册走 PluginContextImpl 的原生服务，不再构造 v5 PluginApiImpl。
+    PluginRegistry.registerManifest(plugin.manifest);
+
+    const scopedLlm = new LlmService(this.llmService, this.providerStore, {
+      defaultPurpose: `plugin:${id}`,
+    });
+
+    const candidate = plugin as any;
+    const staticInject = candidate.constructor?.inject;
+    const runtimePlugin = {
+      inject: Array.isArray(candidate.inject)
+        ? [...candidate.inject]
+        : Array.isArray(staticInject)
+          ? [...staticInject]
+          : undefined,
+      apply: candidate.apply.bind(candidate),
+      onStart:
+        typeof candidate.onStart === "function"
+          ? candidate.onStart.bind(candidate)
+          : undefined,
+      onStop:
+        typeof candidate.onStop === "function"
+          ? candidate.onStop.bind(candidate)
+          : undefined,
+      onUnload:
+        typeof candidate.onUnload === "function"
+          ? candidate.onUnload.bind(candidate)
+          : undefined,
+    };
+
+    const runtime = new PluginRuntime({
+      pluginId: id,
+      plugin: runtimePlugin,
+      services: this.serviceRegistry,
+      logger: this.logger,
+      createContext: (effects) =>
+        new PluginContextImpl({
+          pluginId: id,
+          pluginName: plugin.manifest.name,
+          manifest: plugin.manifest,
+          pluginDir: plugin.manifest.pluginPath,
+          dataDir,
+          services: this.serviceRegistry,
+          effects,
+          httpRegistry: this.httpRegistry,
+          llm: scopedLlm,
+          providerHttp: this.providerHttp,
+          settingsStorage: this.settingsStorage,
+          eventBus: this.eventBus,
+          logger: this.logger,
+        }),
+    });
+
+    await runtime.setEnabled(finalEnabled);
+
+    try {
+      await runtime.start();
+    } catch (error) {
+      PluginRegistry.clearPlugin(id);
+      throw error;
+    }
+
+    if (runtime.getState() === "failed") {
+      PluginRegistry.clearPlugin(id);
+      throw new Error(`Plugin ${id} failed to apply v6 context`);
+    }
+
+    plugin._enabled = finalEnabled;
+    const instance: PluginInstance = {
+      plugin,
+      manifest: plugin.manifest,
+      enabled: finalEnabled,
+      source: plugin.manifest.source || "builtin",
+      pluginPath: plugin.manifest.pluginPath,
+      runtime,
+      context: runtime.getContext(),
+    };
+    this.instances.set(id, instance);
+
+    this.logger.log(
+      `Plugin registered (v6): ${plugin.manifest.name} (${id}), state=${runtime.getState()}, enabled=${finalEnabled}`,
+    );
+    this.eventBus.emit("plugins.changed", { pluginId: id, action: "registered" });
+  }
+
   /**
    * 把 PluginApi 收集到的供应商贡献提交到 app 级注册表。
    * 无贡献时跳过（普通工具插件零开销）。
@@ -335,16 +473,20 @@ export class PluginManager {
     const instance = this.instances.get(pluginId);
     if (!instance) return;
 
-    if (instance.enabled && instance.plugin.onStop) {
-      await instance.plugin.onStop().catch((err) => {
-        this.logger.error(`Plugin ${pluginId} onStop failed: ${err.message}`);
-      });
-    }
+    if (instance.runtime) {
+      await instance.runtime.unload();
+    } else {
+      if (instance.enabled && instance.plugin.onStop) {
+        await instance.plugin.onStop().catch((err) => {
+          this.logger.error(`Plugin ${pluginId} onStop failed: ${err.message}`);
+        });
+      }
 
-    if (instance.plugin.onUnload) {
-      await instance.plugin.onUnload().catch((err) => {
-        this.logger.error(`Plugin ${pluginId} onUnload failed: ${err.message}`);
-      });
+      if (instance.plugin.onUnload) {
+        await instance.plugin.onUnload().catch((err) => {
+          this.logger.error(`Plugin ${pluginId} onUnload failed: ${err.message}`);
+        });
+      }
     }
     PluginRegistry.clearPlugin(pluginId);
     PluginAgentRegistry.removeByPlugin(pluginId);
@@ -414,7 +556,20 @@ export class PluginManager {
       );
     }
 
-    if (enabled && !instance.enabled) {
+    if (instance.runtime) {
+      if (enabled && !instance.enabled) {
+        await instance.runtime.setEnabled(true);
+        instance.enabled = true;
+        instance.plugin._enabled = true;
+        this.logger.log(`Plugin ${pluginId} enabled`);
+      } else if (!enabled && instance.enabled) {
+        this.providerCoordinator?.setActive(pluginId, false);
+        await instance.runtime.setEnabled(false);
+        instance.enabled = false;
+        instance.plugin._enabled = false;
+        this.logger.log(`Plugin ${pluginId} disabled`);
+      }
+    } else if (enabled && !instance.enabled) {
       if (instance.plugin.onStart) {
         await instance.plugin.onStart().catch((err) => {
           this.logger.error(

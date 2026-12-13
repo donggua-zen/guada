@@ -39,6 +39,7 @@ export class PluginLlmService {
         name: String(model.modelName || model.name || model.id),
         providerId: String(model.provider?.id || model.providerId || ""),
         providerName: String(model.provider?.name || model.provider?.id || ""),
+        modelType: String(model.modelType || "text"),
         contextWindow: model.config?.contextWindow,
         maxOutputTokens: model.config?.maxOutputTokens,
         features: Array.isArray(model.config?.features) ? model.config.features : undefined,

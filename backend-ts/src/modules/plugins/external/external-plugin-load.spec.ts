@@ -77,6 +77,133 @@ describe("ExternalPluginLoader (local dir contract)", () => {
     ]);
   });
 
+  it("loads a v6 object plugin with apply/inject", async () => {
+    writePlugin({
+      "manifest.json": JSON.stringify({
+        id: "v6-demo",
+        name: "V6 Demo",
+        version: "1.0.0",
+        description: "v6",
+        main: "index.js",
+        apiVersion: 6,
+      }),
+      "index.js": `
+        module.exports = {
+          inject: ['llm'],
+          apply(ctx) { ctx.tools.register({ name: 'v6_tool', description: 'v6' }); },
+        };
+      `,
+    });
+
+    const registered: any[] = [];
+    const manager = {
+      getPlugin: () => undefined,
+      registerPlugin: async (instance: any) => {
+        registered.push(instance);
+      },
+    };
+    const loader = new ExternalPluginLoader(
+      manager as any,
+      { get: () => undefined } as any,
+      { registerBundle: () => undefined } as any,
+      { emit: () => undefined } as any,
+    );
+
+    await (loader as any).loadExternalPlugin(root, "user");
+
+    expect(registered).toHaveLength(1);
+    expect(registered[0].manifest.id).toBe("v6-demo");
+    expect(registered[0].manifest.apiVersion).toBe(6);
+    expect(registered[0].inject).toEqual(["llm"]);
+    expect(typeof registered[0].apply).toBe("function");
+  });
+
+  it("loads a v6 class plugin with static inject", async () => {
+    writePlugin({
+      "manifest.json": JSON.stringify({
+        id: "v6-class",
+        name: "V6 Class",
+        version: "1.0.0",
+        description: "v6 class",
+        main: "index.js",
+        apiVersion: 6,
+      }),
+      "index.js": `
+        class V6Class {
+          static inject = ['llm'];
+          constructor() {
+            this.manifest = { id: 'inline', name: 'Inline', version: '0.0.0', description: 'x' };
+          }
+          apply(ctx) { ctx.tools.register({ name: 'class_tool', description: 'x', execute: async () => 'ok' }); }
+        }
+        module.exports = V6Class;
+      `,
+    });
+
+    const registered: any[] = [];
+    const loader = new ExternalPluginLoader(
+      {
+        getPlugin: () => undefined,
+        registerPlugin: async (instance: any) => {
+          registered.push(instance);
+        },
+      } as any,
+      { get: () => undefined } as any,
+      { registerBundle: () => undefined } as any,
+      { emit: () => undefined } as any,
+    );
+
+    await (loader as any).loadExternalPlugin(root, "user");
+
+    expect(registered).toHaveLength(1);
+    expect(registered[0].inject).toEqual(["llm"]);
+    expect(typeof registered[0].apply).toBe("function");
+  });
+
+  it("does not misclassify a v5 class with a static apply as v6", async () => {
+    writePlugin({
+      "manifest.json": JSON.stringify({
+        id: "v5-static-apply",
+        name: "V5 Static Apply",
+        version: "1.0.0",
+        description: "v5",
+        main: "index.js",
+        apiVersion: 5,
+      }),
+      "index.js": `
+        class V5Plugin {
+          static apply() { throw new Error('must not run as v6'); }
+          constructor() {
+            this.manifest = { id: 'inline', name: 'Inline', version: '0.0.0', description: 'x' };
+          }
+          async onLoad(api) {
+            api.registerSlot({ name: 'settings', component: 'V5Page' });
+          }
+        }
+        module.exports = V5Plugin;
+      `,
+    });
+
+    const slots: any[] = [];
+    const loader = new ExternalPluginLoader(
+      {
+        getPlugin: () => undefined,
+        registerPlugin: async (instance: any) => {
+          await instance.onLoad({ registerSlot: (reg: any) => slots.push(reg) });
+        },
+      } as any,
+      { get: () => undefined } as any,
+      { registerBundle: () => undefined } as any,
+      { emit: () => undefined } as any,
+    );
+
+    await (loader as any).loadExternalPlugin(root, "user");
+
+    expect(slots).toEqual([
+      expect.objectContaining({ name: "settings", component: "V5Page" }),
+    ]);
+  });
+
   it("rejects an apiVersion newer than the host", async () => {
     writePlugin({
       "manifest.json": JSON.stringify({

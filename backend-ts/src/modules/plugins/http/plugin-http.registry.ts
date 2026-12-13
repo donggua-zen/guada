@@ -88,6 +88,19 @@ export class PluginHttpRegistry {
     }));
   }
 
+  /** 注销单条路由（v6 ctx.effect disposer 使用） */
+  unregister(pluginId: string, method: PluginHttpRouteDef["method"], path: string): void {
+    const normalizedPath = normalizeRoutePath(path);
+    const normalizedMethod = normalizeMethod(method);
+    const list = this.routes.get(pluginId);
+    if (!list) return;
+    const next = list.filter(
+      (item) => !(item.method === normalizedMethod && item.path === normalizedPath),
+    );
+    if (next.length === 0) this.routes.delete(pluginId);
+    else this.routes.set(pluginId, next);
+  }
+
   /** 插件卸载/重载前清空 */
   unregisterPlugin(pluginId: string): void {
     if (this.routes.delete(pluginId)) {

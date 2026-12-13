@@ -15,10 +15,13 @@ import type { WorkspaceProviderFactory } from "../../../common/workspace/workspa
  * - 4：新增插件专属智能体（registerAgent）与能力作用域声明（visibleTo：
  *      工具/工具包/提示词段/技能可声明仅对特定智能体可见）
  *
+ * - 6：新增 PluginContext 服务容器：apply(ctx)、inject 等待、effect 回收、
+ *      会话无关的 ctx.llm（显式 modelId）；v5 PluginApi 保留为 deprecated 适配层。
+ *
  * 外部插件在 manifest.json 声明 `apiVersion`；缺省按 1 处理，
  * 大于本常量则拒绝加载（避免用新 API 的插件在旧宿主上静默降级）。
  */
-export const PLUGIN_API_VERSION = 5;
+export const PLUGIN_API_VERSION = 6;
 
 /** 插件权限声明（安装确认与审计展示；本期不做运行时强制） */
 export type PluginPermission =
@@ -804,6 +807,8 @@ export interface PluginLlmModelInfo {
   name: string;
   providerId: string;
   providerName: string;
+  /** 模型类型（text / embedding / image…）；旧宿主可能缺省。 */
+  modelType?: string;
   contextWindow?: number;
   maxOutputTokens?: number;
   features?: string[];
