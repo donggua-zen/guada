@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>头像裁剪预览</title>
+</head>
+<body>
+  <main id="app" class="grid h-screen place-items-center"></main>
+  <script type="module">
+    import { createApp, h } from 'vue'
+    import '/src/tailwind.css'
+    import '/src/style.css'
+    import { i18n } from '/src/locales/index.ts'
+    import AvatarPreview from '/src/components/ui/AvatarPreview.vue'
+    import { tooltipDirective } from '/src/directives/tooltip.ts'
+
+    // Exercise the production picker without saving anything to a user or agent profile.
+    createApp({
+      render: () => h(AvatarPreview, {
+        type: 'user',
+        onAvatarChanged: file => window.dispatchEvent(new CustomEvent('cropped', { detail: file })),
+      }),
+    }).use(i18n).directive('tooltip', tooltipDirective).mount('#app')
+  </script>
+</body>
+</html>

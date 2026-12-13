@@ -49,6 +49,17 @@
   select: 'Select',
   selectAll: 'Select All',
   deselectAll: 'Deselect All',
+  avatarCrop: {
+    change: 'Click to change avatar',
+    title: 'Crop avatar',
+    zoom: 'Zoom image',
+    preview: 'Preview',
+    reset: 'Reset crop',
+    confirm: 'Crop',
+    invalid: 'Please select an image file',
+    tooLarge: 'Image size must not exceed 5 MB',
+    failed: 'Could not crop the avatar. Please try again.',
+  },
   imagePreview: 'Image Preview',
   imageLoadFailed: 'Failed to load image',
   viewer: {

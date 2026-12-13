@@ -49,6 +49,17 @@ export default {
   select: '选择',
   selectAll: '全选',
   deselectAll: '取消全选',
+  avatarCrop: {
+    change: '点击更换头像',
+    title: '裁剪头像',
+    zoom: '缩放图片',
+    preview: '预览',
+    reset: '重置裁剪',
+    confirm: '确认裁剪',
+    invalid: '请选择图片文件',
+    tooLarge: '图片大小不能超过 5MB',
+    failed: '头像裁剪失败，请重试',
+  },
   imagePreview: '图片预览',
   imageLoadFailed: '图片加载失败',
   viewer: {
