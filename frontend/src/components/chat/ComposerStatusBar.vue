@@ -533,7 +533,8 @@ function handleActivateBrowser(windowId: string): void {
 /* ── 外壳（唯一一条药丸）：与回到底部按钮同形（改这里要同步 ScrollToBottomButton） ── */
 .csb-capsule {
   display: flex;
-  flex-wrap: wrap;
+  /* 桌面保持单行：先收缩正文，不能按分段的自然宽度提前换行。 */
+  flex-wrap: nowrap;
   align-items: center;
   min-height: 28px;
   border-radius: 8px;
@@ -660,6 +661,9 @@ function handleActivateBrowser(windowId: string): void {
   flex-shrink: 0;
 }
 @container composer-status (max-width: 440px) {
+  .csb-capsule {
+    flex-wrap: wrap;
+  }
   .csb-text--detail {
     display: none;
   }
@@ -1029,6 +1033,7 @@ function handleActivateBrowser(windowId: string): void {
 
 /* 胶囊：整条是点击开关，触屏命中区抬高到 36px；极窄多段时向上换行而非压扁计数。 */
 .composer-status-bar.is-mobile .csb-capsule {
+  flex-wrap: wrap;
   min-height: 36px;
   border-radius: 10px;
 }
