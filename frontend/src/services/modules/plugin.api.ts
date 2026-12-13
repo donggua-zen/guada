@@ -15,6 +15,8 @@ export interface PluginSlotItem {
   meta?: Record<string, unknown>
   /** 插件资源版本号，拼静态资源 URL 用 */
   rev?: string
+  /** 插件 manifest 图标的 mtime rev */
+  iconRev?: string
   /** 前端产物目录（相对插件根，缺省 frontend/dist） */
   assetDir?: string
 }

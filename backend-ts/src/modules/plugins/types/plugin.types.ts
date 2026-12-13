@@ -856,7 +856,7 @@ export interface SlotRegistration {
   /** 静态 props（可序列化 JSON，与渲染时注入的 inject 合并，inject 覆盖） */
   props?: Record<string, unknown>;
   /** 显示用元信息（tab 标题/图标等，%key% 走 NLS 解析） */
-  meta?: { label?: string; icon?: string; group?: string };
+  meta?: { label?: string; icon?: string; group?: string; iconSvg?: string };
 }
 
 // ── 主题注册（v2：插件主题能力）──

@@ -1,7 +1,7 @@
 <template>
   <div data-gd-slot="plugin-page" class="h-full w-full overflow-hidden flex flex-col">
-    <!-- 插件全页由宿主保障 Windows 拖窗与窗口按钮，不依赖插件自行实现。 -->
-    <PageHeader v-if="isWindowsTitlebar" />
+    <!-- 插件全页由宿主保障拖窗与窗口按钮，不依赖插件自行实现。 -->
+    <PageHeader :title="pageTitle" />
     <div class="flex-1 min-h-0 overflow-hidden flex flex-col">
     <div v-if="!target" class="flex-1 flex flex-col items-center justify-center gap-2 text-sm text-(--gd-color-text-gray)">
       <span>{{ t('plugins.pageView.missing') }}</span>
@@ -28,7 +28,6 @@ import { useI18n } from 'vue-i18n'
 import { usePluginSlots } from '@/stores/pluginSlots'
 import { usePluginHost } from '@/services/plugin-host'
 import { buildSlotProps } from '@/utils/pluginSlotProps'
-import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar'
 import PageHeader from '@/components/PageHeader.vue'
 
 /**
@@ -56,6 +55,13 @@ const target = computed(() =>
         (!slotKey.value || item.slotKey === slotKey.value),
     ),
 )
+
+const pageTitle = computed(() => {
+  const label = target.value?.meta?.label
+  return typeof label === 'string' && label.trim()
+    ? label
+    : pluginId.value || t('common.route.pluginPage')
+})
 
 const resolved = computed(() => {
   const item = target.value

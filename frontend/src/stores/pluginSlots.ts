@@ -37,6 +37,8 @@ export interface SlotItem {
   loadMode?: 'immediate' | 'lazy'
   /** 插件资源版本号，拼静态资源 URL 用 */
   rev?: string
+  /** 插件 manifest 图标的 mtime rev */
+  iconRev?: string
   /**
    * 前端产物目录（相对插件根），由后端按 manifest.entries.frontend 下发。
    * 缺省（旧后端）时按 frontend/dist 处理。

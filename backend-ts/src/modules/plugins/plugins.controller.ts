@@ -811,6 +811,16 @@ export class PluginsController {
     for (const r of resolved) {
       if (!r.enabled) continue;
       const pluginPath = this.externalLoader.getPluginPath(r.plugin.id);
+      const assetDir = this.resolveFrontendAssetDir(r.plugin.entries?.frontend);
+      const devAssets =
+        Boolean(process.env.PLUGINS_DEV_DIR) || process.env.NODE_ENV === "development";
+      const pluginRev = pluginPath
+        ? this.assetRev(pluginPath, {
+            version: r.plugin.version,
+            assetDir,
+            dev: devAssets,
+          })
+        : r.plugin.version || "1.0.0";
       for (const slot of PluginRegistry.getSlots(r.plugin.id)) {
         if (!result[slot.name]) result[slot.name] = [];
         result[slot.name].push({
@@ -825,12 +835,14 @@ export class PluginsController {
                 label: this.nlsService.resolveString(r.plugin.id, slot.meta.label || "", nlsLocale),
                 icon: slot.meta.icon,
                 group: slot.meta.group,
+                iconSvg: slot.meta.iconSvg ? this.sanitizeIconSvg(slot.meta.iconSvg) : undefined,
               }
             : undefined,
-          rev: pluginPath ? this.assetRev(pluginPath) : r.plugin.version || "1.0.0",
+          rev: pluginRev,
+          iconRev: this.iconRev(r.plugin.id, r.plugin.icon),
           // 前端产物目录：manifest.entries.frontend 优先，缺省 frontend/dist。
           // 历史上前端硬编码 frontend/dist，该字段写了不生效；现在下发给前端用于拼 URL。
-          assetDir: this.resolveFrontendAssetDir(r.plugin.entries?.frontend),
+          assetDir,
         });
       }
       // 插件主题注册表（v3：主题 = 皮肤；CSS/脚本/资源均走 assets 端点）
@@ -863,7 +875,7 @@ export class PluginsController {
           preview: theme.preview,
           ownsBackground: theme.ownsBackground,
           recommendedThemes: theme.recommendedThemes,
-          rev: pluginPath ? this.assetRev(pluginPath) : r.plugin.version || "1.0.0",
+          rev: pluginRev,
         });
         // 兼容字段：富主题同时出现在 skins 里（旧前端仍可读）
         if (rich) {
@@ -1011,9 +1023,24 @@ export class PluginsController {
   }
 
   /**
-   * 插件产物 rev：递归取插件目录最新文件 mtime（变化时前端重新加载）。
-   * 覆盖 frontend/dist（slot 产物）与 themes/（主题 CSS/字体）等全部资源目录。
+   * 内联侧栏图标：只接受插件在 registerSlot.meta.iconSvg 里提供的 SVG 字符串。
+   * 不走 /icon HTTP 请求，颜色由 currentColor 跟随导航项状态。
    */
+  private sanitizeIconSvg(raw?: string): string | undefined {
+    if (!raw || typeof raw !== "string") return undefined;
+    const value = raw.trim();
+    if (!/^<svg[\s>]/i.test(value) || value.length > 16384) return undefined;
+    const cleaned = value
+      .replace(/<script[\s\S]*?<\/script>/gi, "")
+      .replace(/<style[\s\S]*?<\/style>/gi, "")
+      .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
+      .replace(/<(use|image|feImage|iframe|object|embed)\b[^>]*>/gi, "")
+      .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+      .replace(/\s(?:href|xlink:href)\s*=\s*("|')\s*javascript:[^"']*\1/gi, "")
+      .replace(/javascript:/gi, "");
+    return cleaned.startsWith("<svg") ? cleaned : undefined;
+  }
+
   /**
    * 图标文件路径解析（getPluginIcon 与 iconRev 共用，避免两处基目录规则漂移）。
    *
@@ -1091,25 +1118,30 @@ export class PluginsController {
     return value;
   }
 
-  private assetRev(pluginPath: string): string {
+  /**
+   * 前端资源 rev：
+   * - 非开发模式只认 manifest.version，避免重新打包导致无意义缓存失效；
+   * - 开发模式优先读构建产物 dist/build.json 的 buildId，每次构建变化；
+   * - 没有 build.json 时回退 manifest.version；
+   * - 不再递归扫描整个插件目录（node_modules / .git / test 会拖慢 slots 接口）。
+   */
+  private assetRev(
+    pluginPath: string,
+    options: { version?: string; assetDir?: string; dev?: boolean } = {},
+  ): string {
+    const version = String(options.version || "1.0.0");
+    if (!options.dev) return version;
     try {
-      let latest = 0;
-      const walk = (dir: string): void => {
-        for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
-          const p = path.join(dir, f.name);
-          if (f.isDirectory()) {
-            walk(p);
-          } else {
-            const st = fs.statSync(p);
-            if (st.mtimeMs > latest) latest = st.mtimeMs;
-          }
-        }
-      };
-      if (fs.existsSync(pluginPath)) walk(pluginPath);
-      return latest ? Math.round(latest).toString(36) : "";
+      const dir = path.resolve(pluginPath, options.assetDir || "frontend/dist");
+      const raw = JSON.parse(
+        fs.readFileSync(path.join(dir, "build.json"), "utf8"),
+      );
+      const buildId = String(raw?.buildId || "").trim();
+      if (buildId) return `${version}-${buildId}`;
     } catch {
-      return "";
+      // 旧产物没有 build.json：回退版本号
     }
+    return version;
   }
 
   // ── Attachment Types API ──

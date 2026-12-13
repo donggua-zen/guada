@@ -12,7 +12,7 @@
         :class="currentActiveTab === item.key
           ? 'nav-item-active bg-(--gd-color-sidebar-bg-active) text-(--gd-color-sidebar-text-active)'
           : 'text-(--gd-color-text) hover:bg-(--gd-color-sidebar-bg-hover) hover:text-(--gd-color-sidebar-text-hover)'">
-        <component :is="item.icon" class="w-4 h-4 shrink-0" />
+        <component :is="item.icon" v-bind="item.iconProps || {}" class="w-4 h-4 shrink-0" />
         <span class="text-sm font-medium flex-1 truncate">{{ item.label }}</span>
         <span v-if="item.shortcut"
           class="text-[10px] leading-none font-mono text-gray-400 dark:text-gray-500 select-none">
@@ -364,7 +364,7 @@ import { resolveGroupWorkspacePath } from '@/utils/newSessionEntry'
 import { ASSISTANT_SESSION_ID, NEW_SESSION_ID, SIDEBAR_PINNED_SECTION_LIMIT, SIDEBAR_GROUP_COUNT_STORAGE_KEY } from '@/constants'
 import { resolveSidebarPageSize } from '@/utils/sidebarPaging'
 import { relativeTimeParts } from '@/utils/relativeTime'
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, markRaw, type ComponentPublicInstance } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, markRaw, defineComponent, h, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter, useRoute } from 'vue-router'
 import { useStorage } from '@vueuse/core'
@@ -380,6 +380,7 @@ import { useTheme, type ThemeMode } from '../composables/useTheme'
 import { isMobileDevice } from '../composables/useDevice'
 import { usePopup } from '../composables/usePopup'
 import { toast } from '@/components/ui/toastService';
+import { resolvePluginIconUrl } from '@/utils/pluginIcon'
 import { useFullscreen } from '../composables/useFullscreen'
 import { Avatar, ScrollContainer } from './ui'
 import PluginViewSwitch from './plugins/PluginViewSwitch.vue'
@@ -777,6 +778,43 @@ const openNewSession = async (group: SidebarGroupItem) => {
   router.replace({ name: 'Chat', params: { sessionId: NEW_SESSION_ID } })
 }
 
+/**
+ * 插件侧栏图标：
+ * - 优先使用 slot.meta.iconSvg 内联 SVG，颜色跟随导航项 currentColor；
+ * - 没有 inline SVG 时回退 manifest.icon（/plugins/:id/icon），再失败回退拼图。
+ */
+const PluginNavIcon = defineComponent({
+  name: 'PluginNavIcon',
+  props: {
+    pluginId: { type: String, required: true },
+    rev: { type: String, default: '' },
+    svg: { type: String, default: '' },
+  },
+  setup(props) {
+    const failed = ref(false)
+    return () => {
+      if (props.svg.trim().startsWith('<svg')) {
+        return h('span', {
+          class: 'flex shrink-0 items-center justify-center',
+          style: { width: '16px', height: '16px' },
+          'aria-hidden': 'true',
+          innerHTML: props.svg,
+        })
+      }
+      const url = resolvePluginIconUrl(props.pluginId, props.rev)
+      if (!url || failed.value) return h(PuzzlePiece20Regular, { class: 'w-4 h-4 shrink-0' })
+      return h('img', {
+        src: url,
+        alt: '',
+        'aria-hidden': 'true',
+        draggable: false,
+        class: 'w-4 h-4 shrink-0 object-contain',
+        onError: () => { failed.value = true },
+      })
+    }
+  },
+})
+
 // 导航项配置
 const navItems = computed(() => [
   {
@@ -821,7 +859,12 @@ const navItems = computed(() => [
     .map((item) => ({
       key: `plugin:${item.pluginId}:${item.component}`,
       label: String(item.meta?.label || item.pluginId),
-      icon: PuzzlePiece20Regular,
+      icon: PluginNavIcon,
+      iconProps: {
+        pluginId: item.pluginId,
+        rev: item.iconRev || item.rev || '',
+        svg: typeof item.meta?.iconSvg === 'string' ? item.meta.iconSvg : '',
+      },
       shortcut: '' as string,
     })),
   // 个人助理是实验功能：实验室开关关闭时不显示
