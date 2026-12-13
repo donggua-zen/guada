@@ -197,6 +197,31 @@ export function toSessionAttachmentStoragePath(
   return `sessions/${sessionId}/${rel}`;
 }
 
+/** 词法归一：拒绝上跳越出工作目录的引用（跨平台，不依赖后端返回 403 再报错） */
+export function normalizeWorkspaceRelativePath(raw: string): string | null {
+  const segments: string[] = [];
+  for (const segment of raw.replace(/\\/g, "/").split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      if (!segments.length) return null;
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  return segments.join("/");
+}
+
+/** 聊天正文的相对文件链接：基址为会话工作目录，而不是 /chat/ 页面地址。 */
+export function workspacePathFromHref(href: string): string | null {
+  // 先去掉 URL 的查询和片段，再解码一次，保留文件名里的 %23、%3F。
+  const path = safeDecode(stripFragmentAndQuery(href.trim()));
+  // 绝对路径、协议、目录链接不接管；解码后再检查分隔符与上跳。
+  if (!path || /^[/\\]/.test(path) || /(?:^|[/\\])\.{0,2}$/.test(path) || path.includes(":") || path.includes("\0")) return null;
+  const relative = normalizeWorkspaceRelativePath(path);
+  return relative || null;
+}
+
 /**
  * markdown 链接 href → 本机绝对路径；不是本地文件路径返回 null。
  *

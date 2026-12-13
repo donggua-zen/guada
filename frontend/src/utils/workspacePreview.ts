@@ -147,9 +147,10 @@ async function revealWorkspaceAndOpen(tabInput: {
  * 工作区内 → 转相对路径；工作区外 → outsideWorkspace 分支，绝不能拿它当
  * 相对路径拼到工作目录下（会拼出 `D:/ws/C:/Users/...` 并让后端 403）。
  */
-export async function previewFile(filePath: string): Promise<void> {
+export async function previewFile(filePath: string, sourceSessionId?: string): Promise<void> {
     const sessionStore = useSessionStore()
-    if (!sessionStore.activeSessionId) return
+    // 聊天链接按需加载本模块，加载期间已切换会话时不能拿新工作目录解析旧链接。
+    if (!sessionStore.activeSessionId || (sourceSessionId && sourceSessionId !== sessionStore.activeSessionId)) return
 
     let targetPath = filePath
     if (isAbsoluteLocalPath(filePath)) {

@@ -20,6 +20,7 @@ import { watch, ref, onMounted, computed, onBeforeUnmount } from 'vue';
 
 import { useI18n } from 'vue-i18n';
 import { useMarkdown, delegateMarkdownCodeClick, createMarkedInstance } from "../../composables/useMarkdown";
+import { workspacePathFromHref } from '@/utils/localPath';
 import { useDiffDOM } from "../../composables/useDiffDOM";
 import { useThrottledValue } from "../../composables/useThrottledValue";
 import { createGroupedBlockRenderer, type GroupedRenderResult } from "../../utils/markdownImageBlocks";
@@ -94,7 +95,20 @@ const handleClick = (event: MouseEvent) => {
 
     const target = event.target as HTMLElement;
     const card = target.closest<HTMLElement>('.markdown-image-card');
-    if (!card) return;
+    if (!card) {
+        // 仅会话正文有工作目录。Electron 将原地址放在 data-url，Web 要读原始 href，
+        // 不能用已按 /chat/ 页面基址补全的 anchor.href。
+        const sessionId = props.sessionId;
+        if (!sessionId || event.defaultPrevented) return;
+        const link = target.closest<HTMLAnchorElement>('a[data-url], a[href]');
+        if (!link) return;
+        const path = workspacePathFromHref(link.dataset.url ?? link.getAttribute('href') ?? '');
+        if (!path) return;
+        event.preventDefault();
+        event.stopPropagation(); // 避免 document 级外链委托再次打开
+        void import('@/utils/workspacePreview').then(({ previewFile }) => previewFile(path, sessionId));
+        return;
+    }
     // 图片嵌在 Markdown 链接里时也优先预览，不触发链接跳转
     event.preventDefault();
     event.stopPropagation();

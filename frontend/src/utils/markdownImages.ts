@@ -11,7 +11,7 @@
 
 import { apiService } from '@/services/ApiService'
 import { peekImageObjectUrl } from '@/utils/markdownImageLoader'
-import { baseNameOf, fileUrlToPath, isAbsoluteLocalPath, toSessionAttachmentStoragePath } from '@/utils/localPath'
+import { baseNameOf, fileUrlToPath, isAbsoluteLocalPath, normalizeWorkspaceRelativePath, toSessionAttachmentStoragePath } from '@/utils/localPath'
 import { toResourceUrl } from '@/utils/url'
 
 /** 视作「小图」的原始尺寸上限：不放大、不套宽卡片说明条 */
@@ -54,20 +54,7 @@ export interface MarkdownImagePlan {
   height?: number
 }
 
-/** 词法归一：拒绝上跳越出工作目录的引用（跨平台，不依赖后端返回 403 再报错） */
-export function normalizeWorkspaceRelativePath(raw: string): string | null {
-  const segments: string[] = []
-  for (const segment of raw.replace(/\\/g, '/').split('/')) {
-    if (!segment || segment === '.') continue
-    if (segment === '..') {
-      if (!segments.length) return null
-      segments.pop()
-      continue
-    }
-    segments.push(segment)
-  }
-  return segments.join('/')
-}
+export { normalizeWorkspaceRelativePath }
 
 /** 外部地址（http/https/data/blob）不参与工作区解析 */
 function isExternalImageSource(src: string): boolean {

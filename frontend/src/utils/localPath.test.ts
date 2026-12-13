@@ -9,7 +9,30 @@ import {
   localPathFromHref,
   toSessionAttachmentStoragePath,
   toWorkspaceRelative,
+  workspacePathFromHref,
 } from './localPath'
+
+describe('workspacePathFromHref — 聊天中的工作区相对文件', () => {
+  it.each([
+    ['./雨夜肖像_绘制过程.mp4', '雨夜肖像_绘制过程.mp4'],
+    ['outputs/./草稿/../成片%201.MP4?t=20#t=2', 'outputs/成片 1.MP4'],
+    ['.\\媒体\\%E9%9B%A8%23%25.mp4', '媒体/雨#%.mp4'],
+    ['进度100%.pdf', '进度100%.pdf'],
+    ['README.md#usage', 'README.md'],
+  ])('解析 %s', (href, path) => {
+    expect(workspacePathFromHref(href)).toBe(path)
+  })
+
+  it.each([
+    '', '#section', '?q=1', '.', './', 'dir/', 'dir/.', 'dir/sub/..',
+    '../outside.mp4', 'a/../../outside.mp4', './%2e%2e%2Foutside.mp4',
+    '/home/test.mp4', '//host/path', 'D:\\a.mp4', '\\\\server\\share\\a.mp4',
+    'file:///home/movie.mp4', 'https://example.org/test.mp4', 'mailto:a@b.com',
+    'vscode://file/a.ts', 'data:text/plain,ok', 'a%00b.mp4', './D%3A/test.mp4',
+  ])('不把 %s 当作工作区文件', href => {
+    expect(workspacePathFromHref(href)).toBeNull()
+  })
+})
 
 /**
  * file:// 链接 → 本地路径的解析与工作区归属判定。
