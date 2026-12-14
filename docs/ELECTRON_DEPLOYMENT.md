@@ -103,6 +103,8 @@ env: {
 - `/api`、`/uploads`、`/static`、`/agents` 由 `protocol.handle` 代理到
   `127.0.0.1:<动态端口>`，并注入主进程内存中的会话 Cookie（`guada-app` 页面永远读不到它，
   后端 `Set-Cookie` 也不会透传给渲染进程）；
+- 工作区 HTML 预览和 Markdown 的相对资源使用独立的 `guada-preview://app` 协议。它支持模块和字体的跨源加载，
+  只转发携带预览票据的文件读取，不使用桌面会话 Cookie。预览 HTML 保持原样，由浏览器按文件所在目录解析相对引用；
 - 事件 / 终端 WebSocket 走 `ws://127.0.0.1:<port>`，`webRequest.onBeforeSendHeaders`
   只对主窗口发往本应用后端的握手注入 Cookie、把 `Origin` 改写为后端源；
 - 开发模式（`USE_STATIC_FRONTEND!=true`）仍加载 `http://localhost:5173`，`/api` 由 Vite

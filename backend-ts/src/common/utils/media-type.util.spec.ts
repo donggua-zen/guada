@@ -55,6 +55,7 @@ describe('media-type.util', () => {
       expect(resolveServingMimeType('.css')).toBe('text/css');
       expect(resolveServingMimeType('.CSS')).toBe('text/css');
       expect(resolveServingMimeType('js')).toBe('application/javascript');
+      expect(resolveServingMimeType('.mjs')).toBe('application/javascript');
       expect(resolveServingMimeType('.ts')).toBe('application/typescript');
       expect(resolveServingMimeType('vue')).toBe('text/html');
     });

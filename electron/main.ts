@@ -29,6 +29,7 @@ import * as fs from "fs";
 import log from "electron-log";
 import { BrowserWebviewManager } from "./browser-tab-manager";
 import { DesktopSessionJar } from "./desktop-session-jar";
+import { WORKSPACE_PREVIEW_SCHEME, serveWorkspacePreview } from "./workspace-preview";
 import {
   BridgeServer,
   generatePipePath,
@@ -1746,6 +1747,7 @@ function applyPetSettings() {
 const GUADA_APP_SCHEME = "guada-app";
 const GUADA_APP_ORIGIN = `${GUADA_APP_SCHEME}://app`;
 protocol.registerSchemesAsPrivileged([
+  WORKSPACE_PREVIEW_SCHEME,
   {
     scheme: GUADA_APP_SCHEME,
     privileges: {
@@ -3771,6 +3773,8 @@ app.whenReady().then(async () => {
     // 桌面页面源：guada-app://app（静态资源 + 后端代理）。
     // 必须先于 createWindow 注册，否则首帧 loadURL 会失败。
     registerGuadaAppProtocol();
+    // 后端启动/重启后端口可能变化，按请求读取，不能在注册时捕获初始值。
+    protocol.handle(WORKSPACE_PREVIEW_SCHEME.scheme, (request) => serveWorkspacePreview(request, backendPort));
     installDesktopWsCookieInjection();
     // 语音输入：只允许主窗口的音频采集（拒绝摄像头与其他权限）。
     // 必须在 createWindow 之前安装，首个 getUserMedia 才能命中该策略。

@@ -119,6 +119,7 @@ export function mimeFromExtension(ext?: string | null): string {
 const TEXT_CODE_MIME_TYPES: Record<string, string> = {
   css: 'text/css',
   js: 'application/javascript',
+  mjs: 'application/javascript',
   py: 'text/x-python',
   java: 'text/x-java',
   ts: 'application/typescript',

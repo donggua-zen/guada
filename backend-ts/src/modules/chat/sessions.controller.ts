@@ -42,11 +42,10 @@ import { buildDirectoryTreeBounded } from './workspace-tree.util';
 const MAX_PREVIEW_ASSET_SIZE = 2 * 1024 * 1024 * 1024;
 /** 其余二进制（.zip/.exe 之类不可预览的文件）上限，沿用原 10MB 策略 */
 const MAX_BINARY_FILE_SIZE = 10 * 1024 * 1024;
-/**
- * HTML 预览注入 <base> 的体积上限：超过则按原样 sendFile（相对子资源将失效）。
- * 读取整份 HTML 到内存只为插入一行 <base>，必须限制，避免大文件拖垮进程。
- */
-const HTML_BASE_INJECT_LIMIT = 5 * 1024 * 1024;
+/** 沙箱允许匿名跨源读取的预览依赖；不含 HTML、普通工作区文本及未知类型。 */
+const PREVIEW_CORS_EXTENSIONS = new Set([
+  '.css', '.js', '.mjs', '.json', '.woff', '.woff2', '.ttf', '.otf',
+]);
 /**
  * 可长期缓存的位图扩展名。
  * 会话 images|previews 是物化产物：文件名带随机短哈希且永不覆写，可安全 immutable。
@@ -772,7 +771,7 @@ export class SessionsController {
    * - 票据由受保护的 POST .../workspace/preview-ticket 签发，绑定会话、30 分钟过期；
    * - iframe 以 sandbox="allow-scripts"（不含 allow-same-origin）加载，预览内容
    *   处于不透明源，拿不到会话 Cookie，也无法借用同源身份调用 API；
-   * - 相对子资源（css/js/图片）通过注入的 <base> 携带票据。
+   * - URL 中票据后是完整文件路径；浏览器按文档所在目录解析相对资源，自然保留票据。
    */
   @Get("sessions/:id/workspace/html-preview/:ticket/*filePath")
   @Public()
@@ -833,26 +832,22 @@ export class SessionsController {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     if (mimeType === 'text/html') {
+      // 原样流式返回，不能用工作区根目录的 <base> 覆盖子目录或作者自己的基址。
       res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
-    }
-
-    // HTML 限 5MB 时注入 <base>：相对子资源因此带上票据（无需 Cookie）
-    if (mimeType === 'text/html' && stat.size <= HTML_BASE_INJECT_LIMIT) {
-      const html = fs.readFileSync(resolvedPath, 'utf8');
-      const baseHref = `/api/v1/sessions/${id}/workspace/html-preview/${ticket}/`;
-      const withBase = /<base\s/i.test(html)
-        ? html
-        : /<head(\s[^>]*)?>/i.test(html)
-          ? html.replace(/<head(\s[^>]*)?>/i, (match) => `${match}<base href="${baseHref}">`)
-          : `<base href="${baseHref}">${html}`;
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.send(withBase);
-      return;
+    } else {
+      res.setHeader('Content-Type', mimeType);
+      // 模块、字体、crossorigin 资源等由不透明源加载。只在票据和路径校验通过后
+      // 为预览资源允许匿名读取，不修改全局 CORS，也不允许携带凭据。
+      if (PREVIEW_CORS_EXTENSIONS.has(ext) || /^(image|audio|video)\//.test(mimeType)) {
+        res.vary('Origin');
+        if (req.headers.origin === 'null') {
+          res.removeHeader('Access-Control-Allow-Credentials');
+          res.setHeader('Access-Control-Allow-Origin', 'null');
+        }
+      }
     }
-
-    // 根据扩展名设置 Content-Type
-    res.setHeader('Content-Type', mimeType);
 
     // 同 raw-file：sendFile 自带 Range/206/ETag，预览页里嵌的视频/大图才能按块加载；
     // Content-Length 由 send 按实际区间写入，不再手动设置。

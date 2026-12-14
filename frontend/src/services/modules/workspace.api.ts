@@ -75,9 +75,13 @@ export const workspaceApi: WorkspaceApi = {
       `/sessions/${sessionId}/workspace/preview-ticket`,
       { method: 'POST' },
     );
-    // 按路径段编码，保留 / 作为路径分隔符，使浏览器能正确解析相对资源（CSS/JS 等）
-    const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
-    return `${baseUrl}/sessions/${sessionId}/workspace/html-preview/${encodeURIComponent(ticket)}/${encodedPath}`;
+    // 保留目录分隔符（包括 Windows 工作区路径），相对引用会自然继承票据和文件所在目录。
+    const encodedPath = filePath.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+    // 静态桌面使用只代理预览文件、不带会话的独立协议。Web / Vite 仍走同源 HTTP。
+    const previewOrigin = typeof window !== 'undefined' && window.location.protocol === 'guada-app:'
+      ? 'guada-preview://app'
+      : '';
+    return `${previewOrigin}${baseUrl}/sessions/${sessionId}/workspace/html-preview/${encodeURIComponent(ticket)}/${encodedPath}`;
   },
 
   async deleteWorkspaceFile(this: ApiContext, sessionId: string, filePath: string) {
