@@ -53,6 +53,7 @@ import type {
   OccupancyAnchor,
   StepEndData,
   StepStartData,
+  ThinkingPruneData,
   ToolImagePruneData,
 } from '../../common/persistence/types';
 import {
@@ -1214,6 +1215,14 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
    */
   async appendPrune(data: PruneWrite): Promise<void> {
     await this.messageStore.appendPrune(this.sessionId, data);
+  }
+
+  /**
+   * 思考剥离分界写入：一次操作一条 thinking/prune 事件（替代逐消息 message/prune）。
+   * 与 appendPrune 同范式：剥离语义只在 replayer 折叠时应用（单一事实源）。
+   */
+  async appendThinkingPrune(data: ThinkingPruneData): Promise<number> {
+    return this.messageStore.appendThinkingPrune(this.sessionId, data);
   }
 
   /**

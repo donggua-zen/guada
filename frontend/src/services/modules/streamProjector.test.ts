@@ -844,6 +844,44 @@ describe("StreamProjector 折叠器", () => {
     expect(ids.indexOf(card.messageId)).toBeLessThan(ids.indexOf("T1_a2"));
   });
 
+  it("thinking/prune 展示链路忽略：不生成卡片、思考保留原文", () => {
+    foldEvents(store as any, "s1", [
+      { type: "turn/start", seq: 1, data: { turnId: "T1", modelName: "m1" } },
+      { type: "user/message", seq: 2, data: { messageId: "T1_u", kind: "user", blocks: [{ type: "text", text: "你好" }], metadata: {}, source: { kind: "user" } } },
+      {
+        type: "assistant/message",
+        seq: 3,
+        data: {
+          messageId: "T1_a",
+          content: [
+            { type: "reasoning", summary: "思考原文" },
+            { type: "text", text: "回答" },
+          ],
+          metadata: {},
+        },
+      },
+      {
+        type: "thinking/prune",
+        seq: 4,
+        data: {
+          throughMessageId: "T1_a",
+          throughTurnId: "T1",
+          strippedTurns: 1,
+          strippedMessages: 1,
+          prunedBytes: 8,
+          prunedTokens: 2,
+        },
+      },
+    ] as any);
+
+    const turn = store.state.turns.find((t: any) => t.id === "T1") as any;
+    // 不新增任何事件卡/消息束
+    expect(turn.messages.map((m: any) => m.messageId)).toEqual(["T1_u", "T1_a"]);
+    // 展示链路保留思考原文（剥离只作用于模型视图）
+    const reasoning = bundleOf(turn, "T1_a").blocks.find((b: any) => b.reasoningContent != null);
+    expect(reasoning.reasoningContent).toBe("思考原文");
+  });
+
   it("compaction_summary 旧格式 shadowedMessageIds", () => {
     foldEvents(store as any, "s1", [
       { type: "turn_start", turnId: "T1", modelName: "m1" } as any,

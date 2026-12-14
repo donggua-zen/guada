@@ -4,7 +4,8 @@
  *   turn/start + turn/finish（回合：一次输入 = 用户 + 助手，一对一轮回——仅簿记，不建外壳）
  *   user/message + assistant/message + tool/result（消息级三事件）
  *   turn/delete（删除本轮对话：按回合 id 移除该回合全部消息节点）
- *   message/prune（内容裁剪）、compaction/*（压缩括号：前缀范围删除 + 头部摘要，消息级）
+ *   message/prune（内容裁剪）、thinking/prune（思考剥离分界）、
+ *   compaction/*（压缩括号：前缀范围删除 + 头部摘要，消息级）
  * 回放产出**扁平消息 surface**：`MessageNode[]`（IS-A Message，带 seq/turnId 归属标签），
  * 即可视消息序列本身——command 等事件不再入态，读取无需投影过滤（S0）。
  */
@@ -23,6 +24,7 @@ import {
   ToolResultData,
   TurnDeleteData,
   MessagePruneData,
+  ThinkingPruneData,
   ToolImagePruneData,
   ContextStatsData,
   CompactionSummaryData,
@@ -56,6 +58,46 @@ export function createInitialState(): ReplayState {
     goal: null,
     goalFailure: null,
   };
+}
+
+/**
+ * 把回合结束原因挂到该回合最后一条可见消息节点上。
+ *
+ * 正常路径末尾即该回合最后一条（O(1)）；迟到/乱序 finish 才向前扫（O(n)）。
+ * 找不到该回合节点（空回合/已删除/已整体遮蔽）→ 不挂，planner 回退正文判定。
+ * 字段是 MessageNode 注解，不属于 content/metadata，不会被 adapter 发送给 LLM。
+ */
+function attachTurnFinishReason(
+  state: ReplayState,
+  turnId: string,
+  reason: string,
+): void {
+  const tail = state.messages[state.messages.length - 1];
+  if (tail?.turnId === turnId) {
+    tail.turnFinishReason = reason;
+    return;
+  }
+  for (let i = state.messages.length - 2; i >= 0; i--) {
+    const node = state.messages[i]!;
+    if (node.turnId !== turnId) continue;
+    node.turnFinishReason = reason;
+    break;
+  }
+}
+
+/**
+ * 剥离单个消息节点的思考：reasoning 块保留、summary 置空（不删块——读取管线按
+ * 思考模式决定填充 ' ' 还是整块剥离，块缺失会破坏该策略的判定依据）；
+ * 同时清掉加密推理回放载荷，避免摘要已空仍回传 encrypted_content。
+ */
+function stripReasoningFromNode(node: MessageNode, summary = ''): void {
+  for (const b of node.content) {
+    if (b.type === 'reasoning') b.summary = summary;
+  }
+  if (node.metadata && 'reasoningItems' in node.metadata) {
+    const { reasoningItems, ...rest } = node.metadata as Record<string, unknown>;
+    node.metadata = rest;
+  }
 }
 
 /** goal 状态机允许的 phase 迁移（from → to），null 表示「无当前目标」 */
@@ -246,9 +288,19 @@ export function foldEvent(
       break;
     }
 
-    // ─── 回合级：turn/finish（回合元数据不进入折叠态；仅作括号终点）───
+    // ─── 回合级：turn/finish（不建回合壳；括号终点 + 结束原因挂到最后一条可见节点）───
     case 'turn/finish': {
       const data = (event.data as unknown) as TurnFinishData;
+      // 结束原因直接挂在回合最后一条可见消息节点上：微压缩据此判断上一轮是否
+      // 异常结束（异常轮次的思考要保留，下一轮可能是该任务的延续）。
+      // errorDetail 存在但 finishReason 缺失 → error。
+      const reason =
+        typeof data.finishReason === 'string' && data.finishReason.trim().length > 0
+          ? data.finishReason
+          : data.errorDetail
+            ? 'error'
+            : undefined;
+      if (reason) attachTurnFinishReason(state, data.turnId, reason);
       // 仅当 turnId 匹配当前游标才清游标（P0-1 回归：不匹配的 finish（如旧 bug 产物 ''）
       // 被安全忽略，不清游标——否则后续消息会因游标被误清而丢失归属）
       if (data.turnId === state.currentTurnId) {
@@ -341,16 +393,8 @@ export function foldEvent(
         );
         if (tb) tb.text = data.newContent;
       } else if (data.strategy === PRUNE_STRATEGY_THINKING_STRIP) {
-        // 思考剥离：reasoning 块保留、summary 置空（不删块——读取管线按思考模式决定
-        // 填充 ' ' 还是整块剥离，块缺失会破坏该策略的判定依据）；
-        // 同时清掉加密推理回放载荷，避免摘要已空仍回传 encrypted_content。
-        for (const b of m.content) {
-          if (b.type === 'reasoning') b.summary = data.newContent;
-        }
-        if (m.metadata && 'reasoningItems' in m.metadata) {
-          const { reasoningItems, ...rest } = m.metadata as Record<string, unknown>;
-          m.metadata = rest;
-        }
+        // 旧版逐消息思考剥离（兼容历史日志）：新写入统一走 thinking/prune 分界事件
+        stripReasoningFromNode(m, data.newContent);
       } else {
         // 工具结果裁剪：tool-result 块（回退到 text 块）
         const tr = m.content.find(
@@ -366,6 +410,23 @@ export function foldEvent(
         }
       }
       m.metadata = { ...m.metadata, pruneInfo: { ...data } };
+      break;
+    }
+
+    // ─── 思考剥离分界事件（微压缩，一级）：一条事件覆盖整段前缀 ───
+    // 分界线用 messageId 而非 seq：side_chat/inherit 与分支/克隆导入会重编 seq，
+    // 但保留 messageId；按 id 定位后，其及之前的消息整段剥离思考。
+    case 'thinking/prune': {
+      if (opts?.applyCompressionPrune === false) break;
+      const data = (event.data as unknown) as ThinkingPruneData;
+      const boundaryIndex = state.messages.findIndex(
+        (n) => n.id === data.throughMessageId,
+      );
+      // 分界线消息已被二次压缩遮蔽 → 前缀消息同样已移除，无需动作
+      if (boundaryIndex < 0) break;
+      for (let i = 0; i <= boundaryIndex; i++) {
+        stripReasoningFromNode(state.messages[i]!);
+      }
       break;
     }
 

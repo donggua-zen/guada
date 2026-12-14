@@ -698,7 +698,9 @@ function applyDomainEvent(
       return;
     }
     default:
-      // command/*、message/prune、message/meta、approval/*、compaction/start|end、session/*、envelope → 暂不处理
+      // command/*、message/prune、thinking/prune、message/meta、approval/*、
+      // compaction/start|end、session/*、envelope → 暂不处理
+      // （thinking/prune 只影响模型视图；展示链路保留思考原文）
       return;
   }
 }

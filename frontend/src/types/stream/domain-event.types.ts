@@ -154,6 +154,19 @@ export type DomainEvent =
     }
   | { type: "message/prune"; seq: number; data: { messageId: string; newContent: string; strategy?: string; prunedBytes?: number } }
   | {
+      type: "thinking/prune";
+      seq: number;
+      data: {
+        /** 分界线消息 id：该消息及其之前的消息全部剥离思考（仅模型视图；展示保留原文） */
+        throughMessageId: string;
+        throughTurnId?: string;
+        strippedTurns: number;
+        strippedMessages: number;
+        prunedBytes: number;
+        prunedTokens?: number;
+      };
+    }
+  | {
       type: "tool_image/prune";
       seq: number;
       data: {

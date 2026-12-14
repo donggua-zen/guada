@@ -18,6 +18,7 @@ import type { SummaryDegradation, SummaryMode } from './compression-engine';
 import type {
   CompactionErrorData,
   CompactionResultData,
+  ThinkingPruneData,
   ToolImagePruneData,
 } from '../../../common/persistence/types';
 
@@ -136,8 +137,11 @@ export interface CompactionDataSource {
   /** KV 前缀：工具定义（与主请求一致） */
   getTools(): ToolDefinition[];
   // ─── 压缩写（v1.4：写路径与读路径同层解耦，引擎不再直插持久化）───
-  /** 微压缩写入（工具结果裁剪 / 思考剥离）：落库 + 快照 revision 推进（惰性全量重建） */
+  /** 微压缩写入（工具结果裁剪）：落库 + 快照 revision 推进（惰性全量重建） */
   appendPrune(data: PruneWrite): Promise<void>;
+  /** 思考剥离分界写入：一条事件覆盖前缀（落库 + 快照 revision 推进）。
+   *  @returns 写入后事件 seq（诊断/去重键） */
+  appendThinkingPrune(data: ThinkingPruneData): Promise<number>;
   /** 工具截图批量移出请求上下文（一次操作一条事件；落库 + 快照 revision 推进）。
    *  后端实现为 JsonlSessionContext；不支持该能力的测试数据源可缺省。
    *  @returns 写入后事件 seq（live 事件卡去重键） */

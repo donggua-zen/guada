@@ -316,6 +316,194 @@ describe('replayer message/prune 双链路规则', () => {
       expect(toolResultText(state)).toBe('工具输出原文');
     });
   });
+
+  describe('思考剥离分界事件（thinking/prune）：按 messageId 前缀剥离', () => {
+    /** 两轮：T1 正常结束（含 reasoning + text + tool-call + tool 结果），T2 最新 */
+    function twoRounds(): BaseEvent[] {
+      return [
+        { type: 'turn/start', seq: 1, time: 1, data: { turnId: 't1', kind: 'turn' } },
+        { type: 'user/message', seq: 2, time: 2, data: { messageId: 'u1', kind: 'user', blocks: [{ type: 'text', text: 'q1' }], metadata: {} } },
+        {
+          type: 'assistant/message',
+          seq: 3,
+          time: 3,
+          data: {
+            messageId: 'a1',
+            content: [
+              { type: 'reasoning', summary: 'T1 thinking' },
+              { type: 'text', text: 'a1 text' },
+              { type: 'tool-call', toolCallId: 'call_1', name: 'shell', arguments: '{}' },
+            ],
+            metadata: { reasoningItems: [{ id: 'enc' }] },
+          },
+        },
+        {
+          type: 'tool/result',
+          seq: 4,
+          time: 4,
+          data: { messageId: 'r1', toolCallId: 'call_1', name: 'shell', content: 'tool out', isError: false, metadata: {} },
+        },
+        { type: 'turn/finish', seq: 5, time: 5, data: { turnId: 't1', finishReason: 'stop' } },
+        { type: 'turn/start', seq: 6, time: 6, data: { turnId: 't2', kind: 'turn' } },
+        { type: 'user/message', seq: 7, time: 7, data: { messageId: 'u2', kind: 'user', blocks: [{ type: 'text', text: 'q2' }], metadata: {} } },
+        {
+          type: 'assistant/message',
+          seq: 8,
+          time: 8,
+          data: {
+            messageId: 'a2',
+            content: [
+              { type: 'reasoning', summary: 'T2 thinking' },
+              { type: 'text', text: 'a2 text' },
+            ],
+            metadata: {},
+          },
+        },
+      ];
+    }
+
+    const stripEvent: BaseEvent = {
+      type: 'thinking/prune',
+      seq: 9,
+      time: 9,
+      data: {
+        throughMessageId: 'r1', // T1 最后一条消息（分界落在回合边界）
+        throughTurnId: 't1',
+        strippedTurns: 1,
+        strippedMessages: 1,
+        prunedBytes: 11,
+        prunedTokens: 3,
+      },
+    };
+
+    it('分界线及其之前的消息剥离思考，之后的保留；其它块不受影响', () => {
+      const state = foldEvents([...twoRounds(), stripEvent] as BaseEvent[]);
+      const a1 = state.messages.find((n) => n.id === 'a1')!;
+      const a2 = state.messages.find((n) => n.id === 'a2')!;
+      expect((a1.content.find((b) => b.type === 'reasoning') as { summary: string }).summary).toBe('');
+      expect((a2.content.find((b) => b.type === 'reasoning') as { summary: string }).summary).toBe('T2 thinking');
+      expect((a1.content.find((b) => b.type === 'text') as { text: string }).text).toBe('a1 text');
+      expect((a1.content.find((b) => b.type === 'tool-call') as { arguments: string }).arguments).toBe('{}');
+      // 加密推理回放载荷一并清理
+      expect(a1.metadata.reasoningItems).toBeUndefined();
+      expect(toolResultText(state)).toBe('tool out');
+    });
+
+    it('展示链路（applyCompressionPrune=false）：思考保留原文', () => {
+      const state = foldEvents([...twoRounds(), stripEvent] as BaseEvent[], undefined, {
+        applyCompressionPrune: false,
+      });
+      const a1 = state.messages.find((n) => n.id === 'a1')!;
+      expect((a1.content.find((b) => b.type === 'reasoning') as { summary: string }).summary).toBe('T1 thinking');
+      expect(a1.metadata.reasoningItems).toEqual([{ id: 'enc' }]);
+    });
+
+    it('分界线消息不存在 → no-op（已被二次压缩遮蔽）', () => {
+      const state = foldEvents([
+        ...twoRounds(),
+        { ...stripEvent, data: { ...stripEvent.data, throughMessageId: 'missing' } },
+      ] as BaseEvent[]);
+      const a1 = state.messages.find((n) => n.id === 'a1')!;
+      expect((a1.content.find((b) => b.type === 'reasoning') as { summary: string }).summary).toBe('T1 thinking');
+    });
+
+    it('重复事件幂等', () => {
+      const state = foldEvents([
+        ...twoRounds(),
+        stripEvent,
+        { ...stripEvent, seq: 10 },
+      ] as BaseEvent[]);
+      const a1 = state.messages.find((n) => n.id === 'a1')!;
+      expect((a1.content.find((b) => b.type === 'reasoning') as { summary: string }).summary).toBe('');
+    });
+  });
+
+  describe('回合结束原因挂到回合最后一条可见节点（turnFinishReason）', () => {
+    /** 一轮基础消息：user + assistant + tool 结果 */
+    function roundMessages(): BaseEvent[] {
+      return [
+        { type: 'turn/start', seq: 1, time: 1, data: { turnId: 't1', kind: 'turn' } },
+        { type: 'user/message', seq: 2, time: 2, data: { messageId: 'u1', kind: 'user', blocks: [{ type: 'text', text: 'q1' }], metadata: {} } },
+        { type: 'assistant/message', seq: 3, time: 3, data: { messageId: 'a1', content: [{ type: 'text', text: 'a1' }], metadata: {} } },
+        { type: 'tool/result', seq: 4, time: 4, data: { messageId: 'r1', toolCallId: 'call_1', name: 'shell', content: 'out', isError: false, metadata: {} } },
+      ] as BaseEvent[];
+    }
+
+    it('turn/finish 把原因挂到该回合最后一条可见节点', () => {
+      const state = foldEvents([
+        ...roundMessages(),
+        { type: 'turn/finish', seq: 5, time: 5, data: { turnId: 't1', finishReason: 'stop' } },
+      ] as BaseEvent[]);
+      expect(state.messages.find((n) => n.id === 'r1')!.turnFinishReason).toBe('stop');
+      // 不是该回合的中间节点
+      expect(state.messages.find((n) => n.id === 'a1')!.turnFinishReason).toBeUndefined();
+    });
+
+    it('缺 finishReason 但有 errorDetail → error', () => {
+      const state = foldEvents([
+        ...roundMessages(),
+        { type: 'turn/finish', seq: 5, time: 5, data: { turnId: 't1', errorDetail: 'boom' } },
+      ] as BaseEvent[]);
+      expect(state.messages.find((n) => n.id === 'r1')!.turnFinishReason).toBe('error');
+    });
+
+    it('迟到 finish 挂回目标回合，不误挂当前回合', () => {
+      const state = foldEvents([
+        ...roundMessages(),
+        { type: 'turn/start', seq: 5, time: 5, data: { turnId: 't2', kind: 'turn' } },
+        { type: 'user/message', seq: 6, time: 6, data: { messageId: 'u2', kind: 'user', blocks: [{ type: 'text', text: 'q2' }], metadata: {} } },
+        // t1 的 finish 迟到：此刻尾部是 t2 的 user 消息
+        { type: 'turn/finish', seq: 7, time: 7, data: { turnId: 't1', finishReason: 'user_cancel' } },
+      ] as BaseEvent[]);
+      expect(state.messages.find((n) => n.id === 'r1')!.turnFinishReason).toBe('user_cancel');
+      expect(state.messages.find((n) => n.id === 'u2')!.turnFinishReason).toBeUndefined();
+    });
+
+    it('turnId 不匹配（历史空串）不挂任何节点', () => {
+      const state = foldEvents([
+        ...roundMessages(),
+        { type: 'turn/finish', seq: 5, time: 5, data: { turnId: '', finishReason: 'stop' } },
+      ] as BaseEvent[]);
+      expect(state.messages.every((n) => n.turnFinishReason === undefined)).toBe(true);
+    });
+
+    it('最后一条 assistant 被 excludedFromContext 过滤时挂到最后一条可见节点', () => {
+      const state = foldEvents([
+        ...roundMessages(),
+        {
+          type: 'assistant/message',
+          seq: 5,
+          time: 5,
+          data: {
+            messageId: 'a2',
+            content: [{ type: 'text', text: 'discarded' }],
+            metadata: { excludedFromContext: true },
+          },
+        },
+        { type: 'turn/finish', seq: 6, time: 6, data: { turnId: 't1', finishReason: 'stop' } },
+      ] as BaseEvent[]);
+      expect(state.messages.some((n) => n.id === 'a2')).toBe(false);
+      expect(state.messages.find((n) => n.id === 'r1')!.turnFinishReason).toBe('stop');
+    });
+
+    it('turn/delete 后节点与原因一起消失', () => {
+      const state = foldEvents([
+        ...roundMessages(),
+        { type: 'turn/finish', seq: 5, time: 5, data: { turnId: 't1', finishReason: 'user_cancel' } },
+        { type: 'turn/delete', seq: 6, time: 6, data: { turnId: 't1' } },
+      ] as BaseEvent[]);
+      expect(state.messages).toHaveLength(0);
+    });
+
+    it('assistant/segment 清空节点与原因', () => {
+      const state = foldEvents([
+        ...roundMessages(),
+        { type: 'turn/finish', seq: 5, time: 5, data: { turnId: 't1', finishReason: 'stop' } },
+        { type: 'assistant/segment', seq: 6, time: 6, data: {} },
+      ] as BaseEvent[]);
+      expect(state.messages).toHaveLength(0);
+    });
+  });
 });
 describe('replayer v1.4 分界点 id 遮蔽（shadowedCount 主表示）', () => {
   // 新格式：compaction/summary 事件带 shadowedEndId（分界点消息 id）+ shadowedCount，

@@ -86,6 +86,7 @@ const SIDE_CHAT_INHERITED_EVENT_TYPES: ReadonlySet<EventType> = new Set<EventTyp
   "tool/result",
   "turn/delete",
   "message/prune",
+  "thinking/prune",
   "tool_image/prune",
   "compaction/summary",
 ]);

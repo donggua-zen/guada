@@ -16,7 +16,7 @@ import type {
   FileRef,
   TokenUsage,
 } from '../types/conversation.types';
-import type { BaseEvent, ContextStatsData, ImportCompactionPoint, OccupancyAnchor, SessionMeta, ToolImagePruneData } from './types';
+import type { BaseEvent, ContextStatsData, ImportCompactionPoint, OccupancyAnchor, SessionMeta, ThinkingPruneData, ToolImagePruneData } from './types';
 
 // ============================================================================
 // 参数类型定义
@@ -177,6 +177,11 @@ export interface IMessageStore {
       /** 影子价格：被裁剪内容的估算 token 数 */
       prunedTokens?: number;
     },
+  ): Promise<number>;
+  /** 思考剥离分界（一次操作一条事件：分界线消息 id + 前缀整段剥离；@returns 写入后版本号） */
+  appendThinkingPrune(
+    sessionId: string,
+    data: ThinkingPruneData,
   ): Promise<number>;
   /** 工具截图批量移出请求上下文（一次操作一条事件；@returns 写入后版本号） */
   appendToolImagePrune(

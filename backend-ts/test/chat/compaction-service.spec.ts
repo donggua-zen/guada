@@ -48,6 +48,7 @@ function createDataSource(overrides: Partial<CompactionDataSource> = {}): Compac
     getSystemText: jest.fn(() => 'sys'),
     getTools: jest.fn(() => []),
     appendPrune: jest.fn(async () => {}),
+    appendThinkingPrune: jest.fn(async () => 0),
     appendCompact: jest.fn(async () => ({ summaryMessageId: 'm_sum', endSeq: 0 })),
     ...overrides,
   };

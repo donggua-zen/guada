@@ -152,6 +152,7 @@ do {
 
 - **Token 真值来自 provider 返回的 usage**（`promptTokens` / `cachedTokens`），本地 tiktoken 只做估算、投影与兜底——不要用本地计数当计费或上下文判断的唯一依据。
 - 压缩订阅 `agent.pre_step`：`compaction-coordinator.service.ts` 决定是否触发，`microcompact.service.ts` 做无 LLM 的本地裁剪，`compression-engine.ts` 做二级压缩（摘要 / 丢弃），`tool-image-prune.service.ts` 回收图片负载。
+- 微压缩的思考剥离按轮次保留：最新真实用户轮次 + 向前连续异常结束的轮次；分界写成一条 `thinking/prune` 事件（`throughMessageId`），不再逐消息写 `message/prune`。
 - 压缩完成后**必须重新读取会话存储**，请求消息由存储派生（钩子契约的副作用语义）。
 
 ## 9. 配置继承

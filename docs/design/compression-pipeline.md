@@ -476,3 +476,68 @@ LLMService.completions                    ← 唯一 seam（路由/序列化/流
   修掉了"200 行 + 末尾换行被算成 201 行"的误报。
 - **诚实边界**：守卫只覆盖文件工具的 `write`/`edit` 本地分支（shell/远端/文件 API 通道绕过），
   且索引的**格式**仍无校验——体积确定性强制、内容靠纪律。
+
+## 12. v1.7：思考剥离改为轮次保留 + 单条分界事件
+
+动机：原一级微压缩用 `THINKING_PROTECT_MS = 2h` 时间窗保护思考，但"时间旧"不等于"思考旧"：
+长任务回合可能持续数小时（当前轮反而被误判），刚结束的正常轮次也可能已无保留价值。
+更重要的是，上一轮异常结束（手动停止/报错/断流）时，下一轮往往是同一任务的延续，
+需要上一轮的思考；时间窗无法表达这种语义。
+
+### 12.1 保留规则
+
+按视图消息的 `turnId` 切连续消息段（turn run）；段内含真实用户消息
+（`role='user' && source.kind='user'`）才算一个"真实用户轮次"（round）。
+自动注入（goal 续跑、插件提醒、队列投递、compaction 检查点）不算轮次，向前判断时跳过。
+
+1. 最新 round 无条件保留（其后的注入型回合也保留）；
+2. 向前逐轮：上一轮**异常结束** → 保留并继续向前；**正常结束** → 到此为止，该轮及之前全部剥离；
+3. 正常判定：`turn/finish.finishReason === 'stop'` 才算正常；`user_cancel/error/timeout/
+   rate_limited/network_error/interrupted/handoff/plan_rejected/length/未知值` 均为异常；
+4. 没有结束原因时回退：该轮最后一条消息是带正文的 assistant 消息 → 正常；否则异常
+   （最后是 tool 结果 / 只有 tool-call / user 消息，说明任务未收口）；
+5. 没有任何真实用户轮次 → 不剥离（保守）。
+
+示例：T1 stop、T2 stop、T3 user_cancel、T4 当前 → 保留 T4/T3，剥离 T1/T2。
+
+### 12.2 持久化：thinking/prune 分界事件
+
+- 分界线 = 第一个保留轮次之前的那条消息；其及之前的所有消息剥离思考，整轮为界。
+- 新事件 `thinking/prune`：`{ throughMessageId, throughTurnId?, strippedTurns,
+  strippedMessages, prunedBytes, prunedTokens? }`。一次运行最多一条，替代原逐消息
+  `message/prune(strategy='thinking_strip')`。
+- 分界值用 `messageId` 而不是 `seq`：`side_chat/inherit` 与分支/克隆的 `importEvents`
+  会重编 seq、但保留 messageId；按 id 定位在继承/导入后仍正确。
+- 回放：定位分界节点后对前缀节点执行 `reasoning.summary=''` + 删除
+  `metadata.reasoningItems`；`applyCompressionPrune=false`（展示链路）跳过；
+  旧 `message/prune` thinking_strip 分支保留用于历史日志。
+- `SIDE_CHAT_INHERITED_EVENT_TYPES` 已加入 `thinking/prune`，继承历史保持与父会话相同的模型视图。
+
+### 12.3 结束原因载体：回合最后一条可见消息节点
+
+`MessageNode.turnFinishReason?: string`：
+- `turn/finish` 折叠时，从尾向前找 `turnId` 匹配的最后一条可见节点并写入
+  （正常路径末尾即目标，O(1)；迟到/乱序 finish 才 O(n) 扫描）；
+- `finishReason` 缺失但有 `errorDetail` → `error`；
+- 仅节点注解，不属于 `content`/`metadata`：四个 adapter 均为白名单构造（只取
+  `role` + `content`），该字段与既有 `seq`/`turnId` 一样不会进入 LLM 请求体；
+- 生命周期随消息节点：`turn/delete`、`assistant/segment`、compaction 遮蔽自然移除，
+  不需要独立清理；
+- 旧快照消息没有该字段 → 微压缩回退正文判定，无需迁移；
+- 没有 `ReplayState` 缓存、没有 FIFO、没有 store/session/compaction 读取接口。
+
+### 12.4 改动与测试
+
+| 位置 | 变更 |
+|---|---|
+| `compaction/microcompact.ts` | 删除 `THINKING_PROTECT_MS`/时间窗；新增 turn run/round/异常链/分界计划 |
+| `compaction/microcompact.service.ts` | 写 `appendThinkingPrune` 一条分界事件；锚点 savings 合并两类 |
+| `common/persistence/{types,replayer}.ts` | `thinking/prune` 事件、`MessageNode.turnFinishReason` 折叠 |
+| `common/persistence/{message-store.interface,jsonl-message.service}.ts` | `thinking/prune` / `appendThinkingPrune` 写入 |
+| `chat/jsonl-session-context.ts`、`chat/compaction/types.ts` | 数据源写入契约 |
+| `chat/session.service.ts` | side-chat 继承白名单 |
+| `frontend/.../domain-event.types.ts`、`streamProjector.ts` | 事件类型 + 展示链路忽略 |
+
+测试：`microcompact.spec.ts`（保留规则/异常链/正文回退/整轮分界/幂等）、
+`microcompact-service.spec.ts`（单条分界写入/锚点/失败 fail-open）、
+`replayer-prune.spec.ts`（分界应用/展示链路/结束原因节点）、前端 `streamProjector.test.ts`。

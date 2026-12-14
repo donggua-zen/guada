@@ -34,6 +34,7 @@ export type EventType =
   | 'tool/result'
   | 'turn/delete'
   | 'message/prune'
+  | 'thinking/prune'
   | 'tool_image/prune'
   | 'compaction/start'
   | 'compaction/summary'
@@ -356,7 +357,7 @@ export interface TurnDeleteData {
  * message/prune 策略值。
  * - user_edit：用户编辑（两链路都应用，所见即所得）
  * - head_tail_prune：微压缩工具结果头尾裁剪（仅默认 LLM 链路应用，展示链路保留原文）
- * - thinking_strip：微压缩思考剥离（reasoning 块保留、summary 置空；同上仅 LLM 链路应用）
+ * - thinking_strip：旧版逐消息思考剥离（仅回放兼容；新写入统一走 thinking/prune 分界事件）
  */
 export const PRUNE_STRATEGY_USER_EDIT = 'user_edit';
 export const PRUNE_STRATEGY_HEAD_TAIL = 'head_tail_prune';
@@ -371,6 +372,28 @@ export interface MessagePruneData {
   prunedBytes: number;        // 裁剪掉的字节数
   strategy: string;           // 策略，见 PRUNE_STRATEGY_*
   /** 影子价格：被裁剪内容的估算 token 数（供 token 计量消费方减去被遮蔽价格，同 compaction/prune） */
+  prunedTokens?: number;
+}
+
+/**
+ * 思考剥离分界事件（微压缩，一级）：一条事件覆盖整段前缀，替代逐消息 message/prune。
+ *
+ * 分界值用 messageId 而非 seq：side_chat/inherit 与分支/克隆导入会重编 seq，
+ * 但会原样保留 messageId；按 id 定位分界消息后，其及之前的消息整段剥离思考。
+ * 写侧保证分界线落在回合边界（第一个保留轮次之前的那条消息），因此天然整轮为界。
+ */
+export interface ThinkingPruneData {
+  /** 分界线消息 id：该消息及其之前的消息全部剥离思考 */
+  throughMessageId: string;
+  /** 分界线所在回合 id（诊断用；继承/导入后仍有效） */
+  throughTurnId?: string;
+  /** 被剥离的回合数（含非真实用户轮次的注入型回合） */
+  strippedTurns: number;
+  /** 被剥离消息数（含非空 reasoning 的消息数） */
+  strippedMessages: number;
+  /** 剥离字符数 */
+  prunedBytes: number;
+  /** 影子价格：被剥离思考的估算 token 数 */
   prunedTokens?: number;
 }
 
@@ -773,6 +796,16 @@ export interface MessageNode extends Message {
   seq: number;
   /** 归属回合（turn/delete 定位用；无宿主事件的独立节点 = null） */
   turnId: string | null;
+  /**
+   * 回合结束原因（turn/finish.finishReason 折叠时挂到该回合最后一条可见消息上；
+   * finishReason 缺失但有 errorDetail → 'error'）。
+   *
+   * 仅节点注解，不属于 content/metadata：四个 adapter 均为白名单构造（只取
+   * role + content），该字段与既有 seq/turnId 一样不会进入 LLM 请求体。
+   * 生命周期随消息节点：turn/delete、assistant/segment、compaction 遮蔽自然移除，
+   * 不需要独立清理。旧快照消息无该字段 → 微压缩回退正文判定。
+   */
+  turnFinishReason?: string;
 }
 
 /**

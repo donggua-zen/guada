@@ -167,6 +167,26 @@ describe("快照恢复链路（finalizeTurn 每轮快照 + 跨卷增量）", () 
     
   });
 
+  it("旧快照消息缺 turnFinishReason → 冷加载正常，字段为 undefined", async () => {
+    const s1 = new JsonlMessageService(new JsonlBackend());
+    await appendRounds(s1, 2);
+    const backend = new JsonlBackend();
+    const dir = (backend as any).getSessionDir(sid) as string;
+    const snapPath = path.join(dir, "snapshot.json");
+    // 模拟旧版快照：消息上没有后续新增的节点注解（planner 会回退正文判定）
+    const snap = JSON.parse(fs.readFileSync(snapPath, "utf-8")) as {
+      state: { messages?: Array<Record<string, unknown>> };
+    };
+    for (const message of snap.state.messages ?? []) delete message.turnFinishReason;
+    fs.writeFileSync(snapPath, JSON.stringify(snap), "utf-8");
+
+    const s2 = new JsonlMessageService(new JsonlBackend());
+    const state = await (s2 as any).getState(sid);
+    expect(
+      state.messages.every((m: any) => m.turnFinishReason === undefined),
+    ).toBe(true);
+  });
+
   it("每轮 finalizeTurn 后快照 seq = 最新事件 seq（含 turn/finish）", async () => {
     const s1 = new JsonlMessageService(new JsonlBackend());
     await appendRounds(s1, 2);

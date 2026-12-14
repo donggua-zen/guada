@@ -34,6 +34,7 @@ import {
   CompactionErrorData,
   CompactionResultData,
   ImportCompactionPoint,
+  ThinkingPruneData,
   ToolImagePruneData,
   Envelope,
   StepStartData,
@@ -1307,6 +1308,33 @@ export class JsonlMessageService implements IMessageStore {
       },
     });
     return finalized.seq;
+  }
+
+  /** 思考剥离分界：一次操作写一条事件（分界线消息 id + 前缀整段剥离）。 */
+  async appendThinkingPrune(
+    sessionId: string,
+    data: ThinkingPruneData,
+  ): Promise<number> {
+    return this.runExclusive(sessionId, async () => {
+      await this.ensureReplayReady(sessionId);
+      const finalized = await this.append(sessionId, {
+        type: 'thinking/prune',
+        time: Date.now(),
+        data: {
+          throughMessageId: data.throughMessageId,
+          ...(data.throughTurnId === undefined
+            ? {}
+            : { throughTurnId: data.throughTurnId }),
+          strippedTurns: data.strippedTurns,
+          strippedMessages: data.strippedMessages,
+          prunedBytes: data.prunedBytes,
+          ...(data.prunedTokens === undefined
+            ? {}
+            : { prunedTokens: data.prunedTokens }),
+        },
+      });
+      return finalized.seq;
+    });
   }
 
   /** 工具截图批量移出请求上下文：一次操作写一条事件（前缀分界 keepFromSeq）。 */

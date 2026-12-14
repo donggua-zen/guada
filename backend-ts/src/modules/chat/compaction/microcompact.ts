@@ -1,12 +1,18 @@
 /**
- * 微压缩（一级，本地无 LLM）：工具结果头尾裁剪 + 过旧思考剥离。
+ * 微压缩（一级，本地无 LLM）：工具结果头尾裁剪 + 思考轮次剥离。
  *
  * 设计要点：
  * - 纯计算：不改写消息对象、不落库；写入由调用方（MicrocompactService）经 CompactionDataSource 执行。
  * - 保护规则：
- *   A. 最后真实用户轮次（source.kind==='user'）起（含）到末尾全部保护——工具裁剪与思考剥离都适用；
- *   B. 思考额外保护：最新轮次绝对保护 + THINKING_PROTECT_MS 时间窗（createdAt 缺失时按轮次回退）；
- *   C. 思考剥离按轮次原子（整轮全清或全留）；工具裁剪按单条候选条件。
+ *   A. 最后真实用户消息（source.kind==='user'）起（含）到末尾全部保护——工具裁剪适用；
+ *   B. 思考剥离按轮次保留：最新真实用户轮次无条件保留；再向前逐轮判断，
+ *      上一轮异常结束（含手动停止）则继续保留（下一轮可能是该任务的延续），
+ *      直到遇到正常结束的轮次为止；其余整轮剥离；
+ *   C. 异常判定：turn/finish.finishReason === 'stop' 为正常；无记录时看该轮最后
+ *      一条消息是否为带正文的 assistant 消息（否则视为异常）；
+ *   D. 自动注入消息（kind='model' / source.kind!=='user'）不算轮次，向前判断时跳过；
+ *   E. 思考剥离按整轮为界，写成一条 thinking/prune 分界事件（throughMessageId），
+ *      不再逐消息落库。
  * - 最小收益门槛由调用方按 MICROCOMPACT_MIN_TOKEN_SAVINGS 判定：不达标整批放弃，
  *   不为一两个字符的收益打断前缀缓存。
  * - 收益范围：思考剥离对有思考能力的历史思考真实有效——默认策略下同模型历史轮次
@@ -16,10 +22,7 @@
  */
 import type { Message, ToolResultBlock } from '../../../common/types/conversation.types';
 import { isUserFacingMessage } from '../../../common/types/conversation.types';
-import {
-  PRUNE_STRATEGY_HEAD_TAIL,
-  PRUNE_STRATEGY_THINKING_STRIP,
-} from '../../../common/persistence/types';
+import { PRUNE_STRATEGY_HEAD_TAIL } from '../../../common/persistence/types';
 
 /** 工具结果裁剪阈值（字符）：超过才进入候选 */
 export const PRUNING_TOOL_RESULT_MAX_LENGTH = 1000;
@@ -34,8 +37,6 @@ export const MICROCOMPACT_THRESHOLD_RATIO = 0.9;
 export const MICROCOMPACT_BUFFER_TOKENS = 2000;
 /** 最小收益门槛（token）：整批估算节省低于此值则放弃本次微压缩 */
 export const MICROCOMPACT_MIN_TOKEN_SAVINGS = 256;
-/** 思考时间保护窗：窗口内的思考不剥离 */
-export const THINKING_PROTECT_MS = 2 * 60 * 60 * 1000;
 /** 恒不裁剪的工具结果（学习/待办类，裁剪会让模型失忆） */
 const SKIPPED_TOOL_NAMES = new Set(['tool_learn', 'todo']);
 /**
@@ -47,29 +48,55 @@ const TOOL_SKILL_MARKER = '<!-- tool-skill:';
 
 /**
  * 微压缩输入消息：视图消息（getHistory），运行时节点带 turnId（replayer MessageNode）。
- * turnId 缺失的消息不参与思考剥离（无法判定轮次原子性，保守保留）。
+ * turnId 缺失的消息不参与轮次判定（无法判定轮次原子性，保守保留）。
  */
 export interface MicrocompactMessage extends Message {
   turnId?: string | null;
+  /** 回合结束原因：turn/finish 折叠时挂在该回合最后一条可见节点上（replayer MessageNode） */
+  turnFinishReason?: string;
 }
 
 export interface MicrocompactPlanEntry {
   /** 视图消息 index（CompressionSaving.index 同口径） */
   index: number;
   messageId: string;
-  strategy: typeof PRUNE_STRATEGY_HEAD_TAIL | typeof PRUNE_STRATEGY_THINKING_STRIP;
+  strategy: typeof PRUNE_STRATEGY_HEAD_TAIL;
   newContent: string;
   prunedBytes: number;
   /** 估算节省 token（可 <= 0；总门槛只累计正值） */
   prunedTokens: number;
 }
 
+/**
+ * 思考剥离分界计划：一条 thinking/prune 事件覆盖 [0..throughMessageId]。
+ * throughMessageId 是分界线消息（第一个保留轮次之前的那条），按 id 而不是 seq
+ * 定位——side_chat/inherit 与分支/克隆导入会重编 seq，但保留 messageId。
+ */
+export interface ThinkingStripPlan {
+  throughMessageId: string;
+  /** 分界线所在回合 id（诊断用） */
+  throughTurnId?: string;
+  /** 被剥离的回合数（连续消息段数，含注入型回合） */
+  strippedTurns: number;
+  /** 被剥离消息数（含非空 reasoning 的消息数） */
+  strippedMessages: number;
+  /** 剥离字符数 */
+  prunedBytes: number;
+  /** 估算节省 token（仅正收益求和） */
+  prunedTokens: number;
+  /** 按视图 index 的节省（占用锚点扣减用，不落库） */
+  savings: Array<{ index: number; tokens: number }>;
+}
+
 export interface MicrocompactPlan {
+  /** 工具结果裁剪条目（逐条 message/prune） */
   entries: MicrocompactPlanEntry[];
   /** 工具结果裁剪条数 */
   toolPruneCount: number;
   /** 思考剥离条数（消息数） */
   thinkingStripCount: number;
+  /** 思考剥离分界（无可见思考可剥时为 null） */
+  thinkingStrip: ThinkingStripPlan | null;
   /** 估算总节省 token（仅正收益求和） */
   totalTokenSavings: number;
 }
@@ -78,7 +105,6 @@ export interface MicrocompactPlanOptions {
   maxLength?: number;
   headTailChars?: number;
   minPruneGain?: number;
-  thinkingProtectMs?: number;
 }
 
 /**
@@ -93,13 +119,11 @@ export function buildMicrocompactThreshold(llmThresholdTokens: number): number {
 
 /**
  * 构建微压缩计划（纯计算）。
- * @param input.messages 视图消息（与主请求一致）
- * @param input.nowMs 当前时间（时间保护判定）
+ * @param input.messages 视图消息（与主请求一致；回合结束原因挂在各回合最后一条可见节点上）
  * @param input.estimateTextTokens 文本 token 估算（注入以便测试；与快照同一 meter）
  */
 export async function buildMicrocompactPlan(input: {
   messages: readonly MicrocompactMessage[];
-  nowMs: number;
   estimateTextTokens: (text: string) => Promise<number>;
   options?: MicrocompactPlanOptions;
 }): Promise<MicrocompactPlan> {
@@ -108,12 +132,10 @@ export async function buildMicrocompactPlan(input: {
   const maxLength = options.maxLength ?? PRUNING_TOOL_RESULT_MAX_LENGTH;
   const headTailChars = options.headTailChars ?? Math.floor(maxLength / 2);
   const minPruneGain = options.minPruneGain ?? MIN_PRUNE_GAIN;
-  const thinkingProtectMs = options.thinkingProtectMs ?? THINKING_PROTECT_MS;
 
   // A. 最后真实用户消息起（含）全部保护；找不到真实用户消息 → 全部保护（protectedFromIndex=0）
   const lastRealUserIndex = findLastRealUserMessageIndex(messages);
   const protectedFromIndex = lastRealUserIndex < 0 ? 0 : lastRealUserIndex;
-  const latestTurnId = readTurnId(messages[messages.length - 1]);
 
   const entries: MicrocompactPlanEntry[] = [];
 
@@ -130,43 +152,19 @@ export async function buildMicrocompactPlan(input: {
     if (entry) entries.push(entry);
   }
 
-  // ② 思考剥离（轮次原子：该轮任一消息受 A/B 保护则整轮保留）
-  const thinkingTargets = collectThinkingStripTargets({
+  // ② 思考剥离（轮次保留 + 单条分界事件）
+  const thinkingStrip = await buildThinkingStripPlan({
     messages,
-    protectedFromIndex,
-    latestTurnId,
-    nowMs: input.nowMs,
-    thinkingProtectMs,
+    estimateTextTokens,
   });
-  const emptyTokens = await estimateTextTokens('');
-  for (const index of thinkingTargets) {
-    const message = messages[index]!;
-    let strippedChars = 0;
-    let savedTokens = 0;
-    for (const block of message.content) {
-      if (block.type !== 'reasoning') continue;
-      // 已剥离（读取管线把空 summary 填成 ' '）→ 幂等跳过
-      if (block.summary.trim().length === 0) continue;
-      strippedChars += block.summary.length;
-      savedTokens += (await estimateTextTokens(block.summary)) - emptyTokens;
-    }
-    if (strippedChars === 0) continue;
-    entries.push({
-      index,
-      messageId: message.id,
-      strategy: PRUNE_STRATEGY_THINKING_STRIP,
-      // 思考剥离 = 整块清空、块保留（不做头尾编辑）；读取管线按思考模式决定填充 ' ' 或整块剥离
-      newContent: '',
-      prunedBytes: strippedChars,
-      prunedTokens: Math.max(0, savedTokens),
-    });
-  }
 
+  const toolSavings = entries.reduce((acc, e) => acc + Math.max(0, e.prunedTokens), 0);
   return {
     entries,
-    toolPruneCount: entries.filter((e) => e.strategy === PRUNE_STRATEGY_HEAD_TAIL).length,
-    thinkingStripCount: entries.filter((e) => e.strategy === PRUNE_STRATEGY_THINKING_STRIP).length,
-    totalTokenSavings: entries.reduce((acc, e) => acc + Math.max(0, e.prunedTokens), 0),
+    toolPruneCount: entries.length,
+    thinkingStripCount: thinkingStrip?.strippedMessages ?? 0,
+    thinkingStrip,
+    totalTokenSavings: toolSavings + (thinkingStrip?.prunedTokens ?? 0),
   };
 }
 
@@ -183,6 +181,156 @@ function findLastRealUserMessageIndex(messages: readonly MicrocompactMessage[]):
 /** 视图节点的轮次归属（replayer MessageNode）；缺失返回 null */
 function readTurnId(message: MicrocompactMessage | undefined): string | null {
   return message?.turnId ?? null;
+}
+
+/** 真实用户消息：role=user 且 source.kind==='user'（注入/队列投递不算轮次） */
+function isRealUserMessage(message: MicrocompactMessage): boolean {
+  return message.role === 'user' && isUserFacingMessage(message);
+}
+
+/** 同一 turnId 的连续消息段（turn run） */
+interface TurnRun {
+  turnId: string;
+  firstIndex: number;
+  lastIndex: number;
+  /** 段内是否含真实用户消息 → 该段是一个"真实用户轮次" */
+  hasRealUser: boolean;
+}
+
+/** 按视图顺序切连续 turn run；无 turnId 的消息跳过（不参与轮次判定） */
+function buildTurnRuns(messages: readonly MicrocompactMessage[]): TurnRun[] {
+  const runs: TurnRun[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]!;
+    const turnId = readTurnId(message);
+    if (!turnId) continue;
+    const last = runs[runs.length - 1];
+    if (last && last.turnId === turnId) {
+      last.lastIndex = i;
+      if (!last.hasRealUser && isRealUserMessage(message)) last.hasRealUser = true;
+      continue;
+    }
+    runs.push({
+      turnId,
+      firstIndex: i,
+      lastIndex: i,
+      hasRealUser: isRealUserMessage(message),
+    });
+  }
+  return runs;
+}
+
+/**
+ * 轮次是否正常结束：
+ * 1. 已记录的结束原因优先（turn/finish 折叠时挂在回合最后一条可见节点上）：
+ *    仅 finishReason === 'stop' 视为正常；
+ * 2. 无记录值 → 回退到"最后一条消息是否为带正文的 assistant 消息"。
+ *    最后是 tool 结果 / 只有 tool-call / user 消息 → 视为异常（任务未收口）。
+ */
+function turnEndedNormally(
+  run: TurnRun,
+  messages: readonly MicrocompactMessage[],
+): boolean {
+  const last = messages[run.lastIndex];
+  const reason = last?.turnFinishReason?.trim();
+  if (reason) return reason === 'stop';
+  if (!last || last.role !== 'assistant') return false;
+  return last.content.some(
+    (block) => block.type === 'text' && block.text.trim().length > 0,
+  );
+}
+
+/**
+ * 计算思考剥离分界：
+ * - 最新真实用户轮次无条件保留；
+ * - 向前逐轮：异常结束 → 该轮也保留并继续向前；正常结束 → 到此为止（该轮剥离）；
+ * - 分界 = 第一个保留轮次之前的那条消息（落在回合边缘，保证整轮为界）。
+ */
+function resolveThinkingStripBoundary(input: {
+  messages: readonly MicrocompactMessage[];
+}): { boundaryIndex: number; runs: TurnRun[] } | null {
+  const { messages } = input;
+  const runs = buildTurnRuns(messages);
+  const rounds = runs.filter((run) => run.hasRealUser);
+  if (rounds.length === 0) return null;
+
+  let keepFrom = rounds.length - 1;
+  while (keepFrom > 0 && !turnEndedNormally(rounds[keepFrom - 1]!, messages)) {
+    keepFrom--;
+  }
+
+  const frontier = rounds[keepFrom]!;
+  const boundaryIndex = frontier.firstIndex - 1;
+  if (boundaryIndex < 0) return null;
+  return { boundaryIndex, runs };
+}
+
+/** 分界线及之前最后一个 turn run（诊断用 throughTurnId） */
+function findLastRunBefore(
+  runs: readonly TurnRun[],
+  boundaryIndex: number,
+): TurnRun | undefined {
+  let found: TurnRun | undefined;
+  for (const run of runs) {
+    if (run.lastIndex > boundaryIndex) break;
+    found = run;
+  }
+  return found;
+}
+
+/**
+ * 生成思考剥离计划：分界区内所有非空 reasoning 汇总为一条分界事件。
+ * 幂等：已剥离（读取管线填充空 summary）的块不计入；无可见思考 → 返回 null。
+ */
+async function buildThinkingStripPlan(input: {
+  messages: readonly MicrocompactMessage[];
+  estimateTextTokens: (text: string) => Promise<number>;
+}): Promise<ThinkingStripPlan | null> {
+  const { messages, estimateTextTokens } = input;
+  const boundary = resolveThinkingStripBoundary({ messages });
+  if (!boundary) return null;
+
+  const { boundaryIndex, runs } = boundary;
+  const boundaryMessage = messages[boundaryIndex];
+  if (!boundaryMessage) return null;
+
+  const emptyTokens = await estimateTextTokens('');
+  const savings: Array<{ index: number; tokens: number }> = [];
+  let strippedChars = 0;
+  let strippedMessages = 0;
+  let savedTokens = 0;
+
+  for (let i = 0; i <= boundaryIndex; i++) {
+    const message = messages[i]!;
+    let messageChars = 0;
+    let messageTokens = 0;
+    for (const block of message.content) {
+      if (block.type !== 'reasoning') continue;
+      // 已剥离（读取管线把空 summary 填成 ' '）→ 幂等跳过
+      if (block.summary.trim().length === 0) continue;
+      messageChars += block.summary.length;
+      const blockTokens = (await estimateTextTokens(block.summary)) - emptyTokens;
+      if (blockTokens > 0) messageTokens += blockTokens;
+    }
+    if (messageChars === 0) continue;
+    strippedMessages++;
+    strippedChars += messageChars;
+    savedTokens += messageTokens;
+    savings.push({ index: i, tokens: messageTokens });
+  }
+
+  if (strippedMessages === 0) return null;
+
+  const throughTurnId = findLastRunBefore(runs, boundaryIndex)?.turnId;
+  return {
+    throughMessageId: boundaryMessage.id,
+    ...(throughTurnId ? { throughTurnId } : {}),
+    strippedTurns: runs.filter((run) => run.lastIndex <= boundaryIndex).length,
+    strippedMessages,
+    prunedBytes: strippedChars,
+    prunedTokens: savedTokens,
+    savings,
+  };
 }
 
 async function buildToolPruneEntry(input: {
@@ -229,71 +377,6 @@ async function buildToolPruneEntry(input: {
     prunedBytes: content.length - newContent.length,
     prunedTokens: Math.max(0, savedTokens),
   };
-}
-
-/**
- * 收集可剥离思考的消息 index（轮次原子）：
- * - 按 turnId 分组；缺 turnId 的消息不参与（保守保留）；
- * - 轮次内任一消息受保护（A：最后真实用户轮次起；B1：最新轮次；B2：2 小时窗内）→ 整轮保留；
- * - 否则该轮内所有含非空 reasoning 的消息整体剥离。
- */
-function collectThinkingStripTargets(input: {
-  messages: readonly MicrocompactMessage[];
-  protectedFromIndex: number;
-  latestTurnId: string | null;
-  nowMs: number;
-  thinkingProtectMs: number;
-}): number[] {
-  const { messages, protectedFromIndex, latestTurnId, nowMs, thinkingProtectMs } = input;
-  const turns = new Map<string, number[]>();
-  for (let i = 0; i < messages.length; i++) {
-    const turnId = readTurnId(messages[i]);
-    if (!turnId) continue;
-    const indexes = turns.get(turnId);
-    if (indexes) indexes.push(i);
-    else turns.set(turnId, [i]);
-  }
-
-  const targets: number[] = [];
-  for (const [turnId, indexes] of turns) {
-    const protectedTurn = indexes.some((i) =>
-      isThinkingProtected({
-        index: i,
-        turnId,
-        message: messages[i]!,
-        protectedFromIndex,
-        latestTurnId,
-        nowMs,
-        thinkingProtectMs,
-      }),
-    );
-    if (protectedTurn) continue;
-    for (const i of indexes) {
-      if (hasStrippableReasoning(messages[i]!)) targets.push(i);
-    }
-  }
-  return targets.sort((a, b) => a - b);
-}
-
-function isThinkingProtected(input: {
-  index: number;
-  turnId: string;
-  message: MicrocompactMessage;
-  protectedFromIndex: number;
-  latestTurnId: string | null;
-  nowMs: number;
-  thinkingProtectMs: number;
-}): boolean {
-  if (input.index >= input.protectedFromIndex) return true; // A
-  if (input.latestTurnId !== null && input.turnId === input.latestTurnId) return true; // B1
-  const createdAt = input.message.createdAt; // B2（缺失 → 按轮次回退，即仅 A/B1 保护）
-  return createdAt !== undefined && createdAt >= input.nowMs - input.thinkingProtectMs;
-}
-
-function hasStrippableReasoning(message: MicrocompactMessage): boolean {
-  return message.content.some(
-    (b) => b.type === 'reasoning' && b.summary.trim().length > 0,
-  );
 }
 
 function safeSubstring(str: string, start: number, length: number): string {

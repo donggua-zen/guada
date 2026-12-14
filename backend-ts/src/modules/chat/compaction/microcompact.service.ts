@@ -6,7 +6,8 @@
  * - 最小收益门：整批估算节省 < MICROCOMPACT_MIN_TOKEN_SAVINGS 时完全静默（不写库、不写锚点、不发事件），
  *   不为一两个字符的收益打断前缀缓存。
  * - 事件与 LLM 压缩一致（compression_start/end），携带 tier='micro' 供前端区分。
- * - 写入统一经 message/prune（strategy 区分工具裁剪/思考剥离），随后 recordContextAnchor
+ * - 写入：工具结果裁剪逐条 message/prune；思考剥离写一条 thinking/prune 分界事件
+ *   （throughMessageId + 前缀整段剥离，避免逐消息事件膨胀）。随后 recordContextAnchor
  *   结算占用（否则 provider 增量口径会抵消裁剪收益，占用不降）。
  * - 失败 fail-open：微压缩异常不阻断回合；已发 start 时补 compression_error。
  */
@@ -77,10 +78,11 @@ export class MicrocompactService {
     const messages = (await ds.getHistory()) as MicrocompactMessage[];
     const plan = await buildMicrocompactPlan({
       messages,
-      nowMs: Date.now(),
       estimateTextTokens: (text) => this.tokenMeter.estimateTextTokens(modelName, text),
     });
-    if (plan.entries.length === 0) return { applied: false, reason: 'nothing-to-do' };
+    if (plan.entries.length === 0 && !plan.thinkingStrip) {
+      return { applied: false, reason: 'nothing-to-do' };
+    }
     if (plan.totalTokenSavings < MICROCOMPACT_MIN_TOKEN_SAVINGS) {
       this.logger.debug(
         `[micro] skipped: savings ${plan.totalTokenSavings} < ${MICROCOMPACT_MIN_TOKEN_SAVINGS}`,
@@ -105,9 +107,25 @@ export class MicrocompactService {
           prunedTokens: entry.prunedTokens,
         });
       }
-      const savings: CompressionSaving[] = plan.entries
-        .filter((entry) => entry.prunedTokens > 0)
-        .map((entry) => ({ index: entry.index, tokens: entry.prunedTokens }));
+      // 思考剥离：一条分界事件覆盖整段前缀（旧逐消息 message/prune 仅回放兼容）
+      if (plan.thinkingStrip) {
+        await ds.appendThinkingPrune({
+          throughMessageId: plan.thinkingStrip.throughMessageId,
+          ...(plan.thinkingStrip.throughTurnId === undefined
+            ? {}
+            : { throughTurnId: plan.thinkingStrip.throughTurnId }),
+          strippedTurns: plan.thinkingStrip.strippedTurns,
+          strippedMessages: plan.thinkingStrip.strippedMessages,
+          prunedBytes: plan.thinkingStrip.prunedBytes,
+          prunedTokens: plan.thinkingStrip.prunedTokens,
+        });
+      }
+      const savings: CompressionSaving[] = [
+        ...plan.entries
+          .filter((entry) => entry.prunedTokens > 0)
+          .map((entry) => ({ index: entry.index, tokens: entry.prunedTokens })),
+        ...(plan.thinkingStrip?.savings.filter((entry) => entry.tokens > 0) ?? []),
+      ];
       // 占用锚点：与 compaction.service 的纯裁剪路径同范式
       // （锚点之前的节省需显式扣减，否则 provider 增量口径抵消裁剪收益）
       await ds.recordContextAnchor?.({ beforeTokens, savings });
