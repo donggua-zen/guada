@@ -247,7 +247,6 @@
    （正文同字号、min-width 64px）。表体不铺底色：
    对话气泡、弹窗、思考区各自的底色不同，铺死会在暗色里露出一块矩形。 ---------- */
 .markdown-text .custom-table-block {
-  margin: 0;
   overflow-x: auto;
   max-width: 100%;
   background-color: transparent;
