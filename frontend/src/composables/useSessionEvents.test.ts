@@ -156,6 +156,9 @@ describe("useSessionEvents 统一订阅器", () => {
     connectHandlers.length = 0;
     visibilityHandlers.length = 0;
     afterEachHandlers.length = 0;
+    // 每个测试换一个全新 window：init() 会挂 focus/blur 监听，
+    // 复用同一个 EventTarget 会累积监听器并触发 MaxListeners 警告。
+    vi.stubGlobal("window", new EventTarget());
     routeParams.sessionId = "s1";
     // 模块级 stale 标记跨测试共享：清掉，避免"已待重拉"跳过 resync 派发
     clearSessionHistoryStale("s1");
@@ -936,7 +939,7 @@ describe("useSessionEvents 统一订阅器", () => {
     expect(store.getSidebarState("s1").unread).toBe(false);
   });
 
-  it("自身发起的流 completed:窗口隐藏时置未读", () => {
+  it("自身发起的流 completed:窗口隐藏时置未读,恢复可见后清当前", () => {
     useSessionEvents().init();
     const store = useSessionStore();
 
@@ -944,8 +947,52 @@ describe("useSessionEvents 统一订阅器", () => {
     for (const cb of visibilityHandlers) cb();
 
     emitStreamStatus({ sessionId: "s1", status: "completed" }, "client-self");
-
     expect(store.getSidebarState("s1").unread).toBe(true);
+
+    (document as any).hidden = false;
+    for (const cb of visibilityHandlers) cb();
+    expect(store.getSidebarState("s1").unread).toBe(false);
+  });
+
+  it("前台完成后再失焦:不补未读(完成时已在当前会话视为已读)", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    // 当前会话 + 窗口聚焦：完成即为已读，不置未读
+    emitStreamStatus({ sessionId: "s1", status: "completed" }, "client-self");
+    expect(store.getSidebarState("s1").unread).toBe(false);
+
+    // 之后离开窗口也不补写：完成时已经看到了
+    window.dispatchEvent(new Event("blur"));
+    expect(store.getSidebarState("s1").unread).toBe(false);
+
+    window.dispatchEvent(new Event("focus"));
+    expect(store.getSidebarState("s1").unread).toBe(false);
+  });
+
+  it("窗口失焦时完成:直接置未读,回到仍在前面的会话自动清除", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    window.dispatchEvent(new Event("blur"));
+    emitStreamStatus({ sessionId: "s1", status: "completed" }, "client-self");
+    expect(store.getSidebarState("s1").unread).toBe(true);
+
+    window.dispatchEvent(new Event("focus"));
+    expect(store.getSidebarState("s1").unread).toBe(false);
+  });
+
+  it("前台完成后切到别的会话再失焦:不补未读", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    emitStreamStatus({ sessionId: "s1", status: "completed" }, "client-self");
+    routeParams.sessionId = "s2";
+    for (const cb of afterEachHandlers) cb();
+
+    window.dispatchEvent(new Event("blur"));
+    expect(store.getSidebarState("s1").unread).toBe(false);
+    expect(store.getSidebarState("s2").unread).toBe(false);
   });
 
   it("自身发起的流 running:已切走也不置未读(由 working 表达)", () => {

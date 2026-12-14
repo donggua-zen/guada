@@ -23,7 +23,7 @@
 
     <!-- 分组模式切换：普通分组 / 按工作目录；右侧快捷操作默认隐藏，hover 本行时显示 -->
     <div class="px-2 pb-1 flex items-center gap-1 group/mode-row">
-      <PluginViewSwitch :model-value="sessionGroupStore.groupingMode" :items="groupingModeOptions"
+      <GdViewSwitch :model-value="sessionGroupStore.groupingMode" :items="groupingModeOptions"
         size="small" class="ml-2 mr-auto" @update:model-value="handleGroupingModeChange" />
       <div
         class="flex items-center gap-1 shrink-0 opacity-0 pointer-events-none transition-opacity duration-200 group-hover/mode-row:opacity-100 group-hover/mode-row:pointer-events-auto">
@@ -148,7 +148,7 @@
                 <div class="status-indicator w-[13px] h-[13px] shrink-0 flex items-center justify-center">
                   <!-- 工作中：TurnItem 同款点阵动画（currentColor 着色，沿用蓝色语义） -->
                   <ThinkingStatus v-if="getSessionWorking(session.id)" :show-text="false" class="text-blue-500" />
-                  <div v-else-if="getSessionUnread(session.id) && (session.id !== currentSessionId || windowHidden)"
+                  <div v-else-if="getSessionUnread(session.id) && (session.id !== currentSessionId || windowInactive)"
                     class="w-1 h-1 rounded-full bg-emerald-500" />
                   <div v-else class="w-1 h-1 rounded-full bg-gray-400 opacity-50" />
                 </div>
@@ -158,9 +158,9 @@
                   <SessionTitle :title="session.title"
                     :scroll-active="hoveredSessionId === session.id" />
                 </div>
-                <!-- 状态胶囊：排队数 + 待批。当前会话且窗口可见时卡片/抽屉已在输入区，不重复提醒。 -->
+                <!-- 状态胶囊：排队数 + 待批。当前会话且窗口活跃（可见且聚焦）时卡片/抽屉已在输入区，不重复提醒。 -->
                 <div
-                  v-if="(getSessionQueuedCount(session.id) > 0 || getSessionAwaiting(session.id)) && (session.id !== currentSessionId || windowHidden)"
+                  v-if="(getSessionQueuedCount(session.id) > 0 || getSessionAwaiting(session.id)) && (session.id !== currentSessionId || windowInactive)"
                   class="shrink-0 flex items-center gap-1">
                   <span v-if="getSessionQueuedCount(session.id) > 0" v-tooltip:right="t('ui.sidebar.queuedTooltip', { n: getSessionQueuedCount(session.id) })"
                       class="inline-flex items-center rounded-full border border-blue-500/35 bg-blue-500/15 px-1.5 text-[11px] leading-4 text-blue-600 dark:text-blue-400">
@@ -383,7 +383,7 @@ import { toast } from '@/components/ui/toastService';
 import { resolvePluginIconUrl } from '@/utils/pluginIcon'
 import { useFullscreen } from '../composables/useFullscreen'
 import { Avatar, ScrollContainer } from './ui'
-import PluginViewSwitch from './plugins/PluginViewSwitch.vue'
+import GdViewSwitch from './ui/GdViewSwitch.vue'
 import SessionTitle from './SessionTitle.vue'
 import ThinkingStatus from './chat/ThinkingStatus.vue'
 import DropdownMenu from './ui/DropdownMenu.vue'
@@ -901,14 +901,34 @@ const currentSessionId = computed(() => {
   return Array.isArray(sessionId) ? sessionId[0] : sessionId
 })
 
-// 窗口隐藏状态（用于侧边栏未读徽标显示逻辑，SSE 事件由 useSessionEvents composable 统一管理）
+// 窗口可见/聚焦状态（用于侧边栏未读徽标与待答胶囊显示；SSE 事件由 useSessionEvents 统一管理）
 const windowHidden = ref(false)
+const windowFocused = ref(true)
+const windowInactive = computed(() => windowHidden.value || !windowFocused.value)
+
+const handleWindowVisibility = () => {
+  windowHidden.value = document.hidden
+}
+const handleWindowFocus = () => {
+  windowFocused.value = true
+}
+const handleWindowBlur = () => {
+  windowFocused.value = false
+}
 
 onMounted(() => {
-  document.addEventListener('visibilitychange', () => {
-    windowHidden.value = document.hidden
-  })
+  windowFocused.value =
+    typeof document.hasFocus === 'function' ? document.hasFocus() : true
+  document.addEventListener('visibilitychange', handleWindowVisibility)
+  window.addEventListener('focus', handleWindowFocus)
+  window.addEventListener('blur', handleWindowBlur)
   void refreshMobileAccessActive()
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', handleWindowVisibility)
+  window.removeEventListener('focus', handleWindowFocus)
+  window.removeEventListener('blur', handleWindowBlur)
 })
 
 /**

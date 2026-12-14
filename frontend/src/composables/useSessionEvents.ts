@@ -9,7 +9,7 @@
  * 应在 MainLayout.vue 中调用（始终挂载，不会因路由切换而卸载）。
  */
 
-import { ref, type Ref } from "vue";
+import { computed, ref, type Ref } from "vue";
 import { useRouter, useRoute } from "vue-router";
 import { NEW_SESSION_ID } from "@/constants";
 import { t } from "@/locales";
@@ -35,6 +35,11 @@ export function useSessionEvents() {
   ;
 
   const windowHidden = ref(false);
+  /** 窗口是否聚焦（blur/focus）；与 visibility 一起决定用户是否在看 */
+  const windowFocused = ref(true);
+  const windowInactive = computed(
+    () => windowHidden.value || !windowFocused.value,
+  );
   const unsubscribers: Array<() => void> = [];
 
   // 当前会话 ID（从路由参数获取，与 GlobalSidebar 保持一致）
@@ -199,19 +204,33 @@ export function useSessionEvents() {
     }, STREAM_WATCHDOG_INTERVAL_MS);
   }
 
+  /** 回到窗口/可见：当前会话视为已读（只清当前，其他会话的未读保留） */
+  function clearCurrentSessionUnread(): void {
+    const sid = currentSessionId.value;
+    if (!sid) return;
+    sessionStore.setSidebarFlag(sid, "unread", false);
+  }
+
+  function handleWindowFocus(): void {
+    windowFocused.value = true;
+    // 回到窗口：当前会话仍在面前则视为已读
+    clearCurrentSessionUnread();
+  }
+
+  function handleWindowBlur(): void {
+    windowFocused.value = false;
+  }
+
   function handleVisibilityChange() {
     windowHidden.value = document.hidden;
-    // 隐藏时不做任何补亮：已看过的待答卡不重复提醒，避免红点与真正的未读混淆。
     if (document.hidden) {
       hiddenAt = Date.now();
       return;
     }
     const hiddenFor = hiddenAt ? Date.now() - hiddenAt : 0;
     hiddenAt = null;
-    // 回到前台即视为已读（阅后即焚）；只清当前会话，其他会话的未读保留。
-    if (currentSessionId.value) {
-      sessionStore.setSidebarFlag(currentSessionId.value, "unread", false);
-    }
+    // 回到前台：当前会话视为已读（只清当前，其他会话保留）。
+    clearCurrentSessionUnread();
     // 隐藏够久（连接可能已假死、事件可能已丢）→ 强制重拉当前会话历史；
     // 短时间切换不动，仍由 live/SSE 补发接管。
     if (hiddenFor >= RESUME_RELOAD_AFTER_HIDDEN_MS) {
@@ -227,12 +246,17 @@ export function useSessionEvents() {
   function init() {
     // 初始可见性（后台启动/最小化启动时直接进隐藏态，避免误判为"正在看"）
     windowHidden.value = document.hidden === true;
+    // 初始聚焦：后台启动/焦点不在本窗口时同样视为"没在看"
+    windowFocused.value =
+      typeof document.hasFocus === "function" ? document.hasFocus() : true;
     // 路由变化时更新当前会话 ID
     updateCurrentSessionId();
     const stopRouteWatch = router.afterEach(() => updateCurrentSessionId());
     unsubscribers.push(stopRouteWatch);
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("focus", handleWindowFocus);
+    window.addEventListener("blur", handleWindowBlur);
 
     // === 接收链路常驻(与发送分离) ===
     // 应用启动即建立:唯一 receiver 常驻消费全局 SSE 所有会话事件,
@@ -282,13 +306,13 @@ export function useSessionEvents() {
         // 不能证明此前的持久化领域事件均已应用。水位仅由快照或连续领域事件确认。
         projectChunk(sessionStore, sid, chunk);
 
-        // 审批/询问到达 = 有人在等你操作：非当前会话或窗口隐藏时置未读。
+        // 审批/询问到达 = 有人在等你操作：非当前会话或窗口不活跃（隐藏/失焦）时置未读。
         // 桌面任务栏红点由 useTrayStats 轮询 unread 派生（与侧边栏蓝点/待答胶囊同源）；
-        // 当前会话且窗口可见时不置——用户直接看到交互卡，不打扰。
+        // 当前会话且窗口活跃时不置——用户直接看到交互卡，不打扰。
         // 同值幂等：SSE 补发/重放重复触发无副作用。
         if (
           chunk.type === "ask_requested" &&
-          (sid !== currentSessionId.value || windowHidden.value)
+          (sid !== currentSessionId.value || windowInactive.value)
         ) {
           sessionStore.setSidebarFlag(sid, "unread", true);
         }
@@ -319,10 +343,10 @@ export function useSessionEvents() {
                 toolName: ask.toolName,
                 questions: ask.questions ?? [],
               });
-              // 断线/刷新期间到达的待答卡同样要点亮红点（非当前会话或窗口隐藏）
+              // 断线/刷新期间到达的待答卡同样要点亮红点（非当前会话或窗口不活跃）
               if (
                 ask.sessionId !== currentSessionId.value ||
-                windowHidden.value
+                windowInactive.value
               ) {
                 sessionStore.setSidebarFlag(ask.sessionId, "unread", true);
               }
@@ -463,7 +487,7 @@ export function useSessionEvents() {
 
         if (
           sessionId !== currentSessionId.value ||
-          windowHidden.value
+          windowInactive.value
         ) {
           sessionStore.setSidebarFlag(sessionId, "unread", true);
         }
@@ -562,13 +586,13 @@ export function useSessionEvents() {
         // 主会话:侧边栏"工作中"(后端确认 running 才显示)
         sessionStore.setSidebarFlag(sessionId, "working", status === "running");
 
-        // 未读：切走或窗口隐藏时点亮。
+        // 未读：切走或窗口不活跃（隐藏/失焦）时点亮。
         // 自身流只在终态 completed/error 提醒——running 由 working 表达，
         // user_cancel 是用户主动中止，不打扰；非自身流保持 running/终态都置。
-        if (
-          (sessionId !== currentSessionId.value || windowHidden.value) &&
-          (!ownSource || status === "completed" || status === "error")
-        ) {
+        const terminalUnread = status === "completed" || status === "error";
+        const away =
+          sessionId !== currentSessionId.value || windowInactive.value;
+        if (away && (!ownSource || terminalUnread)) {
           sessionStore.setSidebarFlag(sessionId, "unread", true);
         }
 
@@ -631,6 +655,8 @@ export function useSessionEvents() {
 
   function cleanup() {
     document.removeEventListener("visibilitychange", handleVisibilityChange);
+    window.removeEventListener("focus", handleWindowFocus);
+    window.removeEventListener("blur", handleWindowBlur);
     if (streamWatchdogTimer) {
       clearInterval(streamWatchdogTimer);
       streamWatchdogTimer = null;
