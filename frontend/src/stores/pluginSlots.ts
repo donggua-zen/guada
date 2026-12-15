@@ -85,15 +85,33 @@ function moduleLoader(): GuaDaModuleLoader {
   return loader
 }
 
+/**
+ * 外部插件异步组件包装缓存：id → { rev, component }。
+ *
+ * defineAsyncComponent 每次调用都会返回新的组件对象；resolve() 在每次 slots 刷新后
+ * 重新求值，如果每次都新建包装，<component :is> 会认为组件类型变了而卸载重建，
+ * 导致 overlay 里常驻插件（如音乐播放器的 <audio>、视频 webview）被中断。
+ * 同一产物 rev 内复用同一个包装，只有产物真正更新（rev 变化/卸载）才重建。
+ */
+const asyncComponentCache = new Map<string, { rev: string; component: Component }>()
+
 function asyncPluginComponent(item: SlotItem): Component {
-  return defineAsyncComponent({
-    loader: () =>
-      moduleLoader().import(`${item.pluginId}:${item.component}`).then((mod) => mod.default),
-    loadingComponent: LoadingPlaceholder,
-    errorComponent: PluginErrorBoundary,
-    delay: 0,
-    timeout: 15000,
-  })
+  const id = slotModuleId(item)
+  const rev = String(item.rev || '')
+  const cached = asyncComponentCache.get(id)
+  if (cached && cached.rev === rev) return cached.component
+  const component = markRaw(
+    defineAsyncComponent({
+      loader: () =>
+        moduleLoader().import(`${item.pluginId}:${item.component}`).then((mod) => mod.default),
+      loadingComponent: LoadingPlaceholder,
+      errorComponent: PluginErrorBoundary,
+      delay: 0,
+      timeout: 15000,
+    }),
+  )
+  asyncComponentCache.set(id, { rev, component })
+  return component
 }
 
 // 已注册主题的插件集合：模块级而非 pinia state（Set 不适合进响应式 state）
@@ -111,6 +129,7 @@ function slotModuleId(item: SlotItem): string {
 }
 
 function unloadModule(id: string): void {
+  asyncComponentCache.delete(id)
   try {
     moduleLoader().unload(id)
   } catch {
