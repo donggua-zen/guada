@@ -65,25 +65,33 @@ export class ImageRecognitionPlugin extends PluginBase {
   async onLoad(api: PluginApi) {
     api.registerNls("zh", langZh);
     api.registerNls("en", langEn);
-    // ── Toolkit: image_view（唯一的看图入口）──
-    // 一个工具名覆盖两类模型，execute 内按「模型能否直接收图」分支：
-    //   能   → 以磁盘引用（imageRefs）回传，引擎物化进会话 images 目录后注入，模型直接看图；
-    //   不能 → 调独立视觉助手，返回文字描述（可选 prompt 引导）。
-    //
-    // 此前是两个互斥的工具包（image_recognize / image_view），按模型能力各加载一个。
-    // 合并的原因：模型与各处提示词只需认一个名字；且同名工具跨工具包注册会被静默去重
-    //（findTool 先注册者胜、tool-displays 后者覆盖），两份定义是脆弱设计。
-    // 工具包恒 eager——对两类模型都有用；分支判定放在 execute，与 L1 管线同一判据。
+    // ── 看图工具：两个互斥工具包，工具名统一为 image_view ──
+    // 与 L1 管线同一判据（acceptsImageInput）在 resolvePlugins 阶段二选一：
+    //   多模态模型 → image_view 工具包（eager）：只暴露 image_path，返回图片引用直接看图；
+    //   纯文本模型 → image_recognition 工具包（eager）：image_path + 可选 prompt，
+    //                交独立视觉助手返回文字描述。
+    // 两个工具包都注册同名工具 image_view，但 handler 保证同一会话只启用其中一个，
+    // 因此 enabledTools / LLM 工具列表里永远只有一份正确 schema 的定义。
+    // 原 image_recognize 工具名已退役（retired-tools 保留迁移提示，历史会话展示映射保留）。
+    const isVisionModel = (ctx: PluginContext): boolean =>
+      acceptsImageInput(ctx?.session?.getModelConfig());
+
+    // 工具包 A：纯文本模型（识别路径）
     api.registerToolKit({
-      id: "image_view",
-      name: "%imageRecognition.imageViewName%",
-      description: "%imageRecognition.imageViewDescription%",
+      id: "image_recognition",
+      name: "%imageRecognition.toolkitName%",
+      description: "%imageRecognition.toolkitDescription%",
       loadMode: "eager",
+      activator:
+        "Use this toolkit when you need to recognize image content from a user-provided image path and return a detailed description.",
+      handler: (ctx) => ({
+        loadMode: isVisionModel(ctx) ? ("none" as const) : ("eager" as const),
+      }),
       onLoad: (toolkit) => {
         toolkit.registerTool({
           name: "image_view",
           description:
-            "View an image file from the file system. If the current model can view images directly, the image is returned for visual analysis; otherwise a separate vision assistant describes it in text (an optional prompt can guide that description).",
+            "View an image file from the file system. A separate vision assistant describes it in text; an optional prompt can guide that description.",
           inputSchema: z.object({
             image_path: z
               .string()
@@ -94,49 +102,14 @@ export class ImageRecognitionPlugin extends PluginBase {
               .string()
               .optional()
               .describe(
-                "Custom prompt to guide the text description, e.g. 'What text is shown in this image?' or 'Describe the layout of this UI screenshot.' Only used when the current model cannot view images directly; ignored otherwise.",
+                "Custom prompt to guide the image description, e.g. 'What text is shown in this image?' or 'Describe the layout of this UI screenshot.'",
               ),
           }),
           execute: async (args, ctx, abortSignal) => {
-            const physicalPath = await this.resolveImagePath(
+            const { physicalPath, bytes } = await this.loadViewableImage(
               args.image_path,
               ctx,
             );
-            const fileName = path.basename(physicalPath);
-
-            // 可查看性两道关，必须在回传/送模型**之前**过：否则解不了的图要到引擎物化时
-            // 才失败，而模型已经收到「Image loaded successfully」——文案自相矛盾，
-            // 模型得自己推断要转格式。这里直接失败，模型立刻知道图不可用以及该怎么办。
-            // 第 1 道零 IO：不在白名单的连文件都不读——否则模型把大视频、压缩包误当图片
-            // 调用时，会先把整个文件读进内存才拒绝。
-            assertViewableImageExtension(fileName);
-            const bytes = await fs.readFile(physicalPath);
-            // 第 2 道按字节探测（扩展名会说谎）：只读头部元数据、不解码像素，大图约 1ms
-            const probed = await assertDecodableImage(fileName, bytes);
-
-            // 分支判据与 L1 管线同源（acceptsImageInput）：管线按它决定图片块是原样送出
-            // 还是投影成文本，这里必须一致——否则会出现「回图 → 模型其实收不到 →
-            // 投影文案又让模型再调一次工具」的循环。
-            if (acceptsImageInput(ctx?.session?.getModelConfig())) {
-              // 图片已在磁盘上：直接回传引用，由引擎统一物化进会话 images 目录。
-              // 不在插件层转 base64——那条往返链曾把 base64 内联进快照 jsonl；
-              // 体积/像素归一化由引擎落盘步骤（transcode 体积阶梯）负责。
-              // media_type 取**字节探测出的真实格式**，不按扩展名猜：声明错了下游要么
-              // 转码失败、要么把错的 MIME 发给模型。
-              return {
-                content: "Image loaded successfully. It will be injected as a subsequent user message in the current conversation for your visual analysis.",
-                imageRefs: [
-                  {
-                    url: physicalPath,
-                    refType: "local" as const,
-                    media_type: probed.mimeType,
-                    bytes: bytes.byteLength,
-                    name: fileName,
-                  },
-                ],
-              };
-            }
-
             // 轨迹：识别调用 step 括号留痕（ctx.session 即会话上下文写入面）
             return this.recognizeImageViaVisionModel(
               bytes,
@@ -157,6 +130,82 @@ export class ImageRecognitionPlugin extends PluginBase {
         });
       },
     });
+
+    // 工具包 B：多模态模型（直接看图路径）
+    api.registerToolKit({
+      id: "image_view",
+      name: "%imageRecognition.imageViewName%",
+      description: "%imageRecognition.imageViewDescription%",
+      loadMode: "eager",
+      activator:
+        "Use this toolkit when you need to view or analyze an image from an image path. The image will be returned to you directly for visual analysis.",
+      handler: (ctx) => ({
+        loadMode: isVisionModel(ctx) ? ("eager" as const) : ("none" as const),
+      }),
+      onLoad: (toolkit) => {
+        toolkit.registerTool({
+          name: "image_view",
+          description:
+            "View an image file from the file system and return it for visual analysis.",
+          inputSchema: z.object({
+            image_path: z
+              .string()
+              .describe(
+                "Path to the image file. Can be an absolute path, or a path relative to the session workspace",
+              ),
+          }),
+          execute: async (args, ctx) => {
+            const { physicalPath, fileName, bytes, probed } =
+              await this.loadViewableImage(args.image_path, ctx);
+            // 图片已在磁盘上：直接回传引用，由引擎统一物化进会话 images 目录。
+            // 不在插件层转 base64——那条往返链曾把 base64 内联进快照 jsonl；
+            // 体积/像素归一化由引擎落盘步骤（transcode 体积阶梯）负责。
+            // media_type 取**字节探测出的真实格式**，不按扩展名猜：声明错了下游要么
+            // 转码失败、要么把错的 MIME 发给模型。
+            return {
+              content: "Image loaded successfully. It will be injected as a subsequent user message in the current conversation for your visual analysis.",
+              imageRefs: [
+                {
+                  url: physicalPath,
+                  refType: "local" as const,
+                  media_type: probed.mimeType,
+                  bytes: bytes.byteLength,
+                  name: fileName,
+                },
+              ],
+            };
+          },
+          display: {
+            actionType: "view",
+            text: { executing: "%image_view.executing%", completed: "%image_view.completed%" },
+            aggregate: { executing: "%image_view.aggregate.executing%", completed: "%image_view.aggregate.completed%" },
+            argsKey: "image_path",
+            icon: "vision",
+          },
+          readOnly: true,
+        });
+      },
+    });
+  }
+
+  /**
+   * 解析路径并过「可查看性两道关」：扩展名白名单（零 IO）→ 读字节 → 按字节探测。
+   *
+   * 必须在回传引用/送视觉助手**之前**过：否则解不了的图要到引擎物化时才失败，
+   * 而模型已经收到「Image loaded successfully」——文案自相矛盾，模型得自己推断要转格式。
+   * 第 1 道零 IO：不在白名单的连文件都不读，避免把大视频、压缩包误当图片调用时
+   * 先把整个文件读进内存才拒绝。第 2 道只读头部元数据、不解码像素（大图约 1ms）。
+   */
+  private async loadViewableImage(
+    imagePath: string | undefined,
+    ctx: PluginContext | undefined,
+  ) {
+    const physicalPath = await this.resolveImagePath(imagePath, ctx);
+    const fileName = path.basename(physicalPath);
+    assertViewableImageExtension(fileName);
+    const bytes = await fs.readFile(physicalPath);
+    const probed = await assertDecodableImage(fileName, bytes);
+    return { physicalPath, fileName, bytes, probed };
   }
 
   /** Resolve image path to a physical file path (path-based only, no id lookup). */

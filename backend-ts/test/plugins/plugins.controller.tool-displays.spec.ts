@@ -59,13 +59,14 @@ function makeController(allTools: any[], nlsService: NlsService) {
 }
 
 describe("tool-displays：看图工具条目", () => {
-  it("image_view：合并后的唯一工具，NLS 文案全部可解析（无残留 %key%）", async () => {
+  it("image_view：两个互斥工具包注册同名工具，NLS 文案全部可解析（无残留 %key%）", async () => {
     const { allTools, nlsService } = await loadImagePlugin();
 
     const result = await makeController(allTools, nlsService).getToolDisplays();
 
-    // 只注册了 image_view，image_recognize 不再出现在注册工具里
-    expect(allTools.map((t) => t.name)).toEqual(["image_view"]);
+    // 纯文本 / 多模态两个工具包都注册 image_view；image_recognize 不再出现在注册工具里。
+    // 展示映射按名覆盖，两份 display 配置相同，结果只有一条。
+    expect(allTools.map((t) => t.name)).toEqual(["image_view", "image_view"]);
     expect(result.image_view).toMatchObject({
       icon: "vision",
       argsKey: "image_path",
@@ -112,7 +113,7 @@ describe("tool-displays：看图工具条目", () => {
     expect(result.image_recognize.icon).toBe("custom-icon");
   });
 
-  it("语言包不再保留已移除工具包的名字键，但保留历史展示要用的 image_recognize.*", async () => {
+  it("两个工具包的名字键已恢复，且保留历史展示要用的 image_recognize.*", async () => {
     const { allTools } = await loadImagePlugin();
     const referencedKeys = JSON.stringify(allTools).match(/%([^%]+)%/g) ?? [];
 
@@ -122,9 +123,9 @@ describe("tool-displays：看图工具条目", () => {
       expect(langZh[key]).toBeDefined();
       expect(langEn[key]).toBeDefined();
     }
-    // 旧工具包的名字/描述随 toolkit 一并移除；image_recognize.* 仅供 legacy 展示映射
-    expect(langZh["imageRecognition.toolkitName"]).toBeUndefined();
-    expect(langZh["imageRecognition.toolkitDescription"]).toBeUndefined();
+    // 两个互斥工具包各有名字/描述；image_recognize.* 仅供 legacy 展示映射
+    expect(langZh["imageRecognition.toolkitName"]).toBe("图像识别");
+    expect(langZh["imageRecognition.toolkitDescription"]).toContain("识别图片内容");
     expect(langZh["image_recognize.completed"]).toBe("已识别图片");
   });
 });

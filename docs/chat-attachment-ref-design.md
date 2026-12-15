@@ -155,10 +155,12 @@ uploadFile(sessionId, file)
 
 ### 3.3 看图入口：`image_view`（唯一工具名）与可查看性拦截
 
-- **一个工具名覆盖两类模型**：模型能直接收图（`inputCapabilities` 含 `image`）→ 以磁盘
-  引用回传，引擎物化后注入；不能 → 调视觉助手返回文字描述。分支判据与 L1 管线同源
-  （`acceptsImageInput`）——两处不一致会让模型陷入「回图 → 收不到 → 占位文案再调一次」的循环。
-  原纯文本模型专用的 `image_recognize` 已并入（旧名保留迁移提示与历史展示映射）。
+- **两个互斥工具包、同一个工具名 `image_view`**：`resolvePlugins` 阶段按模型能否直接收图
+  （`acceptsImageInput`，与 L1 管线同源）二选一：
+  - 多模态工具包（id `image_view`）：只暴露 `image_path`，以磁盘引用回传，引擎物化后注入；
+  - 纯文本工具包（id `image_recognition`）：`image_path` + 可选 `prompt`，调视觉助手返回文字描述。
+  同一会话只有其中一个工具包 `eager`，`enabledTools` / LLM 工具列表里始终只有一份 `image_view`。
+  原 `image_recognize` 工具名已退役（旧名保留迁移提示与历史展示映射）。
 - **两道关，都在回传/送模型之前**（`plugins/utils/image-viewable.util.ts`）：
   1. 扩展名白名单（零 IO，不在表里的连文件都不读）；
   2. `sharp` 按字节探测（只读头部元数据，不解码像素；大图约 1ms）。

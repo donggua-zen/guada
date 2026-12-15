@@ -144,10 +144,11 @@ function makeVisionDeps(chunks: any[] = [{ type: "finish", finishReason: "stop" 
   };
 }
 
-/** 加载插件：取回全部工具包定义与工具（合并后应各只有一个） */
+/** 加载插件：取回全部工具包定义、按 kit id 归组的工具（两个工具包都注册 image_view） */
 async function loadPlugin(tmpDir: string, deps: Record<string, any> = {}) {
   const toolkitDefs: any[] = [];
   const tools: any[] = [];
+  const toolsByKit: Record<string, any[]> = {};
   const plugin = new ImageRecognitionPlugin(
     deps.llmService ?? ({} as any),
     deps.providerStore ?? ({} as any),
@@ -159,12 +160,24 @@ async function loadPlugin(tmpDir: string, deps: Record<string, any> = {}) {
   await (plugin as any).onLoad({
     registerNls: () => undefined,
     registerToolKit: (def: any) => {
+      const kitTools: any[] = [];
+      def.onLoad({
+        registerTool: (tool: any) => {
+          kitTools.push(tool);
+          tools.push(tool);
+        },
+      });
+      toolsByKit[def.id] = kitTools;
       toolkitDefs.push(def);
-      def.onLoad({ registerTool: (tool: any) => tools.push(tool) });
       return {};
     },
   } as any);
-  return { toolkitDefs, tools, tool: tools[0] };
+  return {
+    toolkitDefs,
+    tools,
+    toolsByKit,
+    tool: toolsByKit.image_view[0],
+  };
 }
 
 describe("image-viewable.util 白名单", () => {
@@ -319,21 +332,36 @@ describe("image_view 工具（唯一看图入口）", () => {
     return sent.messages[0].content.find((b: any) => b.type === "image");
   }
 
-  it("只注册一个工具包（id=image_view）与一个工具（name=image_view），恒 eager，prompt 可选", async () => {
-    // 合并前是两个互斥工具包（image_recognize / image_view）按模型能力各加载一个；
-    // 同名工具跨工具包注册会被静默去重，所以必须是一个工具包、一个工具
-    const { toolkitDefs, tools } = await loadPlugin(tmpDir);
-    expect(toolkitDefs).toHaveLength(1);
-    expect(toolkitDefs[0]).toMatchObject({ id: "image_view", loadMode: "eager" });
-    expect(tools).toHaveLength(1);
-    expect(tools[0].name).toBe("image_view");
-    expect(tools[0].readOnly).toBe(true);
-    // prompt 仅识别路径使用，但必须在 schema 里可选：多模态模型带上它也不能被参数校验拒绝
-    expect(tools[0].inputSchema.safeParse({ image_path: "a.png" }).success).toBe(true);
+  it("注册两个互斥工具包（image_recognition / image_view），工具名统一为 image_view，参数按模型能力区分", async () => {
+    const { toolkitDefs, tools, toolsByKit } = await loadPlugin(tmpDir);
+    expect(toolkitDefs.map((d) => d.id).sort()).toEqual(["image_recognition", "image_view"]);
+    expect(tools).toHaveLength(2);
+    expect(tools.map((t) => t.name)).toEqual(["image_view", "image_view"]);
+    expect(tools.every((t) => t.readOnly === true)).toBe(true);
+
+    const visionTool = toolsByKit.image_view[0];
+    const recognizeTool = toolsByKit.image_recognition[0];
+
+    // 多模态工具包：只暴露 image_path，没有 prompt
+    expect(Object.keys(visionTool.inputSchema.shape)).toEqual(["image_path"]);
+    expect(visionTool.inputSchema.safeParse({ image_path: "a.png" }).success).toBe(true);
+    expect(visionTool.inputSchema.safeParse({}).success).toBe(false);
+
+    // 纯文本工具包：image_path + 可选 prompt
+    expect(Object.keys(recognizeTool.inputSchema.shape).sort()).toEqual(["image_path", "prompt"]);
+    expect(recognizeTool.inputSchema.safeParse({ image_path: "a.png" }).success).toBe(true);
     expect(
-      tools[0].inputSchema.safeParse({ image_path: "a.png", prompt: "读出文字" }).success,
+      recognizeTool.inputSchema.safeParse({ image_path: "a.png", prompt: "读出文字" }).success,
     ).toBe(true);
-    expect(tools[0].inputSchema.safeParse({}).success).toBe(false);
+    expect(recognizeTool.inputSchema.safeParse({}).success).toBe(false);
+
+    // 两个工具包的 handler 按模型能力互斥切换
+    const visionKit = toolkitDefs.find((d) => d.id === "image_view")!;
+    const recognizeKit = toolkitDefs.find((d) => d.id === "image_recognition")!;
+    expect(visionKit.handler({ session: makeSession(tmpDir, true) })).toEqual({ loadMode: "eager" });
+    expect(visionKit.handler({ session: makeSession(tmpDir, false) })).toEqual({ loadMode: "none" });
+    expect(recognizeKit.handler({ session: makeSession(tmpDir, true) })).toEqual({ loadMode: "none" });
+    expect(recognizeKit.handler({ session: makeSession(tmpDir, false) })).toEqual({ loadMode: "eager" });
   });
 
   it("合法 PNG → 放行，回传引用且 media_type 取真实格式", async () => {
@@ -425,7 +453,7 @@ describe("image_view 工具（唯一看图入口）", () => {
       { type: "text_delta", index: 0, text: "猫" },
       { type: "finish", finishReason: "stop" },
     ]);
-    tool = (await loadPlugin(tmpDir, deps)).tool;
+    tool = (await loadPlugin(tmpDir, deps)).toolsByKit.image_recognition[0];
 
     const result = await tool.execute(
       { image_path: "a.png" },
@@ -449,7 +477,7 @@ describe("image_view 工具（唯一看图入口）", () => {
     const tiff = await solid().tiff().toBuffer();
     await fs.writeFile(path.join(tmpDir, "scan.tiff"), tiff);
     const { deps, completions } = makeVisionDeps();
-    tool = (await loadPlugin(tmpDir, deps)).tool;
+    tool = (await loadPlugin(tmpDir, deps)).toolsByKit.image_recognition[0];
 
     await tool.execute({ image_path: "scan.tiff" }, { session: makeSession(tmpDir, false) });
 
@@ -461,7 +489,7 @@ describe("image_view 工具（唯一看图入口）", () => {
   it("拦截对识别路径同样生效：RLE8 BMP → 抛错，视觉助手未被调用", async () => {
     await fs.writeFile(path.join(tmpDir, "logo.bmp"), makeRle8Bmp(1920, 1080));
     const { deps, completions } = makeVisionDeps();
-    tool = (await loadPlugin(tmpDir, deps)).tool;
+    tool = (await loadPlugin(tmpDir, deps)).toolsByKit.image_recognition[0];
 
     await expect(
       tool.execute({ image_path: "logo.bmp" }, { session: makeSession(tmpDir, false) }),
@@ -473,7 +501,7 @@ describe("image_view 工具（唯一看图入口）", () => {
     const png = await solid().png().toBuffer();
     await fs.writeFile(path.join(tmpDir, "a.png"), png);
     const { deps, completions } = makeVisionDeps();
-    tool = (await loadPlugin(tmpDir, deps)).tool;
+    tool = (await loadPlugin(tmpDir, deps)).toolsByKit.image_recognition[0];
 
     await tool.execute(
       { image_path: "a.png", prompt: "  图里写了什么字？ " },
@@ -487,23 +515,30 @@ describe("image_view 工具（唯一看图入口）", () => {
     );
   });
 
-  it("分支判据只认 inputCapabilities：features 里的 vision 标记不再让模型走直传", async () => {
+  it("门槛判据只认 inputCapabilities：features.vision 不再让模型启用多模态工具包", async () => {
     // L1 管线按 inputCapabilities 决定图片块是原样送出还是投影成文本；插件若额外认
     // features.vision，会出现「回图 → 模型其实收不到 → 占位文案再调一次工具」的循环
     const png = await solid().png().toBuffer();
     await fs.writeFile(path.join(tmpDir, "a.png"), png);
     const { deps, completions } = makeVisionDeps([{ type: "text_delta", index: 0, text: "描述" }]);
-    tool = (await loadPlugin(tmpDir, deps)).tool;
+    const loaded = await loadPlugin(tmpDir, deps);
 
-    const result = await tool.execute({ image_path: "a.png" }, {
-      session: {
-        ...makeSession(tmpDir, false),
-        getModelConfig: () => ({
-          config: { inputCapabilities: ["text"], features: ["vision"] },
-        }),
-        supportsFeature: () => true,
-      },
-    });
+    const session = {
+      ...makeSession(tmpDir, false),
+      getModelConfig: () => ({
+        config: { inputCapabilities: ["text"], features: ["vision"] },
+      }),
+      supportsFeature: () => true,
+    };
+    const visionKit = loaded.toolkitDefs.find((d) => d.id === "image_view")!;
+    const recognizeKit = loaded.toolkitDefs.find((d) => d.id === "image_recognition")!;
+    expect(visionKit.handler({ session })).toEqual({ loadMode: "none" });
+    expect(recognizeKit.handler({ session })).toEqual({ loadMode: "eager" });
+
+    const result = await loaded.toolsByKit.image_recognition[0].execute(
+      { image_path: "a.png" },
+      { session },
+    );
 
     expect(typeof result).toBe("string");
     expect(completions).toHaveBeenCalledTimes(1);

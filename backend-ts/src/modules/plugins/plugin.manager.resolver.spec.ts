@@ -571,4 +571,41 @@ describe("PluginManager.resolvePlugins (V3 工具包粒度)", () => {
     expect(kit.loadMode).toBe("eager");
     expect(kit.enabled).toBe(true);
   });
+
+  // 看图工具：两个互斥工具包都注册 image_view，靠 handler 保证同一会话只启用一个。
+  // 若两边同时 eager，enabledTools 会下发两份同名 function definition（findTool 先到先得）。
+  it("同名工具由互斥工具包门控：一次会话的 enabledTools 里只有一份", async () => {
+    const visionHandler = jest.fn((ctx: any) => ({
+      loadMode: ctx.session.acceptsImage ? "eager" : "none",
+    }));
+    const textHandler = jest.fn((ctx: any) => ({
+      loadMode: ctx.session.acceptsImage ? "none" : "eager",
+    }));
+    registerPlugin("t_same_name", "core", [
+      { id: "image_recognition", tool: "image_view", handler: textHandler },
+      { id: "image_view", tool: "image_view", handler: visionHandler },
+    ]);
+
+    const vision = await manager.resolvePlugins(
+      { ...fakeSession, acceptsImage: true },
+      {},
+      false,
+    );
+    const visionTools = find(vision, "t_same_name").enabledTools.filter(
+      (t) => t.name === "image_view",
+    );
+    expect(visionTools).toHaveLength(1);
+    expect(visionTools[0].toolSet).toBe("image_view");
+
+    const text = await manager.resolvePlugins(
+      { ...fakeSession, acceptsImage: false },
+      {},
+      false,
+    );
+    const textTools = find(text, "t_same_name").enabledTools.filter(
+      (t) => t.name === "image_view",
+    );
+    expect(textTools).toHaveLength(1);
+    expect(textTools[0].toolSet).toBe("image_recognition");
+  });
 });
