@@ -387,6 +387,12 @@ const pluginDir = api.getPluginDir(); // 插件安装目录（只读）
 - 插件 ID 严格校验，路径越界会被拒绝；
 - 卸载默认保留数据（用户可手动删除）。
 
+> **设置不在这里**：`getData()` / `setValue()` 由宿主固定到
+> `$SETTINGS_DIR/plugin:<id>.json`（`SETTINGS_DIR` = 数据根，生产为 `~/.guada`）。
+> Windows 上 `:` 会变成 `<SETTINGS_DIR>/plugin` 文件的 NTFS 备用数据流
+> `:<id>.json`，不要按普通文件路径写死，也不要只备份那个 0 字节的 `plugin` 文件。
+> 凭据可写入 `getDataDir()`（插件数据目录，建议自行限制文件权限）或通过 `setValue()` 保存，不要写安装目录、仓库或日志。
+
 ---
 
 ## 10. 安装 / 更新 / 卸载
@@ -446,4 +452,4 @@ DELETE /api/v1/plugins/:pluginId
 - 插件运行在**后端主进程**内，拥有与后端相同的 Node 权限；`permissions` 目前只是声明。
 - 不要加载不可信来源的插件；安装前审查代码。
 - 宿主不提供"修改默认安全策略/绕过审批/沙箱"的插件 API；需要更严格策略时，走宿主 policy 配置。
-- 插件不得把凭据写入仓库、日志或插件数据目录。
+- 插件不得把凭据写入仓库、日志或安装目录；持久化凭据应写入 `getDataDir()`（建议自行限制文件权限）或通过 `setValue()` 保存。

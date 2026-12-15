@@ -57,6 +57,7 @@ type FetchLike = (
 
 interface ProviderStoreLike {
   getProvider(id: string): any | undefined;
+  listEnabledProviders?(): any[];
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -69,9 +70,21 @@ export class ProviderHttpService {
       (globalThis.fetch as any)(...args)) as FetchLike,
   ) {}
 
+  /** 启用中的 provider 列表，不含 apiKey；供插件设置页选择。 */
+  listProviders(): ProviderDescription[] {
+    const providers = this.providerStore?.listEnabledProviders?.() || [];
+    return providers
+      .filter((provider) => provider && provider.enabled !== false)
+      .map((provider) => this.describeProvider(provider));
+  }
+
   describe(providerId: string): ProviderDescription | null {
     const provider = this.resolveProvider(providerId);
     if (!provider) return null;
+    return this.describeProvider(provider);
+  }
+
+  private describeProvider(provider: any): ProviderDescription {
     return {
       id: String(provider.id),
       name: String(provider.name || provider.id),
@@ -206,6 +219,10 @@ export class DeniedProviderHttpService extends ProviderHttpService {
     throw new Error(
       'plugin manifest must declare permissions: ["net"] to use ctx.providerHttp',
     );
+  }
+
+  override listProviders(): ProviderDescription[] {
+    this.deny();
   }
 
   override describe(): ProviderDescription | null {

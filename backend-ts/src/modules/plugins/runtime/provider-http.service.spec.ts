@@ -1,4 +1,4 @@
-import { ProviderHttpService } from "./provider-http.service";
+import { DeniedProviderHttpService, ProviderHttpService } from "./provider-http.service";
 
 function makeStore(overrides: any = {}) {
   const provider = {
@@ -14,6 +14,7 @@ function makeStore(overrides: any = {}) {
   };
   return {
     getProvider: (id: string) => (id === provider.id ? provider : undefined),
+    listEnabledProviders: () => [provider],
     provider,
   };
 }
@@ -50,6 +51,32 @@ describe("ProviderHttpService", () => {
       hasCredentials: true,
     });
     expect(JSON.stringify(info)).not.toContain("sk-secret");
+  });
+
+  it("lists enabled providers without exposing keys", () => {
+    const service = new ProviderHttpService(makeStore() as any);
+    const list = service.listProviders();
+    expect(list).toEqual([
+      {
+        id: "p1",
+        name: "Provider 1",
+        type: "openai",
+        protocol: "openai",
+        apiUrl: "https://api.example.test",
+        baseUrl: "https://api.example.test",
+        hasCredentials: true,
+      },
+    ]);
+    expect(JSON.stringify(list)).not.toContain("sk-secret");
+  });
+
+  it("skips disabled providers in listProviders", () => {
+    const service = new ProviderHttpService(makeStore({ enabled: false }) as any);
+    expect(service.listProviders()).toEqual([]);
+  });
+
+  it("denies listProviders without net permission", () => {
+    expect(() => new DeniedProviderHttpService().listProviders()).toThrow(/permissions/);
   });
 
   it("returns null for disabled or missing providers", () => {

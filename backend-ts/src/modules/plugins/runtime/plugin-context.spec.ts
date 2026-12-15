@@ -196,6 +196,7 @@ describe("PluginContextImpl", () => {
 
   it("denies ctx.providerHttp without net permission", async () => {
     const { ctx } = makeContext({ permissions: ["fs"] });
+    expect(() => ctx.providerHttp.listProviders()).toThrow(/permissions/);
     expect(() => ctx.providerHttp.describe("p1")).toThrow(/permissions/);
     await expect(
       ctx.providerHttp.request("p1", { method: "GET", path: "/models" }),

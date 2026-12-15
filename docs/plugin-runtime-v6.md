@@ -150,6 +150,9 @@ forSession(sessionId)
 插件需要声明 `permissions: ["net"]`；未声明时调用会抛权限错误。
 
 ```ts
+const providers = ctx.providerHttp.listProviders()
+// [{ id, name, type, protocol, apiUrl, baseUrl, hasCredentials }]
+
 const provider = ctx.providerHttp.describe("p1")
 // { id, name, type, protocol, apiUrl, baseUrl, hasCredentials }
 
@@ -165,7 +168,7 @@ const res = await ctx.providerHttp.request("p1", {
 
 宿主负责：
 
-- 解析启用中的 provider；
+- 列出/解析启用中的 provider（`listProviders()` 不含 apiKey）；
 - 合并 provider headers 与 `Authorization: Bearer ...`；
 - 拼接 base URL（缺 `/v1` 时补上）；
 - 超时、取消、64MB 响应上限；
