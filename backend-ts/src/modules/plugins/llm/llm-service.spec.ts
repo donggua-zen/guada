@@ -21,7 +21,14 @@ function model(overrides: any = {}) {
   };
 }
 
-function makeService(options: { models?: any[]; chunks?: any[]; failWith?: Error } = {}) {
+function makeService(
+  options: {
+    models?: any[];
+    chunks?: any[];
+    completeResult?: any;
+    failWith?: Error;
+  } = {},
+) {
   const models = options.models ?? [model()];
   const calls: any[] = [];
   const providerStore = {
@@ -44,11 +51,13 @@ function makeService(options: { models?: any[]; chunks?: any[]; failWith?: Error
       calls.push(params);
       if (options.failWith) throw options.failWith;
       if (!params.stream) {
-        return {
-          content: "hello world",
-          usage: { promptTokens: 3, completionTokens: 2, totalTokens: 5 },
-          finishReason: "stop",
-        };
+        return (
+          options.completeResult ?? {
+            content: "hello world",
+            usage: { promptTokens: 3, completionTokens: 2, totalTokens: 5 },
+            finishReason: "stop",
+          }
+        );
       }
       return (async function* () {
         for (const chunk of options.chunks ?? [
@@ -150,6 +159,330 @@ describe("LlmService (v6 ctx.llm)", () => {
     expect(calls[0].providerConfig.apiKey).toBe("secret-key");
     // 凭据只在宿主内部调用参数里，不进入公开返回值。
     expect(JSON.stringify(result)).not.toContain("secret-key");
+  });
+
+  it("passes tools through and maps tool calls in complete", async () => {
+    const { service, calls } = makeService({
+      completeResult: {
+        content: "",
+        blocks: [
+          {
+            type: "tool-call",
+            toolCallId: "call_1",
+            name: "generate_image",
+            arguments: '{"prompt":"一只猫"}',
+            argumentsComplete: true,
+            thoughtSignature: "sig-1",
+          },
+        ],
+        usage: { promptTokens: 4, completionTokens: 1, totalTokens: 5 },
+        finishReason: "tool_calls",
+      },
+    });
+
+    const result = await service.complete({
+      modelId: "prov1:gpt-test",
+      messages: [{ role: "user", content: "画一只猫" }],
+      tools: [
+        {
+          name: "generate_image",
+          description: "Generate an image",
+          parameters: { type: "object", properties: { prompt: { type: "string" } } },
+        },
+      ],
+    });
+
+    expect(calls[0].tools).toEqual([
+      {
+        name: "generate_image",
+        description: "Generate an image",
+        parameters: { type: "object", properties: { prompt: { type: "string" } } },
+      },
+    ]);
+    expect(result.toolCalls).toEqual([
+      {
+        toolCallId: "call_1",
+        name: "generate_image",
+        arguments: '{"prompt":"一只猫"}',
+        argumentsComplete: true,
+        thoughtSignature: "sig-1",
+      },
+    ]);
+    expect(result.blocks).toEqual([
+      {
+        type: "tool-call",
+        toolCallId: "call_1",
+        name: "generate_image",
+        arguments: '{"prompt":"一只猫"}',
+        argumentsComplete: true,
+        thoughtSignature: "sig-1",
+      },
+    ]);
+    expect(result.state?.blocks).toEqual(result.blocks);
+  });
+
+  it("maps tool history back to host messages", async () => {
+    const { service, calls } = makeService();
+
+    await service.complete({
+      modelId: "prov1:gpt-test",
+      system: "minimal prompt",
+      messages: [
+        { role: "user", content: "画一只猫" },
+        {
+          role: "assistant",
+          blocks: [
+            { type: "reasoning", summary: "先调用生图工具" },
+            {
+              type: "tool-call",
+              toolCallId: "call_1",
+              name: "generate_image",
+              arguments: '{"prompt":"一只猫"}',
+              argumentsComplete: true,
+              thoughtSignature: "sig-1",
+            },
+          ],
+          state: {
+            metadata: {
+              reasoningItems: [{ itemId: "r1" }],
+              signature: "think-sig",
+              ignored: "drop",
+            },
+          },
+        },
+        {
+          role: "tool",
+          toolCallId: "call_1",
+          name: "generate_image",
+          content: '{"success":true}',
+        },
+      ],
+    });
+
+    const hostMessages = calls[0].messages;
+    expect(hostMessages[1]).toEqual(
+      expect.objectContaining({
+        role: "assistant",
+        kind: "model",
+        metadata: {
+          reasoningItems: [{ itemId: "r1" }],
+          signature: "think-sig",
+        },
+      }),
+    );
+    expect(hostMessages[1].content).toEqual([
+      { type: "reasoning", summary: "先调用生图工具" },
+      {
+        type: "tool-call",
+        toolCallId: "call_1",
+        name: "generate_image",
+        arguments: '{"prompt":"一只猫"}',
+        argumentsComplete: true,
+        thoughtSignature: "sig-1",
+      },
+    ]);
+    expect(hostMessages[2]).toEqual(
+      expect.objectContaining({
+        role: "tool",
+        kind: "model",
+        source: { kind: "tool", toolCallId: "call_1" },
+      }),
+    );
+    expect(hostMessages[2].content).toEqual([
+      {
+        type: "tool-result",
+        toolCallId: "call_1",
+        name: "generate_image",
+        content: '{"success":true}',
+      },
+    ]);
+  });
+
+  it("streams typed tool-call blocks and protocol state", async () => {
+    const { service } = makeService({
+      chunks: [
+        { type: "block_start", index: 0, blockType: "tool-call" },
+        {
+          type: "tool_call_delta",
+          index: 0,
+          toolCallId: "call_1",
+          name: "generate_image",
+          argumentsDelta: '{"prompt":"猫"}',
+          thoughtSignature: "sig-1",
+        },
+        {
+          type: "block_end",
+          index: 0,
+          block: {
+            type: "tool-call",
+            toolCallId: "call_1",
+            name: "generate_image",
+            arguments: '{"prompt":"猫"}',
+            argumentsComplete: true,
+            thoughtSignature: "sig-1",
+          },
+        },
+        { type: "usage", usage: { promptTokens: 2, completionTokens: 3, totalTokens: 5 } },
+        {
+          type: "finish",
+          finishReason: "tool_calls",
+          reasoningItems: [{ itemId: "r1" }],
+          signature: "think-sig",
+          anthropicPrefixDigest: "digest",
+        },
+      ],
+    });
+
+    const out: any[] = [];
+    for await (const chunk of service.stream({
+      modelId: "prov1:gpt-test",
+      messages: [{ role: "user", content: "画一只猫" }],
+      tools: [
+        {
+          name: "generate_image",
+          description: "Generate an image",
+          parameters: { type: "object", properties: {} },
+        },
+      ],
+    })) {
+      out.push(chunk);
+    }
+
+    expect(out[1]).toEqual({
+      type: "tool-call-delta",
+      index: 0,
+      id: "call_1",
+      name: "generate_image",
+      argumentsDelta: '{"prompt":"猫"}',
+      thoughtSignature: "sig-1",
+    });
+    expect(out[2]).toEqual({
+      type: "block-end",
+      index: 0,
+      block: {
+        type: "tool-call",
+        toolCallId: "call_1",
+        name: "generate_image",
+        arguments: '{"prompt":"猫"}',
+        argumentsComplete: true,
+        thoughtSignature: "sig-1",
+      },
+    });
+    expect(out[4]).toEqual({
+      type: "finish",
+      reason: "tool_calls",
+      state: {
+        metadata: {
+          reasoningItems: [{ itemId: "r1" }],
+          signature: "think-sig",
+          anthropicPrefixDigest: "digest",
+        },
+      },
+    });
+  });
+
+  it("maps user image parts into host image blocks", async () => {
+    const { service, calls } = makeService();
+
+    await service.complete({
+      modelId: "prov1:gpt-test",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "把这张图改成海边" },
+            {
+              type: "image",
+              url: "data:image/jpeg;base64,QUJD",
+            },
+            {
+              type: "image",
+              url: "https://example.test/ref.png",
+              mediaType: "image/png",
+            },
+            {
+              type: "image",
+              url: "data:text/plain;base64,QUJD",
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(calls[0].messages[0].content).toEqual([
+      { type: "text", text: "把这张图改成海边" },
+      {
+        type: "image",
+        attachment: {
+          mediaType: "image/jpeg",
+          bytes: 3,
+          url: "data:image/jpeg;base64,QUJD",
+        },
+      },
+      {
+        type: "image",
+        attachment: {
+          mediaType: "image/png",
+          bytes: 0,
+          url: "https://example.test/ref.png",
+        },
+      },
+    ]);
+  });
+
+  it("accepts string user content and image-only content", async () => {
+    const { service, calls } = makeService();
+
+    await service.complete({
+      modelId: "prov1:gpt-test",
+      messages: [
+        { role: "user", content: "第一段" },
+        {
+          role: "user",
+          content: [{ type: "image", url: "data:image/png;base64,QUJD" }],
+        },
+      ],
+    });
+
+    expect(calls[0].messages[0].content).toEqual([
+      { type: "text", text: "第一段" },
+    ]);
+    expect(calls[0].messages[1].content).toEqual([
+      {
+        type: "image",
+        attachment: {
+          mediaType: "image/png",
+          bytes: 3,
+          url: "data:image/png;base64,QUJD",
+        },
+      },
+    ]);
+  });
+
+  it("passes model image capability to the adapter", async () => {
+    const { service, calls } = makeService({
+      models: [
+        model({
+          config: {
+            contextWindow: 8000,
+            maxOutputTokens: 1024,
+            features: ["text"],
+            inputCapabilities: ["text", "image"],
+            thinkingEfforts: ["low", "high"],
+          },
+        }),
+      ],
+    });
+
+    await service.complete({
+      modelId: "prov1:gpt-test",
+      messages: [{ role: "user", content: "hi" }],
+    });
+
+    expect(calls[0].modelCapabilities).toEqual({
+      supportsImageInput: true,
+      supportsReasoning: true,
+    });
   });
 
   it("streams canonical chunks in order", async () => {

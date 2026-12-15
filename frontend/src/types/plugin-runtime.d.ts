@@ -21,6 +21,8 @@ export interface GuaDaSharedRuntime {
   }
   locale?: string
   theme?: string
+  /** 宿主 Vite 开发模式；插件可据此显示仅开发期入口。 */
+  dev?: boolean
 }
 
 /** 插件语言包注册表：register 返回注销函数 */

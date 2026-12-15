@@ -382,6 +382,7 @@ window.__GuaDaShared__ = {
     session: { id: undefined, workspaceId: undefined, workspaceName: undefined },
     locale: localStorage.getItem("app-language") || "zh-CN",
     theme: "dark",
+    dev: import.meta.env.DEV,
   }),
   i18n: {
     dictionaries: new Map(),

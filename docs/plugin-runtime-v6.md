@@ -135,7 +135,7 @@ listProviders()
 listModels(providerId?)
 resolveModelInfo(modelId)
 prepareCall({ modelId, temperature?, maxTokens? })
-stream({ modelId, messages, system?, temperature?, maxTokens?, signal?, sessionId?, purpose? })
+stream({ modelId, messages, system?, tools?, temperature?, maxTokens?, signal?, sessionId?, purpose? })
 complete(request)
 forSession(sessionId)
 ```
@@ -144,7 +144,76 @@ forSession(sessionId)
 流式 chunk 为 kebab-case：`block-start`、`text-delta`、`reasoning-delta`、
 `tool-call-delta`、`block-end`、`usage`、`finish`；最后一个 chunk 一定是 `finish`。
 
-### 3.3 ctx.providerHttp
+### 3.3 工具调用
+
+`tools` 使用宿主统一的扁平 JSON Schema；`tool-call-delta` 累积参数，
+`block-end` 携带最终 `tool-call` 块。插件执行工具后，把 assistant 块和
+`role: "tool"` 结果追加到消息数组，再次调用即可：
+
+```ts
+const messages = [{ role: "user", content: "画一只猫" }]
+const tools = [{
+  name: "generate_image",
+  description: "Generate an image",
+  parameters: {
+    type: "object",
+    properties: { prompt: { type: "string" } },
+    required: ["prompt"],
+  },
+}]
+
+const result = await ctx.llm.complete({
+  modelId,
+  messages,
+  tools,
+  purpose: "plugin:my-plugin:agent",
+})
+
+if (result.toolCalls?.length) {
+  messages.push({
+    role: "assistant",
+    blocks: result.blocks,
+    state: result.state, // 原样回传，保留思考签名/推理回放
+  })
+  for (const call of result.toolCalls) {
+    messages.push({
+      role: "tool",
+      toolCallId: call.toolCallId,
+      name: call.name,
+      content: JSON.stringify({ ok: true }),
+    })
+  }
+  // 继续下一轮 complete/stream
+}
+```
+
+协议状态（Gemini `thoughtSignature`、Anthropic `signature/redactedData`、
+OpenAI Responses `reasoningItems` 等）放在 `state` / 工具块里；插件不要解析，
+下一轮原样回传。工具参数 `argumentsComplete === false` 时不要执行。
+
+### 3.4 图片输入
+
+`user` 消息的 `content` 可以是字符串，也可以是 text/image part 数组：
+
+```ts
+await ctx.llm.complete({
+  modelId,
+  messages: [{
+    role: "user",
+    content: [
+      { type: "text", text: "把这张图改成海边" },
+      { type: "image", url: "data:image/jpeg;base64,..." },
+    ],
+  }],
+})
+```
+
+- `image.url` 支持 `data:image/...;base64,...` 或 `http(s)` URL；
+- data URL 会由宿主在 adapter 边界解析为 base64，插件不需要自己拆协议；
+- 模型需要具备图片输入能力（`resolveModelInfo().inputCapabilities` 包含 `image`）；
+- 图片块会映射为宿主 `ImageBlock`，OpenAI / Responses / Anthropic / Gemini 各自转换。
+
+### 3.5 ctx.providerHttp
 
 `ctx.providerHttp` 让插件调用宿主已配置的供应商接口，但**不暴露 apiKey**。
 插件需要声明 `permissions: ["net"]`；未声明时调用会抛权限错误。
@@ -177,7 +246,7 @@ const res = await ctx.providerHttp.request("p1", {
 插件仍然可以自己持有 manual Key（用户手动填写），但 provider 模式不再需要
 `api.getProviderCredentials()`。图片创作工作台 v6 已使用这条链路。
 
-### 3.4 凭据
+### 3.6 凭据
 
 v6 `ctx.llm` 与 `ctx.providerHttp` 都不暴露 provider 的 `apiKey`。凭据只在宿主内部解析。
 v5 `api.getProviderCredentials()` 仍保留，供旧插件兼容，但新插件不要使用。
