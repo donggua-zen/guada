@@ -8,8 +8,5 @@ export interface PluginRowMenuItem {
     title?: string
 }
 
-/** 插件页二级视图切换（已安装 / 市场）的一项 */
-export interface PluginViewSwitchItem {
-    value: string
-    label: string
-}
+/** @deprecated 公共视图切换已迁入 ui/GdViewSwitch，保留插件页旧类型名兼容。 */
+export type { GdViewSwitchItem as PluginViewSwitchItem } from '../ui/GdViewSwitch.vue'

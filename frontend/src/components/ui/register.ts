@@ -27,6 +27,7 @@ import GdDivider from "./GdDivider.vue";
 import GdEmpty from "./GdEmpty.vue";
 import GdCheckbox from "./GdCheckbox.vue";
 import GdCheckboxGroup from "./GdCheckboxGroup.vue";
+import GdViewSwitch from "./GdViewSwitch.vue";
 import GdSegmented from "./GdSegmented.vue";
 import GdRadio from "./GdRadio.vue";
 import GdRadioGroup from "./GdRadioGroup.vue";
@@ -58,6 +59,7 @@ export function registerUiPrimitives(app: App): void {
   app.component("GdEmpty", GdEmpty);
   app.component("GdCheckbox", GdCheckbox);
   app.component("GdCheckboxGroup", GdCheckboxGroup);
+  app.component("GdViewSwitch", GdViewSwitch);
   app.component("GdSegmented", GdSegmented);
   app.component("GdRadio", GdRadio);
   app.component("GdRadioGroup", GdRadioGroup);

@@ -1,180 +1,20 @@
 <template>
-    <div
-        class="plugins-view-switch"
-        :data-size="size"
-        role="tablist"
-        @keydown.left.prevent="move(-1)"
-        @keydown.right.prevent="move(1)"
-    >
-        <!-- 滑动指示器：跟随选中项平移，切换时平滑滑过去（定位/测量见下方 measure） -->
-        <span class="plugins-view-switch__indicator" :style="indicatorStyle" aria-hidden="true"></span>
-        <button
-            v-for="(item, index) in items"
-            :key="item.value"
-            :ref="el => setButton(index, el)"
-            type="button"
-            role="tab"
-            :aria-selected="modelValue === item.value"
-            :tabindex="modelValue === item.value ? 0 : -1"
-            class="plugins-view-switch__item"
-            :class="{ 'is-active': modelValue === item.value }"
-            @click="emit('update:modelValue', item.value)"
-        >
-            <span class="plugins-view-switch__label">{{ item.label }}</span>
-        </button>
-    </div>
+    <GdViewSwitch :model-value="modelValue" :items="items" :size="size"
+        @update:model-value="emit('update:modelValue', $event)" />
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, nextTick, ref, watch, type ComponentPublicInstance } from 'vue'
+import GdViewSwitch from '../ui/GdViewSwitch.vue'
 import type { PluginViewSwitchItem } from './pluginList.types'
 
-// 插件页二级视图切换（已安装 / 市场）。
-//
-// 胶囊分段风格 + 滑动指示器（与侧边栏颜色主题切换同款视觉，但补上了位移动画）：
-// 容器浅底圆角，选中项是浮起的表面色小块，切换时小块滑过去而不是瞬间跳变。
-const props = withDefaults(defineProps<{
+/** @deprecated 新代码请使用 GdViewSwitch；保留旧入口与插件工具栏样式的加载行为。 */
+withDefaults(defineProps<{
     modelValue: string
     items: PluginViewSwitchItem[]
-    /** medium 为市场原尺寸；small 用于侧栏紧凑切换。 */
     size?: 'small' | 'medium'
-}>(), {
-    size: 'medium',
-})
-
+}>(), { size: 'medium' })
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
-
-const buttons = ref<HTMLElement[]>([])
-// 初始不可见，首次测量后淡入（避免从 0 位置滑入的怪动画）
-const indicatorStyle = ref<Record<string, string>>({ opacity: '0' })
-
-function setButton(index: number, el: Element | ComponentPublicInstance | null) {
-    buttons.value[index] = el as HTMLElement
-}
-
-function measure() {
-    const index = props.items.findIndex(item => item.value === props.modelValue)
-    const el = buttons.value[index]
-    if (!el) return
-    indicatorStyle.value = {
-        width: `${el.offsetWidth}px`,
-        transform: `translateX(${el.offsetLeft}px)`,
-        opacity: '1',
-    }
-}
-
-// 字体加载/容器尺寸变化都可能改变按钮几何，resize 时重测
-function handleResize() {
-    measure()
-}
-
-onMounted(async () => {
-    await nextTick()
-    measure()
-    window.addEventListener('resize', handleResize)
-})
-
-onBeforeUnmount(() => {
-    window.removeEventListener('resize', handleResize)
-})
-
-watch(() => props.modelValue, async () => {
-    await nextTick()
-    measure()
-})
-
-watch(() => props.items, async () => {
-    await nextTick()
-    measure()
-})
-
-watch(() => props.size, async () => {
-    await nextTick()
-    measure()
-})
-
-/**
- * 方向键只在焦点落在切换钮时生效：不挂全局监听，就不会和搜索框、全局快捷键抢键。
- * 切完把焦点交给新选中的那一项，继续按方向键才能连着走。
- */
-function move(step: number) {
-    const index = props.items.findIndex(item => item.value === props.modelValue)
-    if (index < 0 || props.items.length < 2) return
-    const next = (index + step + props.items.length) % props.items.length
-    emit('update:modelValue', props.items[next].value)
-    buttons.value[next]?.focus()
-}
 </script>
-
-<style scoped>
-.plugins-view-switch {
-    --view-switch-item-height: 26px;
-    --view-switch-item-padding: 10px;
-    --view-switch-font-size: var(--gd-size-text-sm);
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    padding: 2px;
-    border-radius: 8px;
-    background-color: var(--gd-color-sidebar-bg-active);
-    /* 工具栏变窄时优先让下拉/搜索收缩，切换条保持原宽：
-       否则按钮被压缩成每行一个字（中文逐字换行） */
-    flex: 0 0 auto;
-    /* 与列表行图标对位：行有 -mx-2 + px-2，切换条同样左移 8px 再补回 8px 内边距 */
-    /* margin-left: -8px; */
-}
-
-.plugins-view-switch[data-size='small'] {
-    --view-switch-item-height: 24px;
-    --view-switch-item-padding: 8px;
-    --view-switch-font-size: calc(var(--gd-size-text-sm) - 2px);
-}
-
-.plugins-view-switch__indicator {
-    position: absolute;
-    top: 2px;
-    left: 0;
-    height: var(--view-switch-item-height);
-    border-radius: 6px;
-    background-color: var(--gd-color-surface);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-    pointer-events: none;
-    transition:
-        transform var(--gd-motion-duration-base) var(--gd-motion-ease-spring),
-        width var(--gd-motion-duration-base) var(--gd-motion-ease-spring),
-        opacity var(--gd-motion-duration-fast) ease;
-}
-
-.plugins-view-switch__item {
-    position: relative;
-    z-index: 1;
-    display: inline-flex;
-    align-items: center;
-    height: var(--view-switch-item-height);
-    padding: 0 var(--view-switch-item-padding);
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    cursor: pointer;
-    font-size: var(--view-switch-font-size);
-    line-height: 18px;
-    color: var(--gd-color-text-gray);
-    transition: color 0.15s;
-    /* 中文标签被压窄时会逐字换行；切换条整体不收缩，这里再兜一层 */
-    flex: 0 0 auto;
-    white-space: nowrap;
-}
-
-.plugins-view-switch__item:hover {
-    color: var(--gd-color-text);
-}
-
-.plugins-view-switch__item.is-active {
-    color: var(--gd-color-text);
-    font-weight: 500;
-}
-</style>
 
 <style>
 /* ── 插件页工具栏体系（视图条 / 筛选行 / 搜索 / 说明钮）
