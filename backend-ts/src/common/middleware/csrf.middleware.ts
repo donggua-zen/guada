@@ -1,4 +1,4 @@
-import type { RequestHandler } from "express";
+import type { RequestHandler, Response } from "express";
 import {
   firstHeader,
   isOriginAllowed,
@@ -74,7 +74,7 @@ export function createCsrfMiddleware(
   };
 }
 
-function reject(res: Parameters<RequestHandler>[1], reason: string): void {
+function reject(res: Response, reason: string): void {
   res.status(403).json({
     statusCode: 403,
     message: `跨站请求已被拒绝（${reason}）`,
