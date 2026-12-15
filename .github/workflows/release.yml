@@ -320,7 +320,7 @@ jobs:
           set +e
           code=1
           for attempt in 1 2; do
-            npx electron-builder --win nsis --x64 --publish never 2>&1 | tee /tmp/win.log
+            pnpm exec electron-builder --win nsis --x64 --publish never 2>&1 | tee /tmp/win.log
             code=${PIPESTATUS[0]}
             if [ "$code" -eq 0 ]; then exit 0; fi
             echo "::warning::打包第 $attempt 次失败（退出码 $code）"
