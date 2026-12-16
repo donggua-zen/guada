@@ -364,7 +364,7 @@ import { resolveGroupWorkspacePath } from '@/utils/newSessionEntry'
 import { ASSISTANT_SESSION_ID, NEW_SESSION_ID, SIDEBAR_PINNED_SECTION_LIMIT, SIDEBAR_GROUP_COUNT_STORAGE_KEY } from '@/constants'
 import { resolveSidebarPageSize } from '@/utils/sidebarPaging'
 import { relativeTimeParts } from '@/utils/relativeTime'
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, markRaw, defineComponent, h, type ComponentPublicInstance } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, markRaw, defineComponent, h, type Component, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter, useRoute } from 'vue-router'
 import { useStorage } from '@vueuse/core'
@@ -816,7 +816,16 @@ const PluginNavIcon = defineComponent({
 })
 
 // 导航项配置
-const navItems = computed(() => [
+interface SidebarNavItem {
+  key: string
+  label: string
+  icon: Component
+  shortcut?: string
+  /** 传给 icon 组件的额外 props（目前用于插件内联 SVG 图标） */
+  iconProps?: Record<string, unknown>
+}
+
+const navItems = computed<SidebarNavItem[]>(() => [
   {
     key: 'chat',
     label: t('ui.sidebar.navNewTask'),
