@@ -50,60 +50,81 @@
             {{ t('plugins.market.empty') }}
         </div>
 
-        <!-- 两列行列表 -->
-        <div v-else class="-mx-2 grid grid-cols-1 gap-x-6 gap-y-3 lg:grid-cols-2">
-            <PluginListRow
+        <!-- 瀑布流：按容器宽度自动分栏，卡片高度不一致也不会出现整行空档 -->
+        <div v-else class="-mx-2 market-waterfall">
+            <div
                 v-for="plugin in items"
                 :key="plugin.id"
-                :name="plugin.name"
-                :description="plugin.description || t('plugins.localTools.noDescription')"
-                :icon-src="plugin.icon || undefined"
-                @click="handleShowDialog(plugin)"
+                class="market-waterfall__item"
             >
-                <template #badges>
-                    <GdTag v-if="installedIds.has(plugin.id)" type="primary" size="small" effect="plain">
-                        {{ t('plugins.market.installed') }}
-                    </GdTag>
-                </template>
-                <template #meta>
-                    <div class="market-row-meta">
-                        <span v-if="plugin.latest?.version" class="market-row-meta__item">v{{ plugin.latest.version }}</span>
-                        <span v-if="plugin.author" class="market-row-meta__item">{{ plugin.author }}</span>
-                    </div>
-                    <!-- 胶囊统一排在卡片底部独立一行：标题行只保留「已安装」；
-                         标签最多露 2 个，其余折成 +N，避免底部也挤成一排 -->
-                    <div v-if="plugin.verified || plugin.tags.length > 0" class="market-row-tags">
-                        <GdTag v-if="plugin.verified" type="success" size="small" effect="light">
-                            {{ t('plugins.market.verified') }}
+                <PluginListRow
+                    :name="plugin.name"
+                    :description="plugin.description || t('plugins.localTools.noDescription')"
+                    :icon-src="plugin.icon || undefined"
+                    @click="handleShowDialog(plugin)"
+                >
+                    <template #badges>
+                        <GdTag v-if="installedIds.has(plugin.id)" type="primary" size="small" effect="plain">
+                            {{ t('plugins.market.installed') }}
                         </GdTag>
-                        <GdTag v-for="tag in plugin.tags.slice(0, 2)" :key="tag" size="small" effect="light">
-                            {{ tag }}
-                        </GdTag>
-                        <GdTag v-if="plugin.tags.length > 2" size="small" effect="light">
-                            +{{ plugin.tags.length - 2 }}
-                        </GdTag>
-                    </div>
-                </template>
-                <template #actions>
-                    <GdButton
-                        size="small"
-                        plain
-                        :loading="installing.has(plugin.id)"
-                        @click.stop="handleInstall(plugin)"
-                    >
-                        {{ installedIds.has(plugin.id) ? t('plugins.market.reinstall') : t('plugins.market.install') }}
-                    </GdButton>
-                </template>
-            </PluginListRow>
+                    </template>
+                    <template #meta>
+                        <div class="market-row-meta">
+                            <span v-if="plugin.latest?.version" class="market-row-meta__item">v{{ plugin.latest.version }}</span>
+                            <span v-if="plugin.author" class="market-row-meta__item">{{ plugin.author }}</span>
+                        </div>
+                        <!-- 胶囊统一排在卡片底部独立一行：标题行只保留「已安装」；
+                             标签最多露 2 个，其余折成 +N，避免底部也挤成一排 -->
+                        <div v-if="plugin.verified || plugin.tags.length > 0" class="market-row-tags">
+                            <GdTag v-if="plugin.verified" type="success" size="small" effect="light">
+                                {{ t('plugins.market.verified') }}
+                            </GdTag>
+                            <GdTag v-for="tag in plugin.tags.slice(0, 2)" :key="tag" size="small" effect="light">
+                                {{ tag }}
+                            </GdTag>
+                            <GdTag v-if="plugin.tags.length > 2" size="small" effect="light">
+                                +{{ plugin.tags.length - 2 }}
+                            </GdTag>
+                        </div>
+                    </template>
+                    <template #actions>
+                        <GdButton
+                            size="small"
+                            plain
+                            :loading="installing.has(plugin.id)"
+                            @click.stop="handleInstall(plugin)"
+                        >
+                            {{ installedIds.has(plugin.id) ? t('plugins.market.reinstall') : t('plugins.market.install') }}
+                        </GdButton>
+                    </template>
+                </PluginListRow>
+            </div>
         </div>
 
-        <!-- 分页 -->
-        <div v-if="!loading && !error && pagination.totalPages > 1" class="market-pagination">
-            <GdPagination
-                v-model="currentPage"
-                :total="pagination.total"
-                :page-size="pagination.pageSize"
-            />
+        <!-- 滚动到底加载更多：自动触发 + 失败可重试 -->
+        <div
+            v-show="!loading && !error && items.length > 0"
+            ref="loadMoreSentinel"
+            class="market-load-more"
+        >
+            <div v-if="loadingMore" class="-mx-2 grid w-full grid-cols-1 gap-x-6 gap-y-3 lg:grid-cols-2">
+                <div v-for="i in 4" :key="i" class="plugins-skeleton" aria-hidden="true">
+                    <span class="plugins-skeleton__avatar"></span>
+                    <span class="plugins-skeleton__lines">
+                        <span class="plugins-skeleton__line plugins-skeleton__line--name"></span>
+                        <span class="plugins-skeleton__line"></span>
+                    </span>
+                </div>
+            </div>
+            <div v-else-if="moreError" class="market-load-more__error">
+                <span>{{ moreError }}</span>
+                <GdButton size="small" plain @click="handleLoadMore">
+                    {{ t('common.retry') }}
+                </GdButton>
+            </div>
+            <div v-else-if="!hasMore" class="market-load-more__end">
+                {{ t('plugins.market.noMore') }}
+            </div>
         </div>
 
         <!-- 详情弹窗 -->
@@ -198,12 +219,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, nextTick } from 'vue'
+import { ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GdButton from '@/components/ui/GdButton.vue'
 import GdTag from '@/components/ui/GdTag.vue'
 import GdDialog from '@/components/ui/GdDialog.vue'
-import GdPagination from '@/components/ui/GdPagination.vue'
 import CardAvatar from '@/components/ui/CardAvatar.vue'
 import PluginListRow from './PluginListRow.vue'
 // 引入视图条组件仅为加载其全局样式块（.plugins-chip / .plugins-skeleton 为非 scoped 共享样式）
@@ -211,7 +231,7 @@ import PluginViewSwitch from './PluginViewSwitch.vue'
 import { toast } from '@/components/ui/toastService'
 import { apiService } from '@/services/ApiService'
 import { getErrorMessage } from '@/utils/errorMessage'
-import type { MarketListResponse, MarketPlugin, MarketPluginDetail, MarketTag } from '@/services/modules/plugin.api'
+import type { MarketPlugin, MarketPluginDetail, MarketTag } from '@/services/modules/plugin.api'
 
 // PluginViewSwitch 不渲染，只为样式副作用
 void PluginViewSwitch
@@ -232,14 +252,21 @@ const keywordModel = defineModel<string>('keyword', { default: '' })
 const { t } = useI18n()
 
 // ── 列表状态 ──
+/** 首屏 24 条，滚动到底继续追加 */
+const PAGE_SIZE = 24
 const loading = ref(false)
+const loadingMore = ref(false)
 const error = ref('')
+const moreError = ref('')
+const hasMore = ref(true)
 const items = ref<MarketPlugin[]>([])
 const tags = ref<MarketTag[]>([])
-const pagination = ref<MarketListResponse['pagination']>({ page: 1, pageSize: 12, total: 0, totalPages: 0 })
 const currentPage = ref(1)
 const selectedTag = ref('')
 const activated = ref(false)
+const loadMoreSentinel = ref<HTMLElement | null>(null)
+/** 重置/筛选后丢弃过期的分页响应 */
+let loadSeq = 0
 
 // 已安装集合（与本地 /plugins/query 结果比对出徽标）
 const installedIds = ref<Set<string>>(new Set())
@@ -267,31 +294,80 @@ watch(keywordModel, () => {
     if (!activated.value) return
     if (keywordDebounce) clearTimeout(keywordDebounce)
     keywordDebounce = setTimeout(() => {
-        currentPage.value = 1
-        void loadList()
+        void loadPage(true)
     }, 400)
 })
 
-async function loadList() {
-    loading.value = true
-    error.value = ''
+/**
+ * 加载一页。
+ * reset=true 用于首屏/搜索/标签切换；reset=false 用于滚动追加。
+ */
+async function loadPage(reset: boolean) {
+    if (!activated.value) return
+
+    if (!reset) {
+        if (loading.value || loadingMore.value || !hasMore.value) return
+        loadingMore.value = true
+        moreError.value = ''
+    } else {
+        loadSeq += 1
+        loading.value = true
+        loadingMore.value = false
+        error.value = ''
+        moreError.value = ''
+        hasMore.value = true
+        currentPage.value = 1
+    }
+
+    const seq = loadSeq
+    const page = reset ? 1 : currentPage.value + 1
+
     try {
         const keyword = (keywordModel.value || '').trim()
         const res = await apiService.fetchMarketList({
-            page: currentPage.value,
-            pageSize: 12,
+            page,
+            pageSize: PAGE_SIZE,
             keyword: keyword || undefined,
             tag: selectedTag.value || undefined,
         })
-        items.value = res.items
-        pagination.value = res.pagination
+        if (seq !== loadSeq) return
+
+        const before = items.value.length
+        if (reset) {
+            items.value = res.items
+        } else {
+            const existing = new Set(items.value.map((plugin) => plugin.id))
+            items.value = items.value.concat(
+                res.items.filter((plugin) => !existing.has(plugin.id)),
+            )
+        }
+        currentPage.value = res.pagination.page
+
+        const added = items.value.length - before
+        hasMore.value =
+            res.items.length > 0 &&
+            res.pagination.page < res.pagination.totalPages &&
+            (reset || added > 0)
     } catch (err) {
-        error.value = getErrorMessage(err) || t('plugins.market.loadFailed')
-        items.value = []
-        pagination.value = { page: 1, pageSize: 12, total: 0, totalPages: 0 }
+        if (seq !== loadSeq) return
+        const message = getErrorMessage(err) || t('plugins.market.loadFailed')
+        if (reset) {
+            error.value = message
+            items.value = []
+            hasMore.value = false
+        } else {
+            moreError.value = message
+        }
     } finally {
-        loading.value = false
+        if (seq === loadSeq) {
+            loading.value = false
+            loadingMore.value = false
+        }
     }
+}
+
+function handleLoadMore() {
+    void loadPage(false)
 }
 
 async function loadTags() {
@@ -316,13 +392,12 @@ async function loadInstalledIds() {
 function handleRefresh() {
     void loadTags()
     void loadInstalledIds()
-    void loadList()
+    void loadPage(true)
 }
 
 function handleSelectTag(tag: string) {
     selectedTag.value = tag
-    currentPage.value = 1
-    void loadList()
+    void loadPage(true)
 }
 
 /** 首次切到市场视图才拉数据（与 McpMarket 的 activate 语义一致） */
@@ -428,10 +503,40 @@ watch(installLog, () => {
     })
 })
 
-// 翻页
-watch(currentPage, (page, prev) => {
-    if (page === prev) return
-    void loadList()
+// 哨兵接近视口底部即加载下一页。
+// 插件页是嵌套 overflow-auto，用 getBoundingClientRect 判断比绑定某个滚动容器更稳。
+function isNearBottom(): boolean {
+    const el = loadMoreSentinel.value
+    if (!el || el.offsetParent === null) return false
+    return el.getBoundingClientRect().top <= window.innerHeight + 240
+}
+
+function maybeLoadMore() {
+    if (!hasMore.value || loading.value || loadingMore.value || moreError.value) return
+    if (items.value.length === 0) return
+    if (!isNearBottom()) return
+    void loadPage(false)
+}
+
+function handleScroll() {
+    maybeLoadMore()
+}
+
+onMounted(() => {
+    // scroll 不冒泡，捕获阶段能收到任意滚动容器的滚动
+    document.addEventListener('scroll', handleScroll, true)
+    window.addEventListener('resize', handleScroll, { passive: true })
+    void nextTick(maybeLoadMore)
+})
+
+onBeforeUnmount(() => {
+    document.removeEventListener('scroll', handleScroll, true)
+    window.removeEventListener('resize', handleScroll)
+})
+
+// 列表追加后如果仍接近底部（首屏不足一屏等），继续加载下一页
+watch(items, () => {
+    void nextTick(maybeLoadMore)
 })
 
 function formatCount(n: number): string {
@@ -466,10 +571,49 @@ function formatCount(n: number): string {
     margin-top: 6px;
 }
 
-.market-pagination {
+/* 瀑布流：CSS 多列，卡片按自身高度自然错落，不会被行高拉齐 */
+.market-waterfall {
+    column-count: 1;
+    column-gap: 24px;
+}
+
+@media (min-width: 1024px) {
+    .market-waterfall {
+        column-count: 2;
+    }
+}
+
+@media (min-width: 1536px) {
+    .market-waterfall {
+        column-count: 3;
+    }
+}
+
+.market-waterfall__item {
+    width: 100%;
+    break-inside: avoid;
+    -webkit-column-break-inside: avoid;
+    margin-bottom: 12px;
+}
+
+.market-load-more {
     display: flex;
     justify-content: center;
-    padding: 16px 0 4px;
+    padding: 12px 0 4px;
+}
+
+.market-load-more__error {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--gd-color-text-gray, #8b8d95);
+    font-size: 12px;
+}
+
+.market-load-more__end {
+    color: var(--gd-color-text-gray, #8b8d95);
+    font-size: 12px;
+    opacity: 0.75;
 }
 
 .market-detail-meta {

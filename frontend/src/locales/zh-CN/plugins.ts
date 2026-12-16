@@ -17,6 +17,7 @@ export default {
 
   // ── 插件市场 (PluginMarket.vue) ──
   market: {
+    noMore: '已经到底了',
     searchPlaceholder: '搜索插件名称、简介、作者…',
     tagAll: '全部',
     verified: '已审核',

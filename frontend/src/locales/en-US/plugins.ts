@@ -17,6 +17,7 @@ export default {
 
   // ── 插件市场 (PluginMarket.vue) ──
   market: {
+    noMore: "You're all caught up",
     searchPlaceholder: 'Search by name, description, author…',
     tagAll: 'All',
     verified: 'Verified',
