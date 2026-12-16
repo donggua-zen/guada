@@ -88,13 +88,13 @@ export class PersonalAssistantService {
     }
     const workspacePath =
       session.workspacePath ?? (await this.resolveWorkspacePath());
-    const effectiveModelId =
-      session.modelId || session.agent?.modelId || agent.modelId;
+    // 助理不配置智能体模型（设置页不暴露模型项，模型由输入区写入会话），
+    // 所以「缺模型」只看会话自选。
     return {
       session,
       agent,
       workspacePath,
-      needsModel: !effectiveModelId,
+      needsModel: !session.modelId,
     };
   }
 

@@ -8,8 +8,7 @@ export default {
   channels: '通道',
   settings: '助理设置',
   modelRequiredTitle: '尚未选择模型',
-  modelRequiredDesc: '请先在助理设置里选择一个模型，否则无法开始对话。',
-  goSettings: '去设置',
+  modelRequiredDesc: '请在下方输入框选择一个模型，否则无法开始对话。',
   sessionProtected: '个人助理会话不可删除或归档',
 
   channel: {

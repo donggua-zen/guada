@@ -52,7 +52,6 @@
           <AssistantModelNotice
             v-if="assistantMode"
             :show="assistantNeedsModel"
-            @settings="assistantSettingsVisible = true"
           />
           <Teleport :disabled="true" to="#floating-chat">
             <ChatPanel ref="chatPanelRef" :session="mainSession" :session-id="routeSessionId ?? undefined"
@@ -173,7 +172,6 @@
               <AssistantModelNotice
                 v-if="assistantMode"
                 :show="assistantNeedsModel"
-                @settings="assistantSettingsVisible = true"
               />
 
               <!-- 主体：会话面板（恒显主会话；子代理在侧边栏标签打开，同屏并存）。
@@ -711,9 +709,16 @@ const props = defineProps<{
 const assistantSnapshot = ref<AssistantSnapshot | null>(null)
 const assistantSettingsVisible = ref(false)
 const assistantChannelsVisible = ref(false)
-const assistantNeedsModel = computed(() =>
-  !!props.assistantMode && assistantSnapshot.value?.needsModel === true,
-)
+// 是否还没选模型：助理不配置智能体模型（设计如此，设置页不暴露模型项，模型只来自输入区），
+// 所以只看实时会话的 modelId。不能读快照里的 needsModel——输入区换模型只写 session.modelId
+// （ChatPanel.handleConfigChange 先 patchSession 再落盘），快照不会随之刷新。
+const assistantNeedsModel = computed(() => {
+  if (!props.assistantMode) return false
+  // 会话还没就位时不闪提示
+  const session = sessionStore.getSession(ASSISTANT_SESSION_ID) ?? assistantSnapshot.value?.session
+  if (!session) return false
+  return !session.modelId
+})
 const assistantStreaming = computed(
   () => !!props.assistantMode && sessionStore.sessionIsStreaming(ASSISTANT_SESSION_ID),
 )
@@ -1008,13 +1013,9 @@ async function loadAssistantSnapshot() {
 
 /** 助理设置保存后，把新的 agent 视图合并回当前会话（模型/技能立即生效） */
 function handleAssistantAgentSaved(agent: Agent) {
-  assistantSnapshot.value = assistantSnapshot.value
-    ? {
-        ...assistantSnapshot.value,
-        agent,
-        needsModel: !(assistantSnapshot.value.session?.modelId || agent.modelId),
-      }
-    : assistantSnapshot.value
+  if (assistantSnapshot.value) {
+    assistantSnapshot.value = { ...assistantSnapshot.value, agent }
+  }
   const current = sessionStore.getSession(ASSISTANT_SESSION_ID)
   if (current) {
     sessionStore.setSession({ ...current, agent, agentId: agent.id })

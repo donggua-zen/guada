@@ -8,8 +8,7 @@ export default {
   channels: 'Channels',
   settings: 'Assistant settings',
   modelRequiredTitle: 'No model selected',
-  modelRequiredDesc: 'Select a model in assistant settings before chatting.',
-  goSettings: 'Open settings',
+  modelRequiredDesc: 'Pick a model in the input box below before chatting.',
   sessionProtected: 'The personal assistant session cannot be deleted or archived',
 
   channel: {
