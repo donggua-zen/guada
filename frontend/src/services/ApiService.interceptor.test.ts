@@ -39,6 +39,20 @@ function setFakeAdapter(data: unknown, status = 200): void {
   });
 }
 
+/** 模拟非 2xx:axios adapter 以带 response 的错误 reject(走拦截器错误分支) */
+function setFakeErrorAdapter(data: unknown, status = 400): void {
+  const instance = (apiService as unknown as AxiosLike).axiosInstance;
+  instance.defaults.adapter = async () => {
+    const error = new Error(`Request failed with status code ${status}`) as Error & {
+      response?: { data: unknown; status: number; statusText: string; headers: object; config: object };
+      config?: object;
+    };
+    error.config = {};
+    error.response = { data, status, statusText: "Bad Request", headers: {}, config: {} };
+    throw error;
+  };
+}
+
 describe("parseJsonBody(JSON body 解析器)", () => {
   it("有效 JSON 字符串 → 解析为对象", () => {
     expect(parseJsonBody('{"a":1}')).toEqual({ a: 1 });
@@ -113,5 +127,53 @@ describe("响应拦截器兜底(fake adapter 端到端)", () => {
     } finally {
       errSpy.mockRestore();
     }
+  });
+});
+
+describe("错误响应消息提取(400 等非 2xx)", () => {
+  const request = () =>
+    (apiService as unknown as { _request: (u: string) => Promise<unknown> })._request("/x");
+
+  it("旧 AllExceptionsFilter 二次包裹 → 取内层 message 而非 error 的 Bad Request", async () => {
+    setFakeErrorAdapter({
+      statusCode: 400,
+      message: { message: "远端端口必须在 1-65535 之间", error: "Bad Request", statusCode: 400 },
+    });
+    await expect(request()).rejects.toMatchObject({
+      message: "远端端口必须在 1-65535 之间",
+      statusCode: 400,
+    });
+  });
+
+  it("展开后的标准 Nest 错误 → 取顶层 message", async () => {
+    setFakeErrorAdapter({
+      statusCode: 400,
+      message: "公网访问需要填写 SSH 服务器地址",
+      error: "Bad Request",
+    });
+    await expect(request()).rejects.toMatchObject({
+      message: "公网访问需要填写 SSH 服务器地址",
+    });
+  });
+
+  it("ValidationPipe 消息数组 → 拼接展示", async () => {
+    setFakeErrorAdapter({
+      statusCode: 400,
+      message: ["host 不能为空", "username 不能为空"],
+      error: "Bad Request",
+    });
+    await expect(request()).rejects.toMatchObject({
+      message: "host 不能为空; username 不能为空",
+    });
+  });
+
+  it("自定义 { error, code } 异常 → 取 error 文案", async () => {
+    setFakeErrorAdapter({
+      error: "无效的回合设置覆盖：settings",
+      code: "INVALID_SETTINGS_OVERRIDE",
+    });
+    await expect(request()).rejects.toMatchObject({
+      message: "无效的回合设置覆盖：settings",
+    });
   });
 });

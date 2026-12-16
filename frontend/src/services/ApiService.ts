@@ -14,6 +14,7 @@ import axios, {
 } from "axios";
 import { getClientId } from "@/utils/clientId";
 import { NetworkError, AuthError, ApiError } from "@/utils/errors";
+import { extractServerErrorMessage } from "@/utils/errorMessage";
 import { t } from "@/locales";
 import {
   ChatStreamService,
@@ -202,18 +203,9 @@ class ApiService {
           return Promise.reject(authError);
         }
 
-        let errorMessage = t("session.api.requestFailed");
-        if (error.response?.data) {
-          const responseData = error.response.data;
-          if (responseData.message) {
-            errorMessage =
-              typeof responseData.message === "string"
-                ? responseData.message
-                : responseData.message.error || t("session.api.requestFailed");
-          } else if (responseData.error) {
-            errorMessage = responseData.error;
-          }
-        }
+        const errorMessage =
+          extractServerErrorMessage(error.response?.data) ??
+          t("session.api.requestFailed");
 
         throw new ApiError(errorMessage, error.response?.status);
       },

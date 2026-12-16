@@ -22,7 +22,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         ? exception.getStatus()
         : HttpStatus.INTERNAL_SERVER_ERROR;
 
-    const message =
+    const rawResponse =
       exception instanceof HttpException
         ? exception.getResponse()
         : "Internal server error";
@@ -36,15 +36,25 @@ export class AllExceptionsFilter implements ExceptionFilter {
     } else {
       this.logger.warn(
         `HTTP Error ${status}: ${request.method} ${request.url}`,
-        message,
+        rawResponse,
       );
     }
 
+    // HttpException.getResponse() 可能是字符串，也可能是 { statusCode, message, error }
+    // 或自定义 { error, code }。直接展开到顶层，避免把整个对象再塞进 message 字段
+    // （否则前端只能看到 error 字段的 "Bad Request"，拿不到真正的原因）。
+    const payload =
+      typeof rawResponse === "string"
+        ? { message: rawResponse }
+        : rawResponse && typeof rawResponse === "object"
+          ? (rawResponse as Record<string, unknown>)
+          : { message: "Internal server error" };
+
     response.status(status).json({
+      ...payload,
       statusCode: status,
       timestamp: new Date().toISOString(),
       path: request.url,
-      message,
     });
   }
 }
