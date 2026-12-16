@@ -34,6 +34,7 @@ import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { ProviderConfig, ConnectionTestResult, RemoteModel } from "../types/provider.types";
 import { insecureFetch } from "../utils/tls.util";
 import { withRequestBodyCompression } from "../utils/compression.util";
+import { buildOutboundHeaders } from "../../../common/http/outbound-user-agent";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
 import { ModelCapabilityService } from "../model-capability.service";
 import { resolveEffectiveThinkingCompat } from "./openai.adapter";
@@ -96,6 +97,7 @@ export class AnthropicAdapter implements IProtocolAdapter {
       const client = new Anthropic({
         apiKey,
         baseURL: config.apiUrl || undefined,
+        defaultHeaders: buildOutboundHeaders(config.headers),
       });
 
       await client.messages.create({
@@ -132,11 +134,12 @@ export class AnthropicAdapter implements IProtocolAdapter {
       const url = `${baseUrl}/v1/models`;
 
       const response = await insecureFetch(url, {
-        headers: {
+        // 自定义头优先：含 UA 时覆盖 GuaDa 默认 UA
+        headers: buildOutboundHeaders(config.headers, {
           'x-api-key': apiKey,
           'anthropic-version': '2023-06-01',
           'Content-Type': 'application/json',
-        },
+        }),
       });
 
       if (!response.ok) {
@@ -359,6 +362,8 @@ export class AnthropicAdapter implements IProtocolAdapter {
     return new Anthropic({
       apiKey: providerConfig.apiKey || process.env.ANTHROPIC_API_KEY,
       baseURL: providerConfig.apiUrl || undefined,
+      // 默认带 GuaDa 标识 UA；自定义头优先（SDK 在自身 UA 之后展开 defaultHeaders）
+      defaultHeaders: buildOutboundHeaders(providerConfig.headers),
       // 请求体压缩（通用传输能力，按供应商配置启用：实例 > 类型卡）
       fetch: providerConfig.requestCompression
         ? withRequestBodyCompression(insecureFetch)

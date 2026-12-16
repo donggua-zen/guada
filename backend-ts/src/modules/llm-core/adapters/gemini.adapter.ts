@@ -30,6 +30,7 @@ import { assertNoImageContent } from "../utils/content.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { StreamBlockTracker } from "../utils/block-lifecycle.util";
 import { ProviderConfig, ConnectionTestResult, RemoteModel } from "../types/provider.types";
+import { buildOutboundHeaders } from "../../../common/http/outbound-user-agent";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
 import { ModelCapabilityService } from "../model-capability.service";
 import { resolveEffectiveThinkingCompat } from "./openai.adapter";
@@ -79,8 +80,11 @@ export class GeminiAdapter implements IProtocolAdapter {
       }
 
       const genAI = new GoogleGenerativeAI(apiKey);
-      // 使用一个轻量级模型进行测试
-      const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+      // 使用一个轻量级模型进行测试；SDK 仅支持在 RequestOptions 里传自定义头
+      const model = genAI.getGenerativeModel(
+        { model: "gemini-2.5-flash" },
+        { customHeaders: buildOutboundHeaders(config.headers) },
+      );
       await model.generateContent("test");
       
       return {
@@ -149,7 +153,10 @@ export class GeminiAdapter implements IProtocolAdapter {
     const patchedModelConfig = params.thinkingPatch
       ? applyJsonMergePatch(modelConfig, params.thinkingPatch)
       : modelConfig;
-    const model = genAI.getGenerativeModel(patchedModelConfig as any);
+    const model = genAI.getGenerativeModel(
+      patchedModelConfig as any,
+      { customHeaders: buildOutboundHeaders(providerConfig.headers) },
+    );
 
     // 历史与当前输入统一走 formatMessages：最后一条消息可能是 tool 结果，
     // 必须转换成 functionResponse 而不是原样透传给 SDK。

@@ -41,6 +41,7 @@ import { StreamBlockTracker } from "../utils/block-lifecycle.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { insecureFetch } from "../utils/tls.util";
 import { withRequestBodyCompression } from "../utils/compression.util";
+import { buildOutboundHeaders } from "../../../common/http/outbound-user-agent";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
 import { composeThinkingFields } from "../thinking/thinking-format-compose";
 import {
@@ -136,12 +137,10 @@ export class OpenAIAdapter implements IProtocolAdapter {
       maxRetries: 0, // 禁用 SDK 内置重试，由 AgentEngine 统一处理重试
     };
 
-    // 支持自定义请求头
-    if (config.headers && Object.keys(config.headers).length > 0) {
-      clientOptions.defaultHeaders = {
-        ...config.headers,
-      };
-    }
+    // 默认带 GuaDa 标识 UA；供应商自定义头优先，含 UA 时覆盖 GuaDa 的 UA。
+    // SDK 的 header 合并顺序是「SDK 默认 UA → defaultHeaders → 单次请求 headers」，
+    // 因此 defaultHeaders 里的 UA 能同时压过 SDK 默认值。
+    clientOptions.defaultHeaders = buildOutboundHeaders(config.headers);
 
     // 请求体压缩（通用传输能力，按供应商配置启用：实例 > 类型卡）
     clientOptions.fetch = config.requestCompression

@@ -4,6 +4,7 @@ import {
 } from "openai";
 import { OpenAIAdapter } from "./openai.adapter";
 import { insecureFetch } from "../utils/tls.util";
+import { GUADA_USER_AGENT } from "../../../common/http/outbound-user-agent";
 import {
   UpstreamNetworkError,
   UpstreamTimeoutError,
@@ -60,5 +61,49 @@ describe("OpenAIAdapter request compression wiring", () => {
       requestCompression: false,
     });
     expect(off.fetch).toBe(insecureFetch);
+  });
+});
+
+describe("OpenAIAdapter outbound user-agent wiring", () => {
+  const adapter = new OpenAIAdapter({} as any);
+  const baseConfig = {
+    id: 'relay',
+    type: 'guada-relay',
+    apiUrl: 'https://relay.example.com/v1',
+    apiKey: 'sk-test',
+  };
+
+  it("未配置自定义头时使用 GuaDa UA", () => {
+    const client: any = (adapter as any).createClient(baseConfig);
+    expect(client._options.defaultHeaders["User-Agent"]).toBe(
+      GUADA_USER_AGENT,
+    );
+  });
+
+  it("自定义头含 UA 时覆盖 GuaDa UA（大小写不敏感）", () => {
+    const client: any = (adapter as any).createClient({
+      ...baseConfig,
+      headers: { "user-agent": "Custom/9.9" },
+    });
+
+    const headers = client._options.defaultHeaders;
+    expect(headers["user-agent"]).toBe("Custom/9.9");
+    expect(
+      Object.keys(headers).filter(
+        (name) => name.toLowerCase() === "user-agent",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("自定义非 UA 头与 GuaDa UA 共存", () => {
+    const client: any = (adapter as any).createClient({
+      ...baseConfig,
+      headers: { "X-Relay-Token": "abc" },
+    });
+
+    expect(client._options.defaultHeaders).toMatchObject({
+      "User-Agent": GUADA_USER_AGENT,
+      "X-Relay-Token": "abc",
+    });
   });
 });

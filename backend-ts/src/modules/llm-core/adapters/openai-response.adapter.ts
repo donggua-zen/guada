@@ -20,6 +20,7 @@ import { logPreview } from "../../../common/utils/log-preview.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { insecureFetch } from "../utils/tls.util";
 import { withRequestBodyCompression } from "../utils/compression.util";
+import { buildOutboundHeaders } from "../../../common/http/outbound-user-agent";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
 import {
   hasReasoningPayload,
@@ -347,6 +348,8 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
         providerConfig?.apiKey ||
         process.env.OPENAI_API_KEY ||
         "sk-placeholder",
+      // 默认带 GuaDa 标识 UA；自定义头优先（SDK 在自身 UA 之后展开 defaultHeaders）
+      defaultHeaders: buildOutboundHeaders(providerConfig?.headers),
       // 请求体压缩（通用传输能力，按供应商配置启用：实例 > 类型卡）
       fetch: providerConfig?.requestCompression
         ? withRequestBodyCompression(insecureFetch)
