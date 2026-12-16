@@ -3,7 +3,7 @@
   <FloatingChatPanel />
 
   <!-- Linux 保留独立标题栏；Windows 自绘按钮并入面板首行，macOS 沿用系统红绿灯。 -->
-  <CustomTitlebar v-if="isElectron && !isMac && !isWindowsTitlebar" />
+  <CustomTitlebar v-if="isElectron && !isMac && !isWindowsTitlebar" :show-plugin-icons="true" />
 
   <SidebarLayout :sidebarVisible="layoutStore.sidebarEffectiveVisible" @update:sidebarVisible="handleSidebarUpdate"
     :sidebarWidth="layoutStore.sidebarWidth" resizable @update:sidebarWidth="layoutStore.setSidebarWidth"

@@ -175,7 +175,7 @@ module.exports = MyPlugin;
 | `registerSkin(reg)` | v3 | 富主题（`registerSkin` 是 `registerTheme` 的别名） |
 | `registerAttachmentType(reg)` | v1 | 自定义附件类型 |
 
-已消费的 slot 名：`settings`、`main`、`conversation.side.panel`、`overlay`。
+已消费的 slot 名：`settings`、`main`、`conversation.side.panel`、`overlay`、`shell.titlebar`。
 
 前端公共组件由宿主 `registerUiPrimitives` 全局注册，插件模板可按组件名解析；公共组件的统一出口为 `frontend/src/components/ui/index.ts`。优先复用公共组件及 `--gd-*` token，不复制组件样式。视图切换控件的区别：
 
@@ -197,6 +197,25 @@ module.exports = MyPlugin;
 - Electron 下若浮层可能覆盖标题栏，根节点加 `-webkit-app-region: no-drag`。
 - 插件禁用/卸载时宿主卸载组件并移除其 `<Component>.css`；插件仍需自行停止音频、
   清定时器、移除自注入的 `<style>`。
+
+`shell.titlebar` 是 **v6 起接线的标题栏插件图标**：
+
+- 宿主只在标题栏渲染图标按钮，不把入口组件塞进标题栏；`meta.label` 用于 tooltip
+  和溢出菜单，图标优先取插件 manifest 的 `icon`。
+- 图标放不下时宿主自动折叠为“更多”下拉（图标 + 名称），并始终为窗口拖拽保留空白。
+- 点击动作由插件 overlay 通过宿主注入的 `host.registerTitlebarAction(pluginId, handler)`
+  注册；overlay 卸载时需要调用返回的注销函数。宿主负责在图标 / 下拉项点击时调用 handler。
+- 插件注册示例：
+  ```js
+  api.registerSlot({
+    name: 'shell.titlebar',
+    component: 'MyOverlay', // 当前宿主只消费 meta，沿用已有产物即可
+    mode: 'single',
+    order: 140,
+    loadMode: 'lazy',
+    meta: { label: '我的插件' },
+  })
+  ```
 
 ### 3.5 前后端通道
 

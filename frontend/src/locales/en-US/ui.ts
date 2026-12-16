@@ -116,6 +116,7 @@
 
   // ── 标题栏 ──
   titlebar: {
+    pluginMore: 'More plugins',
     minimize: 'Minimize',
     maximize: 'Maximize',
     restoreWindow: 'Restore Window',

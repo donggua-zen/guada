@@ -333,10 +333,19 @@ api.registerHook({
 | `main` | 全页工作台（左导航自动出现入口） | 需要 `meta.label` / `meta.icon` | `{ pluginId, sessionId: null, host }` + 静态 props |
 | `conversation.side.panel` | 对话右侧 dock（页签） | 需要 `meta.label` | `{ pluginId, sessionId, host }` + 静态 props |
 | `overlay` | 全局浮层（跨路由常驻） | 可选 | `{ pluginId, sessionId, host }` + 静态 props |
+| `shell.titlebar` | 标题栏插件图标（多图标自动折叠为“更多”） | 需要 `meta.label`；图标取 manifest icon | 不渲染组件；点击调用 `host.registerTitlebarAction` 注册的动作 |
 
 `overlay` 约定：容器 `pointer-events:none`，插件根节点自行 `pointer-events:auto`；
 层级用 `--gd-z-plugin-overlay`（默认 120）；`loadMode: "immediate"` 可让脚本在启动时预载；
 Electron 下覆盖标题栏时加 `-webkit-app-region: no-drag`。`shell.overlay` 为历史别名。
+
+`shell.titlebar` 约定：宿主只读 `meta.label` 和插件 manifest 图标，不把 `component` 渲染进标题栏；
+插件在 overlay `onMounted` 时调用返回的注销函数并注册打开动作：
+
+```js
+const dispose = host.registerTitlebarAction(pluginId, () => openWindow())
+// onUnmounted: dispose()
+```
 
 已规划（宿主实现后可用）：
 

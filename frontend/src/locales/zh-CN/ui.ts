@@ -116,6 +116,7 @@ export default {
 
   // ── 标题栏 ──
   titlebar: {
+    pluginMore: '更多插件',
     minimize: '最小化',
     maximize: '最大化',
     restoreWindow: '还原窗口',

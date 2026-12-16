@@ -97,6 +97,13 @@
             <!-- 弹性占位（拖拽区域） -->
             <div class="flex-1"></div>
 
+            <!-- 工作区全屏时 PageHeader 被折叠为 0 宽，标题栏插件图标在这里补位 -->
+            <TitlebarPluginIcons
+                v-if="layoutStore.workspaceFullscreen && isContentDragRegion"
+                :max-width="240"
+                class="mr-1"
+            />
+
             <!-- 悬浮对话开关：只在全屏（= 对话搬进悬浮面板）时出现。
                  它是隐藏面板后的唯一回程入口，与面板头部的 ✕ 完全等价。
                  面板自身因此不必常驻悬浮球之类的小图标 -->
@@ -193,6 +200,7 @@
 import { ref, reactive, computed, watch, onUnmounted, nextTick } from 'vue';
 import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar';
 import WindowControls from '@/components/WindowControls.vue';
+import TitlebarPluginIcons from '@/components/plugins/TitlebarPluginIcons.vue';
 import { useI18n } from 'vue-i18n';
 import { apiService, type FileChangeEvent } from '@/services/ApiService';
 import { Branch20Regular, Pulse20Regular, Bot20Regular, PeopleTeam20Regular, Flowchart20Regular, ArrowMinimize16Regular, FullScreenMaximize16Regular, Chat16Regular, Code20Regular, Notepad20Regular, Add16Regular, Dismiss12Regular, DataUsage20Regular, ChatMultiple20Regular } from '@vicons/fluent';
