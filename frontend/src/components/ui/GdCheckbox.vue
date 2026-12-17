@@ -2,7 +2,7 @@
     <!-- items-center：方块与 label 视觉中线对齐。
          之前用 items-start + mt-0.5（为两行富文本「标题+描述」准备），
          单行文字场景下方块会明显偏上 -->
-    <label class="gd-checkbox inline-flex shrink-0 cursor-pointer items-center gap-2"
+    <label class="gd-checkbox inline-flex shrink-0 cursor-pointer items-center gap-2 align-middle"
         :class="disabled ? 'cursor-not-allowed opacity-60' : ''" :data-checked="isChecked ? 'true' : 'false'">
         <!-- 原生 checkbox 视觉隐藏（可访问性保留），自绘方块 -->
         <input type="checkbox" class="peer sr-only" :checked="isChecked" :disabled="disabled"
