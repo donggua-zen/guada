@@ -132,6 +132,9 @@ kbId**（`findById(kbId, id)`）——全局 id 空间已不存在。跨库方�
 - **PRAGMA**：`journal_mode=WAL`、`busy_timeout=5000`、`synchronous=NORMAL`
   （WAL 下不必每次 fsync，进度上报这类高频写变廉价）。
 - **关闭前 `wal_checkpoint(TRUNCATE)`**：空闲后目录只留单个 `kb.db`，备份/拷贝更省心。
+- **`chunk.embedding IS NULL` 是合法稳态**：库未配置嵌入模型（「仅关键词」模式）或入库时
+  向量化失败降级，都会留下无向量的分块——它们仍可被 FTS 命中。不要把它当脏数据清理，
+  正确做法是配上模型后由补向量任务（`kb-embedding-backfill`）增量补齐。
 
 `KbMetaStore` 管 `kb.json`（读时缓存），并负责启动期的「生效根日志 + 改根误配告警」。
 

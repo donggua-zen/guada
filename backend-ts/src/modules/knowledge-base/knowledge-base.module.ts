@@ -16,6 +16,7 @@ import { KbVectorIndexService } from "./kb-vector-index.service";
 import { KBFileRepository } from "./kb-file.repository";
 import { KBChunkRepository } from "./kb-chunk.repository";
 import { PdfToImageService } from "../../common/pdf-render/pdf-to-image.service";
+import { KbEmbeddingBackfillService } from "./kb-embedding-backfill.service";
 import { ProviderFileStore } from '../llm-core/provider-file.store';
 import { SettingsModule } from "../settings/settings.module";
 import { ToolsModule } from "../tools/tools.module";
@@ -34,6 +35,7 @@ import { DocumentPlugin } from "./plugins/document.plugin";
     KbVectorIndexService,
     KBFileRepository, KBChunkRepository,
     KnowledgeBaseService, KbFileService,
+    KbEmbeddingBackfillService,
     FileParserService, EmbeddingService, ChunkingService, OcrService,
     PdfToImageService,
     WorkspaceService,
@@ -41,6 +43,7 @@ import { DocumentPlugin } from "./plugins/document.plugin";
   exports: [
     EmbeddingService,
     KnowledgeBaseService,
+    KbEmbeddingBackfillService,
     KbMetaStore,
     KbSearchService,
     // 换嵌入模型时需要丢弃旧向量索引（维度变了），故对外可见

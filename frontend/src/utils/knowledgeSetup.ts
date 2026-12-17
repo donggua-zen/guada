@@ -2,7 +2,14 @@ import type { Model, ModelProvider } from '@/types/api'
 import type { OcrGroupSettings } from '@/types/service'
 
 export type SetupLoadState = 'loading' | 'loaded' | 'error'
-export type EmbeddingSetupStatus = 'configured' | 'missing' | 'unavailable'
+/**
+ * 嵌入模型配置状态。
+ *
+ * `keyword-only`：知识库**没有**选嵌入模型（`embeddingModelId` 为空）。
+ * 这是**合法稳态**而不是错误 —— 后端会跳过向量化，检索退回纯关键词（FTS5/BM25）。
+ * 以前这里把"没选模型但仓库里有模型"判成 `configured`（绿点），是脏态；现在明确区分。
+ */
+export type EmbeddingSetupStatus = 'configured' | 'keyword-only' | 'unavailable'
 export type OcrSetupStatus = 'configured' | 'disabled' | 'incomplete'
 export type KnowledgeProvider = ModelProvider & { enabled?: boolean }
 
@@ -25,7 +32,8 @@ export function getEmbeddingSetupStatus(
   modelId?: string | null,
 ): { status: EmbeddingSetupStatus; model?: Model; providerId?: string } {
   const available = getEmbeddingProviders(providers)
-  if (!modelId) return { status: available.length ? 'configured' : 'missing' }
+  // 没选模型 = 「仅关键词」模式（后端跳过向量化、检索只用 FTS）——这是稳态，不是缺配置。
+  if (!modelId) return { status: 'keyword-only' }
   const provider = providers.find(item => item.models?.some(model => model.id === modelId))
   const model = provider?.models?.find(item => item.id === modelId)
   const configured = available.some(item => item.models.some(model => model.id === modelId))

@@ -41,7 +41,9 @@ export interface KnowledgeBaseApi {
   getKBFileRawByPathUrl(kbId: string, relativePath?: string | null): string;
   /** 去重叠解析全文（docx/xlsx/OCR 图片等无原版面格式的回退预览数据源） */
   getKBFilePreviewText(kbId: string, fileId: string): Promise<KBPreviewText>;
-  searchKnowledgeBase(kbId: string, query: string, topK?: number, filterFileId?: string): Promise<{ results: KBSearchResult[] }>;
+  searchKnowledgeBase(kbId: string, query: string, topK?: number, filterFileId?: string): Promise<KBSearchResponse>;
+  /** 补向量进度（从「仅关键词」启用模型后，后台为历史分块补向量） */
+  getKBEmbeddingBackfill(kbId: string): Promise<KBBackfillStatus>;
 }
 
 /** 文件分块条目（GET files/:id/chunks） */
@@ -78,6 +80,30 @@ export type KBSearchResult = {
   finalScore?: number
   similarity?: number
   metadata?: KBSearchResultMetadata
+}
+
+/**
+ * 检索响应。
+ *
+ * `degraded = true` 表示这次**只用了关键词**：知识库没配嵌入模型（`no-model`），
+ * 或取查询向量失败（`embedding-failed`）。此时 `semanticScore` 无意义（恒 0）。
+ */
+export interface KBSearchResponse {
+  results: KBSearchResult[]
+  total?: number
+  degraded?: boolean
+  degradedReason?: 'no-model' | 'embedding-failed' | null
+}
+
+/** 补向量任务进度 */
+export interface KBBackfillStatus {
+  state: 'idle' | 'running' | 'done' | 'failed'
+  done: number
+  total: number
+  failed: number
+  startedAt: string | null
+  finishedAt: string | null
+  error: string | null
 }
 
 export const knowledgeBaseApi: KnowledgeBaseApi = {
@@ -246,6 +272,12 @@ export const knowledgeBaseApi: KnowledgeBaseApi = {
     );
   },
 
+  async getKBEmbeddingBackfill(this: ApiContext, kbId: string) {
+    return await this._request<KBBackfillStatus>(
+      `/knowledge-bases/${kbId}/embedding-backfill`,
+    );
+  },
+
   getKBFileRawUrl(this: ApiContext, kbId: string, fileId: string) {
     const baseUrl = this.baseURL.replace(/\/$/, '');
     // 浏览器自动携带 HttpOnly 会话 Cookie；URL 里没有凭据
@@ -277,7 +309,7 @@ export const knowledgeBaseApi: KnowledgeBaseApi = {
   },
 
   async searchKnowledgeBase(this: ApiContext, kbId: string, query: string, topK: number = 5, filterFileId?: string) {
-    return await this._request<{ results: KBSearchResult[] }>(`/knowledge-bases/${kbId}/search`, {
+    return await this._request<KBSearchResponse>(`/knowledge-bases/${kbId}/search`, {
       method: "POST",
       data: {
         query,

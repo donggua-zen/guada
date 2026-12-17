@@ -10,6 +10,9 @@ import { KbFileService } from "./kb-file.service";
 import { KbDatabaseService } from "./kb-database.service";
 import { ProviderFileStore } from "../llm-core/provider-file.store";
 import { assertResolvableModelRef } from "../llm-core/utils/model-reference.util";
+import {
+  KbEmbeddingBackfillService,
+} from "./kb-embedding-backfill.service";
 
 /**
  * 知识库服务
@@ -29,6 +32,8 @@ export class KnowledgeBaseService {
     private databases: KbDatabaseService,
     private kbFileService: KbFileService,
     private modelStore: ProviderFileStore,
+    /** 从「仅关键词」启用模型时，后台为历史分块补向量 */
+    private backfill: KbEmbeddingBackfillService,
   ) {}
 
   /**
@@ -38,9 +43,8 @@ export class KnowledgeBaseService {
     if (!data.name) {
       throw new Error("知识库名称不能为空");
     }
-    if (!data.embeddingModelId) {
-      throw new Error("向量模型 ID 不能为空");
-    }
+    // 嵌入模型**可以留空** = 「仅关键词」模式：分块照常入库、FTS 可搜，只是没有语义召回。
+    // 有值时仍要求可解析（`assertResolvableModelRef` 对空串本就放行）。
     assertResolvableModelRef(
       this.modelStore,
       data.embeddingModelId,
@@ -50,7 +54,7 @@ export class KnowledgeBaseService {
     try {
       const kb = await this.kbMetaStore.createKb({
         name: data.name,
-        embeddingModelId: data.embeddingModelId,
+        embeddingModelId: data.embeddingModelId ?? "",
         description: data.description || null,
         chunkMaxSize: data.chunkMaxSize || 1000,
         chunkOverlapSize: data.chunkOverlapSize || 100,
@@ -126,20 +130,38 @@ export class KnowledgeBaseService {
     }
 
     try {
-      const newModelId =
-        data.embeddingModelId !== undefined ? data.embeddingModelId : null;
+      const hasModelField = data.embeddingModelId !== undefined;
+      // 空串/null 归一成 ""，表示「仅关键词」；有值才校验可解析
+      const newModelId = hasModelField
+        ? String(data.embeddingModelId ?? "").trim()
+        : null;
       if (newModelId) {
         assertResolvableModelRef(this.modelStore, newModelId, "embeddingModelId");
       }
-      const modelChanged =
-        newModelId !== null && newModelId !== kb.embeddingModelId;
+
+      const prevModelId = String(kb.embeddingModelId ?? "").trim();
+
+      /**
+       * 三种变更要分开对待（历史实现把它们混成一个 modelChanged，导致两个 bug）：
+       *
+       * - `'' → 模型`：**不清库**，改为后台补向量（历史分块本来就没向量，没什么可清）；
+       * - `模型A → 模型B`：清库重处理（维度不同，旧向量不可复用）——保持原行为；
+       * - `模型A → ''`：**只改配置，不清库**（修 bug：以前命中 modelChanged 会
+       *   `clearAndReprocessKnowledgeBase`，把全库分块清空且再也补不回来）。
+       */
+      const enablingFromKeywordOnly =
+        hasModelField && !prevModelId && !!newModelId;
+      const modelSwitched =
+        hasModelField && !!prevModelId && !!newModelId && newModelId !== prevModelId;
+      const disablingToKeywordOnly =
+        hasModelField && !!prevModelId && !newModelId;
 
       const updateData: any = {};
       if (data.name !== undefined) updateData.name = data.name;
       if (data.description !== undefined)
         updateData.description = data.description;
       if (data.embeddingModelId !== undefined)
-        updateData.embeddingModelId = data.embeddingModelId;
+        updateData.embeddingModelId = newModelId ?? "";
       if (data.chunkMaxSize !== undefined)
         updateData.chunkMaxSize = data.chunkMaxSize;
       if (data.chunkOverlapSize !== undefined)
@@ -158,12 +180,24 @@ export class KnowledgeBaseService {
 
       const updatedKb = await this.kbMetaStore.updateKb(kbId, updateData);
 
-      // 向量模型变更 → 维度不同，旧向量不可复用：清空后重处理
-      if (modelChanged) {
+      if (modelSwitched) {
+        // 换模型 → 维度不同，旧向量不可复用：清空后重处理
         this.logger.log(
           `向量模型变更：${kb.embeddingModelId} → ${newModelId}，开始清理并重新处理知识库 ${kbId}`,
         );
         await this.kbFileService.clearAndReprocessKnowledgeBase(kbId);
+      } else if (enablingFromKeywordOnly) {
+        // 从「仅关键词」升级为混合检索：不清库，后台给历史分块补向量
+        this.logger.log(
+          `知识库 ${kbId} 启用嵌入模型 ${newModelId}，开始为历史分块补向量`,
+        );
+        void this.backfill.start(kbId);
+      } else if (disablingToKeywordOnly) {
+        // 退回「仅关键词」：只改配置，**不清库**。旧向量保留但不再参与检索，
+        // 将来加回同一模型即可零成本复用（清理反而是破坏性的）。
+        this.logger.log(
+          `知识库 ${kbId} 已切换为仅关键词模式（保留 ${kb.embeddingModelId} 的旧向量）`,
+        );
       }
 
       this.logger.log(`更新知识库成功：${kbId}`);

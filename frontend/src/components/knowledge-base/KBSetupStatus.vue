@@ -49,7 +49,7 @@
         </div>
         <div class="flex shrink-0 flex-wrap gap-2">
           <GdButton v-if="embeddingStatus === 'unavailable' && hasCurrentKb" size="small" @click="emit('edit-model')">{{ t('knowledge.setup.selectAnotherModel') }}</GdButton>
-          <GdButton size="small" @click="emit('configure', 'providers')">{{ t(embeddingStatus === 'missing' ? 'knowledge.setup.addEmbedding' : 'knowledge.setup.manageEmbedding') }}</GdButton>
+          <GdButton size="small" @click="emit('configure', 'providers')">{{ t(embeddingStatus === 'keyword-only' ? 'knowledge.setup.addEmbedding' : 'knowledge.setup.manageEmbedding') }}</GdButton>
         </div>
       </div>
 
@@ -122,14 +122,23 @@ function dotStyle(tone: Tone) {
 }
 
 const isLoading = computed(() => props.embeddingState === 'loading' || props.ocrState === 'loading')
+/**
+ * 是否需要"默认展开"面板。
+ *
+ * 仅关键词**不算**需要关注：库是可用的（关键词检索正常），默认展开只会造成
+ * "每次进来都被提示配置"的干扰。用户仍可手动展开看到这一行。
+ */
 const needsAttention = computed(() => props.embeddingState === 'error' || props.ocrState === 'error'
-  || (props.embeddingState === 'loaded' && props.embeddingStatus !== 'configured')
+  || (props.embeddingState === 'loaded' && props.embeddingStatus !== 'configured'
+    && props.embeddingStatus !== 'keyword-only')
   || (props.ocrState === 'loaded' && props.ocrStatus !== 'configured'))
 
 const embeddingTone = computed<Tone>(() => {
   if (props.embeddingState === 'error') return 'danger'
   if (props.embeddingState === 'loading') return 'info'
-  return props.embeddingStatus === 'configured' ? 'success' : 'warning'
+  if (props.embeddingStatus === 'configured') return 'success'
+  // 仅关键词是可用的稳态：中性色（info），不要用警告色吓人
+  return props.embeddingStatus === 'keyword-only' ? 'info' : 'warning'
 })
 const ocrTone = computed<Tone>(() => {
   if (props.ocrState === 'error') return 'danger'
@@ -142,8 +151,8 @@ const embeddingBadge = computed(() => {
   if (props.embeddingState === 'error') return t('knowledge.setup.loadFailed')
   if (props.embeddingState === 'loading') return t('knowledge.setup.loading')
   if (props.embeddingStatus === 'configured') return t('knowledge.setup.badgeReady')
-  if (props.embeddingStatus === 'unavailable') return t('knowledge.setup.badgeUnavailable')
-  return t('knowledge.setup.badgeMissing')
+  if (props.embeddingStatus === 'keyword-only') return t('knowledge.setup.badgeKeywordOnly')
+  return t('knowledge.setup.badgeUnavailable')
 })
 const ocrBadge = computed(() => {
   if (props.ocrState === 'error') return t('knowledge.setup.loadFailed')
@@ -158,7 +167,7 @@ const showOcrHint = computed(() => props.ocrState !== 'loaded' || props.ocrStatu
 const embeddingHint = computed(() => t(
   props.embeddingState === 'error' ? 'knowledge.setup.modelsLoadFailed'
     : props.embeddingStatus === 'unavailable' ? 'knowledge.setup.modelUnavailableHint'
-      : 'knowledge.setup.noEmbeddingHint',
+      : 'knowledge.setup.keywordOnlyHint',
 ))
 const ocrHint = computed(() => t(props.ocrState === 'error' ? 'knowledge.setup.ocrLoadFailed' : 'knowledge.setup.ocrHint'))
 
@@ -187,11 +196,20 @@ const inlineIssues = computed<InlineIssue[]>(() => {
     })
   } else if (props.embeddingState === 'loaded' && props.embeddingStatus !== 'configured') {
     const unavailable = props.embeddingStatus === 'unavailable'
+    // 仅关键词是**可用稳态**：用中性色 + "可启用语义"的措辞，别当成故障
     issues.push({
       key: 'embedding',
-      label: t(unavailable ? 'knowledge.setup.embeddingUnavailable' : 'knowledge.setup.embeddingMissing'),
-      hint: t(unavailable ? 'knowledge.setup.modelUnavailableHint' : 'knowledge.setup.noEmbeddingHint'),
-      tone: 'warning',
+      label: t(
+        unavailable
+          ? 'knowledge.setup.embeddingUnavailable'
+          : 'knowledge.setup.badgeKeywordOnly',
+      ),
+      hint: t(
+        unavailable
+          ? 'knowledge.setup.modelUnavailableHint'
+          : 'knowledge.setup.keywordOnlyHint',
+      ),
+      tone: unavailable ? 'warning' : 'info',
       tab: 'providers',
     })
   }

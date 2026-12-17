@@ -28,6 +28,29 @@ interface PendingChunk {
   content: string;
 }
 
+/**
+ * 取出该库全部"缺向量"的分块（游标翻页，避免一次把大库读进内存）。
+ *
+ * 与库内补向量任务走同一个仓储方法：`embedding IS NULL OR LENGTH(embedding)=0`
+ * 是唯一判定，别再在这里手写一遍 SQL。
+ */
+async function selectAllMissing(
+  kbId: string,
+  chunkRepo: KBChunkRepository,
+): Promise<Array<{ id: string; itemId: string; content: string }>> {
+  const out: Array<{ id: string; itemId: string; content: string }> = [];
+  let cursor = 0;
+  while (true) {
+    const batch = await chunkRepo.selectMissingEmbeddings(kbId, cursor, 500);
+    if (batch.length === 0) break;
+    for (const row of batch) {
+      out.push({ id: row.id, itemId: row.itemId, content: row.content });
+    }
+    cursor = batch[batch.length - 1].rowid;
+  }
+  return out;
+}
+
 async function main(): Promise<void> {
   const logger = new Logger("KbReembed");
   const args = process.argv.slice(2);
@@ -71,30 +94,25 @@ async function main(): Promise<void> {
         continue;
       }
 
-      const db = await databases.getDb(kbId);
-      const rows = db
-        .prepare(
-          `SELECT id, item_id, content, embedding FROM chunk ORDER BY item_id, chunk_index`,
-        )
-        .all() as Array<{
-        id: string;
-        item_id: string;
-        content: string;
-        embedding: Buffer | null;
-      }>;
-
-      const pending = rows.filter((r) => !r.embedding || r.embedding.length === 0);
+      // 复用仓储的"缺向量"查询（与库内补向量任务同一份 SQL，避免两处口径漂移）
+      const missingTotal = await chunkRepo.countMissingEmbeddings(kbId);
+      const totalChunks = (
+        (await databases.getDb(kbId))
+          .prepare(`SELECT COUNT(*) AS c FROM chunk`)
+          .get() as { c: number }
+      ).c;
       logger.log(
-        `${kb.name || kbId}：${rows.length} 条分块，其中 ${pending.length} 条缺向量`,
+        `${kb.name || kbId}：${totalChunks} 条分块，其中 ${missingTotal} 条缺向量`,
       );
-      if (pending.length === 0) continue;
+      if (missingTotal === 0) continue;
 
       // 按条目分组批量嵌入（同一条目的分块一起过，便于将来按条目切换策略）
+      const pending = await selectAllMissing(kbId, chunkRepo);
       const byItem = new Map<string, PendingChunk[]>();
       for (const row of pending) {
-        const list = byItem.get(row.item_id) ?? [];
+        const list = byItem.get(row.itemId) ?? [];
         list.push({ id: row.id, content: row.content });
-        byItem.set(row.item_id, list);
+        byItem.set(row.itemId, list);
       }
 
       for (const [itemId, chunks] of byItem) {

@@ -55,6 +55,12 @@
         </GdButton>
       </div>
 
+      <!-- 补向量进度：从「仅关键词」启用模型后，后台给历史分块补向量 -->
+      <div v-if="backfill.state === 'running'"
+        class="shrink-0 px-3 pt-1 text-xs text-(--gd-color-text-gray)">
+        {{ t('knowledge.setup.backfillRunning', { done: backfill.done, total: backfill.total }) }}
+      </div>
+
       <!-- 错误提示：只在有内容时占一行，避免挤占上面的单行 -->
       <div v-if="node.file.errorMessage" class="shrink-0 px-3 pt-1 text-xs text-(--gd-color-error, #d03050)" v-tooltip="node.file.errorMessage">
         {{ node.file.errorMessage }}
@@ -70,7 +76,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowClockwise16Regular, Document24Regular } from '@vicons/fluent'
 import GdTag from '@/components/ui/GdTag.vue'
@@ -78,6 +84,8 @@ import GdButton from '@/components/ui/GdButton.vue'
 import GdViewSwitch from '@/components/ui/GdViewSwitch.vue'
 import KBPreviewBody from './KBPreviewBody.vue'
 import { isMarkdownFile } from './preview-kind'
+import { apiService } from '@/services/ApiService'
+import type { KBBackfillStatus } from '@/services/modules/knowledge-base.api'
 import { useKbTreeStore } from '@/stores/kbTree'
 
 const props = defineProps<{ kbId: string }>()
@@ -89,6 +97,41 @@ const { t } = useI18n()
 const store = useKbTreeStore()
 
 const bodyRef = ref<InstanceType<typeof KBPreviewBody> | null>(null)
+
+// ── 补向量进度（后台任务，与本面板无直接关系，但用户需要看到它在跑） ──
+const backfill = ref<KBBackfillStatus>({
+  state: 'idle', done: 0, total: 0, failed: 0,
+  startedAt: null, finishedAt: null, error: null,
+})
+let backfillTimer: ReturnType<typeof setInterval> | null = null
+
+function stopBackfillPolling(): void {
+  if (backfillTimer !== null) {
+    clearInterval(backfillTimer)
+    backfillTimer = null
+  }
+}
+
+/** 只在有任务在跑时轮询；空闲状态一次请求就够 */
+async function refreshBackfillStatus(): Promise<void> {
+  if (!props.kbId) return
+  try {
+    backfill.value = await apiService.getKBEmbeddingBackfill(props.kbId)
+  } catch {
+    // 状态是锦上添花，失败不打扰用户
+    return
+  }
+  if (backfill.value.state === 'running') {
+    if (backfillTimer === null) {
+      backfillTimer = setInterval(() => void refreshBackfillStatus(), 2000)
+    }
+  } else {
+    stopBackfillPolling()
+  }
+}
+
+onMounted(() => void refreshBackfillStatus())
+onBeforeUnmount(stopBackfillPolling)
 const retrying = ref(false)
 
 /**

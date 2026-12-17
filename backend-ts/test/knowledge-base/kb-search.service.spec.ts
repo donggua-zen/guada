@@ -113,6 +113,42 @@ describe('KbSearchService 黄金基线回归', () => {
     }
   }
 
+  // ── 纯关键词降级（库无嵌入模型 / 取向量失败） ──
+  //
+  // 这条路径以前根本走不通：入口层拿不到模型就 500，检索核心压根没被调用。
+  // 现在 `queryEmbedding = null` 表示"只走关键词"，权重必须全部给关键词，
+  // 否则 1 - keywordWeight 会把大部分权重白送给空的语义集合。
+
+  it('queryEmbedding = null 时只返回关键词结果，不抛错', async () => {
+    const results = await search.hybridSearch(
+      kbId,
+      null,
+      '编译 userdebug 版本',
+      5,
+      0.3,
+      0.7,
+    );
+    expect(Array.isArray(results)).toBe(true);
+    expect(results.length).toBeGreaterThan(0);
+    // 语义分必须为 0（没有语义召回）
+    results.forEach((r) => expect(r.semanticScore ?? 0).toBe(0));
+  });
+
+  it('纯关键词结果的排序与"有关键词权重"的混合检索一致（权重全给关键词）', async () => {
+    const degraded = await search.hybridSearch(kbId, null, '编译 userdebug 版本', 5, 0.3, 0.7);
+    // 传空数组等价于 null：都表示没有查询向量
+    const emptyVector = await search.hybridSearch(kbId, [], '编译 userdebug 版本', 5, 0.3, 0.7);
+    expect(emptyVector.map((r) => r.id)).toEqual(degraded.map((r) => r.id));
+    expect(emptyVector.map((r) => r.score)).toEqual(degraded.map((r) => r.score));
+  });
+
+  it('纯关键词模式下首条 score 为 1.0（RRF 归一化后最高）', async () => {
+    const results = await search.hybridSearch(kbId, null, '编译 userdebug 版本', 5, 0.3, 0.7);
+    if (results.length > 1) {
+      expectClose(results[0].score, 1, 'keyword-only top1 score');
+    }
+  });
+
   it('语料装载完整（160 条，含向量）', async () => {
     const chunkRepo = new KBChunkRepository(service);
     const count = await chunkRepo.countByItemId(kbId, 'golden-item');

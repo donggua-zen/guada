@@ -285,7 +285,11 @@ export class KbSearchService {
    */
   async hybridSearch(
     kbId: string,
-    queryEmbedding: number[],
+    /**
+     * 查询向量。**允许为 null**：库未配置嵌入模型，或本次取向量失败（网络/密钥/超时）时，
+     * 只走关键词召回。语义权重会被 adjustWeights 归零，融合退化为纯关键词排序。
+     */
+    queryEmbedding: number[] | null,
     queryText: string,
     topK: number = 5,
     semanticWeight: number = 0.6,
@@ -293,12 +297,10 @@ export class KbSearchService {
     filterOptions?: { itemId?: string },
     enableBM25Rerank: boolean = true,
   ): Promise<SearchResult[]> {
-    const semanticResults = await this.semanticSearch(
-      kbId,
-      queryEmbedding,
-      topK * 4,
-      filterOptions,
-    );
+    const semanticResults =
+      queryEmbedding && queryEmbedding.length > 0
+        ? await this.safeSemanticSearch(kbId, queryEmbedding, topK * 4, filterOptions)
+        : [];
     let keywordResultsRaw = await this.keywordSearch(
       kbId,
       queryText,
@@ -324,6 +326,29 @@ export class KbSearchService {
       adjusted.keyword,
       topK,
     );
+  }
+
+  /**
+   * 语义召回的安全包装：**任何**异常都降级为空结果，而不是让整次检索失败。
+   *
+   * 修的是既有缺陷：以前语义支路没有 try/catch，一旦 `vec0` 报 `dimension mismatch`
+   * （换模型后向量未重算、库被别处灌了不同维度的向量）就会把关键词结果一起丢掉。
+   * 语义是"锦上添花"，不该拖垮关键词这条命脉。
+   */
+  private async safeSemanticSearch(
+    kbId: string,
+    queryEmbedding: number[],
+    topK: number,
+    filterOptions?: { itemId?: string },
+  ): Promise<SearchResult[]> {
+    try {
+      return await this.semanticSearch(kbId, queryEmbedding, topK, filterOptions);
+    } catch (error: any) {
+      this.logger.warn(
+        `语义召回失败，本次仅用关键词：kb=${kbId} 原因=${error?.message || error}`,
+      );
+      return [];
+    }
   }
 
   // ============ 元信息补齐 ============
@@ -503,6 +528,12 @@ export class KbSearchService {
     semanticWeight: number,
     keywordWeight: number,
   ): { semantic: number; keyword: number } {
+    // 没有语义结果（无模型 / 取向量失败 / 库里没有向量）时把权重全给关键词。
+    // 否则 `semantic = 1 - keyword` 会把大部分权重白送给空集合，关键词结果被压成
+    // "纯名次映射"（第一名恒 1.0、最后一名恒 0.0），分数失去意义。
+    if (semanticResults.length === 0) {
+      return { semantic: 0, keyword: 1 };
+    }
     if (keywordResults.length < 2) {
       return { semantic: semanticWeight, keyword: keywordWeight };
     }

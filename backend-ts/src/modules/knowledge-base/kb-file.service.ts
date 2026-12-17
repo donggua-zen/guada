@@ -739,26 +739,47 @@ export class KbFileService implements OnModuleInit {
 
       await updateProgress(86, `分块完成（${totalChunks}个），正在向量化...`);
 
-      const modelWithProvider = this.providerStore.findModel(
-        kb.embeddingModelId,
-      );
-      if (!modelWithProvider) {
-        throw new Error(`Embedding model not found: ${kb.embeddingModelId}`);
-      }
+      /**
+       * 向量化是**可降级**步骤：
+       * - 库是「仅关键词」模式（无 `embeddingModelId`）→ 直接跳过，分块照常写库；
+       * - 有模型但调用失败（网络/密钥/超时/维度）→ 记 warn 后跳过。
+       *
+       * 以前这里拿不到模型就直接 throw，导致**整个文件 failed、分块与 FTS 一行都不落库**，
+       * 于是"没配模型"的知识库连关键词都搜不到。FTS 从不依赖模型，这条底线不该被拖垮。
+       * 未写入的向量是**合法稳态**（`chunk.embedding` 可空），事后可用 backfill 补齐。
+       */
+      const modelWithProvider = kb.embeddingModelId
+        ? this.providerStore.findModel(kb.embeddingModelId)
+        : undefined;
 
-      const allEmbeddings = await this.embeddingService.getEmbeddings(
-        chunks,
-        modelWithProvider.provider.apiUrl || "",
-        modelWithProvider.provider.apiKey || "",
-        modelWithProvider.modelName,
-        async (current, total) => {
-          // 向量化进度映射：88%~93%
-          await updateProgress(
-            88 + Math.round((current / total) * 5),
-            `向量化进度：${current}/${total}`,
+      let embeddings: Array<number[] | null> = chunks.map(() => null);
+      let embedFailed = false;
+      if (modelWithProvider) {
+        try {
+          embeddings = await this.embedChunksAligned(
+            chunks,
+            modelWithProvider,
+            async (current, total) => {
+              // 向量化进度映射：88%~93%
+              await updateProgress(
+                88 + Math.round((current / total) * 5),
+                `向量化进度：${current}/${total}`,
+              );
+            },
           );
-        },
-      );
+          if (embeddings.some((e) => !e)) embedFailed = true;
+        } catch (error: any) {
+          embedFailed = true;
+          this.logger.warn(
+            `向量化失败，已保存分块供后续补齐：${displayName}（KB=${kbId}）` +
+              `原因：${error?.message || error}`,
+          );
+        }
+      } else {
+        this.logger.log(
+          `知识库未配置嵌入模型，仅写入分块与关键词索引：${displayName}（KB=${kbId}）`,
+        );
+      }
 
       await updateProgress(95, "正在保存分块与向量...");
 
@@ -768,8 +789,8 @@ export class KbFileService implements OnModuleInit {
         chunkIndex: idx,
         content: chunkData.content,
         tokenCount: chunkData.metadata.tokenCount,
-        embedding: allEmbeddings[idx] ?? null,
-        embeddingDimensions: allEmbeddings[idx]?.length ?? null,
+        embedding: embeddings[idx] ?? null,
+        embeddingDimensions: embeddings[idx]?.length ?? null,
         createdAt: new Date().toISOString(),
         metadata: {
           fileId,
@@ -791,19 +812,26 @@ export class KbFileService implements OnModuleInit {
         (sum, chunk) => sum + chunk.metadata.tokenCount,
         0,
       );
+      // 完成态文案要能区分"有向量"与"仅关键词"，否则用户无法判断语义检索是否可用
+      const completedStep = !modelWithProvider
+        ? "处理完成（仅关键词，未写入向量）"
+        : embedFailed
+          ? "处理完成（部分分块缺向量，稍后可补齐）"
+          : "处理完成";
       await this.fileRepo.updateProcessingStatus(
         kbId,
         fileId,
         "completed",
         100,
-        "处理完成",
+        completedStep,
         undefined,
         totalChunks,
         totalTokens,
       );
 
       this.logger.log(
-        `文件处理完成：${displayName}, 分块数=${insertedCount}`,
+        `文件处理完成：${displayName}, 分块数=${insertedCount}` +
+          (modelWithProvider && !embedFailed ? "" : "（未写入向量）"),
       );
     } catch (error: any) {
       this.logger.error(`文件处理失败：${error.message}`);
@@ -1421,6 +1449,63 @@ export class KbFileService implements OnModuleInit {
       rawName: file.rawName,
       fileExtension: file.fileExtension ?? "",
     };
+  }
+
+  /**
+   * 向量化并**按 index 对齐**：返回与 `chunks` 等长的数组，缺向量的槽位是 null。
+   *
+   * 为什么不能直接用 `getEmbeddings` 的返回值按位索引：
+   * 它的降级路径（批量失败→逐条重试）只返回**成功的那几条**，数组会比输入短，
+   * `allEmbeddings[idx]` 就会张冠李戴——第 3 块的向量绑到第 5 块上，
+   * 检索结果随之错乱且毫无报错。这里用"长度不符就逐条重算"兜住。
+   *
+   * 全部失败时不抛错：由调用方决定是否降级（当前策略是"保存分块、向量留空"）。
+   */
+  private async embedChunksAligned(
+    chunks: string[],
+    model: {
+      provider: { apiUrl?: string; apiKey?: string };
+      modelName: string;
+    },
+    onProgress?: (current: number, total: number) => Promise<void> | void,
+  ): Promise<Array<number[] | null>> {
+    if (chunks.length === 0) return [];
+
+    const apiUrl = model.provider.apiUrl || "";
+    const apiKey = model.provider.apiKey || "";
+
+    const all = await this.embeddingService.getEmbeddings(
+      chunks,
+      apiUrl,
+      apiKey,
+      model.modelName,
+      onProgress,
+    );
+    if (all.length === chunks.length) return all;
+
+    // 长度不符 → 有分块在降级重试里丢了。逐条重算，拿到多少算多少。
+    this.logger.warn(
+      `向量数量与分块数不一致（${all.length}/${chunks.length}），改为逐条向量化以保证对齐`,
+    );
+    const aligned: Array<number[] | null> = [];
+    for (let i = 0; i < chunks.length; i++) {
+      try {
+        const vector = await this.embeddingService.getEmbedding(
+          chunks[i],
+          apiUrl,
+          apiKey,
+          model.modelName,
+        );
+        aligned.push(vector?.length ? vector : null);
+      } catch (error: any) {
+        this.logger.warn(
+          `第 ${i} 块向量化失败，保留为 null：${error?.message || error}`,
+        );
+        aligned.push(null);
+      }
+      await onProgress?.(i + 1, chunks.length);
+    }
+    return aligned;
   }
 
   /**

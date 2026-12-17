@@ -343,6 +343,58 @@ export class KBChunkRepository {
     return run();
   }
 
+  // ============ 缺失向量（仅关键词入库 / 补向量） ============
+
+  /**
+   * 统计"缺向量"的分块数。
+   *
+   * "缺向量"是**合法稳态**而非脏数据：库未配置嵌入模型，或入库时向量化失败降级，
+   * 都会留下 `embedding IS NULL` 的分块——它们仍可被关键词检索命中。
+   */
+  async countMissingEmbeddings(kbId: string): Promise<number> {
+    const db = await this.databases.getDb(kbId);
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM chunk
+          WHERE embedding IS NULL OR LENGTH(embedding) = 0`,
+      )
+      .get() as { c: number };
+    return Number(row.c);
+  }
+
+  /**
+   * 按 rowid 游标取一批缺向量的分块（补向量任务用）。
+   *
+   * 用 rowid 游标而不是 offset：补向量过程中会持续 UPDATE 这些行，
+   * offset 分页会跳行/重复；rowid 单调且不会被更新改变。
+   */
+  async selectMissingEmbeddings(
+    kbId: string,
+    afterRowid: number = 0,
+    limit: number = 32,
+  ): Promise<Array<{ id: string; itemId: string; content: string; rowid: number }>> {
+    if (!Number.isInteger(limit) || limit <= 0) return [];
+    const db = await this.databases.getDb(kbId);
+    const rows = db
+      .prepare(
+        `SELECT rowid, id, item_id, content FROM chunk
+          WHERE (embedding IS NULL OR LENGTH(embedding) = 0) AND rowid > ?
+          ORDER BY rowid ASC LIMIT ?`,
+      )
+      .all(afterRowid, limit) as Array<{
+      rowid: number;
+      id: string;
+      item_id: string;
+      content: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      itemId: r.item_id,
+      content: r.content,
+      rowid: Number(r.rowid),
+    }));
+  }
+
   // ============ 删除 ============
 
   /** 删除某条目的全部分块（含 FTS） */

@@ -36,6 +36,12 @@
       </div>
 
       <div v-else class="results-list h-full flex flex-col min-h-0 overflow-hidden">
+        <!-- 降级提示：语义不可用时必须告诉用户，否则会把"只命中关键词"误解为语义结果差 -->
+        <div v-if="degradedReason"
+          class="shrink-0 mb-2 px-2 py-1.5 rounded text-xs bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-400 flex items-center gap-1.5">
+          <span>⚠</span>
+          <span>{{ t(degradedReason === 'no-model' ? 'knowledge.setup.degradedNoModel' : 'knowledge.setup.degradedEmbeddingFailed') }}</span>
+        </div>
         <div class="results-content flex-1 overflow-y-auto">
           <div
             class="results-header flex justify-between items-center mb-3 pb-2 border-b border-gray-200 dark:border-gray-700">
@@ -154,6 +160,8 @@ const searchForm = ref({
 
 // 搜索状态
 const isSearching = ref(false)
+/** 本次结果是否只用了关键词（库无模型 / 取向量失败） */
+const degradedReason = ref<'no-model' | 'embedding-failed' | null>(null)
 const hasSearched = ref(false)
 const searchResults = ref<KBSearchResult[]>([])
 
@@ -176,6 +184,7 @@ async function handleSearch() {
   isSearching.value = true
   hasSearched.value = false
   searchResults.value = []
+  degradedReason.value = null
 
   try {
 
@@ -192,6 +201,7 @@ async function handleSearch() {
     )
 
     searchResults.value = response.results || []
+    degradedReason.value = response.degraded ? (response.degradedReason ?? 'no-model') : null
     hasSearched.value = true
 
     if (searchResults.value.length === 0) {
@@ -213,6 +223,7 @@ async function handleSearch() {
 function clearResults() {
   searchResults.value = []
   hasSearched.value = false
+  degradedReason.value = null
 }
 
 /**

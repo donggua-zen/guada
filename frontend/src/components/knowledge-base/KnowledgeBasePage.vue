@@ -30,7 +30,7 @@
       <div class="flex-1 overflow-auto pb-4" style="scrollbar-gutter: stable both-edges;">
         <div class="py-3 px-4 w-full md:max-w-260 md:mx-auto">
           <div class="mb-3">
-            <KBSetupStatus :embedding-state="modelsState" :embedding-status="currentEmbedding.status"
+            <KBSetupStatus :embedding-state="modelsState" :embedding-status="panelEmbedding.status"
               :model-name="currentEmbedding.model?.modelName" :has-current-kb="!!currentKB"
               :ocr-state="ocrState" :ocr-status="ocrStatus" :ocr-provider="ocrProvider"
               @configure="openKnowledgeSettings" @refresh="refreshSetup" @edit-model="currentKB && handleEdit(currentKB)" />
@@ -191,20 +191,23 @@
           maxlength="2000" show-word-limit />
       </GdFormField>
 
-      <GdFormField :label="t('knowledge.page.embeddingModel')" label-width="140px" required>
+      <!-- 不再标 required：不选 = 「仅关键词」模式（可用，只是没有语义召回） -->
+      <GdFormField :label="t('knowledge.page.embeddingModel')" label-width="140px">
         <div class="w-full space-y-2">
           <GdSelect v-model="dialogForm.embeddingModelId" :placeholder="t('knowledge.page.embeddingModelPlaceholder')"
-            :disabled="modelsState !== 'loaded' || !embeddingProviders.length" class="w-full">
+            :disabled="modelsState !== 'loaded'" class="w-full">
+            <!-- 显式提供"仅关键词"选项：不选模型不再是不可达状态 -->
+            <GdOption :label="t('knowledge.setup.keywordOnlyOption')" :value="''" />
             <GdOption v-if="dialogForm.embeddingModelId && dialogEmbedding.status === 'unavailable'"
               :label="t('knowledge.setup.modelUnavailable', { name: dialogEmbedding.model?.modelName || t('knowledge.setup.selectedModel') })"
               :value="dialogForm.embeddingModelId" disabled />
             <template v-for="provider in embeddingProviders" :key="provider.id">
-              <GdOption :label="provider.name" :value="''" disabled />
+              <GdOption :label="provider.name" :value="provider.id" disabled />
               <GdOption v-for="model in provider.models" :key="model.id" :label="model.modelName" :value="model.id" />
             </template>
           </GdSelect>
           <p class="text-xs text-(--gd-color-text-secondary)" role="status">
-            {{ t(modelsState === 'loading' ? 'knowledge.setup.loading' : modelsState === 'error' ? 'knowledge.setup.modelsLoadFailed' : dialogEmbedding.status === 'unavailable' ? 'knowledge.setup.modelUnavailableHint' : !embeddingProviders.length ? 'knowledge.setup.noEmbeddingHint' : 'knowledge.setup.embeddingHint') }}
+            {{ t(modelsState === 'loading' ? 'knowledge.setup.loading' : modelsState === 'error' ? 'knowledge.setup.modelsLoadFailed' : dialogEmbedding.status === 'unavailable' ? 'knowledge.setup.modelUnavailableHint' : !dialogForm.embeddingModelId ? 'knowledge.setup.keywordOnlyHint' : 'knowledge.setup.embeddingHint') }}
           </p>
           <div class="flex gap-3">
             <GdButton link size="small" @click="openKnowledgeSettings('providers')">{{ t(embeddingProviders.length ? 'knowledge.setup.manageEmbedding' : 'knowledge.setup.addEmbedding') }}</GdButton>
@@ -248,7 +251,7 @@
       <div class="flex justify-end gap-3">
         <GdButton @click="showKbDialog = false">{{ t('common.cancel') }}</GdButton>
         <GdButton type="primary" @click="handleKbSave" :loading="store.loading"
-          :disabled="modelsState !== 'loaded' || (dialogMode === 'create' && (!dialogForm.embeddingModelId || dialogEmbedding.status !== 'configured'))">
+          :disabled="modelsState !== 'loaded'">
           {{ dialogMode === 'create' ? t('common.create') : t('common.save') }}
         </GdButton>
       </div>
@@ -382,6 +385,20 @@ const currentEmbedding = computed(() => embeddingStatus(currentKB.value?.embeddi
 const dialogEmbedding = computed(() => embeddingStatus(dialogForm.embeddingModelId))
 
 /**
+ * 列表页那块「使用准备」面板的嵌入状态。
+ *
+ * 面板讲的是**全局能力**（有可用的嵌入模型吗），而"仅关键词"是**单个库的模式**。
+ * 没进入任何库时直接用 `currentEmbedding` 会把"没有激活的库"误显示成"仅关键词"，
+ * 所以这里在无激活库时按"仓库里有没有可用嵌入模型"来判定。
+ */
+const panelEmbedding = computed(() => {
+  if (currentKB.value) return currentEmbedding.value
+  return embeddingProviders.value.length
+    ? { status: 'configured' as const }
+    : { status: 'keyword-only' as const }
+})
+
+/**
  * 过滤后的知识库列表（支持搜索）
  */
 const filteredKnowledgeBases = computed(() => {
@@ -425,7 +442,13 @@ async function checkUploadSetup<T extends { name: string }>(files: T[]): Promise
     toast.warning(t('knowledge.setup.modelsLoadFailed'))
     return null
   }
-  if (currentEmbedding.value.status !== 'configured' || !currentKB.value?.embeddingModelId) {
+  /**
+   * 仅关键词模式（库没选嵌入模型）**放行上传**：后端会跳过向量化、照常写分块与 FTS，
+   * 检索退化为关键词。以前这里一票否决，等于"没配模型就不能用知识库"。
+   * 只有"选了模型但模型已失效"才拦（那种情况上传也处理不了）。
+   */
+  const keywordOnly = !currentKB.value?.embeddingModelId
+  if (!keywordOnly && currentEmbedding.value.status !== 'configured') {
     const configure = await confirm(t('knowledge.setup.embedding'), t('knowledge.setup.modelUnavailableHint'), {
       type: 'warning', confirmText: t('knowledge.setup.manageEmbedding'), cancelText: t('common.cancel'),
     })
@@ -513,17 +536,17 @@ async function handleKbSave() {
     return
   }
 
-  if (dialogMode.value === 'create' && !dialogForm.embeddingModelId) {
-    toast.warning(t('knowledge.page.selectModelWarning'))
-    return
-  }
   if (modelsState.value !== 'loaded') {
     toast.warning(t('knowledge.setup.modelsLoadFailed'))
     return
   }
+  // 不选模型 = 「仅关键词」模式（后端跳过向量化、检索只用 FTS），允许提交；
+  // 但**选了**就必须可用，否则建出来是个永远搜不到语义的库。
   const originalKb = store.knowledgeBases.find(kb => kb.id === dialogForm.id)
-  const assigningModel = dialogMode.value === 'create' || dialogForm.embeddingModelId !== originalKb?.embeddingModelId
-  if (assigningModel && dialogEmbedding.value.status !== 'configured') {
+  const assigningModel = dialogMode.value === 'create'
+    ? !!dialogForm.embeddingModelId
+    : dialogForm.embeddingModelId !== originalKb?.embeddingModelId
+  if (assigningModel && dialogForm.embeddingModelId && dialogEmbedding.value.status !== 'configured') {
     toast.warning(t('knowledge.setup.modelUnavailableHint'))
     return
   }

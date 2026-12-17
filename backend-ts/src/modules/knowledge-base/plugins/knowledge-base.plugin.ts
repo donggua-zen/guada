@@ -9,6 +9,7 @@ import { KBFileRepository } from "../kb-file.repository";
 import { KBChunkRepository } from "../kb-chunk.repository";
 import { KbSearchService } from "../kb-search.service";
 import { EmbeddingService } from "../embedding.service";
+import { resolveQueryEmbedding } from "../kb-search-mode";
 import { KbFileService } from "../kb-file.service";
 import { PluginApi } from "../../plugins/api/plugin-api";
 import langZh from "./knowledge-base.lang.zh.json";
@@ -74,24 +75,26 @@ export class KnowledgeBasePlugin extends PluginBase {
         const kb = await this.kbMetaStore.getKb(knowledge_base_id);
         if (!kb) throw new Error("Knowledge base not found");
 
-        // 获取向量模型配置
-        const model = this.providerStore.findModel(kb.embeddingModelId);
-        if (!model) {
-          throw new Error(`Embedding model not found: ${kb.embeddingModelId}`);
-        }
-
         // 构建过滤条件
         const filterOptions = filter_file_id
           ? { itemId: filter_file_id }
           : undefined;
 
-        // 获取查询文本的向量
-        const queryEmbedding = await this.embeddingService.getEmbedding(
-          query,
-          model.provider.apiUrl || "",
-          model.provider.apiKey || "",
-          model.modelName,
-        );
+        // 取查询向量；库未配模型或取向量失败都**降级为关键词检索**（不再抛错）。
+        // 语义是增强项，关键词是底线——工具侧抛错会让 Agent 直接放弃这次检索。
+        const { embedding: queryEmbedding, reason: degradedReason } =
+          await resolveQueryEmbedding({
+            kb,
+            query,
+            findModel: (id) => this.providerStore.findModel(id),
+            embed: (text, apiUrl, apiKey, modelName) =>
+              this.embeddingService.getEmbedding(text, apiUrl, apiKey, modelName),
+            onError: (error) => {
+              this.logger.warn(
+                `kb_search 取向量失败，本次仅用关键词：${(error as any)?.message || error}`,
+              );
+            },
+          });
 
         // 融合权重读知识库配置（此前硬编码 0.6/0.4，与 REST 的 0.3/0.7 分叉，
         // 同一次检索走 UI 与走 Agent 排序不同）。默认值见 kb-meta.store 的 DEFAULT_*_WEIGHT。
@@ -111,8 +114,15 @@ export class KnowledgeBasePlugin extends PluginBase {
           filterOptions,
         );
 
+        // Agent 必须知道这次只有关键词命中，否则会把"没搜到"归因为内容不存在
+        const degradedNote = degradedReason
+          ? degradedReason === "no-model"
+            ? "\n\n[semantic search unavailable: this knowledge base has no embedding model, results are keyword-only]"
+            : "\n\n[semantic search unavailable: embedding request failed, results are keyword-only]"
+          : "";
+
         if (results.length === 0) {
-          return `No results found for: "${query}"`;
+          return `No results found for: "${query}"${degradedNote}`;
         }
 
         const parts: string[] = [];
@@ -131,7 +141,7 @@ export class KnowledgeBasePlugin extends PluginBase {
           );
           parts.push(result.content || "");
         });
-        return parts.join("\n\n");
+        return parts.join("\n\n") + degradedNote;
       },
       display: {
         actionType: "kb_search",
