@@ -90,6 +90,11 @@ export type DomainEvent =
   | {
       type: "user/message";
       seq: number;
+      /**
+       * 事件落盘时间（Unix 毫秒）。**消息的真实写入时间**：折叠时下放到
+       * bundle/块上的 createdAt，历史重放（打开/刷新/load-more）不得用拉取时刻替代。
+       */
+      time?: number;
       data: {
         messageId: string;
         kind?: "user" | "model";
@@ -111,6 +116,11 @@ export type DomainEvent =
   | {
       type: "assistant/message";
       seq: number;
+      /**
+       * 事件落盘时间（Unix 毫秒）。**该次模型产出的完成时间**：折叠时下放到块的
+       * createdAt（回合页脚展示的消息时间），与 user/message.time 同一语义。
+       */
+      time?: number;
       data: {
         messageId: string;
         content: ContentBlock[];

@@ -253,13 +253,30 @@ function ensureBundle(
 }
 
 /**
+ * 事件落盘时间（JSONL `BaseEvent.time`，Unix 毫秒）→ ISO 串。
+ * 缺失/非法一律 undefined：不伪造时间（旧事件确实没有这一刻的真相）。
+ */
+function eventTimeIso(time: number | undefined): string | undefined {
+  if (typeof time !== "number" || !Number.isFinite(time) || time <= 0) {
+    return undefined;
+  }
+  return new Date(time).toISOString();
+}
+
+/**
  * bundle 内定位/创建块：按 blockIndex 寻址（无 index → 该消息最后一块）。
  * block.id 为块级 contentId（block_end 回填）；messageId/role 为创建时一次性写入的
  * 不可变戳记（引用收集/展示过滤用，不参与流式更新；消息级可变元数据一律读 bundle）。
+ *
+ * createdAt 必须是**消息真实产生时间**：回放路径由调用方传事件的落盘时间
+ * （`BaseEvent.time`），live 路径缺省即本地收包时钟（此刻就是真实时间）。
+ * 若在此处一律用 `Date.now()`，load-more/重开整树重建会把所有历史消息的时间
+ * 刷成"拉取时刻"（用户看到的就是这个 bug）。
  */
 function ensureBlockInBundle(
   bundle: MessageBundle,
   index?: number,
+  createdAtIso?: string,
 ): TurnContent {
   const seq = bundle.blocks;
   if (index !== undefined) {
@@ -268,6 +285,7 @@ function ensureBlockInBundle(
   } else if (seq.length > 0) {
     return seq[seq.length - 1];
   }
+  const createdAt = createdAtIso ?? new Date().toISOString();
   const block = reactive<TurnContent>({
     id:
       index !== undefined
@@ -280,8 +298,8 @@ function ensureBlockInBundle(
     reasoningContent: null,
     additionalKwargs: [],
     metadata: {},
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    createdAt,
+    updatedAt: createdAt,
     thinkingStartedAt: null,
     thinkingDurationMs: null,
     state: { isStreaming: true, isThinking: false },
@@ -378,12 +396,16 @@ function resetThinkingInBundle(bundle: MessageBundle): void {
  */
 function messageToBundle(msg: WireMessage): MessageBundle {
   const blocks = messageToTurnContent(msg);
+  // 消息级时间下放到 bundle（用户气泡时间/ChatOutline 读这里，块级由
+  // messageToTurnContent 下放到各块）：后端 Unix ms → ISO，缺失不伪造。
+  const createdAt = eventTimeIso(msg.createdAt);
   return {
     messageId: msg.id,
     role: msg.role || "user",
     ...(msg.kind ? { kind: msg.kind } : {}),
     ...(msg.source ? { source: msg.source } : {}),
     metadata: msg.metadata ?? {},
+    ...(createdAt ? { createdAt } : {}),
     blocks,
   };
 }
@@ -566,6 +588,8 @@ function applyDomainEvent(
         source: data.userMessage?.source ?? data.source,
         kind: data.kind ?? "user",
         metadata: data.userMessage?.metadata ?? data.metadata ?? {},
+        // 真实写入时间 = 事件落盘时间（不是本次拉取时刻；load-more 重折不改变它）
+        createdAt: ev.time,
         content: [
           // P6：事件格式统一为 blocks（后端已废弃 content/files 平铺；旧事件经 rebuild 重建）
           ...(data.blocks ?? []),
@@ -589,12 +613,15 @@ function applyDomainEvent(
       // reasoning 时长这类"累加型"字段在重复应用时翻倍；metadata 合并而非整体替换。
       const bundle = existing ?? ensureBundle(turn, msgId, "assistant");
       bundle.metadata = { ...(bundle.metadata || {}), ...(data.metadata ?? {}) };
+      // 消息真实产生时间 = 本条事件的落盘时间（回放重折不改写已落盘时间）
+      const blockCreatedAt = eventTimeIso(ev.time);
+      if (blockCreatedAt && !bundle.createdAt) bundle.createdAt = blockCreatedAt;
       (data.content ?? []).forEach((block: ContentBlock, index: number) => {
         if (existing && Array.isArray(bundle.blocks)) {
           const dupIdx = bundle.blocks.findIndex((b) => b.blockIndex === index);
           if (dupIdx !== -1) bundle.blocks.splice(dupIdx, 1);
         }
-        const content = ensureBlockInBundle(bundle, index);
+        const content = ensureBlockInBundle(bundle, index, blockCreatedAt);
         applyCompleteBlock(content, block);
         content.state.isStreaming = false;
         content.state.isThinking = false;

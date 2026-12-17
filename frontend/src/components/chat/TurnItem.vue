@@ -744,12 +744,15 @@ const modelAvatarPath = computed(() => {
 const assistantTime = computed(() => {
   // 事件卡块不参与：回合首个块若是压缩卡/通知，时间会被它带偏
   const cache = activeContents.value.filter((c) => !isEventBlock(c));
-  if (cache.length === 0) {
+  // 取第一个带时间的块（通常就是首个块）：合成块/旧数据缺 createdAt 时不能连带
+  // 整条消息的时间一起空掉，更不能回退成"当前时间"
+  const stamped = cache.find((c) => !!c.createdAt);
+  if (!stamped) {
     return { firendly: '', full: '' };
   }
   return {
-    firendly: formatTime(cache[0]?.createdAt || '', 'friendly'),
-    full: formatTime(cache[0]?.createdAt || '', 'full'),
+    firendly: formatTime(stamped.createdAt || '', 'friendly'),
+    full: formatTime(stamped.createdAt || '', 'full'),
   };
 });
 

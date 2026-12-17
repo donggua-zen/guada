@@ -1673,6 +1673,101 @@ describe("工作时长秒表锚点", () => {
     expect(store.state.turns[0].state.startedAt).toBe(2500);
   });
 });
+
+// ── 消息时间：真实生成时间 ≠ 拉取时刻 ──
+// 打开会话 / 刷新 / load-more 都是"清树 + 按事件重折"。若折叠时用 Date.now() 给
+// bundle/块打 createdAt，历史消息的时间会整体刷成"这次拉取的时刻"（用户报的 bug：
+// 上滚加载更多后，所有消息时间都变成刚刚）。事实来源是 JSONL 每条事件自带的
+// BaseEvent.time——后端 replayer 也是用它作 message.createdAt，两条路径必须同源。
+describe("消息时间来自事件落盘时间（不是拉取时刻）", () => {
+  let store: ReturnType<typeof createStore>;
+  beforeEach(() => { store = createStore(); });
+
+  const T0 = 1_700_000_000_000;
+
+  /** 一页真实形状的领域事件：用户消息 T0+1s，模型产出 T0+60s */
+  function page(): any[] {
+    return [
+      { type: "turn/start", seq: 1, time: T0, data: { turnId: "T1", modelName: "m1" } },
+      {
+        type: "user/message",
+        seq: 2,
+        time: T0 + 1000,
+        data: { messageId: "T1_u", kind: "user", blocks: [{ type: "text", text: "hi" }], metadata: {} },
+      },
+      {
+        type: "assistant/message",
+        seq: 3,
+        time: T0 + 60_000,
+        data: { messageId: "T1_a", content: [{ type: "text", text: "answer" }], metadata: {} },
+      },
+      {
+        type: "turn/finish",
+        seq: 4,
+        data: { turnId: "T1", finishReason: "stop", totalDurationMs: 60_000 },
+      },
+    ];
+  }
+
+  it("user/message: bundle 与块的时间都是事件落盘时间", () => {
+    foldEvents(store as any, "s1", page());
+    const u = bundleOf(store.state.turns[0], "T1_u");
+    const expected = new Date(T0 + 1000).toISOString();
+    expect(u.createdAt).toBe(expected);
+    expect(u.blocks[0].createdAt).toBe(expected);
+  });
+
+  it("assistant/message: 块时间 = 该次产出的完成时间", () => {
+    foldEvents(store as any, "s1", page());
+    const a = bundleOf(store.state.turns[0], "T1_a");
+    const expected = new Date(T0 + 60_000).toISOString();
+    expect(a.createdAt).toBe(expected);
+    expect(a.blocks[0].createdAt).toBe(expected);
+  });
+
+  it("load-more 重折不把已落盘时间改写成本次拉取时刻", () => {
+    foldEvents(store as any, "s1", page());
+    const first = bundleOf(store.state.turns[0], "T1_a").blocks[0].createdAt;
+    // 重折 = 上滚加载更多：整树重建 + 同一批事件再来一遍
+    foldEvents(store as any, "s1", page(), "load-more");
+    const second = bundleOf(store.state.turns[0], "T1_a").blocks[0].createdAt;
+    expect(second).toBe(first);
+    expect(second).toBe(new Date(T0 + 60_000).toISOString());
+  });
+
+  it("旧事件没有 time: 不伪造，回落本地时钟（仍可展示）", () => {
+    const before = Date.now();
+    foldEvents(store as any, "s1", [
+      { type: "turn/start", seq: 1, data: { turnId: "T1" } },
+      {
+        type: "assistant/message",
+        seq: 2,
+        data: { messageId: "T1_a", content: [{ type: "text", text: "answer" }], metadata: {} },
+      },
+    ] as any);
+    const createdAt = bundleOf(store.state.turns[0], "T1_a").blocks[0].createdAt;
+    expect(Date.parse(createdAt)).toBeGreaterThanOrEqual(before);
+    expect(Date.parse(createdAt)).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("live user_message: bundle 取消息自带的 createdAt", () => {
+    applyLiveChunk(store as any, "s1", {
+      type: "user_message",
+      turnId: "T1",
+      userMessage: {
+        id: "m1",
+        role: "user",
+        kind: "user",
+        metadata: {},
+        createdAt: T0,
+        content: [{ type: "text", text: "hi" }],
+      },
+    } as any);
+    const u = bundleOf(store.state.turns[0], "m1");
+    expect(u.createdAt).toBe(new Date(T0).toISOString());
+    expect(u.blocks[0].createdAt).toBe(new Date(T0).toISOString());
+  });
+});
 describe("持久化的瞬态帧重放（turn/retry · context/window_changed）", () => {
   // 本 describe 在上一个 describe 作用域之外：需要自行建 store（原 describe 的 beforeEach 不外溢）
   let store: ReturnType<typeof createStore>;
