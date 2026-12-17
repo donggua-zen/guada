@@ -103,6 +103,24 @@ describe('ChunkingService 结构保真', () => {
     ])('%s → %s', (ext, expected) => {
       expect(chunkKindForExtension(ext as any)).toBe(expected);
     });
+
+    it('显式传入的 kind 覆盖扩展名推断（解析器声明优先）', async () => {
+      // Excel 的扩展名在映射表里只能保守地落成 prose，但解析器产出的其实是 Markdown。
+      // 真实链路由 file-parser 的 ParsedFileResult.chunkKind 声明（见 file-parser spec）。
+      const text = '## Sheet: 数据\n\n| a | b |\n| --- | --- |\n| 1 | 2 |';
+
+      const declared = await service.chunkText(text, {
+        kind: 'markdown',
+        fileExtension: 'xlsx',
+      });
+      const fallback = await service.chunkText(text, { fileExtension: 'xlsx' });
+
+      expect(declared[0].metadata.strategy).toBe('md-heading-v2');
+      expect(fallback[0].metadata.strategy).toBe('sentence-v2');
+      // 声明为 markdown 后表格结构保住（换行不被折叠成空格）
+      expect(declared[0].content).toContain('| 1 | 2 |');
+      expect(declared[0].content.split('\n').length).toBeGreaterThan(1);
+    });
   });
 
   // ===========================================================================

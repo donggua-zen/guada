@@ -3,6 +3,23 @@
 import { FileParserService } from '../../src/modules/knowledge-base/file-parser.service';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as os from 'os';
+
+// read-excel-file 只负责把二进制读成 Sheet[]，这里用 mock 提供确定性的 Sheet 数据，
+// 从而验证"解析器为 Excel 声明 chunkKind=markdown"这条接线（不需要真实 xlsx 文件）。
+jest.mock('read-excel-file/node', () => ({
+  __esModule: true,
+  default: jest.fn(async () => [
+    {
+      sheet: '数据',
+      data: [
+        ['name', 'value'],
+        ['alpha', '1'],
+        ['beta', '2'],
+      ],
+    },
+  ]),
+}));
 
 // ---- Mock OcrService ----
 const mockOcrService = {
@@ -83,6 +100,29 @@ describe('FileParserService', () => {
 
       expect(result.text).toContain('中英文混合内容');
       expect(result.text).toContain('Hello World');
+    });
+
+    it('Excel：产出 Markdown 并声明 chunkKind=markdown', async () => {
+      // 这条接线是"表格换行不被折叠成空格"的前提：扩展名 xlsx 在分块侧只能判成 prose，
+      // 必须由解析器声明真实形态（见 chunking.service 的类型分流与上界硬闸）。
+      const filePath = path.join(os.tmpdir(), `kb-parser-${Date.now()}.xlsx`);
+      await fs.promises.writeFile(filePath, Buffer.from('dummy-xlsx-bytes'));
+      try {
+        const result = await service.parseFile(filePath);
+
+        expect(result.chunkKind).toBe('markdown');
+        expect(result.pages).toHaveLength(1);
+        expect(result.pages[0].text).toContain('## Sheet: 数据');
+        expect(result.pages[0].text).toContain('| --- | --- |');
+        expect(result.pages[0].text).toContain('| alpha | 1 |');
+      } finally {
+        await fs.promises.unlink(filePath).catch(() => undefined);
+      }
+    });
+
+    it('未声明的格式（txt）不设 chunkKind，交回扩展名推断', async () => {
+      const result = await service.parseFile(path.join(fixturesDir, 'sample-text.txt'));
+      expect(result.chunkKind).toBeUndefined();
     });
 
     it('解析不存在的文件应抛异常', async () => {

@@ -4,6 +4,7 @@ import * as path from "path";
 import * as mammoth from "mammoth";
 import { OcrService } from "./ocr.service";
 import { PageEntry } from "./chunking.service";
+import type { ChunkKind } from "./chunking-kind.util";
 import type { FileProgressCallback } from "../../common/types/file-progress.types";
 
 /**
@@ -30,6 +31,17 @@ interface PdfParseResult {
 export interface ParsedFileResult {
   text: string;
   pages: PageEntry[];
+  /**
+   * 解析器声明的分块类型（**优先级高于扩展名推断**）。
+   *
+   * 为什么需要它：解析器才知道自己产出的是什么形态的文本。Excel 就是实例——
+   * `convertSheetToMarkdown` 产出的是 `## Sheet:` + Markdown 表格，而扩展名 `xlsx`
+   * 在 `chunking-kind.util` 里只能保守地归入 `prose`，于是换行被折叠成空格、
+   * 整张表塌成"一句话"，进一步还会产出上万 token 的单块（见 chunking.service 的硬闸）。
+   *
+   * 不声明时（pdf / docx / 图片 OCR / 纯文本等）继续按扩展名判定。
+   */
+  chunkKind?: ChunkKind;
 }
 
 @Injectable()
@@ -433,7 +445,9 @@ export class FileParserService {
       this.logger.debug(
         `Excel 文件解析成功，共 ${sheets.length} 个 Sheet，有效页数 ${pages.length}`,
       );
-      return { text: fullText, pages };
+      // 产出形态是 Markdown（`## Sheet: 名称` + 表格），交给 chunking 时必须声明，
+      // 否则扩展名 xlsx 会被判成 prose（折叠空白 + 按句切）
+      return { text: fullText, pages, chunkKind: "markdown" };
     } catch (error: any) {
       this.logger.error(`Excel 文件解析失败: ${error.message}`);
       throw new Error(`Excel parsing failed: ${error.message}`);

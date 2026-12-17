@@ -100,11 +100,14 @@ GuaDa 的知识库模块实现了完整的 **检索增强生成 (RAG)** 流程�
 PDF/DOCX/TXT/MD/Excel/PPT/图片 → file-parser.service 解析
     ↓
 按文件类型分块 → chunking.service
+    ├─ 类型来源：解析器可声明（Excel → markdown），否则按扩展名推断
     ├─ markdown：按 ATX 标题切分，每块带标题路径前缀
     ├─ code    ：按空行分隔的代码块聚合，不切在块内部
     ├─ table   ：按行分组，每组重复表头
     ├─ prose   ：按句子边界切分（txt 等）
     ├─ Token 上限（chunkMaxSize，可配置）
+    ├─ 超长块硬切：任何超过上限的块按「换行 → 句末标点 → 空格」回退硬切，
+    │  保证 metadata.tokenCount ≤ chunkMaxSize + chunkOverlapSize
     ├─ 重叠窗口（chunkOverlapSize）保留上下文连贯性
     └─ 尾部碎片块合并（chunkMinSize）
     ↓

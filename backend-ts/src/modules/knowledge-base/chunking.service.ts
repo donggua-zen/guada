@@ -13,7 +13,17 @@
  * | `table` | 保留换行/缩进，**不**归一化 | 行分组，每组重复表头 |
  * | `prose` | 折叠空白 + 压缩重复标点（沿用原行为） | 句子边界 |
  *
- * 所有类型共用：Token 计数（`TokenizerService`）、重叠窗口、U+FFFD 清理、尾块合并。
+ * 所有类型共用：Token 计数（`TokenizerService`）、重叠窗口、U+FFFD 清理、尾块合并、
+ * **单块 token 上界硬切**（见 `hardSplit`）。
+ *
+ * ## 不变式（可断言，勿破坏）
+ *
+ * `metadata.tokenCount ≤ chunkSize + overlapSize`
+ *
+ * 前项由最后一道闸保证（任何超过 `chunkSize` 的正文在此被硬切），后项是重叠前缀的上限。
+ * 这条不变式不是装饰：单块超过嵌入模型的输入上限会让整个文件处理失败（400 不可重试），
+ * 而在此之前四个切分器都只在"找得到切点"时工作——无句末标点的长段落、压缩成一行的
+ * 代码/JSON、单个超宽单元格都会原样产出上万 token 的单块。
  *
  * 检索口径**不受类型影响**：FTS 侧统一走 `kb-tokenizer` 的 jieba 分词，
  * 所以改这里的分类不会让检索行为漂移。
@@ -46,6 +56,14 @@ export interface ChunkResult {
     chunkSize: number; // 原始内容长度（字符数）
     tokenCount: number; // Token 数量
     strategy: string; // 分块策略（带版本，见 chunking-kind.util）
+    /**
+     * 该块是"上界硬切"的产物（切分器找不到自然切点时兜底切出来的）。
+     *
+     * 只在为真时出现，健康分块的 metadata 形状不变。**不落库**——`chunk.metadata_json`
+     * 只取 fileId/knowledgeBaseId/fileName/overlapLength/strategy，目前没有消费方。
+     * 保留它是为了让调用方（测试、离线诊断）能区分"自然切分"与"兜底硬切"。
+     */
+    hardSplit?: boolean;
   };
 }
 
@@ -77,6 +95,17 @@ const DEFAULT_MODEL = "default";
 const DEFAULT_CHUNK_SIZE = 1000;
 const DEFAULT_OVERLAP_SIZE = 100;
 const DEFAULT_CHUNK_MIN_SIZE = 50;
+
+/**
+ * 上界硬切：切点向自然边界回退的最大幅度（占片长比例）
+ */
+const HARD_SPLIT_BOUNDARY_RATIO = 0.15;
+
+/**
+ * 上界硬切的自然边界优先级（靠前的优先）。
+ * 换行最能保住结构，句末/分句标点次之，空格只是「不要切在词中间」的兜底。
+ */
+const HARD_SPLIT_BOUNDARIES = ["\n", "。！？.!?；;，,、", " \t"];
 
 @Injectable()
 export class ChunkingService {
@@ -197,6 +226,16 @@ export class ChunkingService {
       finalOptions.chunkMinSize!,
     );
 
+    // 最后一道闸：任何超过 chunkSize 的块在此硬切。
+    // 必须放在尾块合并**之后**（合并可能把两块拼到超限），重叠逻辑**之前**
+    // （重叠是给正文加前缀，这里管的是正文本身）。
+    const enforced = await this.enforceMaxChunkSize(
+      rawChunks,
+      finalOptions.chunkSize!,
+    );
+    rawChunks = enforced.map((c) => c.text);
+    const hardSplitFlags = enforced.map((c) => c.hardSplit);
+
     // 对连续文档统一应用重叠逻辑
     const result: ChunkResult[] = [];
     let prevTokensList: number[] | null = null;
@@ -228,9 +267,11 @@ export class ChunkingService {
         } else {
           const fullEmbeddingContent = overlapText + content;
           overlapLength = overlapTokenIds.length;
-          tokenCount = await this.countTokens(fullEmbeddingContent);
           // 清理拼接处可能因 token 边界产生的替换字符
           finalContent = fullEmbeddingContent.replace(/\uFFFD/g, "");
+          // 计数基于**清理后**的正文：否则 tokenCount 会略高于实际内容，
+          // 而「≤ chunkSize + overlapSize」这条不变式正是靠它断言
+          tokenCount = await this.countTokens(finalContent);
         }
       }
 
@@ -246,6 +287,8 @@ export class ChunkingService {
           chunkSize: finalContent.length,
           tokenCount,
           strategy: strategyTag,
+          // 只在为真时出现：健康分块的 metadata 形状保持不变
+          ...(hardSplitFlags[idx] ? { hardSplit: true } : {}),
         },
       };
 
@@ -438,8 +481,16 @@ export class ChunkingService {
         out.push(full);
         continue;
       }
-      // 超限：按空行段落累加，每块仍带标题路径
-      const parts = await this.splitByParagraphs(bodyText, options);
+      // 超限：按空行段落累加，每块仍带标题路径。
+      // 预算要**先扣掉前缀**：前缀是切分之后才拼上去的，不扣会让每个部件都超限
+      // 一个前缀的量，随后被上界硬闸逐个切碎（大文件上表现为块数凭空多出一截）。
+      const prefixTokens = section.path
+        ? await this.countTokens(section.path)
+        : 0;
+      const parts = await this.splitByParagraphs(bodyText, {
+        ...options,
+        chunkSize: Math.max(1, options.chunkSize! - prefixTokens),
+      });
       for (const part of parts) {
         out.push(section.path ? `${section.path}\n${part}` : part);
       }
@@ -628,5 +679,222 @@ export class ChunkingService {
     out.pop();
     out[out.length - 1] = `${out[out.length - 1]}\n${tail}`;
     return out;
+  }
+
+  // ==========================================================================
+  // 上界硬闸（所有类型共用）
+  // ==========================================================================
+
+  /**
+   * 把所有超过 `limit` 的块硬切到 `limit` 以内。
+   *
+   * ## 为什么是"最后一道闸"而不是给每个切分器打补丁
+   *
+   * prose 按句、code 按空行块、table 按行、markdown 按标题——四个切分器都只在
+   * **找得到自然切点**时才工作。真实语料里存在找不到切点的输入：无句末标点的长段落、
+   * 压缩成一行的代码/JSON、单个超宽单元格。逐个打补丁会漏掉将来新增的第五种类型，
+   * 所以把不变式收在一处：任何进入结果集的块，正文都 ≤ `chunkSize`。
+   *
+   * 健康数据不会被这条闸碰到（`countTokens ≤ limit` 直接透传），所以它对既有行为
+   * 是零影响——只有病态输入才会走到 `hardSplit`。
+   */
+  private async enforceMaxChunkSize(
+    chunks: string[],
+    limit: number,
+  ): Promise<Array<{ text: string; hardSplit: boolean }>> {
+    const out: Array<{ text: string; hardSplit: boolean }> = [];
+    if (chunks.length === 0) return out;
+    if (limit <= 0) return chunks.map((text) => ({ text, hardSplit: false }));
+
+    let affected = 0;
+    let extraParts = 0;
+
+    for (const chunk of chunks) {
+      // 快路径：字符数不超过 limit ⟹ token 数更不会超（每个 token 至少覆盖 1 个字符）。
+      // 这条短路不只是省时间——tiktoken 对"单条无分隔的长同质串"（如 'x'×100k）是
+      // 二次复杂度，能少算一次就少一次。
+      if (chunk.length <= limit) {
+        out.push({ text: chunk, hardSplit: false });
+        continue;
+      }
+      const chunkTokens = await this.countTokens(chunk);
+      if (chunkTokens <= limit) {
+        out.push({ text: chunk, hardSplit: false });
+        continue;
+      }
+      // 已算出的 total 直接传下去，避免对同一个超大块重复整体 tokenize
+      const parts = await this.hardSplit(chunk, limit, chunkTokens);
+      affected++;
+      extraParts += parts.length - 1;
+      for (const part of parts) out.push({ text: part, hardSplit: true });
+      this.logger.debug(
+        `超长分块已硬切：1 块 → ${parts.length} 块（limit=${limit} token）`,
+      );
+    }
+
+    if (affected > 0) {
+      // 汇总成一条 warn。出现它说明库里有"找不到自然切点"的内容；也说明**如果没有
+      // 这道闸**，这个文件会因为单块超过嵌入模型输入上限而整体处理失败。
+      this.logger.warn(
+        `检测到 ${affected} 个超长分块，已硬切为额外 ${extraParts} 块（limit=${limit} token）。` +
+          `常见来源：压缩成单行的代码/JSON、无句末标点的长段落、超宽表格单元格。`,
+      );
+    }
+    return out;
+  }
+
+  /**
+   * 把一段文本切成若干片，每片 token 数 ≤ `limit`。
+   *
+   * ## 两个刻意的取舍
+   *
+   * 1. **均分而不是"切满 + 尾巴"**：1001 token 的块若按"最大前缀"切，会得到
+   *    `[1000, 1]`——多付一次嵌入调用，却几乎没有检索价值。这里先算出需要几片，
+   *    再按 `ceil(total / parts)` 均分。
+   * 2. **游标推进而不是递归切片**：每次 `slice` 只覆盖本片范围（外加一个小的边界窗口），
+   *    不会反复复制剩余全文，否则超大输入会退化成 O(n²)。
+   *
+   * 切点优先落在自然边界上（换行 > 句末标点 > 空格），退让幅度不超过片长的 15%——
+   * 宁可接受词中切分，也不要为了对齐边界而产出碎片块。
+   */
+  private async hardSplit(
+    text: string,
+    limit: number,
+    knownTotal?: number,
+  ): Promise<string[]> {
+    if (!text) return [];
+    if (limit <= 0) return [text];
+
+    const total = knownTotal ?? (await this.countTokens(text));
+    if (total <= limit) return [text];
+
+    // chars/token 的初值由本篇文本实测得出（不用固定常数：纯 CJK 约 1.5 字符/token，
+    // 纯 ASCII 压缩串可能 1 字符/token，差 4 倍以上会让探测窗口整体偏大）。
+    // 每切出一片后再按实际切长修正，让二分起点始终贴着答案。
+    const state = {
+      charsPerToken: Math.max(1, text.length / Math.max(1, total)),
+    };
+
+    const out: string[] = [];
+    let start = 0;
+    let remaining = total;
+
+    while (start < text.length) {
+      // 尾巴已经放得下 → 它就是最后一片
+      if (remaining <= limit) {
+        out.push(text.slice(start));
+        break;
+      }
+
+      // 均分而不是"切满 + 尾巴"：避免 1001 token 的块被切成 [1000, 1]
+      const parts = Math.ceil(remaining / limit);
+      const target = Math.max(1, Math.ceil(remaining / parts)); // ≤ limit
+
+      let emitted = 0;
+      for (let i = 0; i < parts - 1 && start < text.length; i++) {
+        const cut = await this.findHardCut(text, start, target, state);
+        out.push(text.slice(start, cut));
+        start = cut;
+        emitted++;
+      }
+
+      // 逐片按自然边界回退会让实际切长偏短，尾巴可能仍超限 → 回到外层再均分一轮。
+      // 用循环而不是递归：`findHardCut` 保证每次前进，所以外层最多迭代
+      // "片数" 次，不会在极端配置（limit 极小时单字符就超）下把调用栈压穿。
+      if (emitted === 0) {
+        // 不可达（remaining > limit ⟹ parts ≥ 2）；留作防御，避免将来改动引入死循环
+        out.push(text.slice(start));
+        break;
+      }
+      remaining = start < text.length ? await this.countTokens(text.slice(start)) : 0;
+    }
+
+    return out;
+  }
+
+  /**
+   * 在 `[start, text.length)` 内找最靠后的、token 数 ≤ `target` 的切点。
+   *
+   * 先用「本片文本实测的 chars/token × target」估一个字符上界（放不下就倍增），
+   * 再在区间内二分。这样每次 tokenize 的输入都与 `target` 同阶，而不是与剩余全文同阶
+   * ——否则纯粹由重复字符组成的语料（'x'×120k）会把探测窗口放大一个数量级。
+   */
+  private async findHardCut(
+    text: string,
+    start: number,
+    target: number,
+    state: { charsPerToken: number },
+  ): Promise<number> {
+    const end = text.length;
+
+    // 1 token 至少占 1 个字符，故窗口不小于 target
+    const guess = Math.max(target, Math.ceil(target * state.charsPerToken * 1.5));
+
+    let lo = start; // 已知 count(text[start..lo]) ≤ target（空串恒为 0）
+    let hi = Math.min(end, start + guess);
+    let hiTokens = await this.countTokens(text.slice(start, hi));
+
+    // 上界放不下就倍增，直到放得下或到末尾
+    while (hiTokens <= target && hi < end) {
+      lo = hi;
+      hi = Math.min(end, start + (hi - start) * 2);
+      hiTokens = await this.countTokens(text.slice(start, hi));
+    }
+
+    // 剩余全文都放得下 → 整段作为最后一片
+    if (hiTokens <= target) return end;
+
+    // 二分：count(lo) ≤ target < count(hi)
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      const midTokens = await this.countTokens(text.slice(start, mid));
+      if (midTokens <= target) lo = mid;
+      else hi = mid;
+    }
+
+    // lo === start 意味着单个字符就超了 target（只可能出现在 limit 极小时）：
+    // 强制前进一个字符，保证不死循环。
+    const cut = lo > start ? lo : start + 1;
+
+    // 用实测切长修正 chars/token（只影响下一片的探测起点，不影响正确性）
+    state.charsPerToken = Math.max(1, (cut - start) / Math.max(1, target));
+
+    return this.alignToBoundary(text, start, cut);
+  }
+
+  /**
+   * 把切点向自然边界回退。只允许回退到片长的 85% 以上，避免切出碎片块。
+   * 回退只会减少 token 数，不会破坏 `≤ target`。
+   */
+  private alignToBoundary(text: string, start: number, cut: number): number {
+    const minCut = start + 1;
+    const window = Math.max(
+      20,
+      Math.floor((cut - start) * HARD_SPLIT_BOUNDARY_RATIO),
+    );
+    const from = Math.max(minCut, cut - window);
+
+    let result = cut;
+    for (const boundary of HARD_SPLIT_BOUNDARIES) {
+      let hit = -1;
+      for (let i = cut - 1; i >= from; i--) {
+        if (boundary.includes(text[i])) {
+          // 含边界字符本身：否则换行会被留在下一片的开头
+          hit = i + 1;
+          break;
+        }
+      }
+      if (hit >= 0) {
+        result = hit;
+        break;
+      }
+    }
+
+    // 不要把一个 UTF-16 代理对切成两半（emoji 等会变成孤立代理项）：宁可少切一个字符
+    if (result > minCut) {
+      const code = text.charCodeAt(result - 1);
+      if (code >= 0xd800 && code <= 0xdbff) result -= 1;
+    }
+    return Math.max(minCut, result);
   }
 }

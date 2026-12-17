@@ -646,7 +646,9 @@ export class KbFileService implements OnModuleInit {
           overlapSize: kb.chunkOverlapSize,
           // chunkMinSize 此前只被读写、从未被消费；现在用于合并尾部碎片块
           chunkMinSize: kb.chunkMinSize,
-          // 扩展名决定分块类型（markdown 按标题、code 按空行块、table 按行分组）
+          // 解析器声明的类型优先（Excel 产出的是 Markdown，而非扩展名暗示的散文）；
+          // 未声明时由扩展名推断（markdown 按标题、code 按空行块、table 按行分组）
+          kind: parseResult.chunkKind,
           fileExtension: fileRecord.fileExtension,
         },
       );
