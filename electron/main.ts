@@ -3273,6 +3273,25 @@ function setupIpcHandlers() {
     }
   });
 
+  // 写入图片到系统剪贴板。渲染层传 PNG/JPEG 字节；WebP 等格式由渲染层先转 PNG。
+  ipcMain.handle("clipboard-write-image", (_, data: Uint8Array | ArrayBuffer) => {
+    try {
+      const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+      if (!bytes.byteLength) {
+        return { success: false, error: "图片数据为空" };
+      }
+      const image = nativeImage.createFromBuffer(Buffer.from(bytes));
+      if (image.isEmpty()) {
+        return { success: false, error: "无法解析图片数据" };
+      }
+      clipboard.writeImage(image);
+      return { success: true };
+    } catch (error) {
+      console.error("[Main] 复制图片失败", error);
+      return { success: false, error: (error as Error).message };
+    }
+  });
+
   // 触发原生粘贴命令：等价于应用菜单里的 role: "paste"。
   // 会重新派发 DOM paste 事件，渲染进程的编辑器才能拿到 clipboardData.files（图片）。
   ipcMain.handle("clipboard-paste", (event) => {

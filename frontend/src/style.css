@@ -349,17 +349,17 @@
   --gd-md-divider: var(--gd-color-surface-border);
   --gd-md-list-marker: color-mix(in srgb, currentColor 40%, transparent);
 
-  /* 布局卡片：内容区圆角卡片 + 卡片外缝隙底色（默认同侧栏色，缝隙融入侧栏） */
-  --gd-layout-card-gap: 4px;
-  --gd-layout-card-radius: 6px;
+  /* 布局卡片：满铺卡面 + 左侧方向影（见 .content-card 的注释） */
+  --gd-layout-card-gap: 4px; /* 已废弃：卡片不再留缝隙，无消费方，勿新增依赖 */
+  --gd-layout-card-radius: 6px; /* 已废弃：卡片已无圆角，无消费方 */
   --gd-layout-card-border: var(--gd-color-border);
-  /* 内容卡阴影（实测运行中 Qoder getComputedStyle）：朝左的方向影，投进侧栏缝隙 */
+  /* 内容卡阴影（实测运行中 Qoder getComputedStyle）：朝左的方向影，压在侧栏右缘上 */
   --gd-layout-card-shadow: -4px 0 12px -8px rgba(0, 0, 0, 0.1);
   --gd-color-app-backdrop: var(--gd-color-sidebar-bg);
 
   /* 一个设备像素 = 多少 CSS px（JS 启动时写入 1/devicePixelRatio，缺省 1px = 100% 缩放）。
-     只用于把关键边界吸附到设备像素网格（当前消费方：.content-card 的底边距），
-     不参与任何视觉尺寸。见 utils/devicePixelGrid.ts */
+     原用于把卡片底边距吸附到设备像素网格；卡片满铺后已无消费方，
+     保留仅为兼容 utils/devicePixelGrid.ts 的写入，不参与任何视觉尺寸。 */
   --gd-device-px: 1px;
 
   /* --gd-color-gray-50: #f9fafb;
@@ -706,71 +706,39 @@ html {
   background: var(--gd-color-app-backdrop) !important;
 }
 
-/* 内容区卡片：小边距圆角卡片，缝隙透出 --gd-color-app-backdrop（默认同侧栏色）。
-   方向化边距：左/右/下各 4px（左缝与侧栏同色，展开时视觉融入侧栏；收起侧栏时
-   防止卡片贴住左窗沿）；Electron-Windows 顶部为 0（标题栏行已提供分隔），
-   Web/Mac 顶部留缝防吸顶。
-   父容器是 block，h-full 与 margin 叠加会溢出，故高度用 calc 扣除纵向边距。
+/* 内容区卡片：满铺卡面——四边没有外边距、任何平台都没有圆角，右/下直接贴窗口
+   （或视口）边缘，只保留左侧方向影与 1px 左分隔线（左缘紧邻侧栏，需要区分）。
+   圆角已全部取消：贴边的四角本来要被窗口裁切，留圆角只会出现半像素缺口。
 
-   边框不占布局、底边距按设备像素吸附（两条都与"底部半行泄漏"有关，见
-   docs/输入区底部泄漏与sticky抖动-亚像素专项留档.md）：
-   1) 边框画在 ::after 环里而不是 border：1px 边框在 125%/150% 缩放下宽 1.25/1.5 个
-      设备像素，会把卡片**内边**推到设备像素之间。窗口 CSS 高本身是小数（物理 ÷ dpr），
-      视口底边却是设备整数，所以只要"卡片底边 → 视口底边"的偏移是设备像素整数倍，
-      卡片内边（= 消息滚动口底边 = 输入区 sticky 底边）就落在设备网格上：
-      滚动内容被裁在整数边界、输入区遮罩也盖到整数边界 → 不存在"半行"，泄漏不可能发生。
-   2) --gd-device-px（= 1/dpr，JS 写一次）把 4px 底边距往上抬到设备网格上，
-      于是任意缩放（含 110% 这类没有整数倍关系的档）都成立；不支持 round() 的引擎
-      退回设计值 4px，那时 100/125/150/175/200%（都是 25% 的整数倍，4×dpr 为整数）
-      仍然落在网格上。 */
+   左线用真实 border-left，不再用 ::after 覆盖环：border 属于卡片自身的装饰层，
+   永远画在内容**之下**，页面内的弹窗 / iframe / 浮层不会被这条线压到。
+   （旧做法是 z-index:40 的 ::after 环，为的是压住输入区底部的实色遮罩；满铺之后
+   "卡片底边 = 视口边"，那条遮罩不再需要被压住，环只剩"线压在所有内容之上"的副作用。）
+
+   满铺还顺手消掉一个历史包袱：底边距归零后"卡片底边 → 视口底边"的偏移恒为 0，
+   天然落在设备整数上，docs/输入区底部泄漏与sticky抖动-亚像素专项留档.md 里
+   那套 4px 缝隙 + 设备像素吸附（--card-bottom-gap / --gd-device-px）不再需要。
+   变量与 utils/devicePixelGrid.ts 暂留但已无消费方，不要在这里重新引入依赖。 */
 .content-card {
   position: relative;
   z-index: 1;
-  margin: 0 var(--gd-layout-card-gap) var(--gd-layout-card-gap);
-  height: calc(100% - var(--gd-layout-card-gap));
-  border-radius: var(--gd-layout-card-radius);
+  margin: 0;
+  height: 100%;
+  border-left: 1px solid var(--gd-layout-card-border);
+  border-radius: 0;
   box-shadow: var(--gd-layout-card-shadow);
   transition: box-shadow 0.3s ease;
 }
 
-@supports (width: round(up, 1px, 1px)) {
-  .content-card {
-    --card-bottom-gap: round(up, var(--gd-layout-card-gap), var(--gd-device-px));
-    margin-bottom: var(--card-bottom-gap);
-    height: calc(100% - var(--card-bottom-gap));
-  }
-}
-
-/* 卡片边框：::after 覆盖环（不占布局，替代 border）。
-   必须画在内容之上（输入区 z-30 / 概览 z-20 / 覆盖层更低），否则输入区底部的实色遮罩
-   会把中段边框盖掉、线看起来是断的；pointer-events:none 保证不挡点击。 */
-.content-card::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border: 1px solid var(--gd-layout-card-border);
-  border-radius: inherit;
-  pointer-events: none;
-  z-index: 40;
-}
-
-/* 侧栏收起后卡片左侧无相邻面板，方向影失去意义，直接去掉（边框保留） */
+/* 侧栏收起后卡片左缘即窗口左缘：左线压在窗口边上，一并去掉 */
 .content-card.sidebar-collapsed {
+  border-left: none;
   box-shadow: none;
 }
 
-/* 顶部留缝时高度同时扣掉吸附后的底边距（--card-bottom-gap 未定义时回退设计值） */
-html:not(.platform-win) .content-card {
-  margin-top: var(--gd-layout-card-gap);
-  height: calc(100% - var(--gd-layout-card-gap) - var(--card-bottom-gap, var(--gd-layout-card-gap)));
-}
-
-/* Windows：自绘窗口按钮在面板首行内参与布局，卡片只留设计间隙，不独占标题栏行。
-   Linux 继续原布局；以主布局类门控，不影响登录/启动页面。 */
-.windows-integrated-titlebar .content-card {
-  margin-top: var(--gd-layout-card-gap);
-  height: calc(100% - var(--gd-layout-card-gap) - var(--card-bottom-gap, var(--gd-layout-card-gap)));
-}
+/* 注：卡片满铺后不再为任何平台补顶部间隙——原先这里给 .windows-integrated-titlebar
+   加的 4px 会让侧栏 TitlebarLeftPanel(h-10) 与卡片 PageHeader(h-10) 首行差 4px，
+   且卡片高度还得靠 calc 兜住，已一并删除。 */
 
 /* Windows 标题行采用统一紧凑规格；只作用于宿主按钮，不缩放文字或整个面板。
    图标统一 16px，命中盒 28px；下拉箭头保留窄盒。 */
@@ -799,24 +767,11 @@ html:not(.platform-win) .content-card {
   margin-right: 2px;
 }
 
-/* macOS：窗口圆角由系统以连续曲率（squircle）绘制，CSS border-radius 的圆弧无法贴合；
-   4px 缝隙 + 6px 圆角会让内容卡片的上/右/下角与窗口角错位。这里取消卡片的外边距、圆角、
-   外阴影与整圈描边，让内容满铺到窗口边缘，由系统裁剪出与窗口一致的圆角；
-   侧栏与内容底色接近（浅 #f6f6f6/#fdfdfd、深 #1f1f1f/#222），仅保留 1px 左分隔线。
-   本规则必须排在 html:not(.platform-win) 之后——两者特异度相同，靠源码顺序取胜。 */
+/* macOS：窗口圆角由系统以连续曲率（squircle）绘制，自己画的圆角在窗口角处会错位；
+   卡片已全局无圆角，这里只再去掉方向影（mac 侧栏与内容底色接近：
+   浅 #f6f6f6/#fdfdfd、深 #1f1f1f/#222），收边交给系统，仅留 1px 左分隔线。 */
 html.platform-mac .content-card {
-  margin: 0;
-  height: 100%;
-  border-radius: 0;
   box-shadow: none;
-}
-html.platform-mac .content-card::after {
-  border: none;
-  border-left: 1px solid var(--gd-layout-card-border);
-}
-/* 侧栏收起后卡片左缘即窗口左缘，左分隔线失去意义 */
-html.platform-mac .content-card.sidebar-collapsed::after {
-  display: none;
 }
 
 #app {
@@ -1314,18 +1269,10 @@ html.mobile.touch .tool-btn::after {
   inset: -8px;
 }
 
-/* 移动端内容卡片满铺（对齐 macOS 的处理）：Web 桌面版的 4px 卡片缝隙在手机上
-   只是一圈无用留白，去掉外边距/圆角/外阴影/描边，内容铺满视口。
-   必须排在 html:not(.platform-win) / html.platform-mac 之后（同特异度靠顺序取胜） */
+/* 移动端：满铺基础上再去掉左分隔线（左侧没有常驻侧栏，抽屉是浮层，
+   贴边的分隔线只是一条多余竖线） */
 html.mobile .content-card {
-  margin: 0;
-  height: 100%;
-  border-radius: 0;
-  box-shadow: none;
-}
-
-html.mobile .content-card::after {
-  border: none;
+  border-left: none;
 }
 
 /* ====================

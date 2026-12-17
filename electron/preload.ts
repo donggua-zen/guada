@@ -99,6 +99,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   clipboardIPC: {
     writeText: (text: string) => ipcRenderer.invoke('clipboard-write-text', text),
     readText: () => ipcRenderer.invoke('clipboard-read-text'),
+    writeImage: (data: Uint8Array | ArrayBuffer) =>
+      ipcRenderer.invoke('clipboard-write-image', data),
     // 触发原生粘贴命令：重新派发 DOM paste 事件，让编辑器统一处理图片/文件/长文本
     paste: () => ipcRenderer.invoke('clipboard-paste')
   },

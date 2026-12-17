@@ -171,6 +171,8 @@ export interface ElectronAPI {
   clipboardIPC: {
     writeText: (text: string) => Promise<{ success: boolean; error?: string }>
     readText: () => Promise<{ success: boolean; text?: string; error?: string }>
+    /** 写入图片字节到系统剪贴板 */
+    writeImage: (data: Uint8Array | ArrayBuffer) => Promise<{ success: boolean; error?: string }>
     /** 触发原生粘贴（重新派发 DOM paste 事件，含图片/文件） */
     paste: () => Promise<{ success: boolean; error?: string }>
   }

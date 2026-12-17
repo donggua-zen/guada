@@ -31,7 +31,7 @@
         <h3 class="text-sm font-semibold text-gray-900 dark:text-[#e8e9ed] mb-3">{{ t('settings.userSecurity.changePassword') }}</h3>
         <div class="rounded-xl border border-gray-200 dark:border-[#2e3035] bg-(--gd-color-surface) overflow-hidden">
           <div class="px-4 py-4">
-            <div class="max-w-128">
+            <div class="max-w-128 flex flex-col gap-4">
               <GdFormField :label="t('settings.userSecurity.oldPassword')" label-width="80px" :error="errors.oldPassword || undefined">
                 <GdInput v-model="passwordForm.oldPassword" type="password" show-password
                   :placeholder="t('settings.userSecurity.oldPasswordPlaceholder')" :error="!!errors.oldPassword" @blur="validateField('oldPassword')" />
@@ -55,9 +55,9 @@
                 <GdInput v-model="passwordForm.confirmPassword" type="password" show-password
                   :placeholder="t('settings.userSecurity.confirmPasswordPlaceholder')" :error="!!errors.confirmPassword" @blur="validateField('confirmPassword')" />
               </GdFormField>
-              <GdFormField label-width="80px">
+              <div class="flex justify-end">
                 <GdButton type="primary" @click="handleChangePassword">{{ t('settings.userSecurity.confirmChange') }}</GdButton>
-              </GdFormField>
+              </div>
             </div>
           </div>
         </div>

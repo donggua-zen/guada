@@ -340,6 +340,64 @@ class ContextMenuManager {
     return true;
   }
   /**
+   * 将图片元素转为 PNG 字节（用于 WebP/GIF 等 nativeImage 不支持的格式）。
+   */
+  private async imageElementToPngBytes(
+    img: HTMLImageElement,
+  ): Promise<Uint8Array> {
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    if (!width || !height) throw new Error("图片尺寸不可用");
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("无法创建图片画布");
+    context.drawImage(img, 0, 0, width, height);
+    const blob = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob(resolve, "image/png");
+    });
+    if (!blob) throw new Error("图片转 PNG 失败");
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+
+  /**
+   * 读取图片字节并写入系统剪贴板。
+   * 优先使用原始 PNG/JPEG 字节；其它格式在渲染层转 PNG。
+   */
+  private async copyImage(img: HTMLImageElement): Promise<void> {
+    const writeImage = window.electronAPI?.clipboardIPC?.writeImage;
+    if (!writeImage) throw new Error("当前宿主不支持复制图片");
+    const src = img.currentSrc || img.src;
+    if (!src) throw new Error("图片地址为空");
+
+    let bytes: Uint8Array | null = null;
+    try {
+      const response = await fetch(src, { credentials: "same-origin" });
+      if (!response.ok) throw new Error(`图片读取失败（HTTP ${response.status}）`);
+      const blob = await response.blob();
+      if (blob.type === "image/png" || blob.type === "image/jpeg") {
+        bytes = new Uint8Array(await blob.arrayBuffer());
+      }
+    } catch {
+      // 跨域或远程图片可能无法 fetch，回退到已加载的 img 画布
+    }
+    if (!bytes) bytes = await this.imageElementToPngBytes(img);
+
+    let result = await writeImage(bytes);
+    if (!result?.success) {
+      try {
+        result = await writeImage(await this.imageElementToPngBytes(img));
+      } catch {
+        // 保留第一次写入的错误
+      }
+    }
+    if (!result?.success) {
+      throw new Error(result?.error || "复制图片失败");
+    }
+  }
+
+  /**
    * 根据上下文构建菜单项
    */
   private buildMenuItems(target: HTMLElement): MenuItem[] {
@@ -485,6 +543,16 @@ class ContextMenuManager {
     // 场景4：图片
     const img = target.closest("img");
     if (img && img.src) {
+      if (window.electronAPI?.clipboardIPC?.writeImage) {
+        items.push({
+          label: t("session.contextMenu.copyImage"),
+          action: () => {
+            void this.copyImage(img).catch((error) => {
+              console.error("[ContextMenu] 复制图片失败:", error);
+            });
+          },
+        });
+      }
       items.push({
         label: t("session.contextMenu.saveImage"),
         action: () => {

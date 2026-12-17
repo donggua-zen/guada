@@ -36,6 +36,7 @@ export default {
     selectAll: '全选',
     openInNewWindow: '在新窗口打开',
     copyLink: '复制链接地址',
+    copyImage: '复制图片',
     saveImage: '保存图片',
     refresh: '刷新',
   },

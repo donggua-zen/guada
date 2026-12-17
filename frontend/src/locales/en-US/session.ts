@@ -36,6 +36,7 @@
     selectAll: 'Select All',
     openInNewWindow: 'Open in New Window',
     copyLink: 'Copy Link',
+    copyImage: 'Copy Image',
     saveImage: 'Save Image',
     refresh: 'Refresh',
   },
