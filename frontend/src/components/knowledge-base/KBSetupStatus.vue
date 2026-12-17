@@ -1,5 +1,26 @@
 <template>
-  <details class="rounded-lg border border-(--gd-color-surface-border) bg-(--gd-color-surface) text-sm"
+  <!-- 内联形态：只列**未就绪**的项，一行放完、可点击直达配置（详情页标题区用）。
+       已配置的项完全不占位——标题区不该被"一切正常"的信息占走。 -->
+  <div v-if="variant === 'inline'" class="flex items-center gap-2 min-w-0 text-xs">
+    <template v-if="inlineIssues.length > 0">
+      <button
+        v-for="issue in inlineIssues"
+        :key="issue.key"
+        type="button"
+        class="setup-chip inline-flex items-center gap-1.5 rounded-md px-2 py-[3px] whitespace-nowrap"
+        :style="chipStyle(issue.tone)"
+        v-tooltip="issue.hint"
+        @click="emit('configure', issue.tab)"
+      >
+        <span class="setup-dot" :style="dotStyle(issue.tone)"></span>
+        <span class="font-medium">{{ issue.label }}</span>
+        <span class="opacity-80">{{ t('knowledge.setup.goConfigure') }}</span>
+      </button>
+    </template>
+    <span v-else-if="isLoading" class="text-(--gd-color-text-disabled)">{{ t('knowledge.setup.loading') }}</span>
+  </div>
+
+  <details v-else class="rounded-lg border border-(--gd-color-surface-border) bg-(--gd-color-surface) text-sm"
     :open="needsAttention">
     <summary class="cursor-pointer select-none px-3 py-2 text-(--gd-color-text)">
       <span class="font-medium">{{ t('knowledge.setup.title') }}</span>
@@ -59,7 +80,7 @@ import { useI18n } from 'vue-i18n'
 import GdButton from '@/components/ui/GdButton.vue'
 import type { EmbeddingSetupStatus, OcrSetupStatus, SetupLoadState } from '@/utils/knowledgeSetup'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   embeddingState: SetupLoadState
   embeddingStatus: EmbeddingSetupStatus
   modelName?: string
@@ -67,7 +88,12 @@ const props = defineProps<{
   ocrState: SetupLoadState
   ocrStatus: OcrSetupStatus
   ocrProvider: string
-}>()
+  /**
+   * `panel`（列表页）：可展开的完整面板；
+   * `inline`（详情页标题区）：只列未就绪项，一行内点掉。
+   */
+  variant?: 'panel' | 'inline'
+}>(), { variant: 'panel' })
 const emit = defineEmits<{
   configure: [tab: 'providers' | 'ocr']
   refresh: []
@@ -135,6 +161,71 @@ const embeddingHint = computed(() => t(
       : 'knowledge.setup.noEmbeddingHint',
 ))
 const ocrHint = computed(() => t(props.ocrState === 'error' ? 'knowledge.setup.ocrLoadFailed' : 'knowledge.setup.ocrHint'))
+
+/**
+ * 内联形态要提示的项：**只列未就绪**，已配置的一律不出现。
+ * 加载中且还没有结论时不占位（避免标题区闪一下再消失）。
+ */
+interface InlineIssue {
+  key: 'embedding' | 'ocr'
+  label: string
+  hint: string
+  tone: Tone
+  tab: 'providers' | 'ocr'
+}
+
+const inlineIssues = computed<InlineIssue[]>(() => {
+  const issues: InlineIssue[] = []
+
+  if (props.embeddingState === 'error') {
+    issues.push({
+      key: 'embedding',
+      label: t('knowledge.setup.embeddingMissing'),
+      hint: t('knowledge.setup.modelsLoadFailed'),
+      tone: 'danger',
+      tab: 'providers',
+    })
+  } else if (props.embeddingState === 'loaded' && props.embeddingStatus !== 'configured') {
+    const unavailable = props.embeddingStatus === 'unavailable'
+    issues.push({
+      key: 'embedding',
+      label: t(unavailable ? 'knowledge.setup.embeddingUnavailable' : 'knowledge.setup.embeddingMissing'),
+      hint: t(unavailable ? 'knowledge.setup.modelUnavailableHint' : 'knowledge.setup.noEmbeddingHint'),
+      tone: 'warning',
+      tab: 'providers',
+    })
+  }
+
+  if (props.ocrState === 'error') {
+    issues.push({
+      key: 'ocr',
+      label: t('knowledge.setup.ocrMissing'),
+      hint: t('knowledge.setup.ocrLoadFailed'),
+      tone: 'danger',
+      tab: 'ocr',
+    })
+  } else if (props.ocrState === 'loaded' && props.ocrStatus !== 'configured') {
+    issues.push({
+      key: 'ocr',
+      label: t(props.ocrStatus === 'incomplete' ? 'knowledge.setup.ocrIncompleteShort' : 'knowledge.setup.ocrMissing'),
+      hint: t('knowledge.setup.ocrHint'),
+      tone: 'warning',
+      tab: 'ocr',
+    })
+  }
+
+  return issues
+})
+
+/** 内联 chip 的配色：与面板里的 badge 同一套语义色混色规则 */
+function chipStyle(tone: Tone) {
+  const color = TONE_COLOR[tone]
+  return {
+    color: `color-mix(in srgb, ${color} 55%, var(--gd-color-text))`,
+    backgroundColor: `color-mix(in srgb, ${color} 12%, var(--gd-color-surface))`,
+    border: `1px solid color-mix(in srgb, ${color} 35%, transparent)`,
+  }
+}
 </script>
 
 <style scoped>

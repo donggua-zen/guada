@@ -32,6 +32,13 @@ export interface KnowledgeBaseApi {
   getKBFileChunks(kbId: string, fileId: string, skip?: number, limit?: number): Promise<KBChunk[]>;
   /** 原件直出 URL（原文预览 Tab 的 iframe/<img>/fetch 数据源；浏览器自动带会话 Cookie） */
   getKBFileRawUrl(kbId: string, fileId: string): string;
+  /**
+   * 按**相对路径**直出原件（后缀可带目录，逐段编码）。
+   *
+   * 用途：Markdown 预览的 `<base href>` —— 相对图片/链接交给浏览器解析，
+   * 不需要"路径 → 条目 id"的反查。传空串得到的是库根目录地址（末尾带 `/`）。
+   */
+  getKBFileRawByPathUrl(kbId: string, relativePath?: string | null): string;
   /** 去重叠解析全文（docx/xlsx/OCR 图片等无原版面格式的回退预览数据源） */
   getKBFilePreviewText(kbId: string, fileId: string): Promise<KBPreviewText>;
   searchKnowledgeBase(kbId: string, query: string, topK?: number, filterFileId?: string): Promise<{ results: KBSearchResult[] }>;
@@ -243,6 +250,24 @@ export const knowledgeBaseApi: KnowledgeBaseApi = {
     const baseUrl = this.baseURL.replace(/\/$/, '');
     // 浏览器自动携带 HttpOnly 会话 Cookie；URL 里没有凭据
     return `${baseUrl}/knowledge-bases/${kbId}/files/${fileId}/raw`;
+  },
+
+  /**
+   * 相对路径 → 原件 URL。
+   *
+   * **逐段编码**：目录分隔符不能编码（否则整串变成一个文件名），而每段里的
+   * 空格/中文/# 必须编码，否则 base href 拼出来的地址会被浏览器截断。
+   * 末尾恒带 `/`：这个地址是用作 `<base href>` 的**目录**基准。
+   */
+  getKBFileRawByPathUrl(this: ApiContext, kbId: string, relativePath?: string | null) {
+    const baseUrl = this.baseURL.replace(/\/$/, '');
+    const encoded = String(relativePath ?? '')
+      .replace(/\\/g, '/')
+      .split('/')
+      .filter((segment) => segment && segment !== '.')
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
+    return `${baseUrl}/knowledge-bases/${kbId}/files/raw/${encoded ? `${encoded}/` : ''}`;
   },
 
   async getKBFilePreviewText(this: ApiContext, kbId: string, fileId: string) {

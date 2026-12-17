@@ -19,6 +19,8 @@ export interface UploadTask {
     fileType: string
     fileExtension?: string
     status: 'queued' | 'uploading' | 'uploaded' | 'failed'  // 只包含上传阶段的状态
+    /** 同名/同内容已存在时的服务端策略（默认 keep-both，覆盖=overwrite） */
+    onDuplicate?: 'overwrite' | 'keep-both' | 'skip'
     progress: number
     currentStep: string | null
     errorMessage: string | null
@@ -189,6 +191,8 @@ export const useFileUploadStore = defineStore('fileUpload', () => {
             const formData = new FormData()
             formData.append('file', file)
             formData.append('relativePath', relativePath) // 附加相对路径
+            // 冲突策略随请求发送；缺省 keep-both（服务端还会对同名做自动改名）
+            formData.append('onDuplicate', task.onDuplicate ?? 'keep-both')
 
             try {
                 // 使用 apiService 的 baseURL 构造完整 URL
@@ -305,7 +309,12 @@ export const useFileUploadStore = defineStore('fileUpload', () => {
         kbId: string,
         file: File,
         relativePath: string,
-        onProgressUpdate?: (status: UploadTask) => void
+        onProgressUpdate?: (status: UploadTask) => void,
+        /**
+         * 冲突策略。**必须显式传给服务端**：不传时后端默认 keep-both，
+         * 用户在冲突弹窗里点"覆盖"就完全失效（历史 bug：表现为点了覆盖还是重复）。
+         */
+        onDuplicate: 'overwrite' | 'keep-both' | 'skip' = 'keep-both',
     ) {
         try {
             // 从文件名提取扩展名
@@ -326,6 +335,7 @@ export const useFileUploadStore = defineStore('fileUpload', () => {
                 rawFile: file,
                 relativePath: relativePath,  // 关键:将路径绑定到任务
                 createdAt: Date.now(), // 记录创建时间
+                onDuplicate,
                 onProgressUpdate  // 关键修复:保存回调函数
             })
 

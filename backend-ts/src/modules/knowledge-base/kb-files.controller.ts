@@ -156,7 +156,30 @@ export class KbFilesController {
   }
 
   /**
-   * 原件直出（前端原文预览 Tab 的 iframe/<img>/fetch 数据源）。
+   * 按**相对路径**直出原件：`/knowledge-bases/:kb_id/files/raw/<相对路径>`。
+   *
+   * 给 Markdown 预览用：srcdoc 里写 `<base href="…/files/raw/docs/">`，浏览器就自己把
+   * `![](./img/a.png)` 解析成 `…/files/raw/docs/img/a.png` —— 与「工作目录侧栏」同款，
+   * 前端不再需要"列目录 + 按文件名匹配 id"。
+   *
+   * 必须声明在 `:file_id` 之前，否则 `raw` 会被当成 fileId 匹配掉。
+   */
+  @Get("raw/*filePath")
+  async getRawFileByPath(
+    @Param("kb_id") kbId: string,
+    @Param("filePath") filePath: string | string[],
+    @Res() res: Response,
+  ) {
+    // 命名通配符在 Express 4 给字符串、5 给数组；两种都收
+    const rawPath = Array.isArray(filePath) ? filePath.join("/") : filePath;
+    const raw = await this.kbFileService.getRawFileByRelativePath(kbId, rawPath);
+    if (!raw) throw new NotFoundException("原件不存在");
+
+    await this.sendRawFile(res, raw);
+  }
+
+  /**
+   * 原件直出（id 版，前端原文预览 Tab 的 iframe/<img>/fetch 数据源）。
    *
    * `<img>`/iframe 无法带 Authorization 头，走 query `?token=` 通道（auth.guard
    * 已支持，workspace raw-file 同款）。路径来自库内落盘记录，无用户可控路径。
@@ -171,6 +194,14 @@ export class KbFilesController {
     const raw = await this.kbFileService.getRawFileForPreview(kbId, fileId);
     if (!raw) throw new NotFoundException("原件不存在");
 
+    await this.sendRawFile(res, raw);
+  }
+
+  /** 两条 raw 路由共用的响应：MIME（必要时嗅探）→ inline 头 → sendFile */
+  private async sendRawFile(
+    res: Response,
+    raw: { absolutePath: string; rawName: string },
+  ): Promise<void> {
     const ext = path.extname(raw.rawName).toLowerCase();
     let mimeType = resolveServingMimeType(ext);
     // 后缀未登记 → 嗅探文件头，避免真实格式被发成 octet-stream

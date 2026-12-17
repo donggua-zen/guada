@@ -76,58 +76,106 @@
 
     <!-- 视图模式：知识库详情 -->
     <div v-else class="flex-1 flex flex-col overflow-hidden">
-      <!-- 顶部导航栏 -->
-      <div class="sticky top-0 z-10 flex flex-col max-w-260 mx-auto w-full">
-        <div class="px-2 py-3 flex items-center gap-3 w-full">
-          <GdButton link @click="backToList"
-            class="flex items-center gap-1 text-gray-900 dark:text-[#e8e9ed] hover:text-(--gd-color-primary) font-medium">
-            
-              <ArrowLeft24Filled class="w-[22px] h-[22px]"  />
-            
-            <span class="text-base">{{ t('knowledge.page.backToList') }}</span>
-          </GdButton>
-          <GdDivider direction="vertical" />
-          <span class="font-semibold text-gray-800 dark:text-[#e8e9ed] text-base">{{ currentKB?.name }}</span>
-        </div>
-        <!-- Tab 切换区域 -->
-        <div class="px-4 pt-1 pb-2">
-          <GdTabs v-model="activeTab" :tabs="kbTabs" />
-        </div>
-      </div>
-      <div class="flex-1 overflow-auto min-h-0" @scroll="handleScroll">
-        <div class="max-w-260 mx-auto w-full">
-          <div class="px-4 pt-1 pb-2">
-            <KBSetupStatus :embedding-state="modelsState" :embedding-status="currentEmbedding.status"
-              :model-name="currentEmbedding.model?.modelName" :has-current-kb="!!currentKB"
-              :ocr-state="ocrState" :ocr-status="ocrStatus" :ocr-provider="ocrProvider"
-              @configure="openKnowledgeSettings" @refresh="refreshSetup" @edit-model="currentKB && handleEdit(currentKB)" />
-          </div>
-          <!-- 文件列表 Tab -->
-          <div v-show="activeTab === 'files'" class="flex-1 flex flex-col min-h-0">
-            <!-- 上传区域 -->
-            <div class="px-4 pt-1 pb-1">
-              <KBFileUploader :kb-id="store.activeKnowledgeBaseId!" :current-folder-path="getCurrentFolderPath()"
-                :get-current-files="getCurrentFiles" :before-upload="checkUploadSetup" @uploaded="handleUploadComplete"
-                @show-upload-task="showUploadTaskModal = true" @folder-created="handleFolderCreated" />
-            </div>
+      <!-- 顶部：返回 / 知识库名 / 上传工具条
+           高度逐像素对齐工作区文件预览的标题栏（FilePreviewPanel 用 px-4 py-2 + 26px 控件，
+           合计 26 + 8×2 + 1px 边框 = 43px；这里 border-box 定高，所以写 43px）。 -->
+      <div class="shrink-0 flex items-center gap-3 px-2 h-[43px] border-b border-(--gd-color-border) dark:border-[#2e3035]">
+        <GdButton link @click="backToList"
+          class="flex items-center gap-1 text-gray-900 dark:text-[#e8e9ed] hover:text-(--gd-color-primary) font-medium">
 
-            <!-- 文件列表内容区 -->
-            <div class="w-full min-h-0 rounded-lg p-2 bg-white dark:bg-[#232428]">
-              <KBFileTree ref="fileTreeRef" :kb-id="store.activeKnowledgeBaseId!" @view="handleViewFile"
-                @retry="handleRetryFile" @delete="handleDeleteFile" @folder-change="handleFolderChange"
-                @files-loaded="handleFilesLoaded" />
-            </div>
+            <ArrowLeft24Filled class="w-[22px] h-[22px]"  />
 
-          </div>
-
-          <!-- 搜索 Tab -->
-          <div v-show="activeTab === 'search'" class="flex flex-1 overflow-hidden min-h-0 w-full">
-            <KBSearchPanel :knowledge-bases="store.knowledgeBases" :default-kb-id="store.activeKnowledgeBaseId"
-              @result-click="handleSearchResultClick" />
-          </div>
-        </div>
+          <span class="text-base">{{ t('knowledge.page.backToList') }}</span>
+        </GdButton>
+        <GdDivider direction="vertical" />
+        <span class="font-semibold text-gray-800 dark:text-[#e8e9ed] text-base truncate">{{ currentKB?.name }}</span>
+        <!-- 使用准备：只把**未就绪**项挤进这一行（已配置的不占位、不展开） -->
+        <KBSetupStatus variant="inline" :embedding-state="modelsState" :embedding-status="currentEmbedding.status"
+          :model-name="currentEmbedding.model?.modelName" :has-current-kb="!!currentKB"
+          :ocr-state="ocrState" :ocr-status="ocrStatus" :ocr-provider="ocrProvider"
+          @configure="openKnowledgeSettings" />
+        <span class="flex-1" />
+        <!-- 只保留"上传任务"入口（有任务时才出现）；新建文件夹/上传/搜索都在左树工具条上 -->
+        <KBFileUploader v-if="store.activeKnowledgeBaseId" ref="uploaderRef" hide-triggers
+          :kb-id="store.activeKnowledgeBaseId" :current-folder-path="uploadTargetPath"
+          :target-folder-id="uploadTargetId" :get-current-files="getUploadTargetFiles"
+          :before-upload="checkUploadSetup" @uploaded="handleUploadComplete"
+          @show-upload-task="showUploadTaskModal = true" @folder-created="handleFolderCreated" />
       </div>
 
+      <!-- 使用准备引导已并入标题行（见上方 KBSetupStatus variant="inline"），不再单独占一块 -->
+
+      <!-- 桌面：左树（可拖宽）+ 右内容。
+           右侧与底部都不留内边距：预览滚动条要与对话区同位置——实测对话区滚动容器
+           right/bottom 都等于窗口边缘（1280/720，间隙 0），这里留 8px 会让整条滚动条内缩。 -->
+      <div v-if="!isMobileDevice && store.activeKnowledgeBaseId" class="flex-1 min-h-0 pl-2">
+        <GdSplitpanes
+          :pane1-px="treePx"
+          :min-pane1-size="MIN_TREE_WIDTH"
+          :min-pane2-size="MIN_CONTENT_WIDTH"
+          @pane1-resized="onTreeResized"
+        >
+          <template #pane1>
+            <div class="h-full min-h-0 pr-1">
+              <KBTreePanel
+                :kb-id="store.activeKnowledgeBaseId"
+                @retry="handleRetryFile"
+                @delete="handleDeleteNode"
+                @upload-to="handleUploadTo"
+                @upload-file="uploaderRef?.openUploadDialog('file')"
+                @upload-folder="uploaderRef?.openUploadDialog('folder')"
+                @search="showSearchDialog = true"
+                @file-open="handleFileOpen"
+              />
+            </div>
+          </template>
+          <template #pane2>
+            <div class="flex flex-col h-full min-h-0">
+              <div class="flex-1 min-h-0">
+                <KBPreviewPanel
+                  ref="previewRef"
+                  :kb-id="store.activeKnowledgeBaseId"
+                  @retry="handleRetryFile"
+                />
+              </div>
+            </div>
+          </template>
+        </GdSplitpanes>
+      </div>
+
+      <!-- 移动端：全屏两态（树 / 内容），避免窄屏被分栏挤死 -->
+      <div v-else-if="isMobileDevice && store.activeKnowledgeBaseId" class="flex-1 min-h-0 flex flex-col">
+        <template v-if="mobileView === 'tree'">
+          <div class="flex-1 min-h-0">
+            <KBTreePanel
+              :kb-id="store.activeKnowledgeBaseId"
+              @retry="handleRetryFile"
+              @delete="handleDeleteNode"
+              @upload-to="handleUploadTo"
+              @upload-file="uploaderRef?.openUploadDialog('file')"
+              @upload-folder="uploaderRef?.openUploadDialog('folder')"
+              @search="showSearchDialog = true"
+              @file-open="handleFileOpen"
+            />
+          </div>
+        </template>
+        <template v-else>
+          <div class="shrink-0 flex items-center gap-2 px-2 py-1.5 border-b border-(--gd-color-border) dark:border-[#2e3035]">
+            <GdButton link @click="mobileView = 'tree'">
+              <template #icon><ArrowLeft24Filled class="w-5 h-5" /></template>
+              {{ t('knowledge.preview.backToTree') }}
+            </GdButton>
+            <span class="truncate text-sm">{{ kbTree.selectedNode?.file.displayName }}</span>
+          </div>
+          <div class="flex-1 min-h-0 pb-2">
+            <KBPreviewPanel
+              ref="previewRef"
+              :kb-id="store.activeKnowledgeBaseId"
+              @retry="handleRetryFile"
+            />
+          </div>
+        </template>
+      </div>
     </div>
   </div>
 
@@ -218,18 +266,18 @@
     </template>
   </GdDialog>
 
-  <!-- 文件分块查看弹窗 -->
-  <FileChunksViewer v-model="showFileChunksModal" :selected-file="selectedFile"
-      :initial-tab="chunksViewerInitialTab" :initial-chunk-index="chunksViewerInitialChunkIndex" />
+  <!-- 知识库检索弹窗（原右栏 Tab 改为弹窗，把整行空间让给预览） -->
+  <KBSearchDialog v-model="showSearchDialog" :knowledge-bases="store.knowledgeBases"
+    :default-kb-id="store.activeKnowledgeBaseId" @result-click="handleSearchResultClick" />
 
   <!-- 上传任务弹窗 -->
   <UploadTaskModal v-model="showUploadTaskModal" :upload-tasks="uploadTasksList" @retry="handleRetryFile"
-    @delete="handleDeleteFile" />
+    @delete="handleUploadTaskDelete" />
 </template>
 
 <script setup lang="ts">
 import GdButton from '@/components/ui/GdButton.vue';
-import GdTabs from '@/components/ui/GdTabs.vue';
+
 import GdDivider from '@/components/ui/GdDivider.vue';
 import GdSlider from '@/components/ui/GdSlider.vue';
 import GdInputNumber from '@/components/ui/GdInputNumber.vue';
@@ -237,19 +285,22 @@ import GdSelect from '@/components/ui/GdSelect.vue';
 import GdOption from '@/components/ui/GdSelectOption';
 import GdInput from '@/components/ui/GdInput.vue';
 import { getErrorMessage } from '@/utils/errorMessage'
-import { ref, reactive, onMounted, onUnmounted, computed, watch } from 'vue'
+import { nextTick, ref, reactive, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
+import { useStorage } from '@vueuse/core'
 import { useKnowledgeBaseStore } from '@/stores/knowledgeBase'
 import { useFileUploadStore } from '@/stores/fileUpload'
+import { useKbTreeStore } from '@/stores/kbTree'
+import { isMobileDevice } from '@/composables/useDevice'
 import type { KnowledgeBase, KBFile } from '@/stores/knowledgeBase'
 import type { UploadTask } from '@/stores/fileUpload'
 import type { KBSearchResult, KBSearchResultMetadata } from '@/services/modules/knowledge-base.api'
-import type ScrollContainer from '@/components/ui/ScrollContainer.vue'
-import { FileChunksViewer, KBFileUploader, KBFileTree, KBSearchPanel, UploadTaskModal } from './index'
+import { KBFileUploader, KBSearchDialog, UploadTaskModal, KBTreePanel, KBPreviewPanel } from './index'
+import GdSplitpanes from '@/components/ui/GdSplitpanes.vue'
 import { usePopup } from '@/composables/usePopup'
 import { toast } from '@/components/ui/toastService';
-import { BookOpen24Regular, BookOpen48Regular, Search24Regular, ArrowLeft24Filled, Add16Regular, Search16Regular, Document16Regular } from '@vicons/fluent'
+import { BookOpen48Regular, ArrowLeft24Filled, Add16Regular, Search16Regular, Document16Regular } from '@vicons/fluent'
 import PageHeader from '@/components/PageHeader.vue'
 import { apiService } from '@/services/ApiService'
 import { openInExternalBrowser } from '@/utils/browserUtils'
@@ -264,8 +315,14 @@ const { confirm } = usePopup()
 const { t } = useI18n()
 const store = useKnowledgeBaseStore()
 const uploadStore = useFileUploadStore()
+const kbTree = useKbTreeStore()
 const route = useRoute()
 const router = useRouter()
+
+/** 左树宽度（像素，持久化）；右内容区保底宽度 */
+const MIN_TREE_WIDTH = 220
+const MIN_CONTENT_WIDTH = 360
+const treePx = useStorage('guada-kb-tree-width-px', 260)
 
 // ========== 状态 ==========
 const showKbDialog = ref(false)
@@ -281,18 +338,10 @@ function finishOcrUpload(action: 'cancel' | 'configure' | 'continue') {
 }
 watch(showOcrUploadDialog, open => { if (!open) finishOcrUpload('cancel') })
 const dialogMode = ref<'create' | 'edit'>('create')
-const showFileChunksModal = ref(false)  // 文件分块查看弹窗
-// 预览弹窗初始 Tab 与定位（检索结果点击直达分块；普通查看由 handleViewFile 重置为原文）
-const chunksViewerInitialTab = ref<'original' | 'chunks'>('original')
-const chunksViewerInitialChunkIndex = ref<number | null>(null)
 const showUploadTaskModal = ref(false)  // 上传任务弹窗
-const selectedFile = ref<KBFile | null>(null)  // 选中的文件
-const activeTab = ref('files')  // 当前激活的 Tab: 'files' 或 'search'
-const kbTabs = [
-  { name: 'files', label: t('knowledge.page.tabFiles'), icon: BookOpen24Regular },
-  { name: 'search', label: t('knowledge.page.tabSearch'), icon: Search24Regular },
-]
+const showSearchDialog = ref(false)     // 检索弹窗（原右栏 Tab）
 const viewMode = ref<'list' | 'detail'>('list')  // 视图模式：列表或详情
+const mobileView = ref<'tree' | 'content'>('tree')  // 移动端两态
 const searchKeyword = ref('')  // 知识库搜索关键词
 const { modelsState, ocrState, ocrStatus, ocrProvider, embeddingProviders, embeddingStatus, refresh: refreshSetup } = useKnowledgeSetup()
 
@@ -305,13 +354,8 @@ let uploadTaskPollingTimer: number | null = null
 // 自动关闭弹窗定时器
 let autoCloseModalTimer: number | null = null
 
-// 当前目录路径缓存(避免频繁调用API)
-let cachedCurrentFolderPath: string | null = null
-
-// 无限滚动相关状态
-const fileListContainer = ref<InstanceType<typeof ScrollContainer> | null>(null) // 文件列表容器引用（ScrollContainer 组件）
-const fileTreeRef = ref<InstanceType<typeof KBFileTree> | null>(null) // 文件树组件引用
-const scrollThreshold = 50 // 滚动触发阈值(像素)
+const uploaderRef = ref<InstanceType<typeof KBFileUploader> | null>(null)
+const previewRef = ref<InstanceType<typeof KBPreviewPanel> | null>(null)
 
 // ========== 对话框表单（创建/编辑共用） ==========
 const dialogForm = reactive({
@@ -350,6 +394,22 @@ const filteredKnowledgeBases = computed(() => {
     kb.description?.toLowerCase().includes(keyword)
   )
 })
+
+/**
+ * 上传落点：树里选中的目录 → 自身；选中的是文件 → 其父目录；未选中 → 根。
+ *
+ * 这是「上传到哪」的**单一真相**——旧实现靠模板里调用子组件方法拿当前目录，
+ * 新建文件夹更是直接硬编码 null（永远建在根）。
+ */
+const uploadTargetId = computed(() => kbTree.selectedFolderNode?.id ?? null)
+const uploadTargetPath = computed(() => kbTree.selectedFolderNode?.file.relativePath ?? null)
+
+/** 上传冲突检测用：落点目录里已加载的条目 */
+function getUploadTargetFiles(): KBFile[] {
+  const node = kbTree.selectedFolderNode
+  const list = node ? node.children : kbTree.treeData
+  return list.map((n) => n.file)
+}
 
 // ========== Methods ==========
 
@@ -394,21 +454,24 @@ async function checkUploadSetup<T extends { name: string }>(files: T[]): Promise
 }
 
 /**
- * 选择知识库并加载文件列表
+ * 选择知识库：进入详情视图并加载目录树
  */
 async function handleSelectKB(kb: KnowledgeBase) {
   store.setActiveKnowledgeBase(kb.id)
   viewMode.value = 'detail'
+  mobileView.value = 'tree'
 
   // 更新路由（使用 params）
   router.replace({ name: 'KnowledgeBase', params: { id: kb.id } })
 
   try {
-    // 选择新知识库时重置分页
-    await refreshFileList()
-    // toast.success(`已选择：${kb.name}`)
+    // 目录树：切库即重置（在途请求按代际丢弃）；同库重进则复用已加载的树
+    kbTree.resetForKb(kb.id)
+    await kbTree.loadRoot()
+    // suspend() 会停掉轮询，回到详情视图时按当前树重算一次（处理中的文件继续刷新）
+    kbTree.resumePolling()
   } catch (error) {
-    console.error('加载文件列表失败:', error)
+    console.error('加载目录树失败:', error)
     toast.error(t('knowledge.page.loadFileListFailed'))
   }
 }
@@ -418,6 +481,7 @@ async function handleSelectKB(kb: KnowledgeBase) {
  */
 function backToList() {
   viewMode.value = 'list'
+  kbTree.suspend()
   store.setActiveKnowledgeBase(null)
   router.replace({ name: 'KnowledgeBase' })
 }
@@ -613,97 +677,76 @@ function handleAfterDelete(deletedKbId: string, currentIndex: number) {
 }
 
 /**
- * 处理上传完成事件
+ * 上传完成：直接插进目标目录（不重载整棵树）
  */
 async function handleUploadComplete(task: UploadTask) {
-  console.log('文件上传完成:', task.fileName)
-  console.log('[DEBUG] 任务 relativePath:', task.relativePath)
-
-  // 关键优化:将上传任务转换为 KBFile 格式
   const uploadedFile = uploadStore.taskToFileRecord(task)
-  console.log('[DEBUG] 转换后的 KBFile relativePath:', uploadedFile.relativePath)
-
-  // 智能插入到当前目录（如果需要）
-  if (fileTreeRef.value) {
-    await fileTreeRef.value.insertUploadedFile(uploadedFile)
-    console.log('[DEBUG] 已尝试智能插入文件')
-  }
-
-  // 注意:不再调用 refreshFileList,避免全局刷新
+  kbTree.insertNodes(uploadTargetId.value, [uploadedFile as unknown as KBFile])
 }
 
 /**
- * 处理文件夹创建成功事件
+ * 新建文件夹成功：重拉目标目录（文件夹行由后端排序，前端插入更麻烦）
  */
 async function handleFolderCreated() {
-  console.log('[DEBUG] 文件夹创建成功，刷新当前目录')
-
-  // 刷新当前目录以显示新创建的文件夹
-  if (fileTreeRef.value) {
-    await fileTreeRef.value.forceReload()
-  }
+  await kbTree.refreshLevel(kbTree.selectedFolderNode)
 }
 
 /**
- * 处理滚动事件（带防抖）
+ * 树 → 上传器：把选择器指到指定目录（右键"上传到此处"）
  */
-function handleScroll(_event: Event) {
-  if (!fileListContainer.value || !fileTreeRef.value) return
-
-  const container = fileListContainer.value.getScrollElement?.() || fileListContainer.value.$el
-  if (!container) return
-
-  const { scrollTop, scrollHeight, clientHeight } = container
-
-  // 计算距离底部的距离
-  const distanceToBottom = scrollHeight - scrollTop - clientHeight
-
-  // 如果距离底部小于阈值，且没有正在加载，则加载更多
-  if (distanceToBottom <= scrollThreshold) {
-    console.log('[DEBUG] 触发无限滚动加载')
-    fileTreeRef.value.loadMoreFiles()
+function handleUploadTo(folderId: string | null) {
+  if (folderId) {
+    const folder = kbTree.findNode(folderId)
+    if (folder) {
+      // 落点 = 选中目录；顺手展开，让上传完成后新条目可见
+      kbTree.selectFolder(folderId)
+      void kbTree.toggle(folder, true)
+    }
+  } else {
+    kbTree.clearSelection()
   }
+  // 右键"上传到此处"同样走添加资料弹窗（落点已由上面的选中决定）
+  uploaderRef.value?.openUploadDialog('file')
 }
 
 /**
- * 处理上传完成事件
+ * 树里打开文件：桌面由预览面板监听选中态自行加载；移动端切到内容态
  */
-async function handleRetryFile(file: KBFile) {
+function handleFileOpen(_fileId: string) {
+
+  if (isMobileDevice) mobileView.value = 'content'
+}
+
+/** 拖拽分栏：落定左树宽度 */
+function onTreeResized(px: number) {
+  treePx.value = Math.max(MIN_TREE_WIDTH, Math.round(px))
+}
+
+/**
+ * 重新处理文件（树节点与预览面板都会触发；上传任务弹窗传的是 KBFile）
+ */
+async function handleRetryFile(target: KBFile | string) {
+  const fileId = typeof target === 'string' ? target : target.id
+  const node = kbTree.findNode(fileId)
+  const displayName =
+    node?.file.displayName ?? (typeof target === 'string' ? target : target.displayName)
+
   try {
-    const approved = await checkUploadSetup([{ name: file.displayName }])
+    const approved = await checkUploadSetup([{ name: displayName }])
     if (!approved?.length) return
     const confirmed = await confirm(
       t('knowledge.page.retryFileTitle'),
-      t('knowledge.page.retryFileConfirm', { name: file.displayName }),
+      t('knowledge.page.retryFileConfirm', { name: displayName }),
       { type: 'warning' }
     )
-
     if (!confirmed) return
-
     if (!store.activeKnowledgeBaseId) return
 
-    // 调用后端 API 重新处理文件
-    await apiService.retryKBFile(store.activeKnowledgeBaseId, file.id)
-
+    await apiService.retryKBFile(store.activeKnowledgeBaseId, fileId)
     toast.success(t('knowledge.page.retryStarted'))
 
-    // 关键修复：通过 KBFileTree 更新文件状态
-    if (fileTreeRef.value) {
-      fileTreeRef.value.updateFileStatus(file.id, {
-        processingStatus: 'pending',
-        progressPercentage: 0,
-        currentStep: t('knowledge.page.waitRetry'),
-        errorMessage: null
-      })
-      console.log(`[DEBUG] 文件状态已更新为 pending: ${file.displayName}`)
-    }
-
-    // 关键修复：重新处理后需要手动启动轮询
-    // 因为 updateFileStatus 不会自动触发 startFileProcessingPolling
-    if (fileTreeRef.value) {
-      console.log('[DEBUG] 重新处理后，手动启动轮询')
-      await fileTreeRef.value.startFileProcessingPolling()
-    }
+    // 就地置 pending 并纳入轮询（store 内部会按集合启停定时器）
+    kbTree.markPending(fileId)
   } catch (error) {
     if (error !== 'cancel') {
       console.error('重新处理失败:', error)
@@ -713,13 +756,10 @@ async function handleRetryFile(file: KBFile) {
 }
 
 /**
- * 搜索结果点击 → 打开该文件的分块查看器
+ * 搜索命中：在左树定位到该文件并直达分块。
  *
- * 此前 KBSearchPanel 的 `result-click` 事件**没有任何监听者**，点击搜索结果完全无反应。
- *
- * 搜索结果只带 fileId / fileName，而分块查看器需要完整的 KBFile（含 processingStatus
- * 才能判断"是否可查看"），所以这里先按 id 取一次条目详情。取不到（文件已被删）就明确提示，
- * 不要静默什么都不做。
+ * 结果里带 `fileId` + `relativePath` + `chunkIndex`（后端 mergeMetadata 补的），
+ * 所以不需要再按 id 取一次详情——直接逐级展开树、选中、再让预览面板跳到对应分块。
  */
 async function handleSearchResultClick(result: KBSearchResult) {
   const meta: KBSearchResultMetadata = result?.metadata ?? {}
@@ -729,114 +769,65 @@ async function handleSearchResultClick(result: KBSearchResult) {
     toast.warning(t('knowledge.search.resultUnavailable'))
     return
   }
+
   try {
-    const file = await apiService.getKBFile(kbId, fileId)
-    if (!file) {
-      toast.warning(t('knowledge.search.resultUnavailable'))
-      return
-    }
-    // 结果可能来自非当前激活的库：切过去，否则分块查看器会在错误的库里找文件
+    // 结果可能来自别的库：切过去（树要按那个库重建）
     if (kbId !== store.activeKnowledgeBaseId) {
-      store.setActiveKnowledgeBase(kbId)
+      const kb = store.knowledgeBases.find((item) => item.id === kbId)
+      if (kb) await handleSelectKB(kb)
+      else store.setActiveKnowledgeBase(kbId)
     }
-    // 先走通用打开（内部会重置为原文 Tab），同 tick 内覆写为分块直达——
-    // 子组件的 modelValue watcher 在本轮同步代码全部结束后才执行，以最后写入为准
-    handleViewFile(file as KBFile)
-    chunksViewerInitialTab.value = 'chunks'
-    chunksViewerInitialChunkIndex.value = typeof meta.chunkIndex === 'number' ? meta.chunkIndex : null
+
+    // 检索弹窗已关闭；移动端要切到内容态才看得到预览
+    if (isMobileDevice) mobileView.value = 'content'
+
+    const relativePath = typeof meta.relativePath === 'string' ? meta.relativePath : null
+    const found = await kbTree.revealByRelativePath(relativePath)
+    if (!found) {
+      // 路径不可达（例如旧数据没记 relativePath）：退回按 id 选中已加载节点
+      kbTree.selectFileById(fileId)
+    } else if (found.id !== fileId) {
+      kbTree.selectFileById(fileId)
+    }
+
+    await nextTick()
+    const chunkIndex = typeof meta.chunkIndex === 'number' ? meta.chunkIndex : 0
+    await previewRef.value?.jumpToChunk(fileId, chunkIndex)
   } catch (error) {
     toast.error(getErrorMessage(error) || t('knowledge.search.resultUnavailable'))
   }
 }
 
 /**
- * 查看文件详情
+ * 删除条目（文件夹会递归删整棵子树）
  */
-function handleViewFile(file: KBFile) {
-  // 已完成或处理失败的文件均可查看分块内容
-  if (file.processingStatus !== 'completed' && file.processingStatus !== 'failed') {
-    toast.warning('文件尚未处理完成，无法查看分块内容')
-    return
-  }
+async function handleDeleteNode(nodeId: string, fallbackName?: string) {
+  const node = kbTree.findNode(nodeId)
+  const displayName = node?.file.displayName ?? fallbackName ?? ''
+  const isDirectory = node?.file.isDirectory === true
 
-  // 打开预览弹窗（默认原文预览 Tab；检索入口已在 handleSearchResultClick 里改写）
-  showFileChunksModal.value = true
-  selectedFile.value = file
-  chunksViewerInitialTab.value = 'original'
-  chunksViewerInitialChunkIndex.value = null
-}
-
-/**
- * 删除文件
- */
-async function handleDeleteFile(file: KBFile) {
   try {
     const confirmed = await confirm(
-      t('knowledge.page.deleteKbTitle'),
-      t('knowledge.page.deleteKbConfirm', { name: currentKB.value?.name || '' }),
-      { type: 'warning' }
+      isDirectory ? t('knowledge.page.deleteFolderTitle') : t('knowledge.page.deleteFileTitle'),
+      isDirectory
+        ? t('knowledge.page.deleteFolderConfirm', { name: displayName })
+        : t('knowledge.page.deleteFileConfirm', { name: displayName }),
+      { type: 'warning', danger: true }
     )
-
     if (!confirmed) return
-
     if (!store.activeKnowledgeBaseId) return
 
-    await store.deleteFile(store.activeKnowledgeBaseId, file.id)
+    await store.deleteFile(store.activeKnowledgeBaseId, nodeId)
     toast.success(t('common.deleteSuccess'))
 
-    // 关键优化:通知 KBFileTree 从本地列表中移除文件,避免重建 DOM 树
-    if (fileTreeRef.value) {
-      console.log('[DEBUG] 删除文件后本地更新文件树')
-      fileTreeRef.value.removeFileLocally(file.id)
-    }
+    // 就地剪枝（含子树 + 预览清理），不重载整棵树
+    kbTree.removeNode(nodeId)
   } catch (error) {
     if (error !== 'cancel') {
       console.error('删除失败:', error)
-      toast.error(getErrorMessage(error) || '删除失败')
+      toast.error(getErrorMessage(error) || t('common.deleteFailed'))
     }
   }
-}
-
-/**
- * 处理目录切换事件
- */
-async function handleFolderChange(relativePath: string | null) {
-  console.log(`[DEBUG] 目录切换到: ${relativePath || '根目录'}`)
-
-  // 关键修复:更新缓存的当前目录路径
-  cachedCurrentFolderPath = relativePath
-  console.log(`[DEBUG] 更新缓存路径: ${cachedCurrentFolderPath}`)
-
-  // 注意:不再在这里启动轮询,等待 files-loaded 事件触发
-}
-
-/**
- * 处理文件加载完成事件
- * 注意：KBFileTree 现在内部管理轮询，父组件无需干预
- */
-function handleFilesLoaded(files: KBFile[]) {
-  console.log(`[DEBUG] 收到 files-loaded 事件,文件数: ${files.length}`)
-  // KBFileTree 内部已自动启动轮询，父组件无需任何操作
-}
-
-/**
- * 获取当前文件夹路径（从 KBFileTree 组件）
- */
-function getCurrentFolderPath(): string | null {
-  if (fileTreeRef.value) {
-    return fileTreeRef.value.getCurrentFolderPath()
-  }
-  return null
-}
-
-/**
- * 获取当前目录下的文件列表（从 KBFileTree 组件）
- */
-function getCurrentFiles(): KBFile[] {
-  if (fileTreeRef.value) {
-    return fileTreeRef.value.getCurrentFiles()
-  }
-  return []
 }
 
 // ========== Lifecycle ==========
@@ -851,7 +842,6 @@ onMounted(async () => {
     const kb = store.knowledgeBases.find(k => k.id === kbIdFromRoute)
     if (kb) {
       await handleSelectKB(kb)
-      // refreshFileList 已在 handleSelectKB 中调用,无需重复
     } else {
       // 如果 ID 无效,显示列表视图
       viewMode.value = 'list'
@@ -865,12 +855,18 @@ onMounted(async () => {
   checkAndStartUploadTaskPolling()
 })
 
-// 关键修复:组件销毁时清理定时器,防止内存泄漏
+// 组件销毁：停掉两套定时器（处理状态轮询已收归 kbTree store）
 onUnmounted(() => {
   finishOcrUpload('cancel')
-  console.log('[DEBUG] KnowledgeBasePage 组件销毁,清理定时器')
-  // 注意：文件轮询已由 KBFileTree 内部管理，无需在此清理
-  stopUploadTaskPolling() // 停止上传任务轮询
+  kbTree.suspend()
+  stopUploadTaskPolling()
+  // 收尾定时器也要清：组件卸载后再触发 refresh 会操作已销毁的引用
+  completedTaskTimers.forEach((timer) => clearTimeout(timer))
+  completedTaskTimers.clear()
+  if (autoCloseModalTimer !== null) {
+    clearTimeout(autoCloseModalTimer)
+    autoCloseModalTimer = null
+  }
 })
 
 /**
@@ -910,7 +906,6 @@ function startUploadTaskPolling() {
     refreshUploadTasksList()
   }, 500)
 
-  console.log('[DEBUG] 启动上传任务轮询')
 }
 
 /**
@@ -920,7 +915,6 @@ function stopUploadTaskPolling() {
   if (uploadTaskPollingTimer !== null) {
     clearInterval(uploadTaskPollingTimer)
     uploadTaskPollingTimer = null
-    console.log('[DEBUG] 停止上传任务轮询')
   }
 }
 
@@ -933,102 +927,91 @@ function refreshUploadTasksList() {
   // 从 fileUpload store 获取当前知识库的上传任务
   const tasks = uploadStore.getTasksByKB(store.activeKnowledgeBaseId)
 
-  console.log(`[DEBUG] refreshUploadTasksList: store中有 ${tasks.length} 个任务`)
-  console.log(`[DEBUG] 任务状态分布:`, tasks.reduce((acc, task) => {
-    acc[task.status] = (acc[task.status] || 0) + 1
-    return acc
-  }, {} as Record<string, number>))
+  // 完成/失败的任务**不立刻移除**：上传很快时窗口会瞬间变成"暂无上传任务"，
+  // 观感像弹了个空窗。这里让它们带着 100% 进度停留 COMPLETED_TASK_LINGER_MS。
+  scheduleCompletedTaskRemoval(tasks)
 
-  // 关键修复:上传完成(uploaded)的任务应该从上传弹窗移除,显示到文件列表
-  // 只保留正在上传或排队中的任务: queued, uploading, failed
-  const displayTasks = tasks.filter(task =>
-    task.status !== 'uploaded'
-  )
+  // 展示 = store 里的全部任务（含刚完成的那些，进度条停在 100%）
+  const displayTasks = tasks
 
-  console.log(`[DEBUG] 过滤后显示 ${displayTasks.length} 个任务`)
-
-  // 关键修复:只有当任务列表真正变化时才更新,避免不必要的响应式触发
   const oldLength = uploadTasksList.value.length
-  const newLength = displayTasks.length
-  const hasContentChange = oldLength !== newLength ||
+  const hasContentChange =
+    oldLength !== displayTasks.length ||
     displayTasks.some((task, index) => task.id !== uploadTasksList.value[index]?.id)
 
   if (hasContentChange) {
-    // 转换为 KBFile 格式用于显示
     uploadTasksList.value = displayTasks.map(task => uploadStore.taskToFileRecord(task))
-    console.log(`[DEBUG] 刷新上传任务列表: ${uploadTasksList.value.length} 个任务`)
   }
 
-  // 关键修复:先清除已完成的任务
-  autoRemoveCompletedTasks(tasks)
+  checkAndAutoCloseModal(tasks)
 
-  // 关键修复:清除任务后,重新从 store 获取最新列表来判断是否关闭弹窗
-  const remainingTasks = uploadStore.getTasksByKB(store.activeKnowledgeBaseId)
-  checkAndAutoCloseModal(remainingTasks)
-
-  // 关键优化:检查是否还有活跃任务，如果没有则停止轮询
-  const hasActiveUploadTasks = remainingTasks.some(task =>
+  // 还有排队/上传中的任务就继续轮询；否则停表（完成项由上面的定时器负责收尾）
+  const hasActiveUploadTasks = tasks.some(task =>
     task.status === 'queued' || task.status === 'uploading'
   )
 
   if (!hasActiveUploadTasks && uploadTaskPollingTimer !== null) {
-    console.log('[DEBUG] 所有上传任务完成，停止上传任务轮询')
     stopUploadTaskPolling()
   }
 }
 
-/**
- * 自动移除已完成的任务
- * @param allTasks 所有上传任务列表(UploadTask[])
- */
-function autoRemoveCompletedTasks(allTasks: UploadTask[]) {
-  const completedTaskIds = allTasks
-    .filter(task => task.status === 'uploaded' || task.status === 'failed')
-    .map(task => task.id)
+/** 完成任务的保留时长（毫秒）：足够看清进度条走到 100%，又不至于拖着窗口 */
+const COMPLETED_TASK_LINGER_MS = 3000
+/** taskId → 收尾定时器（每个任务只挂一个） */
+const completedTaskTimers = new Map<string, number>()
 
-  // 立即从 uploadStore 中清除上传完成或失败的任务
-  completedTaskIds.forEach(taskId => {
-    uploadStore.clearUploadTask(taskId)
-    console.log(`[DEBUG] 立即移除任务: ${taskId}`)
-  })
+/**
+ * 为已完成/失败的任务安排"宽限期后移除"。
+ *
+ * 必须用定时器而不是在这里同步删除：一旦没有活跃任务，上传轮询就停了，
+ * 没有别的时机再来回收它们。
+ */
+function scheduleCompletedTaskRemoval(allTasks: UploadTask[]) {
+  for (const task of allTasks) {
+    if (task.status !== 'uploaded' && task.status !== 'failed') {
+      // 任务被重试后又活了：取消待移除
+      const pending = completedTaskTimers.get(task.id)
+      if (pending !== undefined) {
+        clearTimeout(pending)
+        completedTaskTimers.delete(task.id)
+      }
+      continue
+    }
+    if (completedTaskTimers.has(task.id)) continue
+
+    const timer = window.setTimeout(() => {
+      completedTaskTimers.delete(task.id)
+      uploadStore.clearUploadTask(task.id)
+      // 移除后重算一次：若列表空了就把弹窗关掉（不再走"空状态"一帧）
+      refreshUploadTasksList()
+    }, COMPLETED_TASK_LINGER_MS)
+    completedTaskTimers.set(task.id, timer)
+  }
 }
 
 /**
- * 检查并自动关闭弹窗
- * @param allTasks 所有上传任务列表(UploadTask[])
+ * 检查并自动关闭弹窗。
+ *
+ * 有任务（含宽限期内已完成的任务）就保持打开；列表真的空了立刻关窗——
+ * 之前是"先清空再等 1 秒关闭"，那一秒里就会停在"暂无上传任务"的空状态上。
  */
 function checkAndAutoCloseModal(allTasks: UploadTask[]) {
-  console.log(`[DEBUG] checkAndAutoCloseModal: 收到 ${allTasks.length} 个任务`)
-  console.log(`[DEBUG] 任务状态:`, allTasks.map(t => ({ id: t.id.substring(0, 8), status: t.status })))
-
-  // 检查是否有活跃任务（排除 uploaded 和 failed）
-  const hasActiveTasks = allTasks.some(task =>
-    task.status !== 'uploaded' &&
-    task.status !== 'failed'
-  )
-
-  console.log(`[DEBUG] hasActiveTasks: ${hasActiveTasks}, showUploadTaskModal: ${showUploadTaskModal.value}, autoCloseModalTimer: ${autoCloseModalTimer}`)
-
-  // 如果没有活跃任务且弹窗正在显示，则自动关闭
-  if (!hasActiveTasks && showUploadTaskModal.value) {
-    // 关键修复:只在定时器不存在时才设置,避免被轮询不断重置
-    if (autoCloseModalTimer === null) {
-      console.log('[DEBUG] 满足自动关闭条件，1秒后关闭弹窗')
-      autoCloseModalTimer = window.setTimeout(() => {
-        showUploadTaskModal.value = false
-        autoCloseModalTimer = null
-        console.log('[DEBUG] 所有任务完成，自动关闭弹窗')
-      }, 1000)
-    } else {
-      console.log('[DEBUG] 已有自动关闭定时器，跳过重置')
-    }
-  } else {
-    // 如果还有活跃任务，清除定时器
+  if (allTasks.length > 0) {
     if (autoCloseModalTimer !== null) {
       clearTimeout(autoCloseModalTimer)
       autoCloseModalTimer = null
-      console.log('[DEBUG] 检测到新的活跃任务，清除自动关闭定时器')
     }
+    return
+  }
+
+  if (!showUploadTaskModal.value) return
+
+  // 每次自动关闭都延时 1s，给用户"任务已全部完成"的收尾感（宽限期已在上一步给足）
+  if (autoCloseModalTimer === null) {
+    autoCloseModalTimer = window.setTimeout(() => {
+      showUploadTaskModal.value = false
+      autoCloseModalTimer = null
+    }, 1000)
   }
 }
 
@@ -1040,22 +1023,11 @@ const handleOpenDocs = () => {
 }
 
 /**
- * 刷新文件列表
- * 注意：KBFileTree 现在内部管理文件列表和轮询，此函数仅用于触发 KBFileTree 重新加载
+ * 上传任务弹窗里的删除：文件可能还没进树（目标目录未展开），
+ * 所以带上任务里的显示名做兜底，删除后按 id 剪枝（不在树里就是 no-op）。
  */
-async function refreshFileList() {
-  if (!store.activeKnowledgeBaseId) return
-
-  try {
-    // 通知 KBFileTree 重新加载当前目录
-    if (fileTreeRef.value) {
-      console.log('[DEBUG] 触发 KBFileTree 重新加载')
-      await fileTreeRef.value.forceReload()
-      // 注意:forceReload 内部会触发 files-loaded 事件,自动启动轮询
-    }
-  } catch (error) {
-    console.error('刷新文件列表失败:', error)
-  }
+async function handleUploadTaskDelete(file: KBFile) {
+  await handleDeleteNode(file.id, file.displayName)
 }
 
 // 监听路由变化，处理 URL 中的 id 参数
@@ -1075,15 +1047,12 @@ watch(() => route.params.id, async (newKbId: string | string[] | undefined) => {
   }
 })
 
-// 关键优化:监听 uploadStore 的任务变化，动态启动/停止轮询
+// 监听 uploadStore 的任务变化，动态启动/停止轮询
 watch(
   () => uploadStore.getTasksByKB(store.activeKnowledgeBaseId || '').length,
-  (newCount, oldCount) => {
-    console.log(`[DEBUG] 上传任务数量变化: ${oldCount} -> ${newCount}`)
-
+  (newCount) => {
     // 如果有活跃任务且轮询未启动，则启动
     if (newCount > 0 && uploadTaskPollingTimer === null) {
-      console.log('[DEBUG] 检测到新的上传任务，启动轮询')
       checkAndStartUploadTaskPolling()
     }
   }

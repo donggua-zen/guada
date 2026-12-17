@@ -22,9 +22,11 @@
           </GdTag>
         </div>
 
-        <!-- 进度条 -->
-        <div v-if="task.processingStatus === 'uploading' || task.processingStatus === 'processing'" class="mb-2">
-          <GdProgress :percentage="task.progressPercentage" :stroke-width="6" />
+        <!-- 进度条：上传完成后也保留（停在 100%），否则快速上传时窗口会"空一下就消失" -->
+        <div
+          v-if="task.processingStatus === 'uploading' || task.processingStatus === 'processing' || task.processingStatus === 'uploaded'"
+          class="mb-2">
+          <GdProgress :percentage="task.processingStatus === 'uploaded' ? 100 : task.progressPercentage" :stroke-width="6" />
           <div v-if="task.currentStep" class="mt-1 text-xs text-gray-500 dark:text-[#8b8d95]">
             {{ task.currentStep }}
           </div>

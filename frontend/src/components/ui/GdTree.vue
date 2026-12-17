@@ -1,5 +1,5 @@
 <template>
-    <!-- v-bind="$attrs"：外部 class（如 KBFileTree 的 mt-2）需显式落到根节点 -->
+    <!-- v-bind="$attrs"：外部 class（如移动弹窗给它加的 mt-2）需显式落到根节点 -->
     <div v-bind="$attrs" class="gd-tree" role="tree">
         <GdTreeBranch :nodes="data" :depth="0" />
         <div v-if="data.length === 0 && emptyText"
@@ -17,7 +17,7 @@ import { gdTreeKey } from "./gdTreeContext";
 defineOptions({ name: "GdTree", inheritAttrs: false });
 
 /**
- * 只读展示树（替代 el-tree 的 KBFileTree 移动弹窗场景）。
+ * 只读展示树（知识库"移动到文件夹"弹窗的目标选择）。
  * 窄契约：data + idKey/labelKey/childrenKey + v-model:selected + @node-click +
  * #node 插槽自定义节点内容。无折叠/拖拽/异步加载/多选（0 用量不做）。
  * 递归渲染见 GdTreeBranch.ts（inject 本上下文，扁平输出节点行）。

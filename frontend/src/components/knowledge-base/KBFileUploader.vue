@@ -3,30 +3,36 @@
     <div class="">
         <!-- 上传按钮组 -->
         <div class="flex gap-2 items-center">
-            <!-- 新建文件夹按钮 -->
-            <GdButton class="upload-btn" @click="showCreateFolderDialog = true">
-                <FolderAdd16Regular class="btn-icon" />
-                {{ t('knowledge.upload.newFolder') }}
-            </GdButton>
+            <!-- 触发器可隐藏：知识库把「新建文件夹 / 上传文件 / 上传文件夹」放到了左树工具条，
+                 本组件仍负责选择器、冲突对话框与上传队列，只是不再自己显示这三个按钮。 -->
+            <template v-if="!hideTriggers">
+                <!-- 新建文件夹按钮 -->
+                <GdButton class="upload-btn" size="small" @click="showCreateFolderDialog = true">
+                    <FolderAdd16Regular class="btn-icon" />
+                    {{ t('knowledge.upload.newFolder') }}
+                </GdButton>
 
-            <!-- 上传文件按钮 -->
+                <!-- 上传文件按钮 -->
+                <GdButton class="upload-btn" size="small" @click="triggerFileInput">
+                    <DocumentAdd16Regular class="btn-icon" />
+                    {{ t('knowledge.upload.uploadFile') }}
+                </GdButton>
+
+                <!-- 上传文件夹按钮 -->
+                <GdButton class="upload-btn" size="small" @click="triggerFolderInput">
+                    <FolderAdd16Regular class="btn-icon" />
+                    {{ t('knowledge.upload.uploadFolder') }}
+                </GdButton>
+            </template>
+
+            <!-- 文件/文件夹选择器：始终存在（外部通过 openFilePicker/openFolderPicker 触发） -->
             <input ref="fileInputRef" type="file" multiple :accept="ALLOWED_FILE_EXTENSIONS" @change="handleFileSelect"
                 class="hidden" />
-            <GdButton class="upload-btn" @click="triggerFileInput">
-                <DocumentAdd16Regular class="btn-icon" />
-                {{ t('knowledge.upload.uploadFile') }}
-            </GdButton>
-
-            <!-- 上传文件夹按钮 -->
             <input ref="folderInputRef" type="file" webkitdirectory directory multiple @change="handleFolderSelect"
                 class="hidden" />
-            <GdButton class="upload-btn" @click="triggerFolderInput">
-                <FolderAdd16Regular class="btn-icon" />
-                {{ t('knowledge.upload.uploadFolder') }}
-            </GdButton>
 
             <!-- 上传任务按钮(仅在有任务时显示) -->
-            <GdButton v-if="uploadTasks.length > 0" @click="emit('show-upload-task')" class="upload-btn">
+            <GdButton v-if="uploadTasks.length > 0" size="small" @click="emit('show-upload-task')" class="upload-btn">
                 <ArrowUpload16Regular class="btn-icon" />
                 {{ t('knowledge.upload.uploadTask') }}
                 <span v-if="uploadTasks.length" class="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--gd-color-warning)] px-1 text-[11px] leading-none text-white">{{ uploadTasks.length }}</span>
@@ -97,6 +103,15 @@
                 </div>
             </template>
         </GdDialog>
+
+        <!-- 添加资料（虚线投放区）：选完/拖完即走同一条上传队列 -->
+        <KBUploadDialog
+            v-model="uploadDialogVisible"
+            :mode="uploadDialogMode"
+            :target-path="currentFolderPath"
+            @pick="handleDialogPick"
+            @drop="handleDialogDrop"
+        />
     </div>
 </template>
 
@@ -117,6 +132,7 @@ import { useKnowledgeBaseStore } from '@/stores/knowledgeBase'
 import type { UploadTask } from '@/stores/fileUpload'
 import type { KBFile } from '@/stores/knowledgeBase'
 import GdDialog from '@/components/ui/GdDialog.vue'
+import KBUploadDialog from './KBUploadDialog.vue'
 
 /**
  * 上传冲突信息
@@ -131,7 +147,11 @@ interface UploadConflict {
 
 interface Props {
     kbId: string
-    currentFolderPath?: string | null  // 当前文件夹路径（可选）
+    currentFolderPath?: string | null  // 当前文件夹路径（上传落点，拼 relativePath 用）
+    /** 当前目标文件夹 id（新建文件夹的 parentFolderId；null = 根） */
+    targetFolderId?: string | null
+    /** 隐藏「新建文件夹 / 上传文件 / 上传文件夹」三个触发器（由外部工具条代管） */
+    hideTriggers?: boolean
     getCurrentFiles?: () => KBFile[]  // 获取当前目录文件列表的函数（可选）
     beforeUpload?: (files: File[]) => Promise<File[] | null>
 }
@@ -292,12 +312,8 @@ function applyConflictResolution(
     conflicts: UploadConflict[],
     mode: 'overwrite' | 'keep-both'
 ): Array<{ file: File, relativePath: string }> {
-    console.log('[DEBUG] applyConflictResolution 被调用')
-    console.log('[DEBUG] mode:', mode)
-    console.log('[DEBUG] conflicts:', conflicts)
-    
     if (mode === 'overwrite') {
-        console.log('[DEBUG] 覆盖模式，直接返回原文件列表')
+        // 覆盖：文件名保持不变，由服务端删除旧条目后重建（onDuplicate=overwrite）
         return filesToUpload
     }
     
@@ -376,12 +392,63 @@ function triggerFolderInput() {
     folderInputRef.value?.click()
 }
 
+/** 供外部（左树工具条"添加资料"下拉 / 目录树右键"上传到此处"）触发 */
+defineExpose({
+    openFilePicker: triggerFileInput,
+    openFolderPicker: triggerFolderInput,
+    /** 打开「添加本地文件」弹窗（mode 决定"点击选择"走文件还是文件夹） */
+    openUploadDialog,
+})
+
+// ── 添加资料弹窗 ──
+const uploadDialogVisible = ref(false)
+const uploadDialogMode = ref<'file' | 'folder'>('file')
+
+function openUploadDialog(mode: 'file' | 'folder'): void {
+    uploadDialogMode.value = mode
+    uploadDialogVisible.value = true
+}
+
+/** 弹窗里点"添加文件 / 点击选择" → 打开对应系统选择器 */
+function handleDialogPick(): void {
+    if (uploadDialogMode.value === 'folder') triggerFolderInput()
+    else triggerFileInput()
+}
+
+/**
+ * 拖拽投放：只处理文件（拖文件夹需要 entry 遍历，交给选择器）。
+ * 过滤与拼路径复用与选择器同一套规则，然后走同一条上传队列。
+ */
+async function handleDialogDrop(files: File[]): Promise<void> {
+    uploadDialogVisible.value = false
+
+    const filesWithPath = files
+        .filter(file => {
+            const fileName = file.name.toLowerCase()
+            return ALLOWED_EXTENSIONS.some(ext => fileName.endsWith(ext))
+        })
+        .map(file => ({
+            file,
+            relativePath: props.currentFolderPath
+                ? `${props.currentFolderPath}/${file.name}`
+                : file.name,
+        }))
+
+    if (filesWithPath.length === 0) {
+        toast.warning(t('knowledge.upload.unsupportedFormat'))
+        return
+    }
+    await uploadFilesWithPaths(filesWithPath)
+}
+
 /**
  * 处理文件选择(普通文件上传)
  */
 async function handleFileSelect(event: Event) {
     const input = event.target as HTMLInputElement
     if (!input.files || input.files.length === 0) return
+    // 选完就关掉「添加本地文件」弹窗（取消选择时保持打开）
+    uploadDialogVisible.value = false
 
     // 过滤文件,只保留允许的格式
     const filesWithPath = Array.from(input.files)
@@ -430,6 +497,8 @@ async function handleFileSelect(event: Event) {
 async function handleFolderSelect(event: Event) {
     const input = event.target as HTMLInputElement
     if (!input.files || input.files.length === 0) return
+    // 选完就关掉「添加本地文件」弹窗（取消选择时保持打开）
+    uploadDialogVisible.value = false
 
     // 过滤文件,只保留允许的格式
     // 用模块级 ALLOWED_EXTENSIONS：这里此前又抄了一份，且漏了 .dts/.dtsi，
@@ -515,7 +584,7 @@ async function uploadFilesWithPaths(filesWithPath: Array<{ file: File, relativeP
  */
 async function executeUpload(
     filesWithPath: Array<{ file: File, relativePath: string }>,
-    _mode: 'overwrite' | 'keep-both'
+    mode: 'overwrite' | 'keep-both'
 ) {
     let successCount = 0
     let failCount = 0
@@ -533,8 +602,7 @@ async function executeUpload(
                 continue
             }
 
-            // TODO: 传递 conflictMode 参数到后端
-            // 调用上传方法(传递 relativePath)
+            // 冲突模式必须传给服务端：只在前端"算一下"等于没生效（历史 bug 的根源）
             await uploadStore.uploadToKnowledgeBaseWithPath(
                 props.kbId,
                 file,
@@ -549,7 +617,8 @@ async function executeUpload(
                         toast.error(`${task.fileName} 处理失败：${task.errorMessage}`)
                         failCount++
                     }
-                }
+                },
+                mode,
             )
         } catch (error) {
             console.error(`${relativePath} 上传失败:`, error)
@@ -607,12 +676,12 @@ async function confirmCreateFolder() {
 
     createFolderLoading.value = true
     try {
-        // 需要将 currentFolderPath 转换为 parentFolderId
-        // 这里暂时传 null，让后端根据 relativePath 计算
+        // 目标目录由调用方给出（树选中项）。此前这里恒传 null，导致在任何子目录里
+        // 新建文件夹都落到根目录——左树右内容上线后必须按选中目录创建。
         await kbStore.createFolder(
             props.kbId,
             newFolderName.value.trim(),
-            null, // TODO: 需要根据 currentFolderPath 获取 parentFolderId
+            props.targetFolderId ?? null,
         )
         
         toast.success(t('knowledge.upload.folderCreateSuccess'))

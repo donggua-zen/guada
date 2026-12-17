@@ -60,6 +60,39 @@ export function computePixelModeWidths(
 }
 
 /**
+ * 像素模式（**左侧定宽**）：pane1 定宽、pane2 吃剩余空间。
+ *
+ * 与 `computePixelModeWidths` 完全镜像：那边固定右栏（Git/KB 目录树在右），
+ * 这边固定左栏（知识库把目录树放左边）。两个函数的边界约定一一对应：
+ * - `pane1Px <= 0` 是**收起**信号，绕过 `minPane1Size`（否则最小宽会把 0 顶回来）；
+ * - 容器放不下时优先保证 pane2 的最小宽，宁可压窄 pane1 也不溢出容器；
+ * - 结果恒满足 `p1Px + p2Px === available`。
+ */
+export function computePixelModeWidthsFixedLeft(
+  containerWidth: number,
+  pane1Px: number,
+  constraints: PixelModeConstraints = {},
+): PaneWidths {
+  const available = Math.round(containerWidth) - SPLITTER_SIZE
+  if (available <= 0) return { p1Px: 0, p2Px: 0 }
+
+  // 收起信号：绕开最小宽钳制
+  if (Math.round(pane1Px) <= 0) return { p1Px: 0, p2Px: available }
+
+  const minPane1 = Math.max(0, Math.round(constraints.minPane1Size ?? 0))
+  const minPane2 = Math.max(0, Math.round(constraints.minPane2Size ?? 0))
+
+  // 上限：给 pane2 留出最小宽度
+  const p1Max = Math.max(0, available - minPane2)
+  // 下限先被上限钳制，避免 min > max 时算出负数
+  const p1Min = Math.min(minPane1, p1Max)
+
+  const p1 = Math.min(Math.max(Math.round(pane1Px), p1Min), p1Max)
+
+  return { p1Px: Math.max(0, p1), p2Px: Math.max(0, available - p1) }
+}
+
+/**
  * 百分比模式：按 pane1 百分比计算，全程取整。
  *
  * 全程取整的理由：ResizeObserver 在缩放/DPI 下给的容器宽带小数，若 pane 宽跟着小数，

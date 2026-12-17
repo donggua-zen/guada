@@ -46,6 +46,7 @@ import { beginResizeActivity, markResizeMoved } from '@/composables/useResizeAct
 import {
   SPLITTER_SIZE,
   computePixelModeWidths as computePixelModeWidthsPure,
+  computePixelModeWidthsFixedLeft as computePixelModeWidthsFixedLeftPure,
   computePercentModeWidths as computePercentModeWidthsPure,
 } from './splitpanesMath';
 
@@ -88,6 +89,17 @@ const props = defineProps({
     type: Number,
     default: 0,
   },
+  /**
+   * pane1 固定像素宽度：给定数字时按像素定宽 **pane1**、pane2 吃剩余空间。
+   *
+   * 与 `pane2Px` 镜像，用于「左侧栏宽度固定、右侧内容弹性」的布局（知识库目录树）。
+   * 两者互斥：同时给出时以 `pane1Px` 为准（本 prop 更新，语义更具体）。
+   * 同样地，0 是合法的收起值，「未启用」必须用 undefined 表达。
+   */
+  pane1Px: {
+    type: Number,
+    default: undefined,
+  },
 });
 
 const emit = defineEmits<{
@@ -95,6 +107,8 @@ const emit = defineEmits<{
   resized: [size: number]
   /** pane2Px 模式下的拖拽结束：回传 pane2 的实际像素宽度 */
   'pane2-resized': [px: number]
+  /** pane1Px 模式下的拖拽结束：回传 pane1（左侧定宽栏）的实际像素宽度 */
+  'pane1-resized': [px: number]
 }>();
 
 const containerRef = ref<HTMLElement | null>(null);
@@ -128,8 +142,16 @@ const currentSplitSize = ref(clampSplitSize(props.splitSize));
 /** pane2 像素模式的当前值（拖拽期间实时更新；props.pane2Px 变化时同步）。 */
 const currentPane2Px = ref(props.pane2Px ?? 0);
 
-/** 是否处于「pane2 固定像素」模式 */
-const isPixelMode = computed(() => typeof props.pane2Px === 'number');
+/** pane1 像素模式（左侧定宽）的当前值。 */
+const currentPane1Px = ref(props.pane1Px ?? 0);
+
+/** 是否处于「pane1 固定像素（左侧定宽）」模式 */
+const isLeftPixelMode = computed(() => typeof props.pane1Px === 'number');
+
+/** 是否处于「pane2 固定像素」模式（pane1Px 优先，两者互斥） */
+const isPixelMode = computed(
+  () => !isLeftPixelMode.value && typeof props.pane2Px === 'number',
+);
 
 /**
  * 像素模式：pane2 定宽、pane1 吃剩余空间。
@@ -137,6 +159,14 @@ const isPixelMode = computed(() => typeof props.pane2Px === 'number');
  */
 function computePixelModeWidths(cw: number, pane2Px: number): { p1Px: number; p2Px: number } {
   return computePixelModeWidthsPure(cw, pane2Px, {
+    minPane1Size: props.minPane1Size,
+    minPane2Size: props.minPane2Size,
+  });
+}
+
+/** 左侧定宽模式：pane1 定宽、pane2 吃剩余空间（镜像语义） */
+function computePixelModeWidthsFixedLeft(cw: number, pane1Px: number): { p1Px: number; p2Px: number } {
+  return computePixelModeWidthsFixedLeftPure(cw, pane1Px, {
     minPane1Size: props.minPane1Size,
     minPane2Size: props.minPane2Size,
   });
@@ -165,6 +195,12 @@ function computePixelWidths(cw: number, pct: number, applyConstraints = true): {
 const paneWidths = computed(() => {
   const cw = containerWidth.value;
   if (cw <= 0) return { p1: '0px', p2: '0px' };
+
+  // 左侧定宽模式：pane1 定宽、pane2 吃剩余（窗口缩放时左侧栏不变）
+  if (isLeftPixelMode.value) {
+    const { p1Px, p2Px } = computePixelModeWidthsFixedLeft(cw, currentPane1Px.value);
+    return { p1: p1Px + 'px', p2: p2Px + 'px' };
+  }
 
   // 像素模式：pane2 定宽、pane1 吃剩余（窗口缩放时固定侧不变）
   if (isPixelMode.value) {
@@ -209,6 +245,7 @@ const pane2Style = computed<CSSProperties>(() => {
 let resizeStartPos = 0;
 let resizeStartSize = 0;
 let resizeStartPane2Px = 0;
+let resizeStartPane1Px = 0;
 let rafId: number | null = null;
 let pendingMouseEvent: MouseEvent | null = null;
 /** 拖拽期间持有的全局调整态票据（mouseup / 卸载时归还）。 */
@@ -229,15 +266,18 @@ function handleSplitterMouseDown(e: MouseEvent) {
     if (available > 0) {
       const p1Actual = pane1Ref.value.getBoundingClientRect().width;
       resizeStartSize = Math.min(100, Math.max(0, (p1Actual / available) * 100));
+      resizeStartPane1Px = Math.round(p1Actual);
       const p2Actual = pane2Ref.value ? pane2Ref.value.getBoundingClientRect().width : 0;
       resizeStartPane2Px = Math.round(p2Actual);
     } else {
       resizeStartSize = currentSplitSize.value;
       resizeStartPane2Px = currentPane2Px.value;
+      resizeStartPane1Px = currentPane1Px.value;
     }
   } else {
     resizeStartSize = currentSplitSize.value;
     resizeStartPane2Px = currentPane2Px.value;
+    resizeStartPane1Px = currentPane1Px.value;
   }
 
   document.addEventListener('mousemove', handleSplitterMouseMove);
@@ -268,6 +308,14 @@ function handleSplitterMouseMove(e: MouseEvent) {
     const cw = containerWidth.value || containerRef.value.getBoundingClientRect().width;
     const available = cw - SPLITTER_SIZE;
     if (available <= 0) return;
+
+    // 左侧定宽模式：分割条右移 = pane1 变宽，故 delta 取正
+    if (isLeftPixelMode.value) {
+      const nextPane1Px = computePixelModeWidthsFixedLeft(cw, resizeStartPane1Px + delta).p1Px;
+      currentPane1Px.value = nextPane1Px;
+      emit('resize', nextPane1Px);
+      return;
+    }
 
     // 像素模式：分割条左移 = pane2 变宽，故取负 delta
     if (isPixelMode.value) {
@@ -328,7 +376,11 @@ function handleSplitterMouseUp() {
       const p2Actual = pane2Ref.value ? pane2Ref.value.getBoundingClientRect().width : 0;
       const total = p1Actual + p2Actual;
 
-      if (isPixelMode.value) {
+      if (isLeftPixelMode.value) {
+        // 左侧定宽模式：落定 pane1 实际像素，父组件据此持久化
+        currentPane1Px.value = Math.round(p1Actual);
+        emit('pane1-resized', currentPane1Px.value);
+      } else if (isPixelMode.value) {
         // 像素模式：落定 pane2 实际像素，父组件据此持久化
         currentPane2Px.value = Math.round(p2Actual);
         emit('pane2-resized', currentPane2Px.value);
@@ -345,6 +397,14 @@ function handleSplitterMouseUp() {
 // ==================== 折叠与尺寸同步 ====================
 
 function updateCollapseState() {
+  // 左侧定宽模式：折叠由 pane1 像素宽驱动（0 = 收起）
+  if (isLeftPixelMode.value) {
+    const p1 = Math.round(currentPane1Px.value);
+    isPane1Collapsed.value = p1 <= 0;
+    isPane2Collapsed.value = false;
+    return;
+  }
+
   // 像素模式：折叠由 pane2 像素宽驱动（0 = 收起），与百分比语义相反——
   // 百分比模式里 splitSize=100 表示「pane2 收起」，像素模式里 pane2=0 才是收起。
   // 不单独映射的话，「收起目录树」后 1px 分割条会残留在最右缘。
@@ -387,6 +447,18 @@ watch(
     if (!isResizing.value && typeof px === 'number') {
       currentPane2Px.value = px;
       // 收起/展开由像素宽驱动，必须同步折叠态（否则分割条残留或 pane 被误隐藏）
+      nextTick(() => updateCollapseState());
+    }
+  },
+  { immediate: true },
+);
+
+// 左侧定宽模式：外部 pane1Px 变化同步到内部状态（理由同 pane2Px）
+watch(
+  () => props.pane1Px,
+  (px) => {
+    if (!isResizing.value && typeof px === 'number') {
+      currentPane1Px.value = px;
       nextTick(() => updateCollapseState());
     }
   },

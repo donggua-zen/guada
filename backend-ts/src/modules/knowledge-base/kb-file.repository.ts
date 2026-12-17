@@ -245,6 +245,41 @@ export class KBFileRepository {
     return row ? this.toRow(row, kbId) : null;
   }
 
+  /**
+   * 同内容的**全部**条目。
+   *
+   * 覆盖策略要把历史重复一起清掉：只删 `findByContentHash` 返回的那一条时，
+   * 库里原本已有的多份同内容条目会越删越乱（用户看到的就是"点了覆盖还是重复"）。
+   */
+  async findAllByContentHash(
+    kbId: string,
+    contentHash: string,
+  ): Promise<KbItemRow[]> {
+    const db = await this.databases.getDb(kbId);
+    const rows = db
+      .prepare(`SELECT * FROM item WHERE content_hash = ?`)
+      .all(contentHash) as ItemDbRow[];
+    return rows.map((row) => this.toRow(row, kbId));
+  }
+
+  /** 同父目录、同显示名的**全部**条目（用于覆盖时彻底清掉同名副本） */
+  async findAllByPathAndParent(
+    kbId: string,
+    name: string,
+    parentFolderId: string | null,
+  ): Promise<KbItemRow[]> {
+    const db = await this.databases.getDb(kbId);
+    const where =
+      parentFolderId === null
+        ? `display_name = ? AND parent_folder_id IS NULL`
+        : `display_name = ? AND parent_folder_id = ?`;
+    const params = parentFolderId === null ? [name] : [name, parentFolderId];
+    const rows = db
+      .prepare(`SELECT * FROM item WHERE ${where}`)
+      .all(...params) as ItemDbRow[];
+    return rows.map((row) => this.toRow(row, kbId));
+  }
+
   async countByKnowledgeBaseId(kbId: string): Promise<number> {
     const db = await this.databases.getDb(kbId);
     return (db.prepare(`SELECT COUNT(*) c FROM item`).get() as { c: number }).c;

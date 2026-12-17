@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   computePercentModeWidths,
   computePixelModeWidths,
+  computePixelModeWidthsFixedLeft,
   SPLITTER_SIZE,
 } from './splitpanesMath'
 
@@ -67,6 +68,45 @@ describe('computePixelModeWidths', () => {
     expect(wide.p2Px).toBe(260)
     expect(narrow.p2Px).toBe(260)
     expect(wide.p1Px).toBeGreaterThan(narrow.p1Px)
+  })
+})
+
+describe('computePixelModeWidthsFixedLeft（左侧定宽）', () => {
+  it('pane1 定宽、pane2 吃剩余，两者相加等于可用宽', () => {
+    const { p1Px, p2Px } = computePixelModeWidthsFixedLeft(1000, 260)
+    expect(p1Px).toBe(260)
+    expect(p2Px).toBe(1000 - SPLITTER_SIZE - 260)
+  })
+
+  it('pane1 给 0 是收起信号：绕过 minPane1Size 完全收到 0', () => {
+    const { p1Px, p2Px } = computePixelModeWidthsFixedLeft(1000, 0, { minPane1Size: 180 })
+    expect(p1Px).toBe(0)
+    expect(p2Px).toBe(1000 - SPLITTER_SIZE)
+  })
+
+  it('pane1 小于下限时被抬到 minPane1Size', () => {
+    const { p1Px } = computePixelModeWidthsFixedLeft(1000, 50, { minPane1Size: 180 })
+    expect(p1Px).toBe(180)
+  })
+
+  it('容器放不下时优先保证 pane2 最小宽，pane1 让位', () => {
+    // 容器 500：pane2 至少要 360 → pane1 最多 139
+    const { p1Px, p2Px } = computePixelModeWidthsFixedLeft(500, 260, { minPane2Size: 360 })
+    expect(p2Px).toBe(360)
+    expect(p1Px).toBe(500 - SPLITTER_SIZE - 360)
+  })
+
+  it('窗口缩放时 pane1 像素宽不变（左侧固定栏不动）', () => {
+    const wide = computePixelModeWidthsFixedLeft(1400, 260)
+    const narrow = computePixelModeWidthsFixedLeft(900, 260)
+    expect(wide.p1Px).toBe(260)
+    expect(narrow.p1Px).toBe(260)
+    expect(wide.p2Px).toBeGreaterThan(narrow.p2Px)
+  })
+
+  it('容器宽为 0 或负数时两个 pane 都是 0', () => {
+    expect(computePixelModeWidthsFixedLeft(0, 260)).toEqual({ p1Px: 0, p2Px: 0 })
+    expect(computePixelModeWidthsFixedLeft(-50, 260)).toEqual({ p1Px: 0, p2Px: 0 })
   })
 })
 

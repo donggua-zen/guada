@@ -326,7 +326,7 @@ import { Branch20Regular, BranchFork16Regular, Search20Regular, Add16Regular, Su
 import { GdSplitpanes } from "../../ui";
 import DropdownMenu from "../../ui/DropdownMenu.vue";
 import DropdownMenuItem from "../../ui/DropdownMenuItem.vue";
-import TreeView, { type TreeViewRow } from "./TreeView.vue";
+import TreeView, { type TreeViewRow } from "@/components/ui/TreeView.vue";
 import GitDiffRow from "./GitDiffRow.vue";
 import { apiService } from "@/services/ApiService";
 import type { GitFileChange, GitDiff } from "@/services/modules/git.api";

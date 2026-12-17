@@ -64,7 +64,7 @@ import { VsCode, WindowsExplorer, Finder } from '@/components/icons';
 import { getFileIcon } from '@/composables/useFileIcon';
 import ContextMenu, { type ContextMenuItem } from '@/components/ui/ContextMenu.vue';
 import { toast } from '@/components/ui/toastService';
-import TreeView, { type TreeViewRow } from './TreeView.vue';
+import TreeView, { type TreeViewRow } from '@/components/ui/TreeView.vue';
 import type { WorkspaceNode } from '@/types/workspace';
 import { useWorkspaceTreeStore } from '@/stores/workspaceTree';
 import { useTabStore } from '@/stores/tab';

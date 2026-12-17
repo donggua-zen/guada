@@ -353,23 +353,7 @@ export class KbFileService implements OnModuleInit {
       .update(file.buffer)
       .digest("hex");
 
-    // 内容去重：同一字节序列重复上传会重复解析/OCR/嵌入，且检索出重复条目
-    const existing = await this.fileRepo.findByContentHash(kbId, contentHash);
-    const duplicateMode = normalizeOnDuplicate(onDuplicate);
-    if (existing && duplicateMode === "skip") {
-      this.logger.log(
-        `内容重复，按 skip 策略跳过：${originalName}（已存在 ${existing.id}）`,
-      );
-      return { ...existing, duplicateOf: existing.id, skipped: true };
-    }
-    if (existing && duplicateMode === "overwrite") {
-      this.logger.log(
-        `内容重复，按 overwrite 策略先删除旧条目：${existing.id}`,
-      );
-      await this.deleteFileAndChunks(existing.id, kbId);
-    }
-
-    // 解析相对路径,提取父文件夹信息
+    // 解析相对路径，提取父文件夹信息（去重判定要用到"同父目录同名"，所以提到前面）
     let parentFolderId: string | null = null;
     if (relativePath) {
       const folderPath = relativePath.split("/").slice(0, -1).join("/");
@@ -378,10 +362,75 @@ export class KbFileService implements OnModuleInit {
       }
     }
 
+    const duplicateMode = normalizeOnDuplicate(onDuplicate);
+    // 内容去重：同一字节序列重复上传会重复解析/OCR/嵌入，且检索出重复条目
+    const existingAll = await this.fileRepo.findAllByContentHash(kbId, contentHash);
+    const existing = existingAll[0] ?? null;
+
+    if (existing && duplicateMode === "skip") {
+      this.logger.log(
+        `内容重复，按 skip 策略跳过：${originalName}（已存在 ${existing.id}）`,
+      );
+      return { ...existing, duplicateOf: existing.id, skipped: true };
+    }
+
+    // 同名覆盖：清掉**所有**同父目录同名条目（不只是同内容的）。
+    // 否则"改了内容的同名文件"会绕过内容去重，直接变成两条同名条目。
+    let replacedCount = 0;
+    if (duplicateMode === "overwrite") {
+      const sameName = await this.fileRepo.findAllByPathAndParent(
+        kbId,
+        originalName,
+        parentFolderId,
+      );
+      for (const item of sameName) {
+        await this.deleteFileAndChunks(item.id, kbId);
+        replacedCount++;
+      }
+      // 内容相同但在别的目录/别的名字下：一并清掉（保持"同名覆盖=不留旧副本"的直觉）
+      for (const item of existingAll) {
+        const alreadyGone = sameName.some((same) => same.id === item.id);
+        if (alreadyGone) continue;
+        await this.deleteFileAndChunks(item.id, kbId);
+        replacedCount++;
+      }
+      if (replacedCount > 0) {
+        this.logger.log(
+          `覆盖策略：先删除 ${replacedCount} 条旧条目（同名或同内容）`,
+        );
+      }
+    }
+
+    // keep-both：同名已存在就自动改名，避免库里出现**同路径两条**（前端可能因为
+    // 目标目录未加载而漏检冲突，后端这层兜底保证路径唯一）
+    let finalName = originalName;
+    let finalRelativePath = relativePath ?? null;
+    if (duplicateMode === "keep-both") {
+      const clash = await this.fileRepo.findByPathAndParent(
+        kbId,
+        originalName,
+        parentFolderId,
+      );
+      if (clash) {
+        finalName = await this.uniqueDisplayName(
+          kbId,
+          originalName,
+          parentFolderId,
+        );
+        const parentPath = relativePath
+          ? relativePath.split("/").slice(0, -1).join("/")
+          : "";
+        finalRelativePath = parentPath ? `${parentPath}/${finalName}` : finalName;
+        this.logger.log(
+          `同名条目已存在，按 keep-both 自动改名为：${finalName}`,
+        );
+      }
+    }
+
     // 先建条目行（拿到 itemId），再把原件写进 raw/<itemId>/
     const fileRecord = await this.fileRepo.create(kbId, {
-      fileName: originalName,
-      displayName: originalName,
+      fileName: finalName,
+      displayName: finalName,
       fileSize: file.buffer.length,
       fileType,
       fileExtension: fileExtension.replace(/^\./, ""),
@@ -389,7 +438,7 @@ export class KbFileService implements OnModuleInit {
       processingStatus: "pending",
       progressPercentage: 0,
       currentStep: "等待处理...",
-      relativePath: relativePath || null,
+      relativePath: finalRelativePath,
       parentFolderId,
       isDirectory: false,
     });
@@ -397,18 +446,50 @@ export class KbFileService implements OnModuleInit {
     const rawName = await this.writeRawFile(
       kbId,
       fileRecord.id,
-      originalName,
+      finalName,
       file.buffer,
     );
     await this.fileRepo.update(kbId, fileRecord.id, { rawName });
 
     this.logger.log(
-      `文件记录已创建：${originalName}, 相对路径:${relativePath || "无"}, KB=${kbId}, File ID=${fileRecord.id}` +
+      `文件记录已创建：${finalName}, 相对路径:${finalRelativePath || "无"}, KB=${kbId}, File ID=${fileRecord.id}` +
         (existing ? `（内容与 ${existing.id} 重复）` : ""),
     );
 
     this.processFileInBackground(kbId, fileRecord.id);
-    return { ...fileRecord, rawName, duplicateOf: existing?.id ?? null };
+    return {
+      ...fileRecord,
+      rawName,
+      duplicateOf: existing?.id ?? null,
+      replacedCount,
+      renamedFrom: finalName === originalName ? null : originalName,
+    };
+  }
+
+  /**
+   * 同父目录下的唯一显示名：`a.md` → `a (2).md` → `a (3).md`（最多试 500 次）。
+   *
+   * 用于 keep-both 兜底：库里不允许出现两条同父目录同名的条目。
+   */
+  private async uniqueDisplayName(
+    kbId: string,
+    originalName: string,
+    parentFolderId: string | null,
+  ): Promise<string> {
+    const dot = originalName.lastIndexOf(".");
+    const base = dot > 0 ? originalName.slice(0, dot) : originalName;
+    const ext = dot > 0 ? originalName.slice(dot) : "";
+
+    for (let i = 2; i < 500; i++) {
+      const candidate = `${base} (${i})${ext}`;
+      const clash = await this.fileRepo.findByPathAndParent(
+        kbId,
+        candidate,
+        parentFolderId,
+      );
+      if (!clash) return candidate;
+    }
+    return `${base} (${Date.now()})${ext}`;
   }
 
   /**
@@ -858,6 +939,9 @@ export class KbFileService implements OnModuleInit {
   async batchGetFileStatus(fileIds: string[], kbId: string) {
     const kb = await this.kbMetaStore.getKb(kbId);
     if (!kb) throw new NotFoundException("Knowledge base not found");
+    // 空/缺省入参直接返回：findStrategiesForItems 会读 itemIds.length 而抛 TypeError（500）
+    if (!Array.isArray(fileIds) || fileIds.length === 0) return [];
+
     const files = await this.fileRepo.findByIds(kbId, fileIds);
     // 一次查询取回所有条目的策略，避免 N 次点查
     const strategies = await this.chunkRepo.findStrategiesForItems(kbId, fileIds);
@@ -871,6 +955,9 @@ export class KbFileService implements OnModuleInit {
    *
    * `chunkStrategy` / `chunkStrategyOutdated` 供前端提示"该文件用旧分块方案，建议重新处理"。
    * 只提示不自动重处理：重处理要重新调用嵌入模型，是有成本的，由用户决定。
+   *
+   * `totalTokens` / `fileSize` 一并返回：目录树的节点是列表接口一次拉下来、再由批量状态
+   * 接口回填的。缺这两个字段时前端只能保留旧值（回退成 `|| 0` 就会把 token 数清零）。
    */
   private toStatusView(
     file: Record<string, any>,
@@ -884,6 +971,8 @@ export class KbFileService implements OnModuleInit {
       currentStep: file.currentStep,
       errorMessage: file.errorMessage,
       totalChunks: file.totalChunks,
+      totalTokens: file.totalTokens,
+      fileSize: file.fileSize,
       uploadedAt: file.uploadedAt.toISOString(),
       processedAt: file.processedAt ? file.processedAt.toISOString() : null,
       chunkStrategy,
@@ -1289,12 +1378,47 @@ export class KbFileService implements OnModuleInit {
     const file = await this.fileRepo.findById(kbId, fileId);
     if (!file) throw new NotFoundException("File not found");
 
-    const absolutePath = this.rawFilePath(kbId, fileId, file.rawName);
+    return this.toRawFileHandle(kbId, file);
+  }
+
+  /**
+   * 按**相对路径**取原件（`GET /knowledge-bases/:kb_id/files/raw/*filePath`）。
+   *
+   * 为什么需要它：Markdown 预览把相对路径（`![](./img/a.png)`）交给浏览器解析，
+   * 和「工作目录侧栏」同一套做法（`<base href>` + 路径寻址）。知识库原先只有
+   * id 版 raw 路由，前端只能"列目录 + 按文件名匹配"反推 id——那是妥协方案。
+   *
+   * 路径只用于**查库**（`relative_path` 上有唯一索引语义），实际落盘路径仍由
+   * 服务端用 itemId 拼，用户无法把路径穿越到库目录之外。
+   */
+  async getRawFileByRelativePath(
+    kbId: string,
+    relativePath: string,
+  ): Promise<{ absolutePath: string; rawName: string; fileExtension: string } | null> {
+    const kb = await this.kbMetaStore.getKb(kbId);
+    if (!kb) throw new NotFoundException("Knowledge base not found");
+
+    const normalized = normalizeKbRelativePath(relativePath);
+    if (!normalized) return null;
+
+    const file = await this.fileRepo.findByRelativePath(kbId, normalized);
+    if (!file || file.isDirectory) return null;
+
+    return this.toRawFileHandle(kbId, file);
+  }
+
+  /** 条目 → 可直接 sendFile 的原件句柄（不存在时返回 null） */
+  private toRawFileHandle(
+    kbId: string,
+    file: Record<string, any>,
+  ): { absolutePath: string; rawName: string; fileExtension: string } | null {
+    if (!file?.rawName) return null;
+    const absolutePath = this.rawFilePath(kbId, file.id, file.rawName);
     if (!absolutePath || !fs.existsSync(absolutePath)) return null;
 
     return {
       absolutePath,
-      rawName: file.rawName!,
+      rawName: file.rawName,
       fileExtension: file.fileExtension ?? "",
     };
   }
@@ -1351,4 +1475,39 @@ export class KbFileService implements OnModuleInit {
 
     return { text: parts.join("\n\n"), chunkCount: chunks.length };
   }
+}
+
+/**
+ * 归一化"原件路径寻址"用到的相对路径。
+ *
+ * - 反斜杠统一成正斜杠（浏览器 base href 给的是正斜杠，但调用方可能传 Windows 形态）；
+ * - 去掉前导/重复斜杠与 `./`；
+ * - **解析 `..`**：越出库根直接判非法（返回 null），不做"尽量塞回库内"的猜测；
+ * - 结果为空（指向根）也返回 null —— 这个路由只服务"某个文件"。
+ */
+export function normalizeKbRelativePath(input: string | null | undefined): string | null {
+  if (!input) return null;
+
+  // 去掉查询串/锚点（`a.png?v=1`）+ 统一分隔符 + 逐段解码
+  const raw = String(input).split(/[?#]/)[0].replace(/\\/g, "/");
+  const segments: string[] = [];
+
+  for (const part of raw.split("/")) {
+    let segment = part;
+    // 路径段可能被二次编码（base href 拼出来的 URL 会 encode 一次）
+    try {
+      segment = decodeURIComponent(segment);
+    } catch {
+      /* 非法编码就按原样处理 */
+    }
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      if (segments.length === 0) return null; // 越出库根
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+
+  return segments.length > 0 ? segments.join("/") : null;
 }

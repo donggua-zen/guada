@@ -35,6 +35,12 @@ export default {
     badgeUnavailable: '不可用',
     badgeMissing: '未配置',
     badgeIncomplete: '不完整',
+    // 详情页标题区的内联提示（只列未就绪项）
+    goConfigure: '前往配置',
+    embeddingMissing: '嵌入模型未配置',
+    embeddingUnavailable: '嵌入模型不可用',
+    ocrMissing: 'OCR 未配置',
+    ocrIncompleteShort: 'OCR 配置不完整',
     loading: '读取中…',
     loadFailed: '读取失败',
     refresh: '刷新配置状态',
@@ -95,11 +101,13 @@ export default {
     fileNotReady: '文件尚未处理完成，无法查看分块内容',
     deleteFileTitle: '警告',
     deleteFileConfirm: '确定要删除文件“{name}”吗？此操作不可恢复。',
+    deleteFolderTitle: '删除文件夹',
+    deleteFolderConfirm: '确定要删除文件夹“{name}”及其全部内容吗？此操作不可恢复。',
     deleteKbTitle: '警告',
     deleteKbConfirm: '确定要删除知识库“{name}”吗？此操作不可恢复。',
   },
 
-  // ── 文件项 (KBFileItem.vue) ──
+  // ── 文件项文案（目录树与预览共用） ──
   file: {
     processing: '处理中...',
     waitUpload: '等待上传...',
@@ -107,10 +115,11 @@ export default {
     chunks: '分块',
     duplicateContent: '「{name}」的内容与库中已有文件重复，已照常保存；如需去重请删除其中一个。',
     outdatedChunkStrategy: '该文件使用旧分块方案（换行与缩进已被压平），建议重新处理以提升检索效果。重新处理会重新调用嵌入模型，产生费用。',
+    outdatedChunkStrategyShort: '旧分块方案',
     unknown: 'UNKNOWN',
   },
 
-  // ── 文件树 (KBFileTree.vue) ──
+  // ── 目录树 (KBTreePanel.vue) ──
   tree: {
     root: '知识库',
     loading: '加载中..',
@@ -144,6 +153,41 @@ export default {
     moveSuccess: '移动成功',
     moveFailed: '移动失败',
     waitProcess: '等待处理...',
+    // 左树右内容（KBTreePanel / KBPreviewPanel）
+    refresh: '刷新',
+    newFolder: '新建文件夹',
+    newSubfolder: '新建子文件夹',
+    newFolderTitle: '新建文件夹',
+    newFolderPlaceholder: '输入文件夹名称',
+    uploadHere: '上传到此处',
+    refreshHere: '刷新此目录',
+    collapseAll: '全部折叠',
+    itemCount: '{count} 项',
+    truncated: '仅显示前 {limit} 项，更多内容请用检索',
+    renameSuccess: '重命名成功',
+    renameFailed: '重命名失败',
+    moveTooManyFolders: '目录过多，仅列出前 1000 个可作为目标的文件夹',
+  },
+
+  // ── 右栏预览 (KBPreviewPanel.vue) ──
+  preview: {
+    pickFile: '从左侧选择文件开始预览',
+    pickFileHint: '单击文件查看原文与分块',
+    folderSummary: '{folders} 个文件夹 · {files} 个文件',
+    size: '大小',
+    chunks: '分块',
+    tokens: 'Tokens',
+    open: '打开预览',
+    backToTree: '返回目录',
+    // Markdown 双态
+    rendered: '渲染',
+    source: '源码',
+    sourceTruncated: '内容过长，仅显示前 {n} 行',
+    // 资源类
+    imageZoomHint: '点击查看大图',
+    videoNotPlayable: '浏览器无法播放该视频（容器或编码不受支持）',
+    mediaPlaybackFailed: '播放失败：容器或编码不受支持',
+    unsupportedPreview: '该格式暂不支持预览',
   },
 
   // ── 上传 (KBFileUploader.vue) ──
@@ -152,6 +196,14 @@ export default {
     uploadFile: '上传文件',
     uploadFolder: '上传文件夹',
     uploadTask: '上传任务',
+    // 添加资料（下拉 + 上传弹窗）
+    addMaterials: '添加资料',
+    dialogTitle: '添加本地文件',
+    dropHint: '点击选择 或 拖拽文件上传',
+    dropNote: '支持文本 / 代码 / PDF / Word / Excel / 图片等常见格式，单个文件上限 1 GB。不支持的格式会被自动过滤。',
+    targetPath: '上传到',
+    rootPath: '知识库根目录',
+    addFiles: '添加文件',
     // 新建文件夹
     newFolderTitle: '新建文件夹',
     folderNamePlaceholder: '输入文件夹名称',
@@ -181,7 +233,7 @@ export default {
     uploadFailed: '{path} 上传失败',
   },
 
-  // ── 搜索 (KBSearchDialog.vue, KBSearchPanel.vue) ──
+  // ── 搜索 (KBSearchPanel.vue) ──
   search: {
     title: '知识库搜索',
     kbLabel: '知识库',
@@ -209,20 +261,8 @@ export default {
     resultUnavailable: '该结果对应的文件已不存在，无法打开',
   },
 
-  // ── 侧边栏 (KBSidebar.vue) ──
-  sidebar: {
-    title: '知识库',
-    create: '新建',
-    searchPlaceholder: '搜索知识库',
-    notFound: '未找到匹配的知识库',
-    empty: '没有知识库',
-    notFoundHint: '尝试调整搜索关键词',
-    emptyHint: '点击上方按钮创建新的知识库',
-    edit: '编辑',
-    delete: '删除',
-  },
 
-  // ── 分块查看器 (FileChunksViewer.vue) ──
+  // ── 分块视图 (KBPreviewBody.vue) ──
   chunks: {
     title: '文件分块内容 - {name}',
     loading: '正在加载分块内容...',
@@ -246,9 +286,28 @@ export default {
     imageLoadFailed: '图片加载失败',
   },
 
-  // ── 树节点 (TreeNode.vue) ──
-  treeNode: {
-    emptyFolder: '(空文件夹)',
+
+  // ── 条目属性 (KBNodePropertiesDialog.vue) ──
+  props: {
+    title: '属性',
+    menu: '属性',
+    name: '名称',
+    type: '类型',
+    typeFolder: '文件夹',
+    typeUnknown: '未知',
+    path: '路径',
+    size: '大小',
+    chunks: '分块数',
+    tokens: 'Tokens',
+    children: '子项',
+    childCount: '{n} 项（已加载）',
+    childCountUnknown: '展开后统计',
+    status: '状态',
+    strategy: '分块方案',
+    error: '错误',
+    uploadedAt: '创建时间',
+    processedAt: '处理完成',
+    id: '条目 ID',
   },
 
   // ── 上传任务弹窗 (UploadTaskModal.vue) ──

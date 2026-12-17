@@ -405,11 +405,15 @@ export default useMarkdown;
  * @param html 已由 marked.parse() 渲染的 HTML 内容
  * @param baseUrl <base href> 值，指向工作目录对应的资源端点
  * @param isDark 是否暗色模式
+ * @param extraCss 追加到 head 末尾的额外样式（可选）。知识库预览用它注入
+ *   "与对话区一致"的滚动条样式：iframe 内的滚动条是 Chromium 默认样式，
+ *   不注入的话位置/宽度/显隐行为都和 `.scroll-container` 不一样。
  */
 export function buildMarkdownSrcDoc(
   html: string,
   baseUrl: string,
   isDark: boolean,
+  extraCss = '',
 ): string {
   return `<!DOCTYPE html><html class="${isDark ? "dark" : ""}"><head>
 <meta charset="utf-8">
@@ -431,6 +435,7 @@ html,body{
 
 </style>
 <style>:root{html,body{margin:0;padding:0;font-size:var(--gd-md-font-size);color:var(--gd-color-text);}.markdown-text{max-width:var(--gd-chat-column-width);margin:0 auto;}</style>
+${extraCss ? `<style>${extraCss}</style>` : ""}
 </head>
 <body style="padding:16px;overflow-x:auto;overflow-y:auto;height:100%;">
 <div class="markdown-text">

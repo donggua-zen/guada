@@ -217,6 +217,88 @@ describe('KbFileService 内容重复检测', () => {
     expect(files[0].id).toBe(first.id);
   });
 
+  // ── 同名覆盖：历史 bug 的正面回归 ──
+  //
+  // 曾经的实现只在**内容 hash 相同**时才走 overwrite 分支，且只删一条。
+  // 于是"改了内容的同名文件"完全绕过覆盖，直接变成两条同名条目；
+  // 库里已有 N 条同名时也只减一条。
+
+  it('overwrite：同名但内容不同也要删掉旧条目（不再产生同名重复）', async () => {
+    const first: any = await service.uploadFile(kbId, fakeUpload('same.txt', 'v1'), 'same.txt');
+    await drain();
+
+    const second: any = await service.uploadFile(
+      kbId,
+      fakeUpload('same.txt', 'v2'),
+      'same.txt',
+      'overwrite',
+    );
+    await drain();
+
+    expect(second.id).not.toBe(first.id);
+    expect(second.replacedCount).toBe(1);
+
+    const files = (await fileRepo.findByKnowledgeBaseId(kbId, 0, 50)).items.filter(
+      (i) => !i.isDirectory,
+    );
+    expect(files).toHaveLength(1);
+    expect(files[0].id).toBe(second.id);
+  });
+
+  it('overwrite：库里已有多条同名（历史脏数据）时一并清掉', async () => {
+    const first: any = await service.uploadFile(kbId, fakeUpload('dirty.txt', 'a'), 'dirty.txt');
+    await drain();
+    // 手工再造一条同名条目，模拟历史遗留的重复（正常上传已被 keep-both 改名挡住）
+    await fileRepo.create(kbId, {
+      fileName: 'dirty.txt',
+      displayName: 'dirty.txt',
+      fileSize: 1,
+      fileType: 'text',
+      fileExtension: 'txt',
+      contentHash: '',
+      processingStatus: 'completed',
+      progressPercentage: 100,
+      currentStep: null,
+      relativePath: 'dirty.txt',
+      parentFolderId: null,
+      isDirectory: false,
+    } as any);
+
+    const replaced: any = await service.uploadFile(
+      kbId,
+      fakeUpload('dirty.txt', 'b'),
+      'dirty.txt',
+      'overwrite',
+    );
+    await drain();
+
+    expect(replaced.replacedCount).toBe(2);
+    const files = (await fileRepo.findByKnowledgeBaseId(kbId, 0, 50)).items.filter(
+      (i) => !i.isDirectory,
+    );
+    expect(files).toHaveLength(1);
+    expect(files[0].id).toBe(replaced.id);
+    expect(await fileRepo.findById(kbId, first.id)).toBeNull();
+  });
+
+  it('keep-both：同名已存在时自动改名，库里不会出现同路径两条', async () => {
+    const first: any = await service.uploadFile(kbId, fakeUpload('k.txt', 'one'), 'k.txt');
+    await drain();
+    const second: any = await service.uploadFile(kbId, fakeUpload('k.txt', 'two'), 'k.txt');
+    await drain();
+
+    expect(second.displayName).toBe('k (2).txt');
+    expect(second.relativePath).toBe('k (2).txt');
+    expect(second.renamedFrom).toBe('k.txt');
+
+    const files = (await fileRepo.findByKnowledgeBaseId(kbId, 0, 50)).items.filter(
+      (i) => !i.isDirectory,
+    );
+    expect(files.map((f) => f.displayName).sort()).toEqual(['k (2).txt', 'k.txt']);
+    expect(new Set(files.map((f) => f.relativePath)).size).toBe(2);
+    expect(first.relativePath).toBe('k.txt');
+  });
+
   it('文件列表带上分块策略标记（前端据此提示旧方案）', async () => {
     await service.uploadFile(kbId, fakeUpload('a.md', 'md-content'));
     await drain();
