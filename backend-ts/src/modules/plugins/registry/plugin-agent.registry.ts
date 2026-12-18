@@ -101,6 +101,15 @@ export class PluginAgentRegistry {
     return reg;
   }
 
+  /** 移除某插件单条智能体声明（v6 effect disposer 使用） */
+  static remove(pluginId: string, defId: string): boolean {
+    const bucket = PluginAgentRegistry.agents.get(pluginId);
+    if (!bucket || !bucket.has(defId)) return false;
+    bucket.delete(defId);
+    if (bucket.size === 0) PluginAgentRegistry.agents.delete(pluginId);
+    return true;
+  }
+
   /** 移除某插件的全部智能体声明（unregisterPlugin 生命周期清理） */
   static removeByPlugin(pluginId: string): void {
     PluginAgentRegistry.agents.delete(pluginId);

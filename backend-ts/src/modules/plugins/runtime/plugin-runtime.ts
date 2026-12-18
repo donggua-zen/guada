@@ -33,6 +33,8 @@ export interface PluginRuntimeOptions {
   logger?: Pick<Logger, "log" | "warn" | "error">;
   /** 每次（重新）激活时创建新的 context/effect scope。 */
   createContext: (effects: EffectScope) => PluginContext;
+  /** context 创建/重建后通知宿主（用于同步 PluginInstance.context）。 */
+  onContext?: (context: PluginContext) => void;
 }
 
 export class PluginRuntime {
@@ -53,6 +55,7 @@ export class PluginRuntime {
       );
     });
     this.context = options.createContext(this.effects);
+    options.onContext?.(this.context);
   }
 
   getState(): PluginRuntimeState {
@@ -194,13 +197,19 @@ export class PluginRuntime {
       );
     });
     this.context = this.options.createContext(this.effects);
+    this.options.onContext?.(this.context);
   }
 
   private hasInjectedServices(): boolean {
     const inject = Array.isArray(this.options.plugin.inject)
       ? this.options.plugin.inject
       : [];
-    return inject.every((name) => this.options.services.has(name));
+    return inject.every((name) => {
+      if (this.options.services.has(name)) return true;
+      // 插件本地服务（storage/tools/skills/...）由 context 提供，不走全局 ServiceRegistry
+      const ctx = this.context as any;
+      return typeof ctx?.get === "function" && ctx.get(name) !== undefined;
+    });
   }
 
   private async callLifecycle(

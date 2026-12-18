@@ -30,9 +30,13 @@ import type { WorkSource } from "../../work/work.types";
 import { PluginRegistry } from "../registry/plugin-registry";
 import { PluginAgentRegistry } from "../registry/plugin-agent.registry";
 import { Toolkit, flattenJsonSchema } from "../toolkit/toolkit";
-import { SkillRegistry } from "../../skills/core/skill-registry.service";
-import { createHash } from "crypto";
 import { z } from "zod";
+import {
+  commitPluginSkill as commitPluginSkillToRegistry,
+  registerPluginWorkSource,
+  startPluginJob,
+  startPluginWork,
+} from "../runtime/registration-helpers";
 import { ICommandProvider } from "../../commands/interfaces/command-provider.interface";
 import type { WorkspaceProviderFactory } from "../../../common/workspace/workspace-provider.interface";
 import type { ToolDisplay } from "../types/plugin.types";
@@ -610,6 +614,7 @@ export class PluginApiImpl implements PluginApi {
       readOnly: def.readOnly,
       allowedInPlanMode: def.allowedInPlanMode,
       requiresUserInteraction: def.requiresUserInteraction,
+      exemptFromLargeResult: def.exemptFromLargeResult,
       icon: def.display?.icon,
       actionType: def.display?.actionType,
       argsKey,
@@ -829,31 +834,11 @@ export class PluginApiImpl implements PluginApi {
    * 宿主强制加上 `plugin:<pluginId>:` 命名空间；插件不能冒充内置 source。
    */
   registerWorkSource(def: PluginWorkSourceDef): string {
-    if (!this.workSources) {
-      throw new Error(
-        `plugin ${this.pluginId}: work sources are not available in this host build`,
-      );
-    }
-    const descriptor = this.workSources.registerForPlugin(this.pluginId, def);
-    this.pluginWorkSources.set(def.name, descriptor.id);
-    return descriptor.id as WorkSource;
-  }
-
-  private _resolveWorkSource(source?: string): WorkSource {
-    const name = source ?? "job";
-    const registered = this.pluginWorkSources.get(name);
-    if (registered) return registered as WorkSource;
-    if (name.startsWith("plugin:")) return name as WorkSource;
-    if (name === "job" && this.workSources) {
-      const descriptor = this.workSources.registerForPlugin(this.pluginId, {
-        name: "job",
-        label: `plugin:${this.pluginId}`,
-      });
-      this.pluginWorkSources.set("job", descriptor.id);
-      return descriptor.id as WorkSource;
-    }
-    throw new Error(
-      `plugin ${this.pluginId}: work source "${name}" is not registered; call registerWorkSource first`,
+    return registerPluginWorkSource(
+      this.pluginId,
+      def,
+      this.workSources,
+      this.pluginWorkSources,
     );
   }
 
@@ -862,43 +847,28 @@ export class PluginApiImpl implements PluginApi {
    * 插件提供 read/cancel/done；模型用 work_read / work_list / work_stop 交互。
    */
   startWork(def: PluginWorkDef, sessionId?: string): string {
-    if (!this.workRegistry) {
-      throw new Error(
-        `plugin ${this.pluginId}: background work is not available in this host build`,
-      );
-    }
-    if (!def || typeof def.read !== "function" || typeof def.cancel !== "function") {
-      throw new Error(
-        `plugin ${this.pluginId}: startWork requires read and cancel functions`,
-      );
-    }
-    if (!def.done || typeof (def.done as any).then !== "function") {
-      throw new Error(`plugin ${this.pluginId}: startWork requires a done promise`);
-    }
-    const effectiveSession = sessionId || this.jobSessionId;
-    if (!effectiveSession) {
-      throw new Error(
-        `plugin ${this.pluginId}: startWork requires a session context (sessionId)`,
-      );
-    }
-    const snapshot = this.workRegistry.start({
-      source: this._resolveWorkSource(def.source),
-      label: def.label || `plugin:${this.pluginId}`,
-      ownerSessionId: effectiveSession,
-      logFilePath: def.logFilePath,
-      notify: def.notify,
-      ...(def.readModel ? { readModel: def.readModel } : {}),
-      read: def.read,
-      cancel: def.cancel,
-      send: def.send,
-      done: def.done as any,
-    });
-    return snapshot.address;
+    return startPluginWork(
+      this.pluginId,
+      def,
+      sessionId,
+      this.jobSessionId,
+      this.workRegistry,
+      this.workSources,
+      this.pluginWorkSources,
+    );
   }
 
   /** 兼容入口：映射到 plugin:<id>:job。 */
   startJob(def: PluginJobDef, sessionId?: string): string {
-    return this.startWork({ ...def, source: "job" }, sessionId);
+    return startPluginJob(
+      this.pluginId,
+      def,
+      sessionId,
+      this.jobSessionId,
+      this.workRegistry,
+      this.workSources,
+      this.pluginWorkSources,
+    );
   }
 
   /** 由 PluginManager 在工具执行前注入当前会话 id（startJob 需要） */
@@ -1105,43 +1075,7 @@ export class PluginApiImpl implements PluginApi {
     input: PluginSkillDef,
     toolkitId?: string,
   ): void {
-    const registry = SkillRegistry.getInstance();
-    if (!registry) {
-      console.warn(`[plugin:${this.pluginId}] SkillRegistry not ready, cannot register skill: ${input.name}`);
-      return;
-    }
-    const rb = input.resourceBase;
-    registry.register({
-      id: input.name.toLowerCase(),
-      baseDir: "",
-      basePath: "__plugin__",
-      manifest: {
-        name: input.name.toLowerCase(),
-        description: input.description,
-        ...(input.version ? { version: input.version } : {}),
-        ...(input.dependencies ? { dependencies: input.dependencies } : {}),
-        ...(input.author ? { author: input.author } : {}),
-        ...(input.tags ? { tags: input.tags } : {}),
-      },
-      contentHash: createHash("sha256").update(input.content).digest("hex"),
-      content: input.content,
-      source: "system",
-      enabled: true,
-      provider: `plugin:${this.pluginId}`,
-      ...(toolkitId ? { toolkitId } : {}),
-      ...(input.visibleTo ? { visibleTo: input.visibleTo } : {}),
-      ...(rb
-        ? {
-            resourceBase:
-              rb.kind === "directory" ? { kind: "directory", path: rb.path } :
-              rb.kind === "url" ? { kind: "url", url: rb.url } :
-              { kind: "opaque", description: rb.description },
-          }
-        : {}),
-    });
-    console.log(
-      `[plugin:${this.pluginId}] registered skill: ${input.name}${toolkitId ? ` (toolkit: ${toolkitId})` : ""}`,
-    );
+    commitPluginSkillToRegistry(this.pluginId, input, toolkitId);
   }
 
   registerRpc(methods: Record<string, RpcHandler>): void {

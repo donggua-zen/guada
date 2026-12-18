@@ -198,6 +198,14 @@ export class WorkSourceRegistry {
     return removed;
   }
 
+  /** 移除单个插件 source（v6 effect disposer 使用；只允许移除本插件自己的 source）。 */
+  unregisterForPlugin(pluginId: string, name: string): boolean {
+    const id = `plugin:${pluginId}:${name}`;
+    const descriptor = this.sources.get(id);
+    if (!descriptor || descriptor.owner !== `plugin:${pluginId}`) return false;
+    return this.sources.delete(id);
+  }
+
   list(): WorkSourceDescriptor[] {
     return [...this.sources.values()];
   }

@@ -1,7 +1,7 @@
 ---
 status: current
-verified: 2026-12-13
-covers: backend-ts/src/modules/plugins/runtime, backend-ts/src/modules/plugins/llm/llm-service.ts
+verified: 2026-12-18
+covers: backend-ts/src/modules/plugins/runtime, backend-ts/src/modules/plugins/llm/llm-service.ts, backend-ts/src/modules/work/work-registry.service.ts
 ---
 
 # GuaDa 插件运行时 v6
@@ -45,9 +45,14 @@ manifest 声明 `apiVersion: 6`。外部 CommonJS 入口可以是 `module.export
 
 ```ts
 interface PluginContext {
+  apiVersion: number
   plugin: { id; manifest; dir?; dataDir }
   config; storage; logger; events
   tools; prompts; slots; routes; rpc
+  skills; nls
+  hooks; commands; agents
+  themes; ui; attachments; workspaces
+  speech; providers; turnReminders
   jobs
   llm
   providerHttp
@@ -59,10 +64,12 @@ interface PluginContext {
 }
 ```
 
-- `ctx.get("llm")`：可选探测，不存在返回 `undefined`；
-- `ctx.inject(["llm"], cb)`：依赖就绪后执行一次；服务消失后由运行时回收并用新 context 重新 apply；
+- `ctx.get("llm")`：可选探测，不存在返回 `undefined`；本地服务名（`storage`/`tools`/`skills`/`jobs` 等）始终可直接解析；
+- `ctx.inject(["llm"], cb)`：依赖就绪后执行一次；服务消失后由运行时回收并用新 context 重新 apply；本地服务名视为已满足；
 - `ctx.effect(fn)`：登记资源回收，插件卸载时逆序执行；
-- 每个 `register*` 返回 disposer，内部自动挂到 effect scope。
+- 每个 `register*` 返回 disposer，内部自动挂到 effect scope；重复注册被忽略时 disposer 不会误删已有条目；
+- `ctx.apiVersion`：宿主 `PLUGIN_API_VERSION`（当前 6）；
+- 本地/宿主服务都从 `ctx` 读取：`ctx.plugin`、`ctx.config`、`ctx.storage`、`ctx.logger`、`ctx.events`。
 
 ### 2.1 注册
 
@@ -97,6 +104,82 @@ const offRpc = ctx.rpc.register({
 - `onUnload(ctx)`：卸载时执行；
 - effect disposer 在卸载时执行；禁用不会销毁注册。
 
+### 2.3 服务速查
+
+| 服务 | 方法 | 对应 v5 |
+|---|---|---|
+| `ctx.tools` | `register(def)`、`registerRaw(def)`、`registerKit(def)` | `registerTool` / `registerRawTool` / `registerToolKit` |
+| `ctx.prompts` | `register(def)`（支持 `{content}` 糖）、`registerSection`、`registerTransform` | `registerPrompt` / `registerPromptSection` / `registerPromptTransform` |
+| `ctx.slots` | `register(def)` | `registerSlot` |
+| `ctx.routes` | `register(def)` | `registerRoute` |
+| `ctx.rpc` | `register(methods)` | `registerRpc` |
+| `ctx.skills` | `register(def)` | `registerSkill` |
+| `ctx.nls` | `register(locale, messages)` | `registerNls` |
+| `ctx.hooks` | `register(def)`（4 个白名单事件） | `registerHook` |
+| `ctx.commands` | `registerLocal(def)`、`registerProvider(def)` | `registerLocalCommand` / `registerCommandProvider` |
+| `ctx.agents` | `register(def)` | `registerAgent` |
+| `ctx.themes` | `register(reg)` | `registerTheme`（`registerSkin` 为旧别名） |
+| `ctx.ui` | `registerPage(def)` | `registerUiPage` |
+| `ctx.attachments` | `register(def)` | `registerAttachmentType` |
+| `ctx.workspaces` | `registerProvider(factory)`、`registerConnectionType(factory)` | `registerWorkspaceProvider` / `registerConnectionType` |
+| `ctx.speech` | `register(engine)` | `registerSpeechEngine` |
+| `ctx.providers` | `registerType(card)`、`registerProtocolAdapter(def)` | `registerProviderType` / `registerProtocolAdapter` |
+| `ctx.turnReminders` | `register(provider)` | `registerTurnReminderProvider` |
+| `ctx.jobs` | `start`、`registerSource`、`startWork`、`startJob`、`get`、`cancel` | `startWork` / `startJob` / `registerWorkSource` |
+
+示例：
+
+```ts
+const offSkill = ctx.skills.register({
+  name: "my-skill",
+  description: "一句话说明",
+  content: "Markdown 正文",
+  resourceBase: { kind: "directory", path: "/abs/path/to/skill" },
+})
+
+ctx.nls.register("zh", { "settings.title": "我的插件" })
+
+ctx.hooks.register({ event: "session.created", handler: () => undefined })
+
+ctx.commands.registerLocal({
+  name: "hello",
+  description: "打个招呼",
+  handler: async () => ({ text: "hello" }),
+})
+
+ctx.agents.register({ id: "helper", name: "Helper", systemPrompt: "…" })
+
+ctx.themes.register({ id: "my-plugin.dark", name: "Dark", cssFile: "frontend/dark.css" })
+
+ctx.providers.registerType({ type: "my-provider", protocol: "openai" } as any)
+
+ctx.speech.register(mySpeechEngine)
+
+ctx.turnReminders.register({ id: "reminder", build: () => ({ transient: [] }) })
+```
+
+ToolKit 的 `onLoad` 与 `registerTool/registerPrompt/registerSkill` 在 v6 中同样可用，变更会自动同步到注册表：
+
+```ts
+const kit = ctx.tools.registerKit({
+  id: "my-kit",
+  name: "My Kit",
+  onLoad: (tk) => {
+    tk.registerTool({ name: "kit_tool", description: "…", inputSchema, execute: async () => "ok" })
+  },
+})
+```
+
+### 2.4 后台任务 `ctx.jobs`
+
+- `ctx.jobs.start({ label, run(signal) })`：内存型、无会话任务；卸载时自动 abort；
+- `ctx.jobs.registerSource({ name, label, readModel?, defaultNotify?, uiGroup? })`：声明 `plugin:<id>:<name>` work source；
+- `ctx.jobs.startWork(def, sessionId)`：走宿主 `WorkRegistry`，`def` 为 `{ label, notify?, logFilePath?, read, cancel, send?, done, source?, readModel? }`，返回 `job-<uuid>` 地址；缺 `sessionId` 抛错；
+- `ctx.jobs.startJob(def, sessionId)`：等价 `startWork({ ...def, source: "job" })`；
+- 模型可用 `work_read` / `work_list` / `work_stop` / `work_send` 读取与取消；
+- `ctx.jobs.get(id, sessionId?)` / `ctx.jobs.cancel(id, sessionId?, reason?)`：带 sessionId 时走 WorkRegistry，否则走内存任务；
+- 已接受的 WorkRegistry work 在插件卸载时不撤销（与 v5 一致），只阻止新 start。
+
 ## 3. ctx.llm
 
 `ctx.llm` 是宿主级服务，**与会话无关**。模型必须显式指定：
@@ -125,8 +208,8 @@ await ctx.llm.complete({ modelId, messages, sessionId: call.session?.id })
 ```
 
 或者显式使用 `ctx.llm.forSession(sessionId)`。`forSession` 依赖宿主注入的
-session-model resolver；当前推荐聊天工具直接使用
-`ToolCallContext.session.getModelConfig().id`，避免依赖可选的 resolver。
+session-model resolver；当前 `PluginManager` 的 v6 路径未注入该 resolver，
+生产环境推荐聊天工具直接使用 `ToolCallContext.session.getModelConfig().id`。
 
 ### 3.2 API
 
@@ -256,16 +339,21 @@ v5 `api.getProviderCredentials()` 仍保留，供旧插件兼容，但新插件�
 | 能力 | v5 | v6 |
 |---|---|---|
 | 入口 | `onLoad(api)` | `apply(ctx)` |
-| 依赖 | 无声明 | `inject: [...]` |
-| 清理 | 手写 `onStop/onUnload` | `ctx.effect` 自动逆序 |
+| 依赖 | 无声明 | `inject: [...]`（支持全局服务与本地服务名） |
+| 清理 | 手写 `onStop/onUnload` | 每个注册返回 disposer；`ctx.effect` 自动逆序 |
 | 模型 | 无 modelId 取第一个 | `modelId` 必填 |
-| 会话 | 无直接支持 | 可选 `ToolCallContext` |
+| 会话 | 无直接支持 | 工具执行上下文 `{ session, toolCallId }` |
 | 流 | text/reasoning/finish | 完整 chunk + usage |
-| 凭据 | `getProviderCredentials` 明文 | adapter 内部解析 |
+| 凭据 | `getProviderCredentials` 明文 | adapter 内部解析 / `providerHttp` |
+| 技能 | `registerSkill` | `ctx.skills.register` |
+| 国际化 | `registerNls` | `ctx.nls.register` |
+| 后台任务 | `startWork` / `startJob` / `registerWorkSource` | `ctx.jobs.*`（接宿主 WorkRegistry） |
+| 插件平台能力 | hooks / commands / agents / themes / UI / attachments / workspaces / speech / providers / turnReminders | 对应 `ctx.*` 服务 |
+| API 版本 | `getApiVersion()` | `ctx.apiVersion` |
 
 ## 5. 测试
 
-- `backend-ts/src/modules/plugins/runtime/*.spec.ts`
+- `backend-ts/src/modules/plugins/runtime/*.spec.ts`（含 `plugin-context-p0.spec.ts`、`plugin-context-p1.spec.ts`）
 - `backend-ts/src/modules/plugins/plugin.manager.v6.spec.ts`
 - `backend-ts/src/modules/plugins/llm/llm-service.spec.ts`
 - v5 兼容：`plugin.manager.resolver.spec.ts`、`external-plugin-load.spec.ts`

@@ -621,7 +621,7 @@ export class ExternalPluginLoader implements OnModuleInit {
       mergedManifest.essential = false;
     }
 
-    // 8.2. 代码包 + manifest 声明的类型卡：在插件 onLoad 前注入
+    // 8.2. 代码包 + manifest 声明的类型卡：在插件 onLoad / v6 apply 前注入
     //（纯数据包的 onLoad 已由 DataProviderPackPlugin 负责）
     if (entryPath && providerTypeCards.length > 0) {
       const originalOnLoad = instance.onLoad?.bind(instance);
@@ -629,6 +629,20 @@ export class ExternalPluginLoader implements OnModuleInit {
         for (const card of providerTypeCards) api.registerProviderType(card);
         await originalOnLoad?.(api);
       };
+
+      const v6Plugin = instance as any;
+      if (
+        Number(mergedManifest.apiVersion ?? 0) >= 6 &&
+        typeof v6Plugin.apply === "function"
+      ) {
+        const originalApply = v6Plugin.apply.bind(v6Plugin);
+        v6Plugin.apply = async (ctx: any) => {
+          for (const card of providerTypeCards) {
+            ctx?.providers?.registerType?.(card);
+          }
+          return originalApply(ctx);
+        };
+      }
     }
 
     // 8.5. 加载外部插件语言包 (lang/zh.json)

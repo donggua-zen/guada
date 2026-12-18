@@ -153,6 +153,7 @@ export class WorkspaceProviderResolver implements OnModuleDestroy {
   getAllFactories(): WorkspaceProviderFactory[] {
     const pluginFactories: WorkspaceProviderFactory[] = [];
     for (const pluginId of PluginRegistry.getAllIds()) {
+      if (!PluginRegistry.isAvailable(pluginId)) continue;
       const regs = PluginRegistry.getWorkspaceProviders(pluginId);
       pluginFactories.push(...regs);
     }

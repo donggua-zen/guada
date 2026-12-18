@@ -64,6 +64,44 @@ export class SpeechEngineRegistry {
     }
   }
 
+  /**
+   * 注册单个插件引擎（v6 ctx.speech.register 使用；不替换该插件已有引擎）。
+   * 与 registerPluginEngines 共享同一批校验与冲突语义。
+   */
+  registerPluginEngine(
+    pluginId: string,
+    engine: SpeechEngine,
+    active: boolean,
+  ): void {
+    if (!pluginId) throw new Error('pluginId is required');
+    validateSpeechEngineDefinition(engine, { owner: `plugin:${pluginId}` });
+    const existing = this.entries.get(engine.id);
+    if (existing) {
+      throw new Error(
+        `Speech engine id "${engine.id}" is already registered by ${
+          existing.pluginId ? `plugin:${existing.pluginId}` : 'builtin'
+        }`,
+      );
+    }
+    this.entries.set(engine.id, {
+      engine,
+      source: 'plugin',
+      pluginId,
+      active,
+    });
+    this.logger.log(
+      `Speech engine registered: ${engine.id} (plugin:${pluginId}, enabled=${active})`,
+    );
+  }
+
+  /** 移除某插件的单个引擎（仅当归属匹配）；返回是否移除 */
+  removePluginEngine(pluginId: string, engineId: string): boolean {
+    const entry = this.entries.get(engineId);
+    if (!entry || entry.pluginId !== pluginId) return false;
+    this.entries.delete(engineId);
+    return true;
+  }
+
   setPluginEnginesActive(pluginId: string, active: boolean): void {
     for (const entry of this.entries.values()) {
       if (entry.pluginId === pluginId) entry.active = active;

@@ -29,6 +29,15 @@ export class TurnReminderRegistry {
     this.entries.set(`${pluginId}::${provider.id}`, { pluginId, provider });
   }
 
+  /** 移除某个插件的单条 provider（v6 effect disposer 使用） */
+  unregister(pluginId: string, providerId: string): boolean {
+    const key = `${pluginId}::${providerId}`;
+    const entry = this.entries.get(key);
+    if (!entry || entry.pluginId !== pluginId) return false;
+    this.entries.delete(key);
+    return true;
+  }
+
   /** 插件卸载时移除其全部 provider（禁用由调用方 isEnabled 过滤） */
   unregisterByPlugin(pluginId: string): void {
     for (const [key, entry] of this.entries) {

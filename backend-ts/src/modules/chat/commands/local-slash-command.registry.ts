@@ -151,6 +151,21 @@ export class LocalSlashCommandRegistry {
     return out.sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  /** 移除单条命令（含其别名）；只移除归属 pluginId 的注册（v6 effect disposer 使用） */
+  unregister(pluginId: string, name: string): boolean {
+    const key = name.toLowerCase();
+    const meta = this.meta.get(key);
+    if (!meta || meta.pluginId !== pluginId) return false;
+    const names = [key, ...(meta.aliases || []).map((a) => a.toLowerCase())];
+    for (const item of names) {
+      const itemMeta = this.meta.get(item);
+      if (!itemMeta || itemMeta.pluginId !== pluginId) continue;
+      this.handlers.delete(item);
+      this.meta.delete(item);
+    }
+    return true;
+  }
+
   /** 插件卸载：移除该插件注册的主名与别名 */
   unregisterByPlugin(pluginId: string): void {
     const names: string[] = [];

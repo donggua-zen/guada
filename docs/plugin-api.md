@@ -12,6 +12,15 @@ covers: backend-ts/src/modules/plugins/
 > v5 `PluginApi`（v6 中作为 deprecated 兼容层保留），新插件请优先阅读
 > [`plugin-runtime-v6.md`](./plugin-runtime-v6.md)。
 >
+> v5 → v6 主要映射：`registerSkill` → `ctx.skills.register`；`registerNls` → `ctx.nls.register`；
+> `registerWorkSource` / `startWork` / `startJob` → `ctx.jobs.*`；`registerHook` → `ctx.hooks.register`；
+> `registerLocalCommand` / `registerCommandProvider` → `ctx.commands.*`；`registerAgent` → `ctx.agents.register`；
+> `registerTheme` → `ctx.themes.register`；`registerUiPage` → `ctx.ui.registerPage`；
+> `registerAttachmentType` → `ctx.attachments.register`；`registerWorkspaceProvider` / `registerConnectionType` →
+> `ctx.workspaces.*`；`registerSpeechEngine` → `ctx.speech.register`；
+> `registerProviderType` / `registerProtocolAdapter` → `ctx.providers.*`；
+> `registerTurnReminderProvider` → `ctx.turnReminders.register`；`getApiVersion` → `ctx.apiVersion`。
+>
 > 维护约定：本文声明的方法与字段**必须**与
 > `backend-ts/src/modules/plugins/api/plugin-api.ts`、
 > `backend-ts/src/modules/plugins/types/plugin.types.ts` 保持一致，
@@ -437,7 +446,7 @@ api.registerPromptSection({
   name: "my-plugin.usage",   // 不得以 builtin. 开头
   order: 1000,               // 越小越靠前；内置段在 0 附近，插件建议 1000+
   scope: "global",           // global | agent | session
-  content: "…",              // 也支持 (ctx) => string
+  text: "…",                 // 也支持 (ctx) => string（v6 同理）
   visibleTo: ["self"],       // 可选：仅本插件智能体可见
 });
 ```

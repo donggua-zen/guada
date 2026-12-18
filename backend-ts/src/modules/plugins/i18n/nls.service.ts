@@ -39,6 +39,29 @@ export class NlsService {
   }
 
   /**
+   * 读取某个插件某语言的完整语言包（返回快照，供 v6 disposer 恢复旧字典）。
+   */
+  getBundle(pluginId: string, locale: string): Record<string, string> | undefined {
+    const bundle = this.bundles.get(pluginId)?.get(locale);
+    return bundle ? { ...bundle } : undefined;
+  }
+
+  /**
+   * 移除某个插件某语言的语言包（v6 注册 disposer 使用）。
+   */
+  unregisterBundle(pluginId: string, locale: string): void {
+    const locales = this.bundles.get(pluginId);
+    if (!locales) return;
+    locales.delete(locale);
+    if (locales.size === 0) {
+      this.bundles.delete(pluginId);
+    }
+    this.logger.debug(
+      `Unregistered NLS bundle: plugin=${pluginId}, locale=${locale}`,
+    );
+  }
+
+  /**
    * 解析单个字符串：%key% → 本插件语言包查找，字面量原样返回
    *
    * 降级策略：

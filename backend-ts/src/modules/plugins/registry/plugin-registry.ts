@@ -42,6 +42,21 @@ interface PluginRegistration {
 
 class PluginRegistryImpl {
   private registrations = new Map<string, PluginRegistration>();
+  /** 由 PluginManager 注入：插件全局启用态（workspace provider 解析等静态调用点过滤禁用插件） */
+  private enabledResolver?: (pluginId: string) => boolean;
+
+  setEnabledResolver(resolver: (pluginId: string) => boolean): void {
+    this.enabledResolver = resolver;
+  }
+
+  isAvailable(pluginId: string): boolean {
+    if (!this.enabledResolver) return true;
+    try {
+      return this.enabledResolver(pluginId);
+    } catch {
+      return false;
+    }
+  }
 
   registerManifest(manifest: PluginManifest) {
     if (this.registrations.has(manifest.id)) return;
@@ -52,21 +67,37 @@ class PluginRegistryImpl {
     return this.registrations.get(pluginId)?.tools || [];
   }
 
-  /** v6：直接注册一个已归一化的顶层工具（同名幂等）。 */
-  registerTool(pluginId: string, def: ToolHandlerDef) {
+  /** v6：直接注册一个已归一化的顶层工具（同名幂等）。返回是否实际新增。 */
+  registerTool(pluginId: string, def: ToolHandlerDef): boolean {
     const pReg = this.registrations.get(pluginId);
-    if (!pReg) return;
+    if (!pReg) return false;
     if (!pReg.tools.find((tool) => tool.name === def.name)) {
       pReg.tools.push(def);
+      return true;
     }
+    return false;
   }
 
-  /** 注册 ToolKit */
-  registerToolKit(pluginId: string, reg: ToolKitRegistration) {
+  /** 注册 ToolKit；返回是否实际新增 */
+  registerToolKit(pluginId: string, reg: ToolKitRegistration): boolean {
     const pReg = this.registrations.get(pluginId);
-    if (!pReg) return;
-    if (pReg.toolKits.find((x) => x.def.id === reg.def.id)) return;
+    if (!pReg) return false;
+    if (pReg.toolKits.find((x) => x.def.id === reg.def.id)) return false;
     pReg.toolKits.push(reg);
+    return true;
+  }
+
+  /** 获取插件声明的前端 slot */
+  upsertToolKit(pluginId: string, reg: ToolKitRegistration): boolean {
+    const pReg = this.registrations.get(pluginId);
+    if (!pReg) return false;
+    const index = pReg.toolKits.findIndex((x) => x.def.id === reg.def.id);
+    if (index >= 0) {
+      pReg.toolKits[index] = reg;
+    } else {
+      pReg.toolKits.push(reg);
+    }
+    return true;
   }
 
   /** 获取插件的所有 ToolKit 注册 */
@@ -90,16 +121,17 @@ class PluginRegistryImpl {
     return { prompts: reg?.prompts || [] };
   }
 
-  /** v2：注册命名提示词段（同插件同名同作用域幂等） */
-  registerPromptSection(pluginId: string, reg: PromptSectionDef) {
+  /** v2：注册命名提示词段（同插件同名同作用域幂等）；返回是否实际新增 */
+  registerPromptSection(pluginId: string, reg: PromptSectionDef): boolean {
     const pReg = this.registrations.get(pluginId);
-    if (!pReg) return;
+    if (!pReg) return false;
     const scope = reg.scope || "global";
     const dup = pReg.promptSections.find(
       (x) => x.name === reg.name && (x.scope || "global") === scope,
     );
-    if (dup) return;
+    if (dup) return false;
     pReg.promptSections.push({ ...reg, scope });
+    return true;
   }
 
   /** v2：获取插件的提示词段 */
@@ -107,12 +139,13 @@ class PluginRegistryImpl {
     return this.registrations.get(pluginId)?.promptSections || [];
   }
 
-  /** v2：注册装配后变换（同插件同 id 幂等） */
-  registerPromptTransform(pluginId: string, reg: PromptTransformDef) {
+  /** v2：注册装配后变换（同插件同 id 幂等）；返回是否实际新增 */
+  registerPromptTransform(pluginId: string, reg: PromptTransformDef): boolean {
     const pReg = this.registrations.get(pluginId);
-    if (!pReg) return;
-    if (pReg.promptTransforms.find((x) => x.id === reg.id)) return;
+    if (!pReg) return false;
+    if (pReg.promptTransforms.find((x) => x.id === reg.id)) return false;
     pReg.promptTransforms.push(reg);
+    return true;
   }
 
   /** v2：获取插件的装配变换 */
@@ -120,13 +153,15 @@ class PluginRegistryImpl {
     return this.registrations.get(pluginId)?.promptTransforms || [];
   }
 
-  /** 注册 WorkspaceProvider 工厂 */
-  registerWorkspaceProvider(pluginId: string, factory: WorkspaceProviderFactory) {
+  /** 注册 WorkspaceProvider 工厂；返回是否实际新增 */
+  registerWorkspaceProvider(pluginId: string, factory: WorkspaceProviderFactory): boolean {
     const reg = this.registrations.get(pluginId);
-    if (!reg) return;
+    if (!reg) return false;
     if (!reg.workspaceProviders.find((f) => f.scheme === factory.scheme)) {
       reg.workspaceProviders.push(factory);
+      return true;
     }
+    return false;
   }
 
   /** 获取插件注册的所有 WorkspaceProvider 工厂 */
@@ -134,22 +169,25 @@ class PluginRegistryImpl {
     return this.registrations.get(pluginId)?.workspaceProviders || [];
   }
 
-  /** 跨所有插件查找 scheme 对应的 WorkspaceProvider 工厂 */
+  /** 跨所有插件查找 scheme 对应的 WorkspaceProvider 工厂（跳过已禁用插件） */
   findWorkspaceProviderFactory(scheme: string): WorkspaceProviderFactory | undefined {
-    for (const reg of this.registrations.values()) {
+    for (const [pluginId, reg] of this.registrations) {
+      if (!this.isAvailable(pluginId)) continue;
       const found = reg.workspaceProviders.find((f) => f.scheme === scheme);
       if (found) return found;
     }
     return undefined;
   }
 
-  /** 注册附件类型 */
-  registerAttachmentType(pluginId: string, reg: AttachmentTypeRegistration) {
+  /** 注册附件类型；返回是否实际新增 */
+  registerAttachmentType(pluginId: string, reg: AttachmentTypeRegistration): boolean {
     const pReg = this.registrations.get(pluginId);
-    if (!pReg) return;
+    if (!pReg) return false;
     if (!pReg.attachmentTypes.find((x) => x.id === reg.id)) {
       pReg.attachmentTypes.push(reg);
+      return true;
     }
+    return false;
   }
 
   /** 获取插件的附件类型 */
@@ -168,13 +206,15 @@ class PluginRegistryImpl {
     return result;
   }
 
-  /** 注册 UI 页面 */
-  registerUiPage(pluginId: string, reg: UiPageRegistration) {
+  /** 注册 UI 页面；返回是否实际新增 */
+  registerUiPage(pluginId: string, reg: UiPageRegistration): boolean {
     const pReg = this.registrations.get(pluginId);
-    if (!pReg) return;
+    if (!pReg) return false;
     if (!pReg.uiPages.find((x) => x.id === reg.id)) {
       pReg.uiPages.push(reg);
+      return true;
     }
+    return false;
   }
 
   /** 获取插件的 UI 页面 */
@@ -194,13 +234,15 @@ class PluginRegistryImpl {
   }
 
   has(pluginId: string): boolean { return this.registrations.has(pluginId); }
-  /** 注册 slot */
-  registerSlot(pluginId: string, reg: SlotRegistration) {
+  /** 注册 slot；返回是否实际新增 */
+  registerSlot(pluginId: string, reg: SlotRegistration): boolean {
     const pReg = this.registrations.get(pluginId);
-    if (!pReg) return;
+    if (!pReg) return false;
     if (!pReg.slots.find((x) => x.name === reg.name && x.component === reg.component)) {
       pReg.slots.push(reg);
+      return true;
     }
+    return false;
   }
 
   /** 获取插件的所有 slot */
@@ -217,13 +259,15 @@ class PluginRegistryImpl {
     return result;
   }
 
-  /** 注册主题（插件扩展点，幂等：同插件同 id 不重复追加） */
-  registerTheme(pluginId: string, reg: ThemeRegistration) {
+  /** 注册主题（插件扩展点，幂等：同插件同 id 不重复追加）；返回是否实际新增 */
+  registerTheme(pluginId: string, reg: ThemeRegistration): boolean {
     const pReg = this.registrations.get(pluginId);
-    if (!pReg) return;
+    if (!pReg) return false;
     if (!pReg.themes.find((x) => x.id === reg.id)) {
       pReg.themes.push(reg);
+      return true;
     }
+    return false;
   }
 
   /** 获取插件的所有主题 */
@@ -343,6 +387,26 @@ class PluginRegistryImpl {
     const pReg = this.registrations.get(pluginId);
     if (!pReg) return;
     pReg.themes = pReg.themes.filter((theme) => theme.id !== id);
+  }
+
+  unregisterWorkspaceProvider(pluginId: string, scheme: string): void {
+    const pReg = this.registrations.get(pluginId);
+    if (!pReg) return;
+    pReg.workspaceProviders = pReg.workspaceProviders.filter(
+      (factory) => factory.scheme !== scheme,
+    );
+  }
+
+  unregisterAttachmentType(pluginId: string, id: string): void {
+    const pReg = this.registrations.get(pluginId);
+    if (!pReg) return;
+    pReg.attachmentTypes = pReg.attachmentTypes.filter((item) => item.id !== id);
+  }
+
+  unregisterUiPage(pluginId: string, id: string): void {
+    const pReg = this.registrations.get(pluginId);
+    if (!pReg) return;
+    pReg.uiPages = pReg.uiPages.filter((page) => page.id !== id);
   }
 
   unregisterRpc(pluginId: string, methods: string[]): void {

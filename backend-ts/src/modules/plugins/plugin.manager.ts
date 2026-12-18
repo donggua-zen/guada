@@ -77,6 +77,8 @@ export interface PluginInstance {
   runtime?: PluginRuntime;
   /** v6：当前上下文（重载/诊断用） */
   context?: V6PluginContext;
+  /** v5：本次注册的命令补全提供者 id（卸载时注销） */
+  commandProviderIds?: string[];
 }
 
 /**
@@ -159,6 +161,8 @@ export class PluginManager {
     PluginAgentRegistry.setAvailabilityChecker((pluginId) =>
       this.isPluginEnabled(pluginId),
     );
+    // 静态注册表消费者（如 WorkspaceProviderResolver）据此过滤已禁用插件
+    PluginRegistry.setEnabledResolver((pluginId) => this.isPluginEnabled(pluginId));
   }
 
   /** 插件凭据复用：只暴露启用且 apiUrl/apiKey 完整的实例 */
@@ -322,8 +326,10 @@ export class PluginManager {
 
     // 注册命令提供者
     const cmdProviders = api.getCommandProviders();
+    instance.commandProviderIds = [];
     for (const cp of cmdProviders) {
       this.commandRegistry.register(cp);
+      instance.commandProviderIds.push(cp.id);
     }
 
     // 插件集合变化 → 通知前端刷新 slot 清单
@@ -399,7 +405,24 @@ export class PluginManager {
           settingsStorage: this.settingsStorage,
           eventBus: this.eventBus,
           logger: this.logger,
+          nlsService: this.nlsService,
+          workRegistry: this.workRegistry,
+          workSources: this.workSources,
+          hookRegistry: this.hookRegistry,
+          localCommandRegistry: this.localCommandRegistry,
+          commandRegistry: this.commandRegistry,
+          speechEngineRegistry: this.speechEngineRegistry,
+          providerCoordinator: this.providerCoordinator,
+          turnReminderRegistry: this.turnReminderRegistry,
+          isPluginEnabled: () => {
+            const inst = this.instances.get(id);
+            return inst ? inst.enabled : finalEnabled;
+          },
         }),
+      onContext: (ctx) => {
+        const inst = this.instances.get(id);
+        if (inst) inst.context = ctx;
+      },
     });
 
     await runtime.setEnabled(finalEnabled);
@@ -415,6 +438,10 @@ export class PluginManager {
       PluginRegistry.clearPlugin(id);
       throw new Error(`Plugin ${id} failed to apply v6 context`);
     }
+
+    // v6 首装可能是禁用态：同步一次贡献注册表的 active 位（后续启停走 setPluginEnabled）
+    this.providerCoordinator?.setActive(id, finalEnabled);
+    this.speechEngineRegistry?.setPluginEnginesActive(id, finalEnabled);
 
     plugin._enabled = finalEnabled;
     const instance: PluginInstance = {
@@ -489,6 +516,9 @@ export class PluginManager {
       }
     }
     PluginRegistry.clearPlugin(pluginId);
+    for (const providerId of instance.commandProviderIds || []) {
+      this.commandRegistry?.unregister?.(providerId);
+    }
     PluginAgentRegistry.removeByPlugin(pluginId);
     this.providerCoordinator?.remove(pluginId);
     this.speechEngineRegistry?.removePluginEngines(pluginId);

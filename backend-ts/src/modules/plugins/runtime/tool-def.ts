@@ -98,6 +98,7 @@ export function buildToolHandlerDef(def: any): ToolHandlerDef {
     readOnly: def.readOnly,
     allowedInPlanMode: def.allowedInPlanMode,
     requiresUserInteraction: def.requiresUserInteraction,
+    exemptFromLargeResult: def.exemptFromLargeResult,
     icon: def.display?.icon,
     actionType: def.display?.actionType,
     argsKey,

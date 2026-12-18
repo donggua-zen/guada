@@ -98,6 +98,7 @@ export class Toolkit implements ToolKitHandle {
   constructor(
     public readonly def: ToolKitDef,
     private pluginId: string,
+    private readonly onChange?: () => void,
   ) {
     this.id = def.id;
     this.name = def.name || def.id;
@@ -195,6 +196,7 @@ export class Toolkit implements ToolKitHandle {
 
     if (!this._tools.find((x) => x.name === entry.name)) {
       this._tools.push(entry);
+      this.onChange?.();
     }
   }
 
@@ -202,6 +204,7 @@ export class Toolkit implements ToolKitHandle {
     const entry = { ...def, toolSet: def.toolSet || this.id };
     if (!this._tools.find((x) => x.name === entry.name)) {
       this._tools.push(entry);
+      this.onChange?.();
     }
   }
 
@@ -219,6 +222,7 @@ export class Toolkit implements ToolKitHandle {
           : () => def.content
       ) as (ctx: any) => string | Promise<string>,
     });
+    this.onChange?.();
   }
 
   /**
@@ -239,6 +243,7 @@ export class Toolkit implements ToolKitHandle {
         ? {}
         : { visibleTo: this.def.visibleTo }),
     });
+    this.onChange?.();
   }
 
   // ── 内部方法（供 PluginApiImpl 使用） ──

@@ -1,5 +1,10 @@
 import { PluginManager } from "./plugin.manager";
 import { PluginRegistry } from "./registry/plugin-registry";
+import { WorkRegistryService } from "../work/work-registry.service";
+import {
+  WorkSourceRegistry,
+  registerCoreWorkSources,
+} from "../work/work-source.registry";
 
 async function waitFor(predicate: () => boolean): Promise<void> {
   for (let i = 0; i < 20; i += 1) {
@@ -269,5 +274,128 @@ describe("PluginManager v6 runtime", () => {
 
     expect(apply).toHaveBeenCalledTimes(1);
     expect(manager.getPlugin("v6-pending")?.runtime?.getState()).toBe("active");
+  });
+
+  it("treats plugin-local service names as satisfied for inject", async () => {
+    const { manager } = makeManager();
+    const apply = jest.fn();
+    const plugin: any = {
+      manifest: {
+        id: "v6-local-inject",
+        name: "V6 Local Inject",
+        version: "1.0.0",
+        description: "local inject",
+        category: "user",
+        apiVersion: 6,
+      },
+      _enabled: true,
+      inject: ["storage", "tools"],
+      apply,
+    };
+
+    await manager.registerPlugin(plugin, true);
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(manager.getPlugin("v6-local-inject")?.runtime?.getState()).toBe("active");
+    await manager.unregisterPlugin("v6-local-inject");
+    PluginRegistry.clearPlugin("v6-local-inject");
+  });
+
+  it("wires ctx.jobs to the host WorkRegistry for session-bound background work", async () => {
+    const eventBus = { emit: jest.fn() };
+    const workSources = new WorkSourceRegistry();
+    registerCoreWorkSources(workSources);
+    const workRegistry = new WorkRegistryService(eventBus as any, workSources);
+    const settingsStorage = {
+      getSettings: jest.fn(async () => ({})),
+      getSettingValue: jest.fn(async (_g: string, _k: string, fallback: any) => fallback),
+      updateSettings: jest.fn(async () => undefined),
+      deleteSettingValue: jest.fn(async () => undefined),
+    };
+    const manager = new PluginManager(
+      settingsStorage as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      eventBus as any,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      workRegistry,
+      workSources,
+    );
+
+    let captured: any;
+    const plugin: any = {
+      manifest: {
+        id: "v6-work",
+        name: "V6 Work",
+        version: "1.0.0",
+        description: "work",
+        category: "user",
+        apiVersion: 6,
+      },
+      _enabled: true,
+      apply: async (ctx: any) => {
+        captured = ctx;
+        ctx.tools.register({
+          name: "start_bg",
+          description: "start background",
+          execute: async () => "ok",
+        });
+      },
+    };
+
+    await manager.registerPlugin(plugin, true);
+    expect(captured).toBeDefined();
+
+    const id = captured.jobs.startWork(
+      {
+        label: "Blender render",
+        logFilePath: "/tmp/x.log",
+        read: async () => ({
+          text: "",
+          offset: 0,
+          nextOffset: 0,
+          size: 0,
+          truncated: false,
+        }),
+        cancel: () => undefined,
+        done: Promise.resolve({ status: "completed" as const }),
+      },
+      "session-1",
+    );
+
+    expect(id).toMatch(/^job-/);
+    const list = workRegistry.list("session-1");
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({
+      address: id,
+      ownerSessionId: "session-1",
+      source: "plugin:v6-work:job",
+      label: "Blender render",
+    });
+
+    expect(() =>
+      captured.jobs.startWork(
+        {
+          label: "no session",
+          read: async () => ({
+            text: "",
+            offset: 0,
+            nextOffset: 0,
+            size: 0,
+            truncated: false,
+          }),
+          cancel: () => undefined,
+          done: Promise.resolve({ status: "completed" as const }),
+        },
+      ),
+    ).toThrow(/session context/);
+
+    await manager.unregisterPlugin("v6-work");
+    PluginRegistry.clearPlugin("v6-work");
+    workRegistry.onModuleDestroy();
   });
 });

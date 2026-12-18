@@ -52,7 +52,7 @@ export class PluginHookRegistry {
     this.enabledResolver = resolver;
   }
 
-  register(pluginId: string, def: PluginHookDef): void {
+  register(pluginId: string, def: PluginHookDef): string {
     if (!PLUGIN_HOOK_EVENTS.has(def.event)) {
       throw new Error(`hook event not open to plugins: ${def.event}`);
     }
@@ -73,6 +73,30 @@ export class PluginHookRegistry {
     } else {
       this.installPerEntryListener(entry);
     }
+    return entry.id;
+  }
+
+  /** 按 entry id 移除单条插件 hook（v6 effect disposer 使用） */
+  unregisterEntry(pluginId: string, entryId: string): boolean {
+    for (const [event, list] of this.entries) {
+      const entry = list.find(
+        (item) => item.id === entryId && item.pluginId === pluginId,
+      );
+      if (!entry) continue;
+      if (entry.wrapper && this.emitter) {
+        try {
+          this.emitter.off(event, entry.wrapper as any);
+        } catch {
+          /* ignore */
+        }
+      }
+      this.entries.set(
+        event,
+        list.filter((item) => item !== entry),
+      );
+      return true;
+    }
+    return false;
   }
 
   /** 插件卸载/禁用清理（禁用由 enabledResolver 过滤，无需移除） */
