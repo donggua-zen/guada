@@ -55,12 +55,15 @@ export class PluginMarketService {
     pageSize?: number;
     keyword?: string;
     tag?: string;
+    lang?: string;
   }): Promise<MarketListResponse> {
     const page = Math.max(1, params.page ?? 1);
     const pageSize = Math.min(Math.max(1, params.pageSize ?? 12), 50);
     const keyword = (params.keyword ?? "").trim();
     const tag = (params.tag ?? "").trim();
-    const key = JSON.stringify({ page, pageSize, keyword, tag });
+    // 标签是成对存储的（`安全:zh` / `Security:en`），官网按 lang 返回对应语言
+    const lang = params.lang === "en" ? "en" : "zh";
+    const key = JSON.stringify({ page, pageSize, keyword, tag, lang });
 
     const now = Date.now();
     if (this.listCache && this.listCache.key === key && now - this.listCache.at < LIST_CACHE_MS) {
@@ -71,6 +74,7 @@ export class PluginMarketService {
     const query = new URLSearchParams({
       page: String(page),
       pageSize: String(pageSize),
+      lang,
     });
     if (keyword) query.set("keyword", keyword);
     if (tag) query.set("tag", tag);
@@ -94,19 +98,25 @@ export class PluginMarketService {
   }
 
   /** 拉取插件详情；官网不可达或 id 非法 → null */
-  async detail(id: string): Promise<MarketPluginDetail | null> {
+  async detail(id: string, lang?: string): Promise<MarketPluginDetail | null> {
     if (!this.isValidMarketId(id)) return null;
+    const l = lang === "en" ? "en" : "zh";
     try {
-      return await this.fetchJson<MarketPluginDetail>(marketDetailUrl(id));
+      return await this.fetchJson<MarketPluginDetail>(
+        `${marketDetailUrl(id)}&lang=${l}`,
+      );
     } catch {
       return null;
     }
   }
 
   /** 标签聚合；官网不可达 → 空数组（前端 chips 行直接隐藏） */
-  async tags(): Promise<MarketTag[]> {
+  async tags(lang?: string): Promise<MarketTag[]> {
+    const l = lang === "en" ? "en" : "zh";
     try {
-      const data = await this.fetchJson<{ tags: MarketTag[] }>(marketTagsUrl());
+      const data = await this.fetchJson<{ tags: MarketTag[] }>(
+        `${marketTagsUrl()}?lang=${l}`,
+      );
       return Array.isArray(data?.tags) ? data.tags : [];
     } catch {
       return [];

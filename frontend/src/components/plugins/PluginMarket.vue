@@ -247,6 +247,7 @@ import { pollInstallJob } from '@/services/pluginInstallJob'
 import { getErrorMessage } from '@/utils/errorMessage'
 import { usePluginMirrorPref } from '@/composables/usePluginMirrorPref'
 import { isGithubPluginSource } from '@/utils/pluginSource'
+import { getLocale } from '@/locales'
 import type { MarketPlugin, MarketPluginDetail, MarketTag } from '@/services/modules/plugin.api'
 
 // PluginViewSwitch 不渲染，只为样式副作用
@@ -265,7 +266,12 @@ const emit = defineEmits<{
 /** 搜索词由父级视图条持有（v-model:keyword） */
 const keywordModel = defineModel<string>('keyword', { default: '' })
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+
+/** 市场索引按语言取标签（meta.tags 里是 `安全:zh` / `Security:en` 成对存储） */
+function marketLang(): 'zh' | 'en' {
+    return getLocale() === 'en-US' ? 'en' : 'zh'
+}
 
 // ── 列表状态 ──
 /** 首屏 24 条，滚动到底继续追加 */
@@ -356,6 +362,7 @@ async function loadPage(reset: boolean) {
             pageSize: PAGE_SIZE,
             keyword: keyword || undefined,
             tag: selectedTag.value || undefined,
+            lang: marketLang(),
         })
         if (seq !== loadSeq) return
 
@@ -399,7 +406,7 @@ function handleLoadMore() {
 
 async function loadTags() {
     try {
-        const res = await apiService.fetchMarketTags()
+        const res = await apiService.fetchMarketTags(marketLang())
         tags.value = res.tags
     } catch {
         tags.value = [] // 标签失败不阻塞列表
@@ -444,13 +451,21 @@ watch(() => props.active, (value) => {
     if (value) activate()
 }, { immediate: true })
 
+// 切换语言：标签是分语言返回的（zh / en），需要重拉标签与列表
+watch(locale, () => {
+    if (!activated.value) return
+    selectedTag.value = ''
+    void loadTags()
+    void loadPage(true)
+})
+
 // ── 详情 ──
 async function handleShowDialog(plugin: MarketPlugin) {
     currentPlugin.value = plugin
     detail.value = null
     showDetailDialog.value = true
     try {
-        detail.value = await apiService.fetchMarketDetail(plugin.id)
+        detail.value = await apiService.fetchMarketDetail(plugin.id, marketLang())
     } catch {
         // 详情失败不阻塞弹窗（列表数据仍可展示/安装）
     }
@@ -601,12 +616,20 @@ function formatCount(n: number): string {
 }
 
 /* 卡片底部独立一行：只放胶囊，与上方版本/作者信息分开 */
+/* 标签行固定一行高度：换行会把卡片撑高，同一排的卡片高度就对不齐。
+   单语言标签（安全 / 工作流 / 工具）本来就短，超长时裁掉，不做换行。 */
 .market-row-tags {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     gap: 6px;
     margin-top: 6px;
+    height: 22px;
+    overflow: hidden;
+}
+
+.market-row-tags > * {
+    flex: 0 0 auto;
 }
 
 /* 瀑布流：CSS 多列，卡片按自身高度自然错落，不会被行高拉齐 */

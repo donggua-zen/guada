@@ -161,17 +161,18 @@ export interface PluginApi {
     pluginId: string,
     values: Record<string, unknown>,
   ): Promise<{ success: boolean; updated: string[] }>;
-  /** 插件市场列表（官网索引透传，分页/keyword/tag） */
+  /** 插件市场列表（官网索引透传，分页/keyword/tag/lang） */
   fetchMarketList(params: {
     page?: number;
     pageSize?: number;
     keyword?: string;
     tag?: string;
+    lang?: string;
   }): Promise<MarketListResponse>;
   /** 插件市场详情 */
-  fetchMarketDetail(id: string): Promise<MarketPluginDetail>;
+  fetchMarketDetail(id: string, lang?: string): Promise<MarketPluginDetail>;
   /** 插件市场标签聚合 */
-  fetchMarketTags(): Promise<{ tags: MarketTag[] }>;
+  fetchMarketTags(lang?: string): Promise<{ tags: MarketTag[] }>;
   /** 从市场一键安装（返回 jobId，复用 install-log 轮询）；overwrite：已安装时覆盖安装；useMirror：GitHub 源走镜像加速 */
   installFromMarket(
     id: string,
@@ -362,17 +363,20 @@ export const pluginApi: PluginApi = {
     if (params.pageSize) q.set("pageSize", String(params.pageSize));
     if (params.keyword) q.set("keyword", params.keyword);
     if (params.tag) q.set("tag", params.tag);
+    if (params.lang) q.set("lang", params.lang);
     return await this._request<MarketListResponse>(`/plugins/market/list?${q.toString()}`);
   },
 
-  async fetchMarketDetail(this: ApiContext, id: string) {
+  async fetchMarketDetail(this: ApiContext, id: string, lang?: string) {
+    const suffix = lang ? `&lang=${encodeURIComponent(lang)}` : "";
     return await this._request<MarketPluginDetail>(
-      `/plugins/market/detail?id=${encodeURIComponent(id)}`,
+      `/plugins/market/detail?id=${encodeURIComponent(id)}${suffix}`,
     );
   },
 
-  async fetchMarketTags(this: ApiContext) {
-    return await this._request<{ tags: MarketTag[] }>("/plugins/market/tags");
+  async fetchMarketTags(this: ApiContext, lang?: string) {
+    const suffix = lang ? `?lang=${encodeURIComponent(lang)}` : "";
+    return await this._request<{ tags: MarketTag[] }>(`/plugins/market/tags${suffix}`);
   },
 
   async installFromMarket(

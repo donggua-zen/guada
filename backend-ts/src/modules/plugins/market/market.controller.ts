@@ -15,7 +15,7 @@ export class PluginMarketController {
 
   constructor(private readonly marketService: PluginMarketService) {}
 
-  /** 市场列表（分页/keyword/tag） */
+  /** 市场列表（分页/keyword/tag/lang） */
   @Public()
   @Get("list")
   async list(
@@ -23,20 +23,22 @@ export class PluginMarketController {
     @Query("pageSize") pageSize?: string,
     @Query("keyword") keyword?: string,
     @Query("tag") tag?: string,
+    @Query("lang") lang?: string,
   ): Promise<MarketListResponse> {
     return this.marketService.list({
       page: page ? parseInt(page, 10) : 1,
       pageSize: pageSize ? parseInt(pageSize, 10) : 12,
       keyword,
       tag,
+      lang,
     });
   }
 
   /** 插件详情（含截图） */
   @Public()
   @Get("detail")
-  async detail(@Query("id") id: string): Promise<MarketPluginDetail> {
-    const plugin = await this.marketService.detail(id ?? "");
+  async detail(@Query("id") id: string, @Query("lang") lang?: string): Promise<MarketPluginDetail> {
+    const plugin = await this.marketService.detail(id ?? "", lang);
     if (!plugin) {
       throw new NotFoundException(`市场索引中找不到插件: ${id}`);
     }
@@ -46,8 +48,8 @@ export class PluginMarketController {
   /** 标签聚合 */
   @Public()
   @Get("tags")
-  async tags(): Promise<{ tags: MarketTag[] }> {
-    return { tags: await this.marketService.tags() };
+  async tags(@Query("lang") lang?: string): Promise<{ tags: MarketTag[] }> {
+    return { tags: await this.marketService.tags(lang) };
   }
 
   /**
