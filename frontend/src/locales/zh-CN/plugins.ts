@@ -332,6 +332,9 @@ export default {
     installWaiting: '等待安装…',
     installSuccessLog: '安装成功',
     installFailedLog: '安装失败',
+    installLostLog: '与后端的连接中断，安装可能仍在后台继续。请稍后刷新插件列表确认结果（已装好的不会回滚）。',
+    useMirror: '使用镜像加速',
+    useMirrorHint: 'GitHub 源经国内镜像下载（ghfast.top / gh-proxy.com），失败会自动回退直连。会记住本次选择。',
     // 详情弹窗
     descLabel: '描述',
     toolsLabel: '工具列表 ({count})',

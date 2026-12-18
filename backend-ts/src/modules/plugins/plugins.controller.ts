@@ -690,11 +690,14 @@ export class PluginsController {
   /**
    * 从分发源安装外部插件（后台任务，返回 jobId；前端轮询 install-log 显示进度）
    * source: github:owner/repo[#ref] / gitee:owner/repo[#ref] / git:https://...[#ref] / local:path
+   * useMirror: GitHub 源是否走镜像加速（前端「使用镜像」开关，缺省开启；非 GitHub 源自动忽略）
    */
   @Post("install")
-  async installPlugin(@Body() body: { source: string }) {
+  async installPlugin(@Body() body: { source: string; useMirror?: boolean }) {
     if (!body?.source) throw new BadRequestException("source is required");
-    return await this.externalLoader.installPluginJob(body.source);
+    return await this.externalLoader.installPluginJob(body.source, {
+      useMirror: body.useMirror !== false,
+    });
   }
 
   /** 查询安装任务日志（假终端轮询） */
@@ -715,8 +718,13 @@ export class PluginsController {
    * 更新已安装的外部插件（git 分发）
    */
   @Post(":pluginId/update")
-  async updatePlugin(@Param("pluginId") pluginId: string) {
-    const res = await this.externalLoader.updatePlugin(pluginId);
+  async updatePlugin(
+    @Param("pluginId") pluginId: string,
+    @Body() body?: { useMirror?: boolean },
+  ) {
+    const res = await this.externalLoader.updatePlugin(pluginId, {
+      useMirror: body?.useMirror !== false,
+    });
     return { success: true, ...res };
   }
 

@@ -332,6 +332,9 @@ export default {
     installWaiting: 'Waiting for installation…',
     installSuccessLog: 'Installation succeeded',
     installFailedLog: 'Installation failed',
+    installLostLog: 'Lost connection to the backend — the installation may still be running in the background. Refresh the plugin list later to confirm (an installed plugin is not rolled back).',
+    useMirror: 'Use mirror acceleration',
+    useMirrorHint: 'Downloads GitHub sources through a China-friendly mirror (ghfast.top / gh-proxy.com), falling back to direct connection on failure. Your choice is remembered.',
     // 详情弹窗
     descLabel: 'Description',
     toolsLabel: 'Tools ({count})',

@@ -120,7 +120,7 @@ export class PluginMarketService {
    */
   async installFromMarket(
     id: string,
-    options?: { overwrite?: boolean },
+    options?: { overwrite?: boolean; useMirror?: boolean },
   ): Promise<{ jobId: string; source: string }> {
     if (!this.isValidMarketId(id)) {
       throw new Error(`无效的插件 id: ${id}`);

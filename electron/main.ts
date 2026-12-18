@@ -1231,9 +1231,29 @@ async function startBackend(): Promise<void> {
       const nodePath = process.platform === "win32" ? "npx.cmd" : "npx";
       const launcher = noWatch ? "ts-node" : "ts-node-dev";
       const entryScript = path.join(backendPath, "src", "main.ts");
+
+      // 检测数据目录（先算路径：下面要给 ts-node-dev 传忽略插件目录的 --ignore-watch）
+      const dataHome = detectDataPath();
+      const paths = computeDataPaths(dataHome);
+      const devPluginsDir = path.resolve(backendPath, "..", "plugins");
+
+      // ts-node-dev 会监视子进程 require 过的每个文件（deps-level 0 = 非 node_modules 全纳入）。
+      // 外置插件入口就在插件目录里，装/重装会替换该文件并重新 require → chokidar 判成
+      // 「文件被修改」→ ts-node-dev 杀掉后端重启（TerminateProcess，退出码 1，无 lastBreath
+      // /诊断报告）→ 内存里的安装任务随进程消失，前端轮询 404 报「连接中断」。
+      // 插件目录是用户数据不是源码，必须排除在热重载监视之外。
       const args = noWatch
         ? [launcher, "--transpile-only", entryScript]
-        : [launcher, "--respawn", "--transpile-only", entryScript];
+        : [
+            launcher,
+            "--respawn",
+            "--transpile-only",
+            "--ignore-watch",
+            paths.pluginsDir,
+            "--ignore-watch",
+            devPluginsDir,
+            entryScript,
+          ];
 
       console.log(
         noWatch
@@ -1241,9 +1261,6 @@ async function startBackend(): Promise<void> {
           : "开发模式：使用 ts-node-dev 启动后端（支持热重载）",
       );
 
-      // 检测数据目录
-      const dataHome = detectDataPath();
-      const paths = computeDataPaths(dataHome);
       console.log(`数据目录: ${dataHome}`);
 
       ensureDataDir(dataHome);
@@ -1256,8 +1273,6 @@ async function startBackend(): Promise<void> {
       console.log("Skills directory:", paths.skillsDir);
       console.log("Workspace directory:", paths.workspaceDir);
       console.log("Plugins directory:", paths.pluginsDir);
-
-      const devPluginsDir = path.join(backendPath, "..", "plugins");
 
       const spawnOptions: any = {
         cwd: backendPath,
@@ -1455,10 +1470,11 @@ async function startBackend(): Promise<void> {
       const message = data.toString().trim();
       if (message) {
         console.log(`[Backend] ${message}`);
-        // ts-node-dev 的 restart() 会往 stdout 打 "Restarting: <file> has been modified"，
-        // 这是判定热重载的唯一硬证据（Windows 下 SIGTERM=TerminateProcess，退出码与日志都和异常死亡一样）
+        // ts-node-dev 的 restart() 会往 stdout 打 "[INFO] HH:MM:ss Restarting: <file> has been modified"
+        // （timestamp 默认开启，因此中间隔着时间戳），这是判定热重载的唯一硬证据
+        // （Windows 下 SIGTERM=TerminateProcess，退出码与日志都和异常死亡一样）
         const plain = message.replace(/\u001b\[[0-9;]*m/g, "");
-        if (/\[(INFO|WARN)\]\s*(Restarting|Reinitializing TS compilation)/.test(plain)) {
+        if (/\[(INFO|WARN)\]\s*(?:\d{2}:\d{2}:\d{2}\s+)?(Restarting|Reinitializing TS compilation)/.test(plain)) {
           lastHotReloadNoticeAt = Date.now();
           log.info(`[BackendReload] ${plain}`);
         }

@@ -56,14 +56,16 @@ export class PluginMarketController {
    * 安装成功后自动向官网上报计数。
    * 浏览类接口公开，安装会改动本机插件，必须登录。
    * body.overwrite：已安装时覆盖安装（重新安装），缺省则同 id 已安装直接报错。
+   * body.useMirror：GitHub 源是否走镜像加速（前端「使用镜像」开关，缺省开启）。
    */
   @Post("install/:id")
   async install(
     @Param("id") id: string,
-    @Body() body?: { overwrite?: boolean },
+    @Body() body?: { overwrite?: boolean; useMirror?: boolean },
   ): Promise<{ jobId: string; source: string }> {
     const { jobId, source } = await this.marketService.installFromMarket(id, {
       overwrite: body?.overwrite === true,
+      useMirror: body?.useMirror !== false,
     });
     this.marketService.reportInstall(id);
     return { jobId, source };

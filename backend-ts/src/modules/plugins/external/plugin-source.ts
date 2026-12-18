@@ -217,6 +217,99 @@ export function parsePluginSource(source: string): ParsedPluginSource {
   );
 }
 
+// ---------------------------------------------------------------------------
+// GitHub 克隆加速镜像（前缀型代理：把官方 clone URL 整段拼在镜像域名后面）
+//
+// 形态：https://ghfast.top/https://github.com/owner/repo.git
+// 国内直连 github.com 常见握手超时，镜像只是「换一条路」，仓库内容不变；
+// 因此改写只发生在**克隆层**，分发源字符串（github:owner/repo）
+// 与 .gd-source 记录一律保持规范形式，换镜像不影响更新与溯源。
+//
+// 顺序即优先级：先快后慢，直连永远作为最后一档兜底。
+// 可用性会变，复测用 tools/github-mirror-probe.sh（2026-12 实测：
+// ghfast.top / gh-proxy.com 可用；kkgithub、gitclone、bgithub 等已失效）。
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_GITHUB_MIRRORS = [
+  // 两家不同运营方，互为备份；ghfast.top 曾 302 到 ghproxy.io（git 会自动跟随），
+  // 因此 ghproxy.io 单独列一档，避免上游跳转层挂掉就整条链失效。
+  "https://ghfast.top/",
+  "https://gh-proxy.com/",
+  "https://ghproxy.io/",
+];
+
+/**
+ * 生效的镜像前缀列表。
+ * 环境变量 PLUGINS_GIT_MIRRORS 可覆盖（逗号分隔，需 https）：
+ *  - 不设：用内置默认
+ *  - `off` / `none`：禁用镜像，只走直连
+ *  - 其他：自定义顺序，如 `https://ghfast.top/,https://gh-proxy.com/`
+ */
+export function githubMirrorPrefixes(): string[] {
+  const raw = process.env.PLUGINS_GIT_MIRRORS?.trim();
+  if (!raw) return DEFAULT_GITHUB_MIRRORS;
+  if (/^(off|none|false|0)$/i.test(raw)) return [];
+  const list = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => (s.endsWith("/") ? s : `${s}/`))
+    .filter((s) => /^https:\/\/[^\s/]+\//i.test(s));
+  return list.length ? list : DEFAULT_GITHUB_MIRRORS;
+}
+
+export interface CloneCandidate {
+  /** 实际传给 git clone 的地址 */
+  url: string;
+  /** 展示用来源名（镜像域名 / github.com） */
+  label: string;
+  /** 是否为镜像中转 */
+  viaMirror: boolean;
+}
+
+/** 只有 github.com 的 clone 地址才能套前缀型镜像 */
+export function isGithubCloneUrl(cloneUrl: string): boolean {
+  try {
+    const host = new URL(cloneUrl).hostname.toLowerCase();
+    return host === "github.com" || host === "www.github.com";
+  } catch {
+    return false;
+  }
+}
+
+function hostLabel(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * 生成按优先级排序的克隆候选：镜像（可关闭）→ 直连兜底。
+ * 非 GitHub 源（gitee/gitcode/自建 GitLab）不套镜像，只返回直连。
+ */
+export function buildCloneCandidates(
+  cloneUrl: string,
+  useMirror: boolean,
+  mirrors: string[] = githubMirrorPrefixes(),
+): CloneCandidate[] {
+  const direct: CloneCandidate = {
+    url: cloneUrl,
+    label: hostLabel(cloneUrl),
+    viaMirror: false,
+  };
+  if (!useMirror || !isGithubCloneUrl(cloneUrl) || mirrors.length === 0) return [direct];
+
+  const proxied: CloneCandidate[] = mirrors.map((prefix) => ({
+    url: `${prefix}${cloneUrl}`,
+    label: hostLabel(prefix),
+    viaMirror: true,
+  }));
+  // 直连永远放最后一档：镜像全挂了还有一次机会（老网络/有代理的用户直接成功）
+  return [...proxied, direct];
+}
+
 function buildGitSource(
   protocol: "github" | "gitee",
   owner: string,

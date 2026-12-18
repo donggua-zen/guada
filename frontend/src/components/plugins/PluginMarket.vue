@@ -185,6 +185,18 @@
             </div>
 
             <template #footer>
+                <!-- 左下角：GitHub 源才显示镜像开关（与「安装插件」弹窗共用同一份全局偏好） -->
+                <div
+                    v-if="isGithubMarketPlugin"
+                    class="market-mirror-toggle mr-auto flex items-center gap-2"
+                    :title="t('plugins.localTools.useMirrorHint')"
+                >
+                    <GdCheckbox
+                        v-model="useMirror"
+                        :disabled="!!currentPlugin && installing.has(currentPlugin.id)"
+                        :label="t('plugins.localTools.useMirror')"
+                    />
+                </div>
                 <!-- 同一行按钮必须同 size 档位：之前「打开仓库」给了 small(28px)、
                      「安装」用默认 medium(32px)，同一行高度不一致 -->
                 <GdButton v-if="currentPlugin?.repository" plain @click="openRepo">
@@ -219,10 +231,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GdButton from '@/components/ui/GdButton.vue'
 import GdTag from '@/components/ui/GdTag.vue'
+import GdCheckbox from '@/components/ui/GdCheckbox.vue'
 import GdDialog from '@/components/ui/GdDialog.vue'
 import CardAvatar from '@/components/ui/CardAvatar.vue'
 import PluginListRow from './PluginListRow.vue'
@@ -230,7 +243,10 @@ import PluginListRow from './PluginListRow.vue'
 import PluginViewSwitch from './PluginViewSwitch.vue'
 import { toast } from '@/components/ui/toastService'
 import { apiService } from '@/services/ApiService'
+import { pollInstallJob } from '@/services/pluginInstallJob'
 import { getErrorMessage } from '@/utils/errorMessage'
+import { usePluginMirrorPref } from '@/composables/usePluginMirrorPref'
+import { isGithubPluginSource } from '@/utils/pluginSource'
 import type { MarketPlugin, MarketPluginDetail, MarketTag } from '@/services/modules/plugin.api'
 
 // PluginViewSwitch 不渲染，只为样式副作用
@@ -277,6 +293,17 @@ const installing = ref<Set<string>>(new Set())
 const showDetailDialog = ref(false)
 const currentPlugin = ref<MarketPlugin | null>(null)
 const detail = ref<MarketPluginDetail | null>(null)
+
+// ── 安装镜像开关：与「安装插件」弹窗共用同一份全局偏好（缺省勾选，改了就记住）──
+const { useMirror: useMirrorPref, setUseMirror } = usePluginMirrorPref()
+const useMirror = computed({
+    get: () => useMirrorPref.value,
+    set: (value: boolean) => setUseMirror(value),
+})
+/** 只有 GitHub 源才显示开关（gitee/gitcode/local 不套镜像，与后端一致） */
+const isGithubMarketPlugin = computed(() =>
+    isGithubPluginSource(currentPlugin.value?.source?.install || ''),
+)
 
 // ── 安装假终端（与 LocalTools 同款交互） ──
 const installDialogVisible = ref(false)
@@ -454,26 +481,37 @@ async function handleInstall(plugin: MarketPlugin) {
     installDialogVisible.value = true
     try {
         // 已安装时走覆盖安装（重新安装）：不带 overwrite 会被后端以「已安装」拒绝
+        // 镜像：沿用详情弹窗里记住的全局选择（未改动过则取上次的选择）
         const { jobId } = await apiService.installFromMarket(plugin.id, {
             overwrite: installedIds.value.has(plugin.id),
+            useMirror: useMirror.value && isGithubPluginSource(plugin.source?.install || ''),
         })
         activeInstallJobId = jobId
-        while (!installPollCancelled) {
-            const state = await apiService.getInstallLog(jobId)
-            installLog.value = state.log.join('\n')
-            if (state.done) {
-                activeInstallJobId = null
-                if (state.result?.success) {
-                    installLog.value += `\n\n✅ ${t('plugins.localTools.installSuccessLog')}`
-                    installedIds.value.add(plugin.id)
-                    emit('installed')
-                    void loadInstalledIds()
-                } else {
-                    installLog.value += `\n\n❌ ${t('plugins.localTools.installFailedLog')}`
-                }
-                break
+        // 轮询断了不代表任务死了：连接失联时刷新已安装列表核对，别把装好的报成失败
+        const outcome = await pollInstallJob(jobId, {
+            fetchLog: (id) => apiService.getInstallLog(id),
+            onLog: (text) => {
+                installLog.value = text
+            },
+            isCancelled: () => installPollCancelled,
+        })
+        activeInstallJobId = null
+        if (outcome.kind === 'done') {
+            if (outcome.success) {
+                installLog.value += `\n\n✅ ${t('plugins.localTools.installSuccessLog')}`
+                installedIds.value.add(plugin.id)
+                emit('installed')
+                void loadInstalledIds()
+            } else if (outcome.interrupted) {
+                // 后端安装途中重启：结论未知，刷新列表核对，别报 ❌
+                await loadInstalledIds()
+                installLog.value += `\n\n⚠️ ${t('plugins.localTools.installLostLog')}`
+            } else {
+                installLog.value += `\n\n❌ ${t('plugins.localTools.installFailedLog')}`
             }
-            await new Promise((r) => setTimeout(r, 500))
+        } else if (outcome.kind === 'lost') {
+            await loadInstalledIds()
+            installLog.value += `\n\n⚠️ ${t('plugins.localTools.installLostLog')}`
         }
     } catch (err) {
         installLog.value += '\n❌ ' + (getErrorMessage(err) || t('plugins.localTools.installFailedLog'))

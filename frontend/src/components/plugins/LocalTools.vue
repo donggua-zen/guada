@@ -61,6 +61,18 @@
       <div class="text-xs text-gray-400 mt-2">{{ t('plugins.localTools.installSourceHint') }}</div>
       <div class="text-xs text-gray-400 mt-1">{{ t('plugins.localTools.providerPackHint') }}</div>
       <template #footer>
+        <!-- 左下角：GitHub 源才显示镜像开关（全局记忆上次选择，缺省勾选） -->
+        <div
+          v-if="isGithubSource"
+          class="install-mirror-toggle mr-auto flex items-center gap-2"
+          :title="t('plugins.localTools.useMirrorHint')"
+        >
+          <GdCheckbox
+            v-model="useMirror"
+            :disabled="installing"
+            :label="t('plugins.localTools.useMirror')"
+          />
+        </div>
         <GdButton v-if="installing" @click="cancelInstallDialog">{{ t('common.cancel') }}</GdButton>
         <GdButton v-else @click="installDialogVisible = false">{{ t('common.close') }}</GdButton>
       </template>
@@ -155,6 +167,7 @@ import { useI18n } from 'vue-i18n'
 
 import GdButton from '@/components/ui/GdButton.vue';
 import GdTag from '@/components/ui/GdTag.vue';
+import GdCheckbox from '@/components/ui/GdCheckbox.vue';
 import { toast } from '@/components/ui/toastService';
 import GdInput from '@/components/ui/GdInput.vue';
 import GdSwitch from '@/components/ui/GdSwitch.vue';
@@ -166,6 +179,7 @@ import {
   Settings16Regular
 } from '@vicons/fluent'
 import { apiService } from '@/services/ApiService'
+import { pollInstallJob } from '@/services/pluginInstallJob'
 import { getLocale } from '@/locales'
 import { usePopup } from '@/composables/usePopup'
 import { groupPlugins, isLabHiddenPlugin, isPluginLocked } from '@/utils/pluginGroups'
@@ -181,6 +195,8 @@ import PluginConfigDialog from './PluginConfigDialog.vue'
 import type { PluginRowMenuItem, PluginViewSwitchItem } from './pluginList.types'
 import type { PluginQueryPlugin } from '@/services/modules/settings.api'
 import { usePluginViewQuery } from '@/composables/usePluginViewQuery'
+import { usePluginMirrorPref } from '@/composables/usePluginMirrorPref'
+import { isGithubPluginSource } from '@/utils/pluginSource'
 import { usePluginSlots } from '@/stores/pluginSlots'
 import { useLayoutStore } from '@/stores/layout'
 
@@ -194,6 +210,15 @@ const error = ref<string | null>(null)
 const updatingTools = ref<Set<string>>(new Set())
 const installSource = ref('')
 const installing = ref(false)
+
+// ── 安装镜像开关（GitHub 源）：全局记忆上次选择，缺省勾选 ──
+const { useMirror: useMirrorPref, setUseMirror } = usePluginMirrorPref()
+const useMirror = computed({
+  get: () => useMirrorPref.value,
+  set: (value: boolean) => setUseMirror(value),
+})
+/** 只有 GitHub 源才显示开关（与后端一致：gitee/git/local 不套镜像） */
+const isGithubSource = computed(() => isGithubPluginSource(installSource.value))
 
 // ── 二级视图：本地 / 市场（状态落 route query，刷新与前进后退不丢）──
 const view = usePluginViewQuery('installed', ['installed', 'market'], 'local-tools')
@@ -269,25 +294,35 @@ async function startInstall() {
   installLog.value = ''
   installPollCancelled = false
   try {
-    const { jobId } = await apiService.installPlugin(installSource.value.trim())
+    const { jobId } = await apiService.installPlugin(installSource.value.trim(), useMirror.value)
     activeInstallJobId = jobId
-    while (!installPollCancelled) {
-      const state = await apiService.getInstallLog(jobId)
-      installLog.value = state.log.join('\n')
-      if (state.done) {
-        activeInstallJobId = null
-        installing.value = false
-        if (state.result?.success) {
-          installLog.value += `\n\n✅ ${t('plugins.localTools.installSuccessLog')}`
-          installSource.value = ''
-          await loadGlobalTools()
-        } else {
-          installLog.value += `\n\n❌ ${t('plugins.localTools.installFailedLog')}`
-        }
-        break
+    // 轮询断了不代表任务死了：连接失联时去本地列表核对，别把装好的报成失败
+    const outcome = await pollInstallJob(jobId, {
+      fetchLog: (id) => apiService.getInstallLog(id),
+      onLog: (text) => {
+        installLog.value = text
+      },
+      isCancelled: () => installPollCancelled,
+    })
+    activeInstallJobId = null
+    installing.value = false
+    if (outcome.kind === 'cancelled') return
+    if (outcome.kind === 'done') {
+      if (outcome.success) {
+        installLog.value += `\n\n✅ ${t('plugins.localTools.installSuccessLog')}`
+        installSource.value = ''
+        await loadGlobalTools()
+      } else if (outcome.interrupted) {
+        // 后端安装途中重启：结论未知，去列表核对，别报 ❌
+        await loadGlobalTools()
+        installLog.value += `\n\n⚠️ ${t('plugins.localTools.installLostLog')}`
+      } else {
+        installLog.value += `\n\n❌ ${t('plugins.localTools.installFailedLog')}`
       }
-      await new Promise((r) => setTimeout(r, 500))
+      return
     }
+    await loadGlobalTools()
+    installLog.value += `\n\n⚠️ ${t('plugins.localTools.installLostLog')}`
   } catch (err) {
     installLog.value += '\n❌ ' + (getErrorMessage(err))
     installing.value = false

@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import Module from "module";
 import { execFile as execFileCb, spawn } from "node:child_process";
@@ -13,7 +14,7 @@ import { PluginManifest, PLUGIN_API_VERSION } from "../types/plugin.types";
 import type { PluginPermission } from "../types/plugin.types";
 import { NlsService } from "../i18n/nls.service";
 import { EventBusService } from "../../../common/events/event-bus.service";
-import { parsePluginSource } from "./plugin-source";
+import { buildCloneCandidates, parsePluginSource, type CloneCandidate } from "./plugin-source";
 import { DataProviderPackPlugin } from "./data-provider-pack.plugin";
 import {
   parseProviderTypeCard,
@@ -22,6 +23,38 @@ import {
 import { PROVIDER_API_VERSION } from "../../llm-core/types/provider-plugin.types";
 
 const execFile = promisify(execFileCb);
+
+/** 安装任务结果；interrupted = 后端中途重启导致任务失联（插件可能已装好） */
+export interface InstallJobResult {
+  success: boolean;
+  id?: string;
+  interrupted?: boolean;
+}
+
+/** 单次克隆尝试的硬超时（镜像可能半死不活，必须能主动放弃换下一档） */
+const CLONE_ATTEMPT_TIMEOUT_MS = 120_000;
+
+/**
+ * 镜像档克隆用的环境变量：剥掉全部代理变量。
+ * 用户的代理若是死的（Clash 没开）或只对内网生效，留着它镜像就直接连不上，
+ * 而镜像恰恰是给「直连不通」的场景准备的，所以这一档必须直连。
+ */
+function mirrorCloneEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of [
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+  ]) {
+    delete env[key];
+  }
+  return env;
+}
 
 interface ExternalManifest {
   id: string;
@@ -111,10 +144,12 @@ export class ExternalPluginLoader implements OnModuleInit {
     {
       log: string[];
       done: boolean;
-      result?: { success: boolean; id?: string };
+      result?: InstallJobResult;
       controller?: AbortController;
     }
   >();
+  /** 每个 job 上次落盘时间（节流用：git 进度行很密，不能每行都写盘） */
+  private installJobPersistedAt = new Map<string, number>();
 
   constructor(
     private readonly pluginManager: PluginManager,
@@ -124,7 +159,91 @@ export class ExternalPluginLoader implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
+    this.cleanupStaleInstallJobs();
     await this.loadAllExternalPlugins();
+  }
+
+  // ── 安装任务落盘（跨进程存活）──
+  //
+  // 为什么需要：安装是「后台任务 + 前端轮询」，但 job 只存在内存 Map 里。
+  // 后端一旦重启（dev 下 ts-node-dev --respawn 会因文件变更/进程退出自动重启，
+  // 生产下用户也可能重启应用），新进程 `install-log` 直接 404，前端只能报
+  // 「连接中断」——即使插件其实已经装好了。落盘后重启也能继续汇报真实结果。
+
+  /** 任务快照目录：放在插件目录下的点目录，扫描器会跳过（不会当成插件） */
+  private installJobDir(): string {
+    try {
+      return path.join(this.userPluginDir(), ".install-jobs");
+    } catch {
+      return path.join(os.tmpdir(), "guada-install-jobs");
+    }
+  }
+
+  private installJobFile(jobId: string): string {
+    return path.join(this.installJobDir(), `${jobId.replace(/[^a-zA-Z0-9._-]/g, "_")}.json`);
+  }
+
+  /** 写快照；节流（默认 400ms），任务结束时强制写 */
+  private persistInstallJob(
+    jobId: string,
+    job: { log: string[]; done: boolean; result?: InstallJobResult; noticeAdded?: boolean },
+    force = false,
+  ): void {
+    const now = Date.now();
+    const last = this.installJobPersistedAt.get(jobId) ?? 0;
+    if (!force && now - last < 400) return;
+    this.installJobPersistedAt.set(jobId, now);
+    try {
+      fs.mkdirSync(this.installJobDir(), { recursive: true });
+      fs.writeFileSync(
+        this.installJobFile(jobId),
+        JSON.stringify({ jobId, updatedAt: now, ...job }),
+        "utf-8",
+      );
+    } catch {
+      /* 落盘失败不影响安装本身 */
+    }
+  }
+
+  private readPersistedInstallJob(jobId: string): {
+    log: string[];
+    done: boolean;
+    result?: InstallJobResult;
+    noticeAdded?: boolean;
+  } | null {
+    try {
+      const raw = fs.readFileSync(this.installJobFile(jobId), "utf-8");
+      const data = JSON.parse(raw);
+      return {
+        log: Array.isArray(data?.log) ? data.log : [],
+        done: data?.done === true,
+        result: data?.result,
+        noticeAdded: data?.noticeAdded === true,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** 启动时清掉过期的任务快照（1 天前的直接丢弃） */
+  private cleanupStaleInstallJobs(): void {
+    const dir = this.installJobDir();
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {
+      return; // 目录不存在 = 从没安装过
+    }
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    for (const name of entries) {
+      if (!name.endsWith(".json")) continue;
+      const file = path.join(dir, name);
+      try {
+        if (fs.statSync(file).mtimeMs < cutoff) fs.rmSync(file, { force: true });
+      } catch {
+        /* 单个文件失败不影响启动 */
+      }
+    }
   }
 
   private getScanDirs(): Array<{ dir: string; source: PluginSource }> {
@@ -821,12 +940,15 @@ export class ExternalPluginLoader implements OnModuleInit {
    *
    * overwrite：同 id 已安装时覆盖安装（市场「重新安装」）。旧版本在下载成功后才移除，
    * 克隆失败时现有插件原样保留。
+   *
+   * useMirror：GitHub 源是否走镜像加速（前端弹窗的「使用镜像」开关，缺省开启）。
+   * 只影响克隆地址，分发源记录仍是规范形式，换镜像不影响更新/溯源。
    */
   private async doInstall(
     source: string,
     onLog?: (line: string) => void,
     signal?: AbortSignal,
-    options?: { overwrite?: boolean },
+    options?: { overwrite?: boolean; useMirror?: boolean },
   ): Promise<{ id: string; dir: string }> {
     const parsed = parsePluginSource(source);
     const userDir = this.userPluginDir();
@@ -845,8 +967,13 @@ export class ExternalPluginLoader implements OnModuleInit {
         push(`[local] 复制本地插件: ${parsed.localPath}`);
         await fs.promises.cp(parsed.localPath, stagingDir, { recursive: true });
       } else {
+        // useMirror !== false 即开启；非 GitHub 源内部会自动退化成直连单档
+        const candidates = buildCloneCandidates(parsed.cloneUrl!, options?.useMirror !== false);
         push(`[git] 克隆 ${parsed.display}${parsed.ref ? ` @${parsed.ref}` : ""}`);
-        await this.gitClone(parsed.cloneUrl!, parsed.ref, stagingDir, push, signal);
+        if (candidates.length > 1) {
+          push(`[git] 加速源: ${candidates.filter((c) => c.viaMirror).map((c) => c.label).join(" → ")}（失败自动回退直连）`);
+        }
+        await this.gitClone(candidates, parsed.ref, stagingDir, push, signal);
         push(`[git] 下载完成`);
       }
 
@@ -972,46 +1099,77 @@ export class ExternalPluginLoader implements OnModuleInit {
    */
   async installPluginJob(
     source: string,
-    options?: { overwrite?: boolean },
+    options?: { overwrite?: boolean; useMirror?: boolean },
   ): Promise<{ jobId: string }> {
     const jobId = `plugin-install-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const job: {
       log: string[];
       done: boolean;
-      result?: { success: boolean; id?: string };
+      result?: InstallJobResult;
       controller?: AbortController;
     } = { log: [], done: false };
     const controller = new AbortController();
     job.controller = controller;
     this.installJobs.set(jobId, job);
+    this.persistInstallJob(jobId, job, true);
+
+    const append = (line: string) => {
+      job.log.push(line);
+      this.persistInstallJob(jobId, job);
+    };
 
     void (async () => {
       try {
-        const res = await this.doInstall(
-          source,
-          (line) => job.log.push(line),
-          controller.signal,
-          options,
-        );
+        const res = await this.doInstall(source, append, controller.signal, options);
         job.result = { success: true, id: res.id };
         job.done = true;
       } catch (err: any) {
-        job.log.push(`❌ 安装失败: ${err?.message || err}`);
+        append(`❌ 安装失败: ${err?.message || err}`);
         job.result = { success: false };
         job.done = true;
       }
+      this.persistInstallJob(jobId, job, true);
     })();
 
     return { jobId };
   }
 
-  /** 查询安装任务日志（前端轮询） */
-  async getInstallLog(jobId: string): Promise<
-    { log: string[]; done: boolean; result?: { success: boolean; id?: string } } | null
-  > {
+  /**
+   * 查询安装任务日志（前端轮询）。
+   *
+   * 内存里没有这个 job 时回落到磁盘快照——这是「后端重启后任务仍在」的关键：
+   *  - 快照已 done：原样返回（补一句重启提示，只加一次）
+   *  - 快照未 done：说明进程在安装途中没了，标记 interrupted 而不是谎报成功/失败
+   */
+  async getInstallLog(jobId: string): Promise<{
+    log: string[];
+    done: boolean;
+    result?: InstallJobResult;
+  } | null> {
     const job = this.installJobs.get(jobId);
-    if (!job) return null;
-    return { log: job.log, done: job.done, result: job.result };
+    if (job) {
+      return { log: job.log, done: job.done, result: job.result };
+    }
+
+    const persisted = this.readPersistedInstallJob(jobId);
+    if (!persisted) return null;
+
+    if (persisted.done) {
+      if (!persisted.noticeAdded) {
+        persisted.log.push("（后端重启过，以上为重启前的安装日志）");
+        persisted.noticeAdded = true;
+        this.persistInstallJob(jobId, persisted, true);
+      }
+      return { log: persisted.log, done: true, result: persisted.result };
+    }
+
+    // 未完成 + 不在内存 = 上一个进程没来得及收尾
+    persisted.done = true;
+    persisted.noticeAdded = true;
+    persisted.result = { success: false, interrupted: true };
+    persisted.log.push("⚠️ 后端在安装过程中重启，任务已中断（插件可能已经装好，请刷新插件列表确认）");
+    this.persistInstallJob(jobId, persisted, true);
+    return { log: persisted.log, done: true, result: persisted.result };
   }
 
   /** 取消安装任务（窗口关闭/组件卸载时调用） */
@@ -1025,7 +1183,10 @@ export class ExternalPluginLoader implements OnModuleInit {
   }
 
   /** 更新已安装插件（重新拉取分发源并重载）。仅 git 分发的插件可更新。 */
-  async updatePlugin(pluginId: string): Promise<{ id: string; dir: string }> {
+  async updatePlugin(
+    pluginId: string,
+    options?: { useMirror?: boolean },
+  ): Promise<{ id: string; dir: string }> {
     const info = this.pluginPaths.get(pluginId);
     if (!info) throw new Error(`外部插件不存在: ${pluginId}`);
 
@@ -1041,38 +1202,123 @@ export class ExternalPluginLoader implements OnModuleInit {
     this.pluginPaths.delete(pluginId);
     await fs.promises.rm(info.dir, { recursive: true, force: true });
 
-    return this.doInstall(source);
+    return this.doInstall(source, undefined, undefined, options);
   }
 
   /**
    * git 浅克隆，支持分支/tag/commit
    * onLog 实时推送 git 输出（进度条等），signal 可中止
+   *
+   * candidates 按优先级排列（镜像 → 直连兜底）：逐个尝试，前一个失败先清掉
+   * 半成品目录再换下一个。全部失败才抛最后一档的错误（通常是最有信息量的那条）。
    */
   private async gitClone(
-    url: string,
+    candidates: CloneCandidate[],
+    ref: string | undefined,
+    dir: string,
+    onLog?: (line: string) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    let lastError: unknown;
+    for (let i = 0; i < candidates.length; i += 1) {
+      if (signal?.aborted) throw new Error("aborted");
+      const cand = candidates[i];
+      if (i > 0) {
+        // 失败尝试可能留下半成品（.git 破损），不清掉下一次 clone 会因目录非空失败
+        await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        onLog?.(`[warn] ${candidates[i - 1].label} 不可用，切换下载源: ${cand.label}`);
+      }
+      try {
+        await this.cloneOnce(cand, ref, dir, onLog, signal);
+        if (cand.viaMirror) onLog?.(`[git] 经镜像下载: ${cand.label}`);
+        return;
+      } catch (err: any) {
+        if (signal?.aborted) throw new Error("aborted");
+        lastError = err;
+        onLog?.(`[warn] ${cand.label} 失败: ${err?.message || err}`);
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error("git clone 失败");
+  }
+
+  /**
+   * 单次克隆。
+   *
+   * 超时是必需的：git 没有内建超时，DNAT 黑洞/镜像半死不活时会一直挂着，
+   * 用户看到的就是「进度条不动、取消也没反应」。两道保险：
+   *  - http.lowSpeedTime=20：速度长期低于 1KB/s 由 git 自己放弃
+   *  - 硬定时器：单次 clone 最多 CLONE_ATTEMPT_TIMEOUT_MS，到点 kill
+   *
+   * 镜像这一档**不走用户 git 配置里的代理**：镜像本来就是给「国内直连不通」的人
+   * 用的，若此时用户配的代理是死的（Clash 没开、公司代理只对内），请求会 1ms 内
+   * 就失败，镜像等于白给。直连档仍然沿用用户代理配置，所以在必须走代理才能出网的
+   * 环境里，兜底那一次照样能成功。
+   */
+  private async cloneOnce(
+    candidate: CloneCandidate,
     ref: string | undefined,
     dir: string,
     onLog?: (line: string) => void,
     signal?: AbortSignal,
   ): Promise<void> {
     return new Promise((resolve, reject) => {
-      const args = ["clone", "--depth", "1", "--single-branch"];
+      const args = [
+        "-c",
+        "http.lowSpeedLimit=1000",
+        "-c",
+        "http.lowSpeedTime=20",
+      ];
+      if (candidate.viaMirror) {
+        // 空值 = 不用代理；同时清掉 env 里的 *_proxy，两端都堵死才真的直连
+        args.push("-c", "http.proxy=", "-c", "https.proxy=");
+      }
+      args.push("clone", "--depth", "1", "--single-branch");
       if (ref) {
         args.push("-b", ref);
       }
-      args.push(url, dir);
-      const child = spawn("git", args, { windowsHide: true });
+      args.push(candidate.url, dir);
+      const child = spawn("git", args, {
+        windowsHide: true,
+        env: candidate.viaMirror ? mirrorCloneEnv() : process.env,
+      });
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: () => void = () => undefined;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        fn();
+      };
+      // 取消安装：立刻 kill git，而不是等它把整包拉完（否则「取消」看起来没反应）
+      onAbort = () => {
+        child.kill();
+        finish(() => reject(new Error("aborted")));
+      };
+      timer = setTimeout(() => {
+        // Windows 上 git 会 fork git-remote-https 子进程，kill 父进程即可让管道断开
+        child.kill();
+        finish(() => reject(new Error(`克隆超时（${Math.round(CLONE_ATTEMPT_TIMEOUT_MS / 1000)}s）`)));
+      }, CLONE_ATTEMPT_TIMEOUT_MS);
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
       const push = (d: Buffer) => {
         const s = d.toString().trim();
         if (s) onLog?.(s);
       };
       child.stdout?.on("data", push);
       child.stderr?.on("data", push); // git 进度/错误走 stderr
-      child.on("error", (e) => reject(e));
+      child.on("error", (e) => finish(() => reject(e)));
       child.on("close", (code) => {
-        if (signal?.aborted) return reject(new Error("aborted"));
-        if (code === 0) resolve();
-        else reject(new Error(`git clone 退出码 ${code}`));
+        if (signal?.aborted) return finish(() => reject(new Error("aborted")));
+        if (code === 0) finish(resolve);
+        else finish(() => reject(new Error(`git clone 退出码 ${code}`)));
       });
     });
   }

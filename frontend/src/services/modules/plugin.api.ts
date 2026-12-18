@@ -138,16 +138,16 @@ export interface PluginApi {
    * 此处让位给 settings.api.ts 的实现；测试通过后再删除本段。
    */
   // queryPlugins(): Promise<{ plugins: unknown[] }>;
-  /** 从分发源安装插件（后台任务，返回 jobId，轮询 install-log 看进度） */
-  installPlugin(source: string): Promise<{ jobId: string }>;
+  /** 从分发源安装插件（后台任务，返回 jobId，轮询 install-log 看进度）；useMirror：GitHub 源走镜像加速 */
+  installPlugin(source: string, useMirror?: boolean): Promise<{ jobId: string }>;
   /** 查询安装任务日志（假终端） */
   getInstallLog(jobId: string): Promise<{ log: string[]; done: boolean; result?: { success: boolean; id?: string } }>;
   /** 取消安装任务 */
   cancelInstall(jobId: string): Promise<{ cancelled: boolean }>;
   /** 卸载插件 */
   uninstallPlugin(pluginId: string): Promise<{ success: boolean }>;
-  /** 更新插件（git 分发） */
-  updatePlugin(pluginId: string): Promise<{ success: boolean }>;
+  /** 更新插件（git 分发）；useMirror：GitHub 源走镜像加速 */
+  updatePlugin(pluginId: string, useMirror?: boolean): Promise<{ success: boolean }>;
   /** 启用/停用插件 */
   setPluginEnabled(pluginId: string, enabled: boolean): Promise<{ success: boolean }>;
   /** 批量保存插件配置（v2.1 通用配置页；只写 configSchema 声明过的字段） */
@@ -166,10 +166,10 @@ export interface PluginApi {
   fetchMarketDetail(id: string): Promise<MarketPluginDetail>;
   /** 插件市场标签聚合 */
   fetchMarketTags(): Promise<{ tags: MarketTag[] }>;
-  /** 从市场一键安装（返回 jobId，复用 install-log 轮询）；overwrite：已安装时覆盖安装 */
+  /** 从市场一键安装（返回 jobId，复用 install-log 轮询）；overwrite：已安装时覆盖安装；useMirror：GitHub 源走镜像加速 */
   installFromMarket(
     id: string,
-    options?: { overwrite?: boolean },
+    options?: { overwrite?: boolean; useMirror?: boolean },
   ): Promise<{ jobId: string; source: string }>;
 }
 
@@ -270,10 +270,10 @@ export const pluginApi: PluginApi = {
   //   return await this._request("/plugins/query", { method: "POST", data: {} });
   // },
 
-  async installPlugin(this: ApiContext, source: string) {
+  async installPlugin(this: ApiContext, source: string, useMirror = true) {
     return await this._request("/plugins/install", {
       method: "POST",
-      data: { source },
+      data: { source, useMirror },
     });
   },
 
@@ -289,8 +289,11 @@ export const pluginApi: PluginApi = {
     return await this._request(`/plugins/${pluginId}`, { method: "DELETE" });
   },
 
-  async updatePlugin(this: ApiContext, pluginId: string) {
-    return await this._request(`/plugins/${pluginId}/update`, { method: "POST" });
+  async updatePlugin(this: ApiContext, pluginId: string, useMirror = true) {
+    return await this._request(`/plugins/${pluginId}/update`, {
+      method: "POST",
+      data: { useMirror },
+    });
   },
 
   async setPluginEnabled(this: ApiContext, pluginId: string, enabled: boolean) {
@@ -326,10 +329,20 @@ export const pluginApi: PluginApi = {
     return await this._request<{ tags: MarketTag[] }>("/plugins/market/tags");
   },
 
-  async installFromMarket(this: ApiContext, id: string, options?: { overwrite?: boolean }) {
+  async installFromMarket(
+    this: ApiContext,
+    id: string,
+    options?: { overwrite?: boolean; useMirror?: boolean },
+  ) {
     return await this._request<{ jobId: string; source: string }>(
       `/plugins/market/install/${encodeURIComponent(id)}`,
-      { method: "POST", data: { overwrite: options?.overwrite === true } },
+      {
+        method: "POST",
+        data: {
+          overwrite: options?.overwrite === true,
+          useMirror: options?.useMirror !== false,
+        },
+      },
     );
   },
 };

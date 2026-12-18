@@ -1,7 +1,14 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { normalizePluginSource, parsePluginSource } from "./plugin-source";
+import {
+  buildCloneCandidates,
+  githubMirrorPrefixes,
+  isGithubCloneUrl,
+  normalizePluginSource,
+  parsePluginSource,
+  DEFAULT_GITHUB_MIRRORS,
+} from "./plugin-source";
 
 describe("normalizePluginSource（安装源自动识别）", () => {
   // ── 规范前缀：原样透传（市场收录的 install 串不受影响） ──
@@ -159,5 +166,76 @@ describe("parsePluginSource（归一层接入后的端到端解析）", () => {
     const parsed = parsePluginSource(missing);
     expect(parsed.protocol).toBe("local");
     expect(parsed.localPath).toBe(missing);
+  });
+});
+
+describe("buildCloneCandidates（GitHub 镜像加速）", () => {
+  const GH = "https://github.com/owner/repo.git";
+  const mirrors = ["https://m1.test/", "https://m2.test/"];
+
+  it("开启镜像：按序生成前缀地址，直连永远在最后兜底", () => {
+    const list = buildCloneCandidates(GH, true, mirrors);
+    expect(list.map((c) => c.url)).toEqual([
+      "https://m1.test/https://github.com/owner/repo.git",
+      "https://m2.test/https://github.com/owner/repo.git",
+      GH,
+    ]);
+    expect(list.map((c) => c.viaMirror)).toEqual([true, true, false]);
+    expect(list[list.length - 1].label).toBe("github.com");
+  });
+
+  it("关闭镜像 / 镜像列表为空：只留直连一档", () => {
+    expect(buildCloneCandidates(GH, false, mirrors).map((c) => c.url)).toEqual([GH]);
+    expect(buildCloneCandidates(GH, true, []).map((c) => c.url)).toEqual([GH]);
+  });
+
+  it("非 GitHub 源不套镜像（gitee / gitcode 直连）", () => {
+    const gitee = "https://gitee.com/owner/repo.git";
+    const gitcode = "https://gitcode.com/owner/repo.git";
+    expect(buildCloneCandidates(gitee, true, mirrors).map((c) => c.url)).toEqual([gitee]);
+    expect(buildCloneCandidates(gitcode, true, mirrors).map((c) => c.url)).toEqual([gitcode]);
+  });
+
+  it("isGithubCloneUrl 只认 github.com", () => {
+    expect(isGithubCloneUrl("https://github.com/a/b.git")).toBe(true);
+    expect(isGithubCloneUrl("https://www.github.com/a/b.git")).toBe(true);
+    expect(isGithubCloneUrl("https://gitee.com/a/b.git")).toBe(false);
+    expect(isGithubCloneUrl("not-a-url")).toBe(false);
+  });
+
+  describe("githubMirrorPrefixes（环境变量覆盖）", () => {
+    const original = process.env.PLUGINS_GIT_MIRRORS;
+    afterEach(() => {
+      if (original === undefined) delete process.env.PLUGINS_GIT_MIRRORS;
+      else process.env.PLUGINS_GIT_MIRRORS = original;
+    });
+
+    it("不设时用内置默认", () => {
+      delete process.env.PLUGINS_GIT_MIRRORS;
+      expect(githubMirrorPrefixes()).toEqual(DEFAULT_GITHUB_MIRRORS);
+    });
+
+    it("off / none 关闭镜像", () => {
+      process.env.PLUGINS_GIT_MIRRORS = "off";
+      expect(githubMirrorPrefixes()).toEqual([]);
+    });
+
+    it("自定义列表补齐尾部斜杠，非 https 项被丢弃", () => {
+      process.env.PLUGINS_GIT_MIRRORS = "https://m1.test, http://plain.test/,ftp://x/";
+      expect(githubMirrorPrefixes()).toEqual(["https://m1.test/"]);
+    });
+
+    it("全部非法时回退默认（不会把自己锁死成直连）", () => {
+      process.env.PLUGINS_GIT_MIRRORS = "http://plain.test/";
+      expect(githubMirrorPrefixes()).toEqual(DEFAULT_GITHUB_MIRRORS);
+    });
+  });
+
+  it("镜像不改变分发源字符串与 .gd-source 记录（回归）", () => {
+    // 改写只发生在克隆层：parse 出来的仍是规范源，更新/溯源不受镜像影响
+    expect(parsePluginSource("github:owner/repo#main").display).toBe("github:owner/repo#main");
+    const cands = buildCloneCandidates(parsePluginSource("github:owner/repo#main").cloneUrl!, true);
+    expect(cands.length).toBeGreaterThan(1);
+    expect(cands[cands.length - 1].url).toBe("https://github.com/owner/repo.git");
   });
 });
