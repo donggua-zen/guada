@@ -24,9 +24,10 @@
       </button>
       <span class="truncate text-[11px] text-(--gd-color-text-disabled)">{{ t('knowledge.tree.itemCount', { count: store.treeData.length }) }}</span>
 
-      <!-- 调试：往树里插入各状态样例（仅开发环境显示） -->
+      <!-- 调试：往树里插入各状态样例。默认隐藏——仅 dev 且 URL 带 ?kbDebug 才出现，
+           避免日常开发里一直占着工具条位置。 -->
       <button
-        v-if="isDev"
+        v-if="debugButtonVisible"
         type="button"
         class="tree-tool-btn"
         :class="{ 'is-active': debugStatesOn }"
@@ -223,7 +224,6 @@ import { usePopup } from '@/composables/usePopup'
 import { apiService } from '@/services/ApiService'
 import { useKbTreeStore, type KbTreeNode, type KbTreeRow } from '@/stores/kbTree'
 import type { KBFile } from '@/stores/knowledgeBase'
-import { buildStatusFixtureNodes, DEBUG_NODE_PREFIX } from './debug-status-fixtures'
 
 /**
  * 知识库目录树面板
@@ -257,8 +257,16 @@ const moving = ref(false)
 /** 当前 hover 的行 key（行尾 more 与状态标记互换用） */
 const hoveredRowKey = ref<string | null>(null)
 
-// ── 调试：状态样例注入（仅开发环境） ──
-const isDev = import.meta.env.DEV
+// ── 调试：状态样例注入 ──
+/**
+ * 调试按钮可见性。默认**隐藏**（工具条只留正式功能）：
+ * - 仅开发构建（`import.meta.env.DEV`）才可能显示；
+ * - 还要求 URL 带 `?kbDebug` 显式开启（`/knowledge-base?kbDebug=1`）。
+ */
+const debugButtonVisible =
+  import.meta.env.DEV &&
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).has('kbDebug')
 const debugStatesOn = ref(false)
 
 /**
@@ -267,8 +275,12 @@ const debugStatesOn = ref(false)
  * 直接改 `store.treeData`：根层是普通数组，插在前面就能立刻看到；
  * 刷新目录会把样例冲掉，重新点一次即可。
  */
-function toggleDebugStates(): void {
+async function toggleDebugStates(): Promise<void> {
   debugStatesOn.value = !debugStatesOn.value
+  // 动态 import：样例模块只在真用到时加载（正常构建里不会被静态打进主包）
+  const { buildStatusFixtureNodes, DEBUG_NODE_PREFIX } = await import(
+    './debug-status-fixtures'
+  )
   const real = store.treeData.filter((n) => !n.id.startsWith(DEBUG_NODE_PREFIX))
   store.treeData = debugStatesOn.value
     ? [...buildStatusFixtureNodes(), ...real]

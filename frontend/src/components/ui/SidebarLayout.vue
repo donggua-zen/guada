@@ -8,7 +8,7 @@
     <!-- 并排布局（桌面与小窗统一）：容器不带 z-index——内容卡片的左侧外阴影要绘制在侧栏右缘之上；
          只有悬浮抽屉（absolute 浮层覆盖内容区）才需要 absolute + z-index，见 isMobileDrawer -->
     <div :class="[
-      'h-full relative transform transition-all duration-300 ease-in-out justify-content-end shrink-0',
+      'h-full relative transform transition-all duration-300 ease-in-out justify-content-end shrink-0 isolate',
       isMobileDrawer ? 'max-lg:absolute' : '',
       isResizing ? 'sidebar-resizing' : ''
     ]" :style="{
@@ -34,10 +34,13 @@
         </slot>
       </button>
 
-      <!-- 拖拽调宽把手：并排布局（含小窗）且未折叠时显示；定位与折叠按钮同款（右缘外探一半跨过缝隙）， -->
-      <!-- z-10 需盖过内容卡片绘到侧栏右缘上的左阴影（容器不带 z-index，见上方注释） -->
+      <!-- 拖拽调宽把手：并排布局（含小窗）且未折叠时显示。整条落在侧栏一侧（不再外探半个跨到内容卡上）：
+           外探版本要跨到卡片上去，z-index 得压过整张卡片——而卡片层叠上下文里的模态浮层
+           （插件把弹窗渲染在 .content-card 里，fixed 也被困在该上下文里）永远比卡片外的层低，
+           表现为弹窗打开后把手竖线仍浮在遮罩上、还能拖动。现在把手在侧栏容器内（容器已 isolate，
+           z-10 只在容器内生效）高于侧栏内容、低于卡片，遮罩一盖就不响应。 -->
       <div v-if="resizable && sidebarVisible"
-        class="sidebar-resize-handle absolute top-0 bottom-0 right-0 z-10 w-1.5 translate-x-1/2 cursor-col-resize"
+        class="sidebar-resize-handle absolute top-0 bottom-0 right-0 z-10 w-1.5 cursor-col-resize"
         :class="{ 'sidebar-resize-handle--active': isResizing }" @mousedown="handleResizeMouseDown"
         @dblclick="handleResizeReset"></div>
     </div>
@@ -275,15 +278,14 @@ onUnmounted(() => {
   transition: none !important;
 }
 
-/* 把手本体只是透明命中区（6px），竖线用伪元素画在其中心 */
+/* 把手本体只是透明命中区（6px，整条在侧栏一侧），竖线用伪元素贴在侧栏右缘 */
 .sidebar-resize-handle::after {
   content: '';
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 50%;
+  right: 0;
   width: 2px;
-  transform: translateX(-50%);
   border-radius: 1px;
   background-color: transparent;
   transition: background-color 0.2s ease;
