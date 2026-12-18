@@ -8,6 +8,7 @@
             :class="{ 'is-active': modelValue === item.value }" @click="emit('update:modelValue', item.value)">
             <component :is="item.icon" v-if="item.icon" class="gd-view-switch__icon" />
             <span class="gd-view-switch__label">{{ item.label }}</span>
+            <span v-if="item.badge" class="gd-view-switch__badge">{{ item.badge }}</span>
         </button>
     </div>
 </template>
@@ -22,6 +23,8 @@ export interface GdViewSwitchItem {
     label: string
     /** 可选图标；无图标时保持原侧栏的尺寸。 */
     icon?: Component
+    /** 可选角标（数字或短文案）；0 / 空不渲染 */
+    badge?: number | string
 }
 
 const props = withDefaults(defineProps<{
@@ -123,4 +126,19 @@ function move(step: number) {
 .gd-view-switch__item:hover { color: var(--gd-color-text); }
 .gd-view-switch__item.is-active { color: var(--gd-color-text); font-weight: 500; }
 .gd-view-switch__icon { width: 14px; height: 14px; flex: none; }
+/* 角标：浅底深字（方案 C），紧贴 label 右侧 */
+.gd-view-switch__badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background-color: #fee2e2;
+    color: #dc2626;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+}
 </style>

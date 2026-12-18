@@ -1095,13 +1095,17 @@ export class ExternalPluginLoader implements OnModuleInit {
   }
 
   /**
-   * 后台任务安装：立即返回 jobId，前端轮询 getInstallLog 实时显示进度。
+   * 启动一个安装/更新后台任务：立即返回 jobId，前端轮询 getInstallLog 实时显示进度。
+   * 安装与更新共用日志、取消、落盘快照（区别只在 jobId 前缀与失败文案）。
    */
-  async installPluginJob(
-    source: string,
-    options?: { overwrite?: boolean; useMirror?: boolean },
-  ): Promise<{ jobId: string }> {
-    const jobId = `plugin-install-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  private startInstallJob(
+    kind: "install" | "update",
+    run: (
+      append: (line: string) => void,
+      signal: AbortSignal,
+    ) => Promise<{ id: string; dir: string }>,
+  ): string {
+    const jobId = `plugin-${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const job: {
       log: string[];
       done: boolean;
@@ -1120,17 +1124,30 @@ export class ExternalPluginLoader implements OnModuleInit {
 
     void (async () => {
       try {
-        const res = await this.doInstall(source, append, controller.signal, options);
+        const res = await run(append, controller.signal);
         job.result = { success: true, id: res.id };
         job.done = true;
       } catch (err: any) {
-        append(`❌ 安装失败: ${err?.message || err}`);
+        append(`❌ ${kind === "update" ? "更新" : "安装"}失败: ${err?.message || err}`);
         job.result = { success: false };
         job.done = true;
       }
       this.persistInstallJob(jobId, job, true);
     })();
 
+    return jobId;
+  }
+
+  /**
+   * 后台任务安装：立即返回 jobId，前端轮询 getInstallLog 实时显示进度。
+   */
+  async installPluginJob(
+    source: string,
+    options?: { overwrite?: boolean; useMirror?: boolean },
+  ): Promise<{ jobId: string }> {
+    const jobId = this.startInstallJob("install", (append, signal) =>
+      this.doInstall(source, append, signal, options),
+    );
     return { jobId };
   }
 
@@ -1182,11 +1199,17 @@ export class ExternalPluginLoader implements OnModuleInit {
     return { cancelled: true };
   }
 
-  /** 更新已安装插件（重新拉取分发源并重载）。仅 git 分发的插件可更新。 */
-  async updatePlugin(
+  /**
+   * 后台任务更新已安装插件（重新拉取分发源并重载）。仅 git 分发的插件可更新。
+   *
+   * 走 overwrite 语义：先克隆到暂存目录，成功落地时才移除旧版本（失败时旧版原样保留，
+   * 不再像旧实现那样先删目录再拉——拉取失败会让插件直接消失）。
+   * 复用 install job 的日志/取消/落盘快照与前端的 install-log 轮询。
+   */
+  async updatePluginJob(
     pluginId: string,
     options?: { useMirror?: boolean },
-  ): Promise<{ id: string; dir: string }> {
+  ): Promise<{ jobId: string; source: string }> {
     const info = this.pluginPaths.get(pluginId);
     if (!info) throw new Error(`外部插件不存在: ${pluginId}`);
 
@@ -1198,11 +1221,13 @@ export class ExternalPluginLoader implements OnModuleInit {
       throw new Error(`${pluginId} 无分发源记录，无法更新（仅 git 安装的插件可更新）`);
     }
 
-    await this.pluginManager.unregisterPlugin(pluginId);
-    this.pluginPaths.delete(pluginId);
-    await fs.promises.rm(info.dir, { recursive: true, force: true });
-
-    return this.doInstall(source, undefined, undefined, options);
+    const jobId = this.startInstallJob("update", (append, signal) =>
+      this.doInstall(source, append, signal, {
+        overwrite: true,
+        useMirror: options?.useMirror,
+      }),
+    );
+    return { jobId, source };
   }
 
   /**

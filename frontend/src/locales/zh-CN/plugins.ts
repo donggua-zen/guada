@@ -301,6 +301,7 @@ export default {
   // ── 插件 (LocalTools.vue) ──
   localTools: {
     viewLocal: '本地插件',
+    viewUpdates: '可升级',
     title: '插件',
     subtitle: '全局工具设置决定了哪些工具对所有智能体可用。智能体级别的工具设置会在此基础上进一步限制。',
     loading: '加载中...',
@@ -333,6 +334,7 @@ export default {
     installSuccessLog: '安装成功',
     installFailedLog: '安装失败',
     installLostLog: '与后端的连接中断，安装可能仍在后台继续。请稍后刷新插件列表确认结果（已装好的不会回滚）。',
+    collapsedDisabledTip: '已禁用',
     useMirror: '使用镜像加速',
     useMirrorHint: 'GitHub 源经国内镜像下载（ghfast.top / gh-proxy.com），失败会自动回退直连。会记住本次选择。',
     // 详情弹窗
@@ -399,6 +401,24 @@ export default {
     toggleFailed: '更新工具状态失败',
     rescanChanged: '已同步插件目录：新增 {added} 个，重载 {reloaded} 个，移除 {removed} 个',
     rescanPartial: '部分插件加载失败',
+  },
+
+  // ── 可升级视图 (PluginUpdates.vue) ──
+  updates: {
+    autoCheck: '自动检查更新',
+    updateAvailable: '可更新',
+    checkNow: '立即检查',
+    checking: '正在检查更新…',
+    lastChecked: '上次检查：{time}',
+    neverChecked: '尚未检查',
+    allUpToDate: '所有插件都是最新版本',
+    allUpToDateHint: '仅比对官网市场收录的插件；本地 / 手动 git 安装的插件不参与自动检查。',
+    updateBtn: '更新',
+    updating: '更新中…',
+    updateTitle: '更新插件',
+    updateSuccessLog: '更新成功',
+    updateFailedLog: '更新失败（旧版本已保留）',
+    checkFailed: '检查更新失败：{message}',
   },
 
   // ── 关于面板 (AboutPanel.vue) ──

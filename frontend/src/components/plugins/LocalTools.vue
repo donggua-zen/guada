@@ -17,7 +17,7 @@
           </GdButton>
           <GdButton type="primary" @click="startInstallDialog">{{ t('plugins.localTools.installPlugin') }}</GdButton>
         </template>
-        <template v-else>
+        <template v-else-if="view === 'market'">
           <GdInput
             v-model="marketKeyword"
             :placeholder="t('plugins.market.searchPlaceholder')"
@@ -85,13 +85,29 @@
           v-for="group in pluginGroups"
           :key="group.key"
           :title="t(`plugins.localTools.groups.${group.key}`)"
+          :default-collapsed="isCollapsedByDefault(group.key)"
         >
+          <!-- 折叠态：横排一行图标（点图标直接看详情） -->
+          <template #collapsed>
+            <button
+              v-for="tool in group.items"
+              :key="tool.pluginId"
+              type="button"
+              class="plugin-collapsed-icon"
+              :class="{ 'plugin-collapsed-icon--disabled': !tool.enabled }"
+              :aria-label="toolCollapsedTip(tool)"
+              v-tooltip="toolCollapsedTip(tool)"
+              @click="showDetail(tool)"
+            >
+              <CardAvatar :src="toolIconSrc(tool)" :name="toolDisplayName(tool)" size="sm" tray />
+            </button>
+          </template>
           <PluginListRow
             v-for="tool in group.items"
             :key="tool.pluginId"
-            :name="tool.displayName || tool.name || tool.pluginId"
+            :name="toolDisplayName(tool)"
             :description="tool.description || t('plugins.localTools.noDescription')"
-            :icon-src="tool.icon ? resolvePluginIconUrl(tool.pluginId, tool.iconRev) : null"
+            :icon-src="toolIconSrc(tool)"
             :menu-items="getPluginMenuItems(tool)"
             @click="showDetail(tool)"
             @command="(command) => handlePluginCommand(command, tool)"
@@ -144,9 +160,20 @@
       <PluginMarket v-model:keyword="marketKeyword" :active="view === 'market'" @installed="loadGlobalTools" />
     </div>
 
+    <!-- 可升级视图：切入自动检查；v-show 保留实例 -->
+    <div v-show="view === 'updates'">
+      <PluginUpdates :active="view === 'updates'" @updated="loadGlobalTools" />
+    </div>
+
     <!-- Detail Dialog（v4.1：完整贡献概览，见 PluginDetailDialog） -->
-    <PluginDetailDialog v-model:visible="detailVisible" :plugin="currentTool"
-      @open-config="currentTool && openConfig(currentTool)" />
+    <PluginDetailDialog
+      v-model:visible="detailVisible"
+      :plugin="currentTool"
+      :toggling="!!currentTool && updatingTools.has(currentTool.pluginId)"
+      :can-toggle="!!currentTool && !isPluginLocked(currentTool)"
+      @toggle="(val: boolean) => currentTool && handleToggleTool(currentTool.pluginId, val)"
+      @open-config="currentTool && openConfig(currentTool)"
+    />
 
     <!-- 通用插件配置弹窗（v2.1：manifest.configSchema → 表单） -->
     <PluginConfigDialog
@@ -186,11 +213,13 @@ import { groupPlugins, isLabHiddenPlugin, isPluginLocked } from '@/utils/pluginG
 import { resolvePluginIconUrl } from '@/utils/pluginIcon'
 import { openInExternalBrowser } from '@/utils/browserUtils'
 import GdDialog from '@/components/ui/GdDialog.vue'
+import CardAvatar from '@/components/ui/CardAvatar.vue'
 import PluginDetailDialog from './PluginDetailDialog.vue'
 import PluginListRow from './PluginListRow.vue'
 import PluginSection from './PluginSection.vue'
 import PluginViewSwitch from './PluginViewSwitch.vue'
 import PluginMarket from './PluginMarket.vue'
+import PluginUpdates from './PluginUpdates.vue'
 import PluginConfigDialog from './PluginConfigDialog.vue'
 import type { PluginRowMenuItem, PluginViewSwitchItem } from './pluginList.types'
 import type { PluginQueryPlugin } from '@/services/modules/settings.api'
@@ -198,11 +227,13 @@ import { usePluginViewQuery } from '@/composables/usePluginViewQuery'
 import { usePluginMirrorPref } from '@/composables/usePluginMirrorPref'
 import { isGithubPluginSource } from '@/utils/pluginSource'
 import { usePluginSlots } from '@/stores/pluginSlots'
+import { usePluginUpdatesStore } from '@/stores/pluginUpdates'
 import { useLayoutStore } from '@/stores/layout'
 
 const { t } = useI18n()
 const { confirm } = usePopup()
 const pluginSlots = usePluginSlots()
+const pluginUpdatesStore = usePluginUpdatesStore()
 const layoutStore = useLayoutStore()
 
 const loading = ref(false)
@@ -221,13 +252,18 @@ const useMirror = computed({
 const isGithubSource = computed(() => isGithubPluginSource(installSource.value))
 
 // ── 二级视图：本地 / 市场（状态落 route query，刷新与前进后退不丢）──
-const view = usePluginViewQuery('installed', ['installed', 'market'], 'local-tools')
+const view = usePluginViewQuery('installed', ['installed', 'market', 'updates'], 'local-tools')
 /** 市场搜索词由页面工具栏持有，市场组件常驻不销毁，切回来仍保留 */
 const marketKeyword = ref('')
 
 const viewItems = computed<PluginViewSwitchItem[]>(() => [
   { value: 'installed', label: t('plugins.localTools.viewLocal') },
   { value: 'market', label: t('plugins.page.viewMarket') },
+  {
+    value: 'updates',
+    label: t('plugins.localTools.viewUpdates'),
+    badge: pluginUpdatesStore.count || undefined,
+  },
 ])
 
 function handleOpenMarketSite() {
@@ -239,6 +275,23 @@ const globalTools = ref<PluginQueryPlugin[]>([])
 const pluginGroups = computed(() =>
   groupPlugins(globalTools.value.filter((tool) => !isLabHiddenPlugin(tool, layoutStore.labAssistantEnabled))),
 )
+
+// ── 分组默认折叠（系统 / 核心插件属于内置能力，平时不需要占一屏）──
+const DEFAULT_COLLAPSED_GROUPS = new Set(['system', 'core'])
+function isCollapsedByDefault(groupKey: string): boolean {
+  return DEFAULT_COLLAPSED_GROUPS.has(groupKey)
+}
+function toolDisplayName(tool: PluginQueryPlugin): string {
+  return tool.displayName || tool.name || tool.pluginId
+}
+function toolIconSrc(tool: PluginQueryPlugin): string | null {
+  return tool.icon ? resolvePluginIconUrl(tool.pluginId, tool.iconRev) : null
+}
+/** 折叠态图标的气泡文案：停用的插件带上「已禁用」提示 */
+function toolCollapsedTip(tool: PluginQueryPlugin): string {
+  const name = toolDisplayName(tool)
+  return tool.enabled ? name : `${name} · ${t('plugins.localTools.collapsedDisabledTip')}`
+}
 
 // Detail dialog
 const detailVisible = ref(false)
@@ -503,5 +556,32 @@ onMounted(() => {
 }
 @keyframes blink {
   50% { opacity: 0; }
+}
+/* 折叠态图标行：只露图标，hover 给一点底托反馈，点击进详情 */
+.plugin-collapsed-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.plugin-collapsed-icon:hover {
+  background-color: var(--gd-color-surface-subtle-hover);
+}
+/* 已停用的插件：折叠态图标置灰（与列表行的禁用观感一致，一眼看出没启用） */
+.plugin-collapsed-icon--disabled {
+  filter: grayscale(1);
+  opacity: 0.45;
+}
+.plugin-collapsed-icon--disabled:hover {
+  opacity: 0.7;
+}
+.plugin-collapsed-icon:focus-visible {
+  outline: 2px solid var(--gd-color-primary);
+  outline-offset: 2px;
 }
 </style>

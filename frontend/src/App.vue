@@ -29,6 +29,7 @@ import { useTheme } from './composables/useTheme'
 import { useTrayStats } from './composables/useTrayStats'
 import { useLayoutStore } from './stores/layout'
 import { useSessionStore } from './stores/session'
+import { usePluginUpdatesStore } from './stores/pluginUpdates'
 import { apiService } from './services/ApiService'
 import { i18n, getLocale } from './locales'
 import MockControlPanel from './components/dev/MockControlPanel.vue'
@@ -47,6 +48,9 @@ const guideRef = ref(null)
 
 const layoutStore = useLayoutStore()
 const sessionStore = useSessionStore()
+
+// 插件更新检查（后端进程内定时跑，每 6h）：启动时拉一次状态并订阅广播，侧栏角标依赖它
+usePluginUpdatesStore().init()
 
 /**
  * 桌宠发起的操作（桌宠窗没有后端 token，统一转回主窗口渲染层执行）

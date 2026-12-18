@@ -27,6 +27,7 @@ import { RolePluginConfig, PluginConfigSchema } from "./types/plugin.types";
 import { normalizeConfigSchema, resolveConfigSchemaNls, withProviderOptions } from "./config-schema.util";
 import { PluginHttpRegistry } from "./http/plugin-http.registry";
 import { PluginHookRegistry } from "./hooks/plugin-hook.registry";
+import { PluginUpdatesService } from "./market/plugin-updates.service";
 import { TurnReminderRegistry } from "./turn-reminders/turn-reminder.registry";
 import { LocalSlashCommandRegistry } from "../chat/commands/local-slash-command.registry";
 import { SkillRegistry } from "../skills/core/skill-registry.service";
@@ -47,6 +48,9 @@ export class PluginsController {
     private readonly hookRegistry: PluginHookRegistry,
     private readonly turnReminderRegistry: TurnReminderRegistry,
     private readonly localCommandRegistry: LocalSlashCommandRegistry,
+    /** 更新检查服务（PluginMarketModule 导出；测试环境可省略） */
+    @Optional()
+    private readonly pluginUpdatesService?: PluginUpdatesService,
     /** 供应商包贡献（llm-core 提供；测试环境可省略） */
     @Optional()
     private readonly providerCoordinator?: ProviderContributionCoordinator,
@@ -555,6 +559,44 @@ export class PluginsController {
   }
 
   /**
+   * 插件更新检查结果（后端是单一真相：结果 / 上次检查时间 / 自动检查开关）。
+   *
+   * 检查由 PluginUpdatesService 在进程内定时跑（启动 + 每 6h），
+   * 前端只读这份状态渲染「可升级」列表与侧栏角标，不再拉全量市场分页。
+   * 检查完成会经 session-events 广播 `plugin_updates` 给所有窗口。
+   */
+  @Get("updates")
+  async getPluginUpdates() {
+    return (
+      this.pluginUpdatesService?.getState() ?? {
+        updates: [],
+        lastCheckedAt: 0,
+        checking: false,
+        autoCheck: true,
+        error: null,
+      }
+    );
+  }
+
+  /** 立即检查更新（同步返回检查后的状态；并发调用共用同一次检查） */
+  @Post("updates/check")
+  async checkPluginUpdates() {
+    if (!this.pluginUpdatesService) {
+      throw new BadRequestException("插件更新服务不可用");
+    }
+    return await this.pluginUpdatesService.check();
+  }
+
+  /** 自动检查开关（落盘在后端，重启后保持） */
+  @Put("updates/preference")
+  async setPluginUpdatesPreference(@Body() body: { autoCheck?: boolean }) {
+    if (!this.pluginUpdatesService) {
+      throw new BadRequestException("插件更新服务不可用");
+    }
+    return await this.pluginUpdatesService.setAutoCheck(body?.autoCheck === true);
+  }
+
+  /**
    * 图标端点允许的扩展名：只出图片，避免把插件目录/静态目录里的任意文件当图标暴露。
    */
   private static readonly ICON_EXTENSIONS = new Set([
@@ -716,16 +758,16 @@ export class PluginsController {
 
   /**
    * 更新已安装的外部插件（git 分发）
+   * 后台任务：返回 jobId，前端轮询 install-log（与安装同一套进度终端）
    */
   @Post(":pluginId/update")
   async updatePlugin(
     @Param("pluginId") pluginId: string,
     @Body() body?: { useMirror?: boolean },
-  ) {
-    const res = await this.externalLoader.updatePlugin(pluginId, {
+  ): Promise<{ jobId: string; source: string }> {
+    return await this.externalLoader.updatePluginJob(pluginId, {
       useMirror: body?.useMirror !== false,
     });
-    return { success: true, ...res };
   }
 
   // ── Plugin Data API: 插件数据自治 ──

@@ -301,6 +301,7 @@ export default {
   // ── 本地工具 (LocalTools.vue) ──
   localTools: {
     viewLocal: 'Installed',
+    viewUpdates: 'Updates',
     title: 'Plugins',
     subtitle: 'Global tool settings determine which tools are available to all agents. Agent-level tool settings further restrict on top of this.',
     loading: 'Loading...',
@@ -333,6 +334,7 @@ export default {
     installSuccessLog: 'Installation succeeded',
     installFailedLog: 'Installation failed',
     installLostLog: 'Lost connection to the backend — the installation may still be running in the background. Refresh the plugin list later to confirm (an installed plugin is not rolled back).',
+    collapsedDisabledTip: 'Disabled',
     useMirror: 'Use mirror acceleration',
     useMirrorHint: 'Downloads GitHub sources through a China-friendly mirror (ghfast.top / gh-proxy.com), falling back to direct connection on failure. Your choice is remembered.',
     // 详情弹窗
@@ -397,6 +399,25 @@ export default {
     rescanChanged:
       'Plugin directory synced: {added} added, {reloaded} reloaded, {removed} removed',
     rescanPartial: 'Some plugins failed to load',
+  },
+
+  // ── Updates view (PluginUpdates.vue) ──
+  updates: {
+    autoCheck: 'Check for updates automatically',
+    updateAvailable: 'Update available',
+    checkNow: 'Check now',
+    checking: 'Checking for updates…',
+    lastChecked: 'Last checked: {time}',
+    neverChecked: 'Not checked yet',
+    allUpToDate: 'All plugins are up to date',
+    allUpToDateHint:
+      'Only plugins listed in the official marketplace are compared; locally installed / manually added git plugins are not checked.',
+    updateBtn: 'Update',
+    updating: 'Updating…',
+    updateTitle: 'Update plugin',
+    updateSuccessLog: 'Updated successfully',
+    updateFailedLog: 'Update failed (previous version kept)',
+    checkFailed: 'Failed to check for updates: {message}',
   },
 
   // ── 关于面板 (AboutPanel.vue) ──

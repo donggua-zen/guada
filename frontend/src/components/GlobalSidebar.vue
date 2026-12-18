@@ -14,6 +14,7 @@
           : 'text-(--gd-color-text) hover:bg-(--gd-color-sidebar-bg-hover) hover:text-(--gd-color-sidebar-text-hover)'">
         <component :is="item.icon" v-bind="item.iconProps || {}" class="w-4 h-4 shrink-0" />
         <span class="text-sm font-medium flex-1 truncate">{{ item.label }}</span>
+        <span v-if="item.badge" class="nav-badge" :aria-label="String(item.badge)">{{ item.badge > 99 ? '99+' : item.badge }}</span>
         <span v-if="item.shortcut"
           class="text-[10px] leading-none font-mono text-gray-400 dark:text-gray-500 select-none">
           {{ item.shortcut }}
@@ -375,6 +376,7 @@ import { useWorkflowRunsStore } from '../stores/workflowRuns'
 import { useSessionGroupStore, GENERAL_PROJECT_GROUP_ID } from '../stores/sessionGroup'
 import { useWorkspaceStore } from '../stores/workspace'
 import { usePluginSlots } from '../stores/pluginSlots'
+import { usePluginUpdatesStore } from '../stores/pluginUpdates'
 import { UNGROUPED_ID } from '../stores/session'
 import { useTheme, type ThemeMode } from '../composables/useTheme'
 import { isMobileDevice } from '../composables/useDevice'
@@ -446,6 +448,7 @@ const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
 const pluginSlots = usePluginSlots()
+const pluginUpdatesStore = usePluginUpdatesStore()
 void pluginSlots.init()
 const layoutStore = useLayoutStore()
 const sessionStore = useSessionStore()
@@ -821,6 +824,8 @@ interface SidebarNavItem {
   label: string
   icon: Component
   shortcut?: string
+  /** 导航项右侧角标（如「插件」入口的可升级数量）；0 / 空不显示 */
+  badge?: number
   /** 传给 icon 组件的额外 props（目前用于插件内联 SVG 图标） */
   iconProps?: Record<string, unknown>
 }
@@ -855,7 +860,9 @@ const navItems = computed<SidebarNavItem[]>(() => [
   {
     key: 'plugins',
     label: t('ui.sidebar.navPlugins'),
-    icon: PluginsIcon
+    icon: PluginsIcon,
+    // 有可升级插件时在「插件」入口显示角标（数量来自全局更新检查）
+    badge: pluginUpdatesStore.count || undefined
   },
   {
     key: 'scheduler',
@@ -2051,6 +2058,23 @@ watch(() => authStore.isAuthenticated, (isAuth) => {
 </script>
 
 <style scoped>
+/* 导航项角标（可升级插件数量）：浅底深字（方案 C），柔和、不抢眼 */
+.nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background-color: #fee2e2;
+  color: #dc2626;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
 /* 分组头与子项共用同一套 hover 语义（色值与 .session-item-inactive:hover 一致） */
 .group-header {
   color: var(--gd-color-text);

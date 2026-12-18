@@ -31,6 +31,7 @@ export type SessionEventType =
   | "goal_updated"
   | "work_snapshot"
   | "plugins_changed"
+  | "plugin_updates"
   | "queue_updated"
   | "queues_snapshot"
   | "bot_status_changed"

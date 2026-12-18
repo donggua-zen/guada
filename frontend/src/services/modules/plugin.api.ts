@@ -146,8 +146,14 @@ export interface PluginApi {
   cancelInstall(jobId: string): Promise<{ cancelled: boolean }>;
   /** 卸载插件 */
   uninstallPlugin(pluginId: string): Promise<{ success: boolean }>;
-  /** 更新插件（git 分发）；useMirror：GitHub 源走镜像加速 */
-  updatePlugin(pluginId: string, useMirror?: boolean): Promise<{ success: boolean }>;
+  /** 更新插件（git 分发，后台任务，返回 jobId 轮询 install-log）；useMirror：GitHub 源走镜像加速 */
+  updatePlugin(pluginId: string, useMirror?: boolean): Promise<{ jobId: string; source: string }>;
+  /** 插件更新检查状态（后端定时检查，前端只读） */
+  getPluginUpdates(): Promise<PluginUpdatesState>;
+  /** 立即检查更新（同步返回检查后的状态） */
+  checkPluginUpdates(): Promise<PluginUpdatesState>;
+  /** 自动检查开关（落盘在后端） */
+  setPluginUpdatesPreference(autoCheck: boolean): Promise<PluginUpdatesState>;
   /** 启用/停用插件 */
   setPluginEnabled(pluginId: string, enabled: boolean): Promise<{ success: boolean }>;
   /** 批量保存插件配置（v2.1 通用配置页；只写 configSchema 声明过的字段） */
@@ -171,6 +177,25 @@ export interface PluginApi {
     id: string,
     options?: { overwrite?: boolean; useMirror?: boolean },
   ): Promise<{ jobId: string; source: string }>;
+}
+
+/** 一条可升级插件（后端 PluginUpdatesService 比对结果） */
+export interface PluginUpdateItem {
+  pluginId: string;
+  name: string;
+  currentVersion: string;
+  latestVersion: string;
+}
+
+/** 插件更新检查状态（GET /plugins/updates） */
+export interface PluginUpdatesState {
+  updates: PluginUpdateItem[];
+  /** 上次成功检查时间（毫秒时间戳；0 = 从未检查） */
+  lastCheckedAt: number;
+  checking: boolean;
+  autoCheck: boolean;
+  /** 最近一次检查的失败原因；失败时保留上次结果 */
+  error: string | null;
 }
 
 /** 插件市场条目（官网索引序列化形态，见 docs/plugin-market/registry-guide.md） */
@@ -290,9 +315,30 @@ export const pluginApi: PluginApi = {
   },
 
   async updatePlugin(this: ApiContext, pluginId: string, useMirror = true) {
-    return await this._request(`/plugins/${pluginId}/update`, {
+    return await this._request<{ jobId: string; source: string }>(
+      `/plugins/${pluginId}/update`,
+      {
+        method: "POST",
+        data: { useMirror },
+      },
+    );
+  },
+
+  async getPluginUpdates(this: ApiContext) {
+    return await this._request<PluginUpdatesState>("/plugins/updates");
+  },
+
+  async checkPluginUpdates(this: ApiContext) {
+    return await this._request<PluginUpdatesState>("/plugins/updates/check", {
       method: "POST",
-      data: { useMirror },
+      data: {},
+    });
+  },
+
+  async setPluginUpdatesPreference(this: ApiContext, autoCheck: boolean) {
+    return await this._request<PluginUpdatesState>("/plugins/updates/preference", {
+      method: "PUT",
+      data: { autoCheck },
     });
   },
 

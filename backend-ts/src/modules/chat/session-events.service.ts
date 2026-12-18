@@ -53,6 +53,7 @@ export type SessionEventType =
   | "goal_updated"
   | "work_snapshot"
   | "plugins_changed"
+  | "plugin_updates"
   | "queue_updated"
   | "queues_snapshot"
   | "bot_status_changed"
@@ -622,6 +623,20 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
       payload: event,
     };
     this.broadcastToAllClients(sessionEvent);
+  }
+
+  /**
+   * 插件更新检查完成（后端定时 / 手动触发）→ 广播给所有在线窗口
+   * 前端据此刷新「可升级」列表与侧栏角标（sessionId 用 "*" 表示宿主级事件）
+   */
+  @OnEvent("plugins.updates")
+  handlePluginsUpdates(state: Record<string, any>) {
+    this.broadcastToAllClients({
+      type: "plugin_updates",
+      sessionId: "*",
+      timestamp: new Date().toISOString(),
+      payload: state ?? {},
+    });
   }
 
   /**

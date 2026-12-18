@@ -2,7 +2,7 @@
   <GdDialog :model-value="visible" @update:model-value="(v: boolean) => emit('update:visible', v)" size="md"
     align-center destroy-on-close>
     <template #header>
-      <div class="flex items-center gap-3 min-w-0">
+      <div class="flex items-center gap-3 min-w-0 flex-1">
         <CardAvatar :src="iconSrc" :name="displayName" size="md" tray />
         <div class="flex items-center gap-2 flex-wrap min-w-0">
           <span class="text-base font-semibold text-gray-900 dark:text-[#e8e9ed] truncate">{{ displayName }}</span>
@@ -16,9 +16,24 @@
           <GdTag v-else-if="plugin?.source === 'user'" size="small" type="success" effect="plain">
             {{ t('plugins.localTools.sourceUser') }}
           </GdTag>
-          <GdTag v-if="data && !data.enabled" size="small" type="warning" effect="dark">
+          <GdTag v-if="data && !isEnabled" size="small" type="warning" effect="dark">
             {{ t('plugins.localTools.detail.disabledTag') }}
           </GdTag>
+        </div>
+        <!-- 启停开关：靠右、紧挨关闭按钮；系统插件恒启用（isPluginLocked）不显示 -->
+        <div
+          v-if="canToggle"
+          class="ml-auto flex shrink-0 items-center gap-2"
+          :title="isEnabled ? t('plugins.localTools.disable') : t('plugins.localTools.enable')"
+        >
+          <GdSwitch
+            :model-value="isEnabled"
+            :loading="toggling"
+            :aria-label="isEnabled ? t('plugins.localTools.disable') : t('plugins.localTools.enable')"
+            size="small"
+            @update:model-value="(val: string | number | boolean) => emit('toggle', !!val)"
+            @click.stop
+          />
         </div>
       </div>
     </template>
@@ -28,7 +43,7 @@
       <p v-if="description" class="text-sm text-gray-700 dark:text-[#d0d1d5] leading-relaxed">{{ description }}</p>
 
       <!-- 停用提示：贡献仍完整展示，但不是生效面 -->
-      <GdAlert v-if="data && !data.enabled" type="warning" :title="t('plugins.localTools.detail.disabledHint')" />
+      <GdAlert v-if="data && !isEnabled" type="warning" :title="t('plugins.localTools.detail.disabledHint')" />
 
       <!-- 加载态 -->
       <div v-if="loading" class="flex items-center justify-center gap-2 py-8 text-sm text-gray-500">
@@ -369,6 +384,7 @@ import { useI18n } from 'vue-i18n'
 import GdDialog from '@/components/ui/GdDialog.vue'
 import GdTag from '@/components/ui/GdTag.vue'
 import GdButton from '@/components/ui/GdButton.vue'
+import GdSwitch from '@/components/ui/GdSwitch.vue'
 import GdAlert from '@/components/ui/GdAlert.vue'
 import CardAvatar from '@/components/ui/CardAvatar.vue'
 import {
@@ -399,11 +415,17 @@ import type { PluginContributions, PluginQueryPlugin } from '@/services/modules/
 const props = defineProps<{
   visible: boolean
   plugin: PluginQueryPlugin | null
+  /** 启停请求进行中（按钮转 loading） */
+  toggling?: boolean
+  /** 是否允许切换启停；系统插件恒启用（isPluginLocked）传 false */
+  canToggle?: boolean
 }>()
 
 const emit = defineEmits<{
   'update:visible': [value: boolean]
   'open-config': []
+  /** 用户在标题栏拨动启停开关 */
+  'toggle': [value: boolean]
 }>()
 
 const { t } = useI18n()
@@ -412,6 +434,11 @@ const data = ref<PluginContributions | null>(null)
 const loading = ref(false)
 const failed = ref(false)
 const advancedOpen = ref(false)
+
+/** 启停状态以列表行的 plugin.enabled 为准（父级乐观更新后会立刻反映），缺失时回落贡献接口 */
+const isEnabled = computed(
+  () => props.plugin?.enabled ?? (data.value ? data.value.enabled : true),
+)
 
 const pluginId = computed(() => props.plugin?.pluginId || '')
 const iconSrc = computed(() =>
