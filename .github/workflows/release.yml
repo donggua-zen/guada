@@ -412,6 +412,9 @@ jobs:
 
       - name: 安装 pnpm
         uses: pnpm/action-setup@v6
+        with:
+          # ubuntu:22.04 容器没有 npm；用独立可执行文件，避免 action 自安装时 spawn npm ENOENT
+          standalone: true
 
       - name: 安装 Node
         uses: actions/setup-node@v7
