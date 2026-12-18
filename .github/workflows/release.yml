@@ -410,21 +410,13 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
 
-      - name: 安装 pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          # ubuntu:22.04 容器没有 npm；用独立可执行文件，避免 action 自安装时 spawn npm ENOENT
-          standalone: true
-
       - name: 安装 Node
         uses: actions/setup-node@v7
         with:
           node-version: '24'
-          cache: pnpm
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            backend-ts/pnpm-lock.yaml
-            frontend/pnpm-lock.yaml
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v6
 
       - name: 校验 tag 与 package.json 版本一致
         if: startsWith(github.ref, 'refs/tags/')
