@@ -245,6 +245,7 @@ import { toast } from '@/components/ui/toastService'
 import { apiService } from '@/services/ApiService'
 import { pollInstallJob } from '@/services/pluginInstallJob'
 import { getErrorMessage } from '@/utils/errorMessage'
+import { writeTextToClipboard } from '@/utils/clipboard'
 import { usePluginMirrorPref } from '@/composables/usePluginMirrorPref'
 import { isGithubPluginSource } from '@/utils/pluginSource'
 import { getLocale } from '@/locales'
@@ -471,13 +472,14 @@ async function handleShowDialog(plugin: MarketPlugin) {
     }
 }
 
-function copySource() {
+async function copySource() {
     const src = currentPlugin.value?.source?.install
     if (!src) return
-    void navigator.clipboard.writeText(src).then(
-        () => toast.success(t('plugins.market.copied')),
-        () => toast.error(t('plugins.market.copyFailed')),
-    )
+    // 必须走 utils/clipboard（Electron IPC → preload → Web API → execCommand 回退）：
+    // 正式版页面源是 guada-app://，navigator.clipboard 在非安全上下文里不可用
+    const ok = await writeTextToClipboard(src)
+    if (ok) toast.success(t('plugins.market.copied'))
+    else toast.error(t('plugins.market.copyFailed'))
 }
 
 function openRepo() {

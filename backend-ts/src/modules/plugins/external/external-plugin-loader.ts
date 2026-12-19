@@ -1259,6 +1259,7 @@ export class ExternalPluginLoader implements OnModuleInit {
     signal?: AbortSignal,
   ): Promise<void> {
     let lastError: unknown;
+    const failures: string[] = [];
     for (let i = 0; i < candidates.length; i += 1) {
       if (signal?.aborted) throw new Error("aborted");
       const cand = candidates[i];
@@ -1275,7 +1276,12 @@ export class ExternalPluginLoader implements OnModuleInit {
         if (signal?.aborted) throw new Error("aborted");
         lastError = err;
         onLog?.(`[warn] ${cand.label} 失败: ${err?.message || err}`);
+        failures.push(`${cand.label}（${err?.message || err}）`);
       }
+    }
+    // 全部源都失败时把每一档的结果汇总，避免只剩一句「退出码 128」看不出是镜像还是直连挂了
+    if (failures.length > 0) {
+      throw new Error(`所有下载源均失败：${failures.join("；")}`);
     }
     throw lastError instanceof Error ? lastError : new Error("git clone 失败");
   }
