@@ -545,12 +545,17 @@ export class ExternalPluginLoader implements OnModuleInit {
       // 动态加载（清除缓存以支持热重载）：必须清掉插件目录下的**全部**模块，
       // 不只是入口 —— 只删入口时 `require("./lib/xxx")` 仍命中 require.cache，
       // 更新插件后后端跑的还是旧子模块（例如旧版归一化逻辑）。
-      this.clearRequireCacheInDir(pluginDir);
+      // 冷启动首次加载时该目录还没有任何模块进缓存，用 O(1) 的入口命中判断跳过全量扫描。
+      let cachedEntryKey = "";
       try {
-        delete require.cache[require.resolve(entryPath)];
+        cachedEntryKey = require.resolve(entryPath);
       } catch {
         // 首次加载时 require.resolve 可能尚未缓存，忽略
       }
+      if (cachedEntryKey && require.cache[cachedEntryKey]) {
+        this.clearRequireCacheInDir(pluginDir);
+      }
+      if (cachedEntryKey) delete require.cache[cachedEntryKey];
 
       // 临时 patch 模块解析：外部插件无法找到 backend-ts 的 node_modules，
       // 添加 backend-ts/node_modules 作为 fallback 搜索路径

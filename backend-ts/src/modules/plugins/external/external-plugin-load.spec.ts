@@ -103,6 +103,35 @@ describe("ExternalPluginLoader (local dir contract)", () => {
     expect(cache[path.join(siblingDir, "x.js")]).toBeDefined();
   });
 
+  it("冷启动首次加载不扫 require.cache，重载才清", async () => {
+    writePlugin({
+      "manifest.json": JSON.stringify({
+        id: "cold-demo",
+        name: "Cold Demo",
+        version: "1.0.0",
+        description: "cold start",
+        main: "index.js",
+        apiVersion: 4,
+      }),
+      "index.js": "class P { async onLoad() {} }\nmodule.exports = P;\nmodule.exports.default = P;",
+    });
+    const loader = new ExternalPluginLoader(
+      {
+        getPlugin: () => undefined,
+        registerPlugin: async () => undefined,
+        unregisterPlugin: async () => undefined,
+      } as any,
+      { get: () => undefined } as any,
+      { registerBundle: () => undefined } as any,
+      { emit: () => undefined } as any,
+    );
+    const spy = jest.spyOn(loader as any, "clearRequireCacheInDir");
+    await (loader as any).loadExternalPlugin(root, "user");
+    expect(spy).not.toHaveBeenCalled(); // 首次加载：入口不在缓存里 → 跳过全量扫描
+    await (loader as any).loadExternalPlugin(root, "user");
+    expect(spy).toHaveBeenCalledTimes(1); // 重载：入口已在缓存 → 清整个目录
+  });
+
   it("loads a v6 object plugin with apply/inject", async () => {
     writePlugin({
       "manifest.json": JSON.stringify({
