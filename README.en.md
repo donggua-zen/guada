@@ -68,9 +68,9 @@ Whether you're a **content creator** writing scripts and chasing trends, a **pro
   </tr>
   <tr>
     <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/07-model-provider-detail.png" width="100%" alt="Model configuration" />
+      <img src="./images/screenshots/bots-conversation.png" width="100%" alt="Bots" />
       <br />
-      <sub>Model configuration · providers and models</sub>
+      <sub>Bots · multi-platform conversation workbench</sub>
     </td>
     <td align="center" width="50%" valign="top">
       <img src="./images/screenshots/10-plugin-market.png" width="100%" alt="Plugin market" />
@@ -104,7 +104,7 @@ Whether you're a **content creator** writing scripts and chasing trends, a **pro
   </tr>
 </table>
 
-> More screenshots (chat home, complex task execution, knowledge base list, model providers, default models, installed plugin / Skills / MCP lists, MCP market, agents, appearance settings, dark theme, etc.) are in [`images/screenshots/`](./images/screenshots).
+> More screenshots (chat home, complex task execution, knowledge base list, model providers, default models, bot conversation list, installed plugin / Skills / MCP lists, MCP market, agents, appearance settings, dark theme, etc.) are in [`images/screenshots/`](./images/screenshots).
 
 ---
 

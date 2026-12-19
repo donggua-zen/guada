@@ -67,9 +67,9 @@ GuaDa 是一个**本地优先**的开源 AI 工作站——它不只是聊天框
   </tr>
   <tr>
     <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/07-model-provider-detail.png" width="100%" alt="模型配置" />
+      <img src="./images/screenshots/bots-conversation.png" width="100%" alt="机器人" />
       <br />
-      <sub>模型配置 · 供应商与模型管理</sub>
+      <sub>机器人 · 多平台会话工作台</sub>
     </td>
     <td align="center" width="50%" valign="top">
       <img src="./images/screenshots/10-plugin-market.png" width="100%" alt="插件市场" />
@@ -103,7 +103,7 @@ GuaDa 是一个**本地优先**的开源 AI 工作站——它不只是聊天框
   </tr>
 </table>
 
-> 更多截图（对话首页、复杂任务执行、知识库列表、模型供应商、默认模型、插件 / Skills / MCP 已安装列表、MCP 市场、智能体、外观设置、深色主题等）见 [`images/screenshots/`](./images/screenshots)。
+> 更多截图（对话首页、复杂任务执行、知识库列表、模型供应商、默认模型、机器人会话列表、插件 / Skills / MCP 已安装列表、MCP 市场、智能体、外观设置、深色主题等）见 [`images/screenshots/`](./images/screenshots)。
 
 ---
 
