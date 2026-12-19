@@ -16,6 +16,10 @@ import { SessionService } from '../../chat/session.service';
 import { UserInputQueueService } from '../../chat/user-input-queue.service';
 import { WorkRegistryService } from '../../work/work-registry.service';
 import { sliceJobText } from '../../work/work-output.util';
+import {
+  shouldSpillWorkOutput,
+  writeWorkOutputLogFile,
+} from '../../work/work-output-file.util';
 import { createAbortError } from '../../llm-core/utils/abort-error.util';
 import {
   WORK_NOTICE_MAX_BYTES,
@@ -563,11 +567,74 @@ export class SessionOrchestrationService {
     if (opts.signal?.aborted) throw createAbortError('work read aborted');
     const messages = await this.loadMessages(sessionId, opts.signal);
     if (opts.signal?.aborted) throw createAbortError('work read aborted');
+    const maxBytes = opts.maxBytes ?? WORK_NOTICE_MAX_BYTES;
     if (opts.incremental) {
-      return this.readUnreadAssistant(messages, opts);
+      const output = this.readUnreadAssistant(messages, opts);
+      const fullText = this.assistantSegments(messages)
+        .map((segment) => segment.text)
+        .join('\n\n---\n\n');
+      const logFilePath = await this.maybeSpillSessionOutput(
+        sessionId,
+        output.text,
+        fullText,
+        maxBytes,
+        output.truncated,
+      );
+      if (logFilePath) {
+        return {
+          ...output,
+          size: Buffer.byteLength(fullText, 'utf8'),
+          logFilePath,
+        };
+      }
+      return output;
     }
     const text = this.lastAssistantTextFromMessages(messages);
-    return sliceJobText(text, { maxBytes: opts.maxBytes ?? WORK_NOTICE_MAX_BYTES });
+    const sliced = sliceJobText(text, { maxBytes });
+    const fullText = this.assistantSegments(messages)
+      .map((segment) => segment.text)
+      .join('\n\n---\n\n');
+    const logFilePath = await this.maybeSpillSessionOutput(
+      sessionId,
+      text,
+      fullText,
+      maxBytes,
+      sliced.truncated,
+    );
+    if (logFilePath) {
+      return {
+        ...sliced,
+        size: Buffer.byteLength(fullText, 'utf8'),
+        logFilePath,
+      };
+    }
+    return sliced;
+  }
+
+  /**
+   * 输出超过读取上限或通知内联阈值时，把完整 assistant 正文临时落盘，
+   * 让 work_read / 完成通知可以通过 logFilePath 交给 read 工具读取剩余内容。
+   */
+  private async maybeSpillSessionOutput(
+    sessionId: string,
+    currentText: string,
+    fullText: string,
+    maxBytes: number,
+    truncated = false,
+  ): Promise<string | undefined> {
+    if (!shouldSpillWorkOutput(currentText, maxBytes, truncated)) {
+      return undefined;
+    }
+    const content = fullText || currentText;
+    if (!content) return undefined;
+    try {
+      return await writeWorkOutputLogFile('session', sessionId, content);
+    } catch (error: any) {
+      this.logger.warn(
+        `委派会话输出落盘失败 (${sessionId}): ${error?.message ?? error}`,
+      );
+      return undefined;
+    }
   }
 
   private async sendToSession(

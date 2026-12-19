@@ -93,7 +93,7 @@ export class WorkPlugin extends PluginBase {
 
 - \`target\` is the address returned by the tool that started the work: \`job-<uuid>\` for shell/remote/transfer, or a session id for subagents and delegated sessions.
 - Each call returns the output that arrived since your last read (the first call returns the tail/last turn). No cursor parameter is needed.
-- If more than one read's worth (64 KB) is waiting, the earliest part is skipped and only the newest 64 KB is returned; the note tells you how much was skipped. The complete log file is always available at the path in the response.
+- The single-read limit depends on the work type (e.g. shell/remote 64 KB, transcript sources like subagents have a larger limit). For byte-log work, if more than one read's worth is waiting, the earliest part is skipped and only the newest part is returned; the note tells you how much was skipped. When output is truncated or too large to inline, the response includes a complete log file path when available — read that file with the read tool (offset/limit) to get the omitted content.
 - If nothing new arrived since your last read, the body is "(no new output since last read)" — that is not an error.
 - wait_ms blocks up to that many milliseconds for a terminal status (omit or 0 = return immediately; max 10min). A timed-out wait returns [status: running] and leaves the work alive.
 - Reading a terminal work item marks it observed and suppresses the completion notice; reading a running item is only a snapshot.
@@ -344,11 +344,17 @@ export class WorkPlugin extends PluginBase {
   }
 
   private renderOutput(
-    output: { text: string; truncated: boolean; droppedBytes?: number },
+    output: {
+      text: string;
+      truncated: boolean;
+      droppedBytes?: number;
+      logFilePath?: string;
+    },
     work: WorkSnapshot,
     incremental: boolean,
   ): { content: string; meta: Record<string, any> } {
     const dropped = output.droppedBytes ?? 0;
+    const logFilePath = output.logFilePath ?? work.logFilePath;
     const body =
       output.text.length > 0
         ? output.text
@@ -359,15 +365,15 @@ export class WorkPlugin extends PluginBase {
       work.exitCode !== undefined && work.exitCode !== null
         ? `, exit code: ${work.exitCode}`
         : "";
-    const log = work.logFilePath ? `\nLog file: ${work.logFilePath}` : "";
+    const log = logFilePath ? `\nLog file: ${logFilePath}` : "";
     const truncatedNote =
       dropped > 0
-        ? work.logFilePath
-          ? `\n[Note: ${formatBytes(dropped)} of output was skipped (only the latest part is shown). The complete log is saved at: ${work.logFilePath}. Read it with the read tool for full content.]`
+        ? logFilePath
+          ? `\n[Note: ${formatBytes(dropped)} of output was skipped (only the latest part is shown). The complete log is saved at: ${logFilePath}. Read it with the read tool for full content.]`
           : `\n[Note: ${formatBytes(dropped)} of output was skipped; only the latest part is shown.]`
         : output.truncated
-          ? work.logFilePath
-            ? `\n[Note: Output was truncated. The complete log is saved at: ${work.logFilePath}. Read it with the read tool for full content.]`
+          ? logFilePath
+            ? `\n[Note: Output was truncated. The complete log is saved at: ${logFilePath}. Read it with the read tool for full content.]`
             : `\n[Note: Output was truncated; only part of it is shown.]`
           : "";
     const statusLine = `[status: ${work.status}${exit}]`;
@@ -384,7 +390,7 @@ export class WorkPlugin extends PluginBase {
         source: work.source,
         truncated: output.truncated || dropped > 0,
         ...(dropped > 0 ? { droppedBytes: dropped } : {}),
-        ...(work.logFilePath ? { logFilePath: work.logFilePath } : {}),
+        ...(logFilePath ? { logFilePath } : {}),
       },
     };
   }

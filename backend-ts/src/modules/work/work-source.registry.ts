@@ -7,14 +7,18 @@
  * WorkRegistry 不再按 source 字符串写 if/switch。
  */
 
-import type {
-  CoreWorkSource,
-  ReadModel,
-  WorkAddressKind,
-  WorkSource,
-  WorkSourceDescriptor,
-  WorkUiGroup,
+import {
+  WORK_READ_DEFAULT_MAX_BYTES,
+  type CoreWorkSource,
+  type ReadModel,
+  type WorkAddressKind,
+  type WorkSource,
+  type WorkSourceDescriptor,
+  type WorkUiGroup,
 } from "./work.types";
+
+/** transcript 类 work 的单次读取上限（独立于 shell/byte-log 的 64KB） */
+const TRANSCRIPT_READ_MAX_BYTES = 128 * 1024;
 
 export type WorkSourceErrorCode =
   | "WORK_SOURCE_UNKNOWN"
@@ -52,6 +56,7 @@ export const CORE_SOURCE_DESCRIPTORS: readonly WorkSourceDescriptor[] = [
     retention: "byte-log",
     addressKind: "job",
     capabilities: { send: true, cancel: true },
+    readMaxBytes: WORK_READ_DEFAULT_MAX_BYTES,
     owner: "core",
   },
   {
@@ -63,6 +68,7 @@ export const CORE_SOURCE_DESCRIPTORS: readonly WorkSourceDescriptor[] = [
     retention: "byte-log",
     addressKind: "job",
     capabilities: { send: true, cancel: true },
+    readMaxBytes: WORK_READ_DEFAULT_MAX_BYTES,
     owner: "core",
   },
   {
@@ -74,6 +80,7 @@ export const CORE_SOURCE_DESCRIPTORS: readonly WorkSourceDescriptor[] = [
     retention: "transcript",
     addressKind: "job",
     capabilities: { cancel: true },
+    readMaxBytes: WORK_READ_DEFAULT_MAX_BYTES,
     owner: "core",
   },
   {
@@ -85,6 +92,7 @@ export const CORE_SOURCE_DESCRIPTORS: readonly WorkSourceDescriptor[] = [
     retention: "link",
     addressKind: "session",
     capabilities: { send: true, cancel: true },
+    readMaxBytes: TRANSCRIPT_READ_MAX_BYTES,
     owner: "core",
   },
   {
@@ -96,6 +104,7 @@ export const CORE_SOURCE_DESCRIPTORS: readonly WorkSourceDescriptor[] = [
     retention: "link",
     addressKind: "session",
     capabilities: { send: true, cancel: true },
+    readMaxBytes: TRANSCRIPT_READ_MAX_BYTES,
     owner: "core",
   },
 ];
@@ -108,6 +117,8 @@ export interface PluginWorkSourceInput {
   readModel?: Extract<ReadModel, "byte-log" | "snapshot">;
   defaultNotify?: boolean;
   uiGroup?: Extract<WorkUiGroup, "process" | "plugin">;
+  /** 可选读取上限；实际使用时仍会被框架硬上限夹取 */
+  readMaxBytes?: number;
 }
 
 export class WorkSourceRegistry {
@@ -161,6 +172,9 @@ export class WorkSourceRegistry {
       retention: readModel === "byte-log" ? "byte-log" : "transcript",
       addressKind: "job",
       capabilities: { cancel: true },
+      ...(input.readMaxBytes !== undefined
+        ? { readMaxBytes: input.readMaxBytes }
+        : {}),
       owner: `plugin:${pluginId}`,
     };
     this.register(descriptor);

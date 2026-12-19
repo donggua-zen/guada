@@ -12,13 +12,13 @@ import {
   WORK_CANCEL_WATCHDOG_MS,
   WORK_LONG_RETENTION_MS,
   WORK_MAX_CONCURRENT_PER_OWNER,
-  WORK_NOTICE_MAX_BYTES,
   WORK_READ_DEFAULT_MAX_BYTES,
-  WORK_READ_MAX_MAX_BYTES,
+  WORK_READ_HARD_MAX_BYTES,
   WORK_READ_MIN_MAX_BYTES,
   WORK_TERMINAL_TTL_MS,
   WORK_UNREPORTED_MAX_MS,
   isWorkTerminalStatus,
+  resolveWorkReadMaxBytes,
   type ReadModel,
   type WorkAddress,
   type WorkAddressKind,
@@ -155,6 +155,14 @@ export class WorkRegistryService
 
   getSourceRegistry(): WorkSourceRegistry {
     return this.sources;
+  }
+
+  /** 某个 work source 的生效读取上限（缺省 64KB，按 descriptor 声明并受硬上限夹取）。 */
+  private readMaxBytesForSource(source: WorkSource): number {
+    const descriptor = this.sources.has(source)
+      ? this.sources.resolve(source)
+      : undefined;
+    return resolveWorkReadMaxBytes(descriptor);
   }
 
   /**
@@ -383,7 +391,10 @@ export class WorkRegistryService
     options: WorkReadOptions = {},
   ): Promise<{ output: WorkOutputRead; work: WorkSnapshot }> {
     const record = this.getRecord(ref, ownerSessionId);
-    const normalized = normalizeReadOptions(options);
+    const normalized = normalizeReadOptions(
+      options,
+      this.readMaxBytesForSource(record.link.source),
+    );
     if (normalized.signal?.aborted) {
       throw createAbortError("work read aborted");
     }
@@ -533,6 +544,7 @@ export class WorkRegistryService
     };
     const readModel = record.link.readModel;
     const ref: WorkRef = record.run.runId;
+    const maxBytes = this.readMaxBytesForSource(record.link.source);
 
     if (readModel !== "byte-log") {
       const hadCursor =
@@ -541,7 +553,7 @@ export class WorkRegistryService
         ref,
         ownerSessionId,
         {
-          maxBytes: WORK_NOTICE_MAX_BYTES,
+          maxBytes,
           incremental: true,
           ...(hadCursor ? { cursor: record.link.cursor!.cursor } : {}),
           ...specOptions,
@@ -559,7 +571,6 @@ export class WorkRegistryService
       };
     }
 
-    const maxBytes = WORK_READ_DEFAULT_MAX_BYTES;
     const incremental = record.run.cursor.offset !== undefined;
     const cursor = record.run.cursor.offset ?? 0;
 
@@ -1324,8 +1335,17 @@ export class WorkRegistryService
 /**
  * 夹取 offset/maxBytes，避免模型传入 0、负数或超大值。
  * cursor / observe / incremental 不是数值，必须透传。
+ *
+ * maxReadBytes 是当前 source 的生效上限（默认 64KB，已夹取在 [MIN, HARD_MAX]）。
  */
-function normalizeReadOptions(options: WorkReadOptions): WorkReadOptions {
+function normalizeReadOptions(
+  options: WorkReadOptions,
+  maxReadBytes: number = WORK_READ_DEFAULT_MAX_BYTES,
+): WorkReadOptions {
+  const upper = Math.min(
+    WORK_READ_HARD_MAX_BYTES,
+    Math.max(WORK_READ_MIN_MAX_BYTES, Math.floor(maxReadBytes)),
+  );
   const normalized: WorkReadOptions = {};
   if (options.offset !== undefined) {
     if (!Number.isFinite(options.offset)) {
@@ -1338,11 +1358,11 @@ function normalizeReadOptions(options: WorkReadOptions): WorkReadOptions {
       throw new Error("maxBytes must be a finite number");
     }
     normalized.maxBytes = Math.min(
-      WORK_READ_MAX_MAX_BYTES,
+      upper,
       Math.max(WORK_READ_MIN_MAX_BYTES, Math.floor(options.maxBytes)),
     );
   } else {
-    normalized.maxBytes = WORK_READ_DEFAULT_MAX_BYTES;
+    normalized.maxBytes = upper;
   }
   if (options.cursor !== undefined) normalized.cursor = options.cursor;
   if (options.observe !== undefined) normalized.observe = options.observe;

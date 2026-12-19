@@ -68,6 +68,8 @@ export interface WorkSourceDescriptor {
     send?: boolean;
     cancel?: boolean;
   };
+  /** 该 source 的单次读取上限（字节）；缺省 WORK_READ_DEFAULT_MAX_BYTES，受框架硬上限夹取 */
+  readMaxBytes?: number;
   owner: "core" | `plugin:${string}`;
 }
 
@@ -92,7 +94,25 @@ export function readModelRetentionMs(readModel: ReadModel): number {
 /** 单次读取的字节上限默认值与夹取范围（与 process read 保持一致） */
 export const WORK_READ_DEFAULT_MAX_BYTES = 64 * 1024;
 export const WORK_READ_MIN_MAX_BYTES = 1024;
-export const WORK_READ_MAX_MAX_BYTES = 512 * 1024;
+/** 框架硬上限：任何 source 声明的 readMaxBytes 都不能超过它 */
+export const WORK_READ_HARD_MAX_BYTES = 512 * 1024;
+/** 兼容旧名：等同于框架硬上限 */
+export const WORK_READ_MAX_MAX_BYTES = WORK_READ_HARD_MAX_BYTES;
+
+/** 解析某个 work source 的生效读取上限：缺省默认值，并夹取在 [MIN, HARD_MAX] 内。 */
+export function resolveWorkReadMaxBytes(
+  descriptor?: Pick<WorkSourceDescriptor, "readMaxBytes">,
+): number {
+  const declared = descriptor?.readMaxBytes;
+  const base =
+    typeof declared === "number" && Number.isFinite(declared) && declared > 0
+      ? Math.floor(declared)
+      : WORK_READ_DEFAULT_MAX_BYTES;
+  return Math.min(
+    WORK_READ_HARD_MAX_BYTES,
+    Math.max(WORK_READ_MIN_MAX_BYTES, base),
+  );
+}
 
 /** 完成通知正文里携带的输出上限（尾部切片，关键信息在尾部）。 */
 export const WORK_NOTICE_MAX_BYTES = 64 * 1024;

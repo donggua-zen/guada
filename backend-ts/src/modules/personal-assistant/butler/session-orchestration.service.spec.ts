@@ -1,3 +1,6 @@
+import { promises as fs } from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { SessionOrchestrationService } from './session-orchestration.service';
 import type { WorkStartSpec } from '../../work/work.types';
 
@@ -318,6 +321,29 @@ describe('SessionOrchestrationService', () => {
       });
       expect(incremental.text).toBe('第二段');
       expect(incremental.nextCursor).toBe('m2');
+    });
+
+    it('超过内联阈值时把完整正文落盘并返回 logFilePath', async () => {
+      const big = `HEAD-${'y'.repeat(20 * 1024)}-TAIL`;
+      messageStore.loadContext.mockResolvedValue([
+        assistantMessage('m1', big),
+      ]);
+
+      const output = await jobSpec.read({
+        incremental: true,
+        maxBytes: 128 * 1024,
+      });
+
+      expect(output.logFilePath).toBeDefined();
+      expect(path.dirname(output.logFilePath!)).toBe(
+        path.join(os.tmpdir(), 'guada-logs'),
+      );
+      expect(path.basename(output.logFilePath!)).toMatch(/^guada-session-.*\.log$/);
+      expect(output.size).toBe(Buffer.byteLength(big, 'utf8'));
+      await expect(fs.readFile(output.logFilePath!, 'utf8')).resolves.toBe(big);
+      await fs
+        .rm(output.logFilePath!, { force: true })
+        .catch(() => undefined);
     });
 
     it('send 忙碌时排队，空闲时只回执并注册新 run', async () => {

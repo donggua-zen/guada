@@ -1,3 +1,6 @@
+import { promises as fs } from "fs";
+import * as os from "os";
+import * as path from "path";
 import { SubAgentManager } from "./sub-agent.manager";
 
 /**
@@ -181,6 +184,106 @@ describe("子 Agent job_read 的消息级增量语义", () => {
 
     expect(result.text).toBe("");
     expect(result.truncated).toBe(false);
+  });
+});
+
+describe("子 Agent job 输出落盘", () => {
+  const readJob = (
+    manager: SubAgentManager,
+    opts: Record<string, unknown>,
+  ) =>
+    (manager as any).readSubAgentJobOutput("sub-spill-1", {
+      incremental: true,
+      ...opts,
+    }) as Promise<{
+      text: string;
+      truncated: boolean;
+      size: number;
+      logFilePath?: string;
+      nextCursor?: string;
+    }>;
+
+  afterEach(async () => {
+    const dir = path.join(os.tmpdir(), "guada-logs");
+    const files = await fs.readdir(dir).catch(() => []);
+    await Promise.all(
+      files
+        .filter((file) => file.includes("sub-spill-1"))
+        .map((file) => fs.rm(path.join(dir, file), { force: true })),
+    );
+  });
+
+  it("小输出不落盘，不返回 logFilePath", async () => {
+    const manager = makeManager([assistant("a1", "小结果")]);
+
+    const result = await readJob(manager, { maxBytes: 128 * 1024 });
+
+    expect(result.text).toBe("小结果");
+    expect(result.logFilePath).toBeUndefined();
+    expect(result.truncated).toBe(false);
+  });
+
+  it("超过通知内联阈值后落盘完整文本并返回 logFilePath", async () => {
+    const big = `HEAD-${"x".repeat(20 * 1024)}-TAIL`;
+    const manager = makeManager([assistant("a1", big)]);
+
+    const result = await readJob(manager, { maxBytes: 128 * 1024 });
+
+    expect(result.logFilePath).toBeDefined();
+    expect(path.dirname(result.logFilePath!)).toBe(
+      path.join(os.tmpdir(), "guada-logs"),
+    );
+    expect(result.logFilePath).toMatch(/\.log$/);
+    expect(result.size).toBe(Buffer.byteLength(big, "utf8"));
+    await expect(fs.readFile(result.logFilePath!, "utf8")).resolves.toBe(big);
+  });
+
+  it("行数超过通知内联阈值时也落盘", async () => {
+    const lines = Array.from({ length: 601 }, (_, i) => `line-${i + 1}`).join("\n");
+    const manager = makeManager([assistant("a1", lines)]);
+
+    const result = await readJob(manager, { maxBytes: 128 * 1024 });
+
+    expect(result.logFilePath).toBeDefined();
+    await expect(fs.readFile(result.logFilePath!, "utf8")).resolves.toBe(lines);
+  });
+
+  it("超过单次读取上限时落盘的是完整正文（含被跳过的较早段）", async () => {
+    const oldText = `OLD-${"a".repeat(3000)}`;
+    const newText = "NEW-answer";
+    const manager = makeManager([
+      assistant("a1", oldText),
+      assistant("a2", newText),
+    ]);
+
+    const result = await readJob(manager, { maxBytes: 1024 });
+
+    expect(result.truncated).toBe(true);
+    expect(result.text).not.toContain("OLD-");
+    expect(result.logFilePath).toBeDefined();
+    const full = await fs.readFile(result.logFilePath!, "utf8");
+    expect(full).toContain("OLD-");
+    expect(full).toContain("NEW-answer");
+  });
+
+  it("同一子会话后续读取覆盖同一路径，不按 run 累积文件", async () => {
+    const messages = [assistant("a1", `first-${"x".repeat(20 * 1024)}`)];
+    const manager = makeManager(messages);
+
+    const first = await readJob(manager, { maxBytes: 128 * 1024 });
+    expect(first.logFilePath).toBeDefined();
+
+    const secondText = `second-${"z".repeat(20 * 1024)}`;
+    messages.push(assistant("a2", secondText));
+    const second = await readJob(manager, {
+      maxBytes: 128 * 1024,
+      cursor: "a1",
+    });
+
+    expect(second.logFilePath).toBe(first.logFilePath);
+    const full = await fs.readFile(second.logFilePath!, "utf8");
+    expect(full).toContain("first-");
+    expect(full).toContain("second-");
   });
 });
 

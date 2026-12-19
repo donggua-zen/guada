@@ -65,6 +65,7 @@ describe("WorkSourceRegistry", () => {
         readModel: "byte-log",
         addressKind: "job",
         uiGroup: "process",
+        readMaxBytes: 64 * 1024,
       }),
     );
     expect(registry.resolve("subagent")).toEqual(
@@ -72,6 +73,13 @@ describe("WorkSourceRegistry", () => {
         readModel: "transcript",
         addressKind: "session",
         uiGroup: "subagent",
+        readMaxBytes: 128 * 1024,
+      }),
+    );
+    expect(registry.resolve("session")).toEqual(
+      expect.objectContaining({
+        readModel: "transcript",
+        readMaxBytes: 128 * 1024,
       }),
     );
     expect(registry.isCoreSource("session")).toBe(true);
@@ -207,6 +215,9 @@ describe("WorkRegistryService", () => {
     expect(registry.snapshotReadCursor(started.address)).toEqual({
       cursor: "turn-2",
     });
+    expect(read).toHaveBeenCalledWith(
+      expect.objectContaining({ maxBytes: 128 * 1024, incremental: true }),
+    );
 
     first.done.resolve({ status: "completed" });
     await flushAsync();
@@ -226,6 +237,70 @@ describe("WorkRegistryService", () => {
     expect(registry.snapshotReadCursor(secondStarted.address)).toEqual({
       cursor: "turn-3",
     });
+  });
+
+  it("不同 source 的读取上限独立，且显式 maxBytes 被生效上限夹取", async () => {
+    const seen: Array<number | undefined> = [];
+    const read = jest.fn(async (opts: { maxBytes?: number }) => {
+      seen.push(opts.maxBytes);
+      return {
+        text: "x",
+        offset: 0,
+        nextOffset: 1,
+        size: 1,
+        truncated: false,
+      };
+    });
+
+    const sub = makeSpec({
+      source: "subagent",
+      address: "session-sub-limit",
+      subjectSessionId: "sub-limit",
+      read,
+    });
+    const subStarted = registry.start(sub.spec);
+    await registry.readIncremental(subStarted.address, "s1");
+    await registry.read(subStarted.address, "s1", {
+      maxBytes: 10 * 1024 * 1024,
+    });
+    expect(seen).toEqual([128 * 1024, 128 * 1024]);
+
+    const shell = makeSpec({ source: "shell", read });
+    const shellStarted = registry.start(shell.spec);
+    await registry.readIncremental(shellStarted.address, "s1");
+    expect(seen[seen.length - 1]).toBe(64 * 1024);
+  });
+
+  it("插件 source 声明的 readMaxBytes 超过框架硬上限时被夹取", async () => {
+    const sources = new WorkSourceRegistry();
+    registerCoreWorkSources(sources);
+    const descriptor = sources.registerForPlugin("acme", {
+      name: "huge",
+      label: "Huge",
+      readMaxBytes: 10 * 1024 * 1024,
+    });
+    expect(descriptor.readMaxBytes).toBe(10 * 1024 * 1024);
+    const local = new WorkRegistryService({ emit: jest.fn() } as any, sources);
+    let seen: number | undefined;
+    const read = jest.fn(async (opts: { maxBytes?: number }) => {
+      seen = opts.maxBytes;
+      return {
+        text: "x",
+        offset: 0,
+        nextOffset: 1,
+        size: 1,
+        truncated: false,
+      };
+    });
+    const { spec } = makeSpec({
+      source: descriptor.id,
+      label: "plugin",
+      read,
+    });
+    const started = local.start(spec);
+    await local.readIncremental(started.address, "s1");
+    expect(seen).toBe(512 * 1024);
+    local.onModuleDestroy();
   });
 
   it("终态读取置 observed 并 emit work.observed；observe:false 不置", async () => {

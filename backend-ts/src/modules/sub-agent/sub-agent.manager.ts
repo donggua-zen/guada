@@ -17,6 +17,10 @@ import { WorkRegistryService } from "../work/work-registry.service";
 import { WorkRecoveryService } from "../work/work-recovery.service";
 import type { WorkRecoveryHandler } from "../work/work-recovery.service";
 import { sliceJobText } from "../work/work-output.util";
+import {
+  shouldSpillWorkOutput,
+  writeWorkOutputLogFile,
+} from "../work/work-output-file.util";
 import { WORK_NOTICE_MAX_BYTES } from "../work/work.types";
 import { createAbortError } from "../llm-core/utils/abort-error.util";
 import type {
@@ -2023,7 +2027,23 @@ export class SubAgentManager implements OnModuleInit {
     if (opts.incremental !== true) {
       // 非增量：沿用"最后一条"语义（settle 校验、外部读取）
       const derived = await this.readSubAgentResult(subSessionId);
-      return sliceJobText(derived.content ?? "", { ...opts, maxBytes });
+      const content = derived.content ?? "";
+      const sliced = sliceJobText(content, { ...opts, maxBytes });
+      const fullText = shouldSpillWorkOutput(
+        content,
+        maxBytes,
+        sliced.truncated,
+      )
+        ? (await this.readSubAgentFullText(subSessionId, opts.signal)) || content
+        : content;
+      const logFilePath = await this.maybeSpillSubAgentOutput(
+        subSessionId,
+        content,
+        fullText,
+        maxBytes,
+        sliced.truncated,
+      );
+      return logFilePath ? { ...sliced, logFilePath } : sliced;
     }
 
     // 增量：只给游标之后的正文（见 readSubAgentUnreadContent 注释）
@@ -2033,15 +2053,84 @@ export class SubAgentManager implements OnModuleInit {
       maxBytes,
       opts.signal,
     );
-    const size = Buffer.byteLength(unread.text, "utf8");
+    const fullText = unread.fullText ?? unread.text;
+    const returnedBytes = Buffer.byteLength(unread.text, "utf8");
+    const logFilePath = await this.maybeSpillSubAgentOutput(
+      subSessionId,
+      unread.text,
+      fullText,
+      maxBytes,
+      unread.truncated,
+    );
+    const fullBytes = Buffer.byteLength(fullText, "utf8");
     return {
       text: unread.text,
       offset: 0,
-      nextOffset: size,
-      size,
+      nextOffset: returnedBytes,
+      size: logFilePath ? fullBytes : returnedBytes,
       truncated: unread.truncated,
+      ...(logFilePath ? { logFilePath } : {}),
       ...(unread.nextCursor !== undefined ? { nextCursor: unread.nextCursor } : {}),
     };
+  }
+
+  /**
+   * 输出超过读取上限或通知内联阈值时，把完整 assistant 文本临时落盘，
+   * 让 work_read / 完成通知可以通过 logFilePath 交给 read 工具读取剩余内容。
+   * 落盘失败不影响读取（fail-soft）。
+   */
+  private async maybeSpillSubAgentOutput(
+    subSessionId: string,
+    currentText: string,
+    fullText: string,
+    maxBytes: number,
+    truncated = false,
+  ): Promise<string | undefined> {
+    if (!shouldSpillWorkOutput(currentText, maxBytes, truncated)) {
+      return undefined;
+    }
+    const content = fullText || currentText;
+    if (!content) return undefined;
+    try {
+      return await writeWorkOutputLogFile("subagent", subSessionId, content);
+    } catch (error: any) {
+      this.logger.warn(
+        `子 Agent 输出落盘失败 (${subSessionId}): ${error?.message ?? error}`,
+      );
+      return undefined;
+    }
+  }
+
+  /** 读取子会话全部 assistant 正文（用于超限落盘的完整内容）。 */
+  private async readSubAgentFullText(
+    subSessionId: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (signal?.aborted) throw createAbortError("work read aborted");
+    try {
+      const messages = await this.messageStore.loadContext({
+        sessionId: subSessionId,
+        keepReasoningContent: false,
+      });
+      if (signal?.aborted) throw createAbortError("work read aborted");
+      const segments: string[] = [];
+      for (const m of messages) {
+        if (m.role !== "assistant") continue;
+        const text = m.content
+          .filter((b): b is TextBlock => b.type === "text")
+          .map((b) => b.text)
+          .join("");
+        if (text.trim()) segments.push(text);
+      }
+      return segments.join("\n\n---\n\n");
+    } catch (err) {
+      if ((err as any)?.name === "AbortError") throw err;
+      this.logger.warn(
+        `子 Agent 完整输出读取失败: ${subSessionId}`,
+        err instanceof Error ? err.message : err,
+      );
+      return "";
+    }
   }
 
   // ─── 无状态恢复（work 记录已被 TTL/重启清掉） ───
@@ -2060,8 +2149,36 @@ export class SubAgentManager implements OnModuleInit {
         if (options.signal?.aborted) throw createAbortError("work read aborted");
         const derived = await this.readSubAgentResult(session.id);
         if (options.signal?.aborted) throw createAbortError("work read aborted");
+        const sliced = sliceJobText(derived.content ?? "", options);
+        const maxBytes = options.maxBytes ?? WORK_NOTICE_MAX_BYTES;
+        let logFilePath: string | undefined;
+        if (
+          shouldSpillWorkOutput(
+            derived.content ?? "",
+            maxBytes,
+            sliced.truncated,
+          )
+        ) {
+          const fullText =
+            (await this.readSubAgentFullText(session.id, options.signal)) ||
+            derived.content ||
+            "";
+          if (fullText) {
+            try {
+              logFilePath = await writeWorkOutputLogFile(
+                "subagent",
+                session.id,
+                fullText,
+              );
+            } catch (error: any) {
+              this.logger.warn(
+                `子 Agent 恢复输出落盘失败 (${session.id}): ${error?.message ?? error}`,
+              );
+            }
+          }
+        }
         return {
-          output: sliceJobText(derived.content ?? "", options),
+          output: logFilePath ? { ...sliced, logFilePath } : sliced,
           work: this.buildRecoveredWorkSnapshot(address, session, parentSessionId),
         };
       },
@@ -2483,7 +2600,13 @@ export class SubAgentManager implements OnModuleInit {
     cursor: string | undefined,
     maxBytes: number,
     signal?: AbortSignal,
-  ): Promise<{ text: string; nextCursor?: string; truncated: boolean }> {
+  ): Promise<{
+    text: string;
+    nextCursor?: string;
+    truncated: boolean;
+    /** 子会话全部 assistant 正文（超限落盘用，不随 cursor 截断） */
+    fullText?: string;
+  }> {
     if (signal?.aborted) throw createAbortError("work read aborted");
     let messages: Message[];
     try {
@@ -2509,7 +2632,8 @@ export class SubAgentManager implements OnModuleInit {
     }
 
     const segments: Array<{ id: string; text: string }> = [];
-    for (let i = startIndex; i < messages.length; i++) {
+    const allTexts: string[] = [];
+    for (let i = 0; i < messages.length; i++) {
       const m = messages[i]!;
       if (m.role !== "assistant") continue;
       const text = m.content
@@ -2517,14 +2641,19 @@ export class SubAgentManager implements OnModuleInit {
         .map((b) => b.text)
         .join("");
       if (!text.trim()) continue;
-      segments.push({ id: m.id, text });
+      allTexts.push(text);
+      if (i >= startIndex) segments.push({ id: m.id, text });
     }
 
-    if (segments.length === 0) return { text: "", truncated: false };
+    const SEPARATOR = "\n\n---\n\n";
+    const fullText = allTexts.join(SEPARATOR);
+
+    if (segments.length === 0) {
+      return { text: "", truncated: false, fullText };
+    }
 
     // 预算：超出单次上限时**从最早的段开始丢弃**，保留最新（与字节日志类同一取舍：
     // 关键信息在最新一段）。丢弃段数写进正文，模型知道还有更早的内容。
-    const SEPARATOR = "\n\n---\n\n";
     let kept = segments;
     let omitted = 0;
     const joinLength = (list: typeof segments): number =>
@@ -2549,7 +2678,12 @@ export class SubAgentManager implements OnModuleInit {
       truncated = true;
     }
 
-    return { text, nextCursor: kept[kept.length - 1]!.id, truncated };
+    return {
+      text,
+      nextCursor: kept[kept.length - 1]!.id,
+      truncated,
+      fullText,
+    };
   }
 
   /**

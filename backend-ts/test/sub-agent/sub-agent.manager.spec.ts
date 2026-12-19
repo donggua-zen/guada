@@ -7,6 +7,8 @@
  * 不钻私有成员 —— 避免测试随实现细节脆化。
  */
 import { Logger } from "@nestjs/common";
+import { promises as fs } from "fs";
+import * as path from "path";
 import { SubAgentManager } from "../../src/modules/sub-agent/sub-agent.manager";
 import { WorkRegistryService } from "../../src/modules/work/work-registry.service";
 import { WorkRecoveryService } from "../../src/modules/work/work-recovery.service";
@@ -1629,6 +1631,38 @@ describe("SubAgentManager", () => {
       await until(() => sessionStore.updateCalls.length > 0);
       // 端口层统一 ISO 字符串（跨介质一致）；Date 形状只在出口处按需转换
       expect(typeof sessionStore.updateCalls[0].patch.closedAt).toBe("string");
+    });
+
+    it("子代理大输出读取时返回 logFilePath，完整正文可从文件读回", async () => {
+      const { manager, chatRunner, messageStore, registry } = setup({
+        withRegistry: true,
+      });
+      completesImmediately(chatRunner);
+      const big = `HEAD-${"x".repeat(20 * 1024)}-TAIL`;
+      messageStore.messages.set("sub-1", [assistantMessage(big)]);
+
+      const result = await manager.spawn(
+        { parentContext: createFakeParentContext(), name: "big", task: "t" },
+        "background",
+      );
+      const jobId = result.jobId!;
+      await registry!.wait(jobId, "parent-1", 2000);
+
+      const read = await registry!.read(jobId, "parent-1", {
+        incremental: true,
+        maxBytes: 128 * 1024,
+      });
+      expect(read.output.logFilePath).toBeDefined();
+      expect(path.basename(read.output.logFilePath!)).toContain(
+        result.subSessionId,
+      );
+      expect(read.work.logFilePath).toBe(read.output.logFilePath);
+      await expect(
+        fs.readFile(read.output.logFilePath!, "utf8"),
+      ).resolves.toBe(big);
+      await fs
+        .rm(read.output.logFilePath!, { force: true })
+        .catch(() => undefined);
     });
 
     it("subagent_manager wait 取走结果后 job observed，不再投递信箱", async () => {
