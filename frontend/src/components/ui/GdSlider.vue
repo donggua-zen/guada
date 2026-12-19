@@ -31,8 +31,7 @@
                 :min="min" :max="max" :step="step" :value="modelValue" :disabled="disabled"
                 :aria-valuenow="modelValue" aria-orientation="horizontal"
                 @input="handleRangeInput" @change="handleRangeChange"
-                @pointerdown="dragging = true" @pointerup="endDrag" @pointercancel="endDrag"
-                @focus="tooltipVisible = true" @blur="tooltipVisible = false">
+                @pointerdown="dragging = true" @pointerup="endDrag" @pointercancel="endDrag">
         </div>
         <!-- 宽度用内联样式而非 class：GdInput 壳自带 w-full，
              同元素上 w-full 与 w-[90px] 谁生效取决于 Tailwind 产物顺序，
@@ -79,7 +78,6 @@ const emit = defineEmits<{
 const rangeRef = ref<HTMLInputElement | null>(null);
 const hovered = ref(false);
 const dragging = ref(false);
-const tooltipVisible = ref(false);
 // thumb 视觉层用的像素行程（原生 thumb 宽 24px，视觉 thumb 14px，行程 = 宽 - thumb 宽）
 const thumbTravelPx = ref(0);
 const thumbLeftPx = 12; // 原生 thumb 半径，视觉 thumb 左缘起点
@@ -119,10 +117,7 @@ const handleRangeChange = (): void => {
 };
 
 // tooltip 显示时机：拖动中、或悬停
-const syncTooltip = computed(() => dragging.value || hovered.value);
-// Vue 模板里 tooltipVisible 由 focus/blur 控制 + hover/drag 合成：
-// 用一个合并态驱动渲染
-const tooltipShown = computed(() => tooltipVisible.value || syncTooltip.value);
+const tooltipShown = computed(() => dragging.value || hovered.value);
 
 const rootClasses = computed((): string => [
     // gd-slider 基类是主题插件的稳定定位钩子，配合 data-size 换肤，不要改名

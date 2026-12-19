@@ -62,6 +62,23 @@ describe("v-tooltip directive", () => {
     expect(mocks.hideTooltip).toHaveBeenCalled();
   });
 
+  it("点击收起后，窗口切回时恢复焦点不会再次显示", () => {
+    const el = createEl();
+    (tooltipDirective as any).mounted(el, bind("还原窗口"));
+
+    el.fire("mouseenter");
+    el.fire("click");
+    expect(mocks.hideTooltip).toHaveBeenCalledOnce();
+    el.fire("blur");
+    el.fire("focus");
+    expect(mocks.showTooltip).toHaveBeenCalledOnce();
+    expect(mocks.hideTooltip).toHaveBeenCalledOnce();
+
+    el.fire("mouseleave");
+    el.fire("mouseenter");
+    expect(mocks.showTooltip).toHaveBeenCalledTimes(2);
+  });
+
   it("updated 只在内容/方向变化时刷新", () => {
     const el = createEl();
     (tooltipDirective as any).mounted(el, bind("a"));
@@ -105,7 +122,7 @@ describe("v-tooltip directive", () => {
     (tooltipDirective as any).mounted(el, bind("x"));
     (tooltipDirective as any).beforeUnmount(el);
 
-    expect(el.removeEventListener).toHaveBeenCalledTimes(5);
+    expect(el.removeEventListener).toHaveBeenCalledTimes(3);
     expect(mocks.hideTooltip).toHaveBeenCalled();
 
     el.fire("mouseenter");

@@ -42,8 +42,6 @@ interface TooltipState extends NormalizedTooltip {
   handlers: {
     mouseenter: () => void;
     mouseleave: () => void;
-    focus: () => void;
-    blur: () => void;
     click: () => void;
   };
 }
@@ -96,8 +94,6 @@ export const tooltipDirective: Directive<HTMLElement, TooltipBindingValue> = {
       handlers: {
         mouseenter: show,
         mouseleave: hide,
-        focus: show,
-        blur: hide,
         click: hide,
       },
     };

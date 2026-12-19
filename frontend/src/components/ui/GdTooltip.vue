@@ -4,8 +4,6 @@
     class="l-tooltip__trigger"
     @mouseenter="onMouseEnter"
     @mouseleave="onMouseLeave"
-    @focus="onMouseEnter"
-    @blur="onMouseLeave"
     @click="onTriggerClick"
   >
     <slot />
