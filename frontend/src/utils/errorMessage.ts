@@ -2,6 +2,34 @@ import { isAxiosError } from 'axios'
 import { ApiError, AuthError } from './errors'
 
 /**
+ * HTTP 状态码的通用原因短语（Nest 异常体里的 error 字段）。
+ *
+ * 这些短语不含任何业务信息，一旦被当成错误文案展示，用户只会看到
+ * "Bad Request" / "Unauthorized" 这种无从下手的提示（真实原因在 message 里）。
+ */
+const GENERIC_HTTP_PHRASES = new Set([
+  'bad request',
+  'unauthorized',
+  'forbidden',
+  'not found',
+  'method not allowed',
+  'conflict',
+  'payload too large',
+  'unprocessable entity',
+  'too many requests',
+  'internal server error',
+  'not implemented',
+  'bad gateway',
+  'service unavailable',
+  'gateway timeout',
+  'request failed',
+])
+
+function isGenericHttpPhrase(text: string): boolean {
+  return GENERIC_HTTP_PHRASES.has(text.trim().toLowerCase())
+}
+
+/**
  * 从服务端响应体中提取可展示的错误消息。
  *
  * 兼容多种历史/框架形态：
@@ -9,10 +37,15 @@ import { ApiError, AuthError } from './errors'
  * - 旧 AllExceptionsFilter 二次包裹：`{ message: { message, error } }`
  * - ValidationPipe：`message` 为字符串数组
  * - 自定义异常：`{ error, code }` / `{ detail }`
+ *
+ * 同时过滤 `Bad Request` 这类不含业务信息的通用短语，避免界面只显示状态码原因。
  */
 export function extractServerErrorMessage(data: unknown, depth = 0): string | undefined {
   if (depth > 3 || data == null) return undefined
-  if (typeof data === 'string') return data.trim() || undefined
+  if (typeof data === 'string') {
+    const text = data.trim()
+    return text && !isGenericHttpPhrase(text) ? text : undefined
+  }
   if (Array.isArray(data)) {
     const parts = data
       .map((item) => extractServerErrorMessage(item, depth + 1))
@@ -31,18 +64,28 @@ export function extractServerErrorMessage(data: unknown, depth = 0): string | un
 }
 
 /**
+ * 从后端错误响应体里提取可展示文案，提取不到时落到 fallback。
+ *
+ * 业务文案优先（message.message → message.error → 顶层 error → detail），
+ * 通用短语（"Bad Request" 等）一律跳过，ValidationPipe 的字符串数组用分号拼接。
+ */
+export function extractApiErrorMessage(data: unknown, fallback: string): string {
+  return extractServerErrorMessage(data) ?? fallback
+}
+
+/**
  * 从未知抛出值中提取可展示消息。
  *
  * strict 模式下 catch 变量为 unknown（useUnknownInCatchVariables），
  * 各处 `error.message` 读取统一收敛到本工具。
  *
  * 服务端消息的两个来源（按优先级）：
- * - ApiService 拦截器已把 response.data.message/error 提取进 ApiError.message，直接读 message 即可；
- * - 少数绕过拦截器的直连 axios 调用抛原生 AxiosError，这里补提 response.data。
+ * - ApiService 拦截器已把响应体按 extractApiErrorMessage 提取进 ApiError.message，直接读 message 即可；
+ * - 少数绕过拦截器的直连 axios 调用抛原生 AxiosError，这里用同一套规则补提。
  */
 export function getErrorMessage(error: unknown): string {
   if (isAxiosError(error)) {
-    return extractServerErrorMessage(error.response?.data) ?? error.message
+    return extractApiErrorMessage(error.response?.data, error.message)
   }
   if (error instanceof Error) return error.message
   if (typeof error === 'string') return error

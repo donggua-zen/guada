@@ -14,7 +14,7 @@ import axios, {
 } from "axios";
 import { getClientId } from "@/utils/clientId";
 import { NetworkError, AuthError, ApiError } from "@/utils/errors";
-import { extractServerErrorMessage } from "@/utils/errorMessage";
+import { extractApiErrorMessage } from "@/utils/errorMessage";
 import { t } from "@/locales";
 import {
   ChatStreamService,
@@ -203,9 +203,12 @@ class ApiService {
           return Promise.reject(authError);
         }
 
-        const errorMessage =
-          extractServerErrorMessage(error.response?.data) ??
-          t("session.api.requestFailed");
+        // 统一走 extractApiErrorMessage：过滤 "Bad Request" 这类通用短语，
+        // 让「公网访问需要填写 SSH 服务器地址」等真实原因能展示在界面上。
+        const errorMessage = extractApiErrorMessage(
+          error.response?.data,
+          t("session.api.requestFailed"),
+        );
 
         throw new ApiError(errorMessage, error.response?.status);
       },

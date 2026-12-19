@@ -326,7 +326,15 @@ const publicStatusClass = computed(() => {
   }[state]
 })
 
-function applyConfig(view: MobileAccessConfigView) {
+/**
+ * 用服务端视图刷新本地状态。
+ *
+ * syncSshForm=false 时不覆盖 SSH 表单：局域网开关这类与 SSH 无关的保存，
+ * 返回的仍是磁盘上的旧 SSH 配置，直接回填会把用户刚输入、还没点保存的
+ * 服务器地址/用户名静默清空（用户会以为「明明填了」却保存失败）。
+ */
+function applyConfig(view: MobileAccessConfigView, options: { syncSshForm?: boolean } = {}) {
+  const syncSshForm = options.syncSshForm ?? true
   Object.assign(config, {
     lanEnabled: view.lanEnabled,
     publicEnabled: view.publicEnabled,
@@ -337,6 +345,7 @@ function applyConfig(view: MobileAccessConfigView) {
     port: view.port,
     ssh: { ...view.ssh },
   })
+  if (!syncSshForm) return
   Object.assign(sshForm, {
     host: view.ssh.host,
     port: view.ssh.port,
@@ -370,7 +379,8 @@ async function handleLanToggle(val: string | number | boolean | undefined) {
   savingLan.value = true
   try {
     const view = await apiService.updateMobileAccessConfig({ lanEnabled: val === true })
-    applyConfig(view)
+    // 局域网开关与 SSH 无关：不覆盖用户可能正在编辑的 SSH 表单
+    applyConfig(view, { syncSshForm: false })
     if (view.restartRequired) {
       notify.success(t('common.saveSuccess'), t('settings.mobileAccess.lanRestartRequired'))
     } else {
@@ -385,10 +395,36 @@ async function handleLanToggle(val: string | number | boolean | undefined) {
   }
 }
 
+/**
+ * 当前 SSH 表单的提交载荷。
+ *
+ * 公网开关与「保存」都发它：后端开启公网时要用同一份配置做校验，
+ * 只发 publicEnabled 会让已填好但未点保存的地址被当成空值（400）。
+ * 密码留空表示保持原密文，不覆盖。
+ */
+function sshPayload() {
+  return {
+    host: sshForm.host,
+    port: sshForm.port,
+    username: sshForm.username,
+    authMethod: sshForm.authMethod,
+    privateKeyPath: sshForm.privateKeyPath,
+    remoteBindAddress: sshForm.remoteBindAddress,
+    remotePort: sshForm.remotePort,
+    publicUrl: sshForm.publicUrl,
+    ...(sshForm.password ? { password: sshForm.password } : {}),
+  }
+}
+
 async function handlePublicToggle(val: string | number | boolean | undefined) {
+  const enabled = val === true
   savingPublic.value = true
   try {
-    const view = await apiService.updateMobileAccessConfig({ publicEnabled: val === true })
+    const view = await apiService.updateMobileAccessConfig({
+      publicEnabled: enabled,
+      // 开启时带上表单：用户通常先填服务器信息再打开开关
+      ...(enabled ? { ssh: sshPayload() } : {}),
+    })
     applyConfig(view)
     notify.success(t('common.saveSuccess'), t('settings.mobileAccess.saved'))
     await loadStatus()
@@ -403,19 +439,7 @@ async function handlePublicToggle(val: string | number | boolean | undefined) {
 async function saveSshConfig() {
   savingSsh.value = true
   try {
-    const view = await apiService.updateMobileAccessConfig({
-      ssh: {
-        host: sshForm.host,
-        port: sshForm.port,
-        username: sshForm.username,
-        authMethod: sshForm.authMethod,
-        privateKeyPath: sshForm.privateKeyPath,
-        remoteBindAddress: sshForm.remoteBindAddress,
-        remotePort: sshForm.remotePort,
-        publicUrl: sshForm.publicUrl,
-        ...(sshForm.password ? { password: sshForm.password } : {}),
-      },
-    })
+    const view = await apiService.updateMobileAccessConfig({ ssh: sshPayload() })
     applyConfig(view)
     notify.success(t('common.saveSuccess'), t('settings.mobileAccess.saved'))
     await loadStatus()

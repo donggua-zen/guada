@@ -176,4 +176,11 @@ describe("错误响应消息提取(400 等非 2xx)", () => {
       message: "无效的回合设置覆盖：settings",
     });
   });
+
+  it("只有通用 error → 落到「请求失败」而不是 Bad Request", async () => {
+    setFakeErrorAdapter({ statusCode: 400, error: "Bad Request" });
+    await expect(request()).rejects.toMatchObject({
+      message: "请求失败",
+    });
+  });
 });
