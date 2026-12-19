@@ -50,17 +50,27 @@ Whether you're a **content creator** writing scripts and chasing trends, a **pro
 ## 🖼️ Product Screenshots
 
 <p align="center">
-  <img src="./images/demo_task.gif" width="45%" alt="Scheduled task demo">
-  <img src="./images/demo_solar.gif" width="45%" alt="Browser automation: collecting solar system data">
+  <sub>Captured on the macOS desktop client (1024×700 native window)</sub>
+</p>
+
+<p align="center">
+  <img src="./images/screenshots/02-chat-conversation.png" width="45%" alt="Chat"><br><sub>Chat · agent capabilities and execution</sub>
+  <img src="./images/screenshots/05-knowledge-base-detail.png" width="45%" alt="Knowledge base"><br><sub>Knowledge base · chunk index and original preview</sub>
 </p>
 <p align="center">
-  <img src="./images/demo_game.gif" width="45%" alt="Agent playing a game">
-  <img src="./images/demo_kb.gif" width="45%" alt="Knowledge base usage">
+  <img src="./images/screenshots/07-model-provider-detail.png" width="45%" alt="Model configuration"><br><sub>Model configuration · providers and models</sub>
+  <img src="./images/screenshots/10-plugin-market.png" width="45%" alt="Plugin market"><br><sub>Plugin market · official and community extensions</sub>
 </p>
 <p align="center">
-  <img src="./images/themes_1.png" width="45%" alt="Light theme interface">
-  <img src="./images/themes_2.png" width="45%" alt="Dark theme interface">
+  <img src="./images/screenshots/12-skillhub-market.png" width="45%" alt="SkillHub market"><br><sub>SkillHub skill market</sub>
+  <img src="./images/screenshots/15-image-workbench.png" width="45%" alt="Image plugin"><br><sub>Image plugin · creation workbench</sub>
 </p>
+<p align="center">
+  <img src="./images/screenshots/17-image-template-market.png" width="45%" alt="Template market"><br><sub>Image plugin · template market</sub>
+  <img src="./images/screenshots/18-pet-market.png" width="45%" alt="Pet market"><br><sub>Pet market · desktop pets</sub>
+</p>
+
+> More screenshots (chat home, knowledge base list, provider list, default models, installed plugin/Skill/MCP lists, MCP market, agents, appearance settings, dark theme, etc.) are in [`images/screenshots/`](./images/screenshots).
 
 ---
 

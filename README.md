@@ -49,17 +49,27 @@ GuaDa 是一个**本地优先**的开源 AI 工作站——它不只是聊天框
 ## 🖼️ 产品截图
 
 <p align="center">
-  <img src="./images/demo_task.gif" width="45%" alt="定时任务演示">
-  <img src="./images/demo_solar.gif" width="45%" alt="浏览器自动化：采集太阳系数据">
+  <sub>以下截图来自 macOS 桌面客户端（1024×700 原生窗口）</sub>
+</p>
+
+<p align="center">
+  <img src="./images/screenshots/02-chat-conversation.png" width="45%" alt="对话"><br><sub>对话 · 智能体能力与执行过程</sub>
+  <img src="./images/screenshots/05-knowledge-base-detail.png" width="45%" alt="知识库"><br><sub>知识库 · 文档分块与原文预览</sub>
 </p>
 <p align="center">
-  <img src="./images/demo_game.gif" width="45%" alt="Agent 操控游戏">
-  <img src="./images/demo_kb.gif" width="45%" alt="知识库使用">
+  <img src="./images/screenshots/07-model-provider-detail.png" width="45%" alt="模型配置"><br><sub>模型配置 · 供应商与模型管理</sub>
+  <img src="./images/screenshots/10-plugin-market.png" width="45%" alt="插件市场"><br><sub>插件市场 · 官方与社区扩展</sub>
 </p>
 <p align="center">
-  <img src="./images/themes_1.png" width="45%" alt="浅色主题界面">
-  <img src="./images/themes_2.png" width="45%" alt="深色主题界面">
+  <img src="./images/screenshots/12-skillhub-market.png" width="45%" alt="SkillHub 技能市场"><br><sub>SkillHub 技能市场</sub>
+  <img src="./images/screenshots/15-image-workbench.png" width="45%" alt="生图插件"><br><sub>生图插件 · 图片创作工作台</sub>
 </p>
+<p align="center">
+  <img src="./images/screenshots/17-image-template-market.png" width="45%" alt="模板市场"><br><sub>生图插件 · 模板市场</sub>
+  <img src="./images/screenshots/18-pet-market.png" width="45%" alt="宠物市场"><br><sub>宠物市场 · 桌宠形象</sub>
+</p>
+
+> 更多截图（对话首页、知识库列表、供应商列表、默认模型、插件/Skills/MCP 已安装列表、MCP 市场、智能体、外观设置、深色主题等）见 [`images/screenshots/`](./images/screenshots)。
 
 ---
 
