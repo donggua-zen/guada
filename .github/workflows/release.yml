@@ -219,7 +219,7 @@ jobs:
           name: GuaDa-macos-${{ matrix.arch }}
           path: |
             release/*.dmg
-            release/latest-mac.yml
+            release/latest-mac*.yml
           if-no-files-found: error
           retention-days: 30
 
@@ -245,7 +245,9 @@ jobs:
           gh release edit "$tag" --draft=false --latest 2>/dev/null || true
           gh release upload "$tag" release/*.dmg --clobber
           if [ -f release/latest-mac.yml ]; then
-            gh release upload "$tag" release/latest-mac.yml --clobber
+            # 每个架构单独留一份，官网发布 API 用 latest-mac-arm64.yml，避免根 latest-mac.yml 被另一架构覆盖
+            cp release/latest-mac.yml "release/latest-mac-${{ matrix.arch }}.yml"
+            gh release upload "$tag" release/latest-mac.yml "release/latest-mac-${{ matrix.arch }}.yml" --clobber
           fi
 
   # ---------------------------------------------------------------- Windows
