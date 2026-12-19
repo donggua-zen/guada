@@ -35,6 +35,8 @@
 
 安装即浅克隆到用户插件目录,`.gd-source` 记录来源,后续可一键更新。
 
+`github:` / `gitee:` 源在 git clone 不可用时（本机没装 git、网络不通等）会自动回退到**仓库归档 ZIP 下载**（`https://github.com/{owner}/{repo}/archive/{ref}.zip`，同样走镜像），因此用户不装 git 也能安装。`git:` 自定义地址没有归档直链，仍依赖本机 git。
+
 ## 3. 官网索引 meta.json 格式
 
 每个收录的插件在官网后端有一个目录 `ai_web/backend/plugins/<id>/meta.json`:

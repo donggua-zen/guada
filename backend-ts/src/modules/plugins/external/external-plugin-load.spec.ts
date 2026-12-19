@@ -395,6 +395,61 @@ describe("ExternalPluginLoader (install dir naming)", () => {
     );
     expect(fs.readdirSync(userDir)).toEqual([]);
   });
+
+  it("git 不可用（没装 git）时自动回退 ZIP 下载", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const AdmZip = require("adm-zip");
+    const zip = new AdmZip();
+    zip.addFile(
+      "guada-plugin-demo-main/manifest.json",
+      Buffer.from(
+        JSON.stringify({
+          id: "demo",
+          name: "Demo",
+          version: "1.0.0",
+          description: "d",
+          apiVersion: 4,
+          main: "index.js",
+        }),
+      ),
+    );
+    zip.addFile(
+      "guada-plugin-demo-main/index.js",
+      Buffer.from("module.exports = class {};"),
+    );
+    const zipBuf = zip.toBuffer();
+
+    const { loader } = makeLoader();
+    // 模拟 git 二进制不存在：cloneOnce 直接失败
+    (loader as any).cloneOnce = jest
+      .fn()
+      .mockRejectedValue(new Error("未检测到 git（未安装或不在 PATH 中）"));
+
+    const fetchSpy = jest.spyOn(global as any, "fetch").mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      arrayBuffer: async () => zipBuf.buffer.slice(zipBuf.byteOffset, zipBuf.byteOffset + zipBuf.byteLength),
+    } as any);
+
+    try {
+      const logs: string[] = [];
+      const result = await (loader as any).doInstall(
+        "github:owner/repo#main",
+        (line: string) => logs.push(line),
+      );
+
+      expect(result.id).toBe("demo");
+      expect(fs.existsSync(path.join(userDir, "demo", "manifest.json"))).toBe(true);
+      expect(fs.existsSync(path.join(userDir, "demo", "index.js"))).toBe(true);
+      expect(logs.join("\n")).toMatch(/改用 ZIP 下载/);
+      // 归档地址取自 GitHub archive/{ref}.zip（镜像或直连）
+      const url = String(fetchSpy.mock.calls[0]?.[0]);
+      expect(url).toMatch(/owner\/repo\/archive\/main\.zip$/);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });
 
 /**

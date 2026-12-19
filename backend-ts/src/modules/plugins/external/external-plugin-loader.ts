@@ -15,6 +15,7 @@ import type { PluginPermission } from "../types/plugin.types";
 import { NlsService } from "../i18n/nls.service";
 import { EventBusService } from "../../../common/events/event-bus.service";
 import { buildCloneCandidates, parsePluginSource, type CloneCandidate } from "./plugin-source";
+import { buildZipCandidates, downloadZipCandidates } from "./plugin-zip";
 import { DataProviderPackPlugin } from "./data-provider-pack.plugin";
 import {
   parseProviderTypeCard,
@@ -982,13 +983,26 @@ export class ExternalPluginLoader implements OnModuleInit {
         await fs.promises.cp(parsed.localPath, stagingDir, { recursive: true });
       } else {
         // useMirror !== false 即开启；非 GitHub 源内部会自动退化成直连单档
-        const candidates = buildCloneCandidates(parsed.cloneUrl!, options?.useMirror !== false);
+        const useMirror = options?.useMirror !== false;
+        const candidates = buildCloneCandidates(parsed.cloneUrl!, useMirror);
         push(`[git] 克隆 ${parsed.display}${parsed.ref ? ` @${parsed.ref}` : ""}`);
         if (candidates.length > 1) {
           push(`[git] 加速源: ${candidates.filter((c) => c.viaMirror).map((c) => c.label).join(" → ")}（失败自动回退直连）`);
         }
-        await this.gitClone(candidates, parsed.ref, stagingDir, push, signal);
-        push(`[git] 下载完成`);
+        try {
+          await this.gitClone(candidates, parsed.ref, stagingDir, push, signal);
+          push(`[git] 下载完成`);
+        } catch (err: any) {
+          if (signal?.aborted) throw err;
+          // git 克隆失败（常见：本机没装 git → ENOENT）→ 改用仓库归档 ZIP，不需要 git
+          const zipCandidates = buildZipCandidates(parsed, useMirror);
+          if (zipCandidates.length === 0) throw err;
+          const reason = String(err?.message || err);
+          push(`[git] 不可用（${reason}），改用 ZIP 下载`);
+          await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+          await downloadZipCandidates(zipCandidates, stagingDir, { onLog: push, signal });
+          push(`[zip] 下载完成`);
+        }
       }
 
       // 2) 读 manifest 决定最终目录名（id 必须在暂存阶段就确定）
@@ -1274,6 +1288,8 @@ export class ExternalPluginLoader implements OnModuleInit {
         return;
       } catch (err: any) {
         if (signal?.aborted) throw new Error("aborted");
+        // git 可执行文件不存在：换镜像/直连也一样，直接抛给上层（会回退 ZIP 下载）
+        if (err?.code === "ENOENT") throw err;
         lastError = err;
         onLog?.(`[warn] ${cand.label} 失败: ${err?.message || err}`);
         failures.push(`${cand.label}（${err?.message || err}）`);
@@ -1359,7 +1375,17 @@ export class ExternalPluginLoader implements OnModuleInit {
       };
       child.stdout?.on("data", push);
       child.stderr?.on("data", push); // git 进度/错误走 stderr
-      child.on("error", (e) => finish(() => reject(e)));
+      child.on("error", (e: NodeJS.ErrnoException) =>
+        finish(() =>
+          reject(
+            e?.code === "ENOENT"
+              ? Object.assign(new Error("未检测到 git（未安装或不在 PATH 中）"), {
+                  code: "ENOENT",
+                })
+              : e,
+          ),
+        ),
+      );
       child.on("close", (code) => {
         if (signal?.aborted) return finish(() => reject(new Error("aborted")));
         if (code === 0) finish(resolve);
