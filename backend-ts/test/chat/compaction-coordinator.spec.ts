@@ -175,7 +175,7 @@ describe('CompactionCoordinatorService', () => {
       expect(events[1].seq).toBeUndefined();
     });
 
-    it('微压缩先于 LLM 压缩执行（同一订阅者内显式串行）', async () => {
+    it('微压缩先于 LLM 压缩执行（同一订阅者内显式串行），并收到统一阈值决策上下文', async () => {
       const ctx = createContext();
       const callOrder: string[] = [];
       const microcompactService = {
@@ -194,6 +194,88 @@ describe('CompactionCoordinatorService', () => {
       const coordinator = createCoordinator(compactionService, microcompactService);
       await coordinator.onPreStep(preStepPayload(ctx));
       expect(callOrder).toEqual(['micro', 'llm']);
+      expect(microcompactService.maybeMicrocompact).toHaveBeenCalledWith(
+        ctx,
+        expect.objectContaining({ compactionEscalationAvailable: true }),
+      );
+    });
+
+    it('微压缩 applied → 本步严格二选一，跳过二级压缩并重置计数', async () => {
+      const ctx = createContext();
+      const microcompactService = {
+        maybeMicrocompact: jest.fn(async () => ({
+          applied: true,
+          toolPruneCount: 1,
+          thinkingStripCount: 0,
+          totalTokenSavings: 30000,
+        })),
+      };
+      const compactionService = {
+        shouldCompress: jest.fn(async () => true),
+        compress: jest.fn(async () => replacedOutcome()),
+      };
+      const coordinator = createCoordinator(compactionService, microcompactService);
+      (coordinator as any).overflowRetries.set('s1', 1);
+      (coordinator as any).autoCompactFailures.set('s1', 2);
+
+      await coordinator.onPreStep(preStepPayload(ctx));
+
+      expect(compactionService.shouldCompress).not.toHaveBeenCalled();
+      expect(compactionService.compress).not.toHaveBeenCalled();
+      expect((coordinator as any).overflowRetries.has('s1')).toBe(false);
+      expect((coordinator as any).autoCompactFailures.has('s1')).toBe(false);
+    });
+
+    it('微压缩未应用（收益不足/无可裁）→ 同一步继续由二级压缩决策', async () => {
+      const ctx = createContext();
+      const callOrder: string[] = [];
+      const microcompactService = {
+        maybeMicrocompact: jest.fn(async () => {
+          callOrder.push('micro');
+          return {
+            applied: false,
+            reason: 'insufficient-savings',
+            plannedTokenSavings: 100,
+            requiredTokenSavings: 18000,
+          };
+        }),
+      };
+      const compactionService = {
+        shouldCompress: jest.fn(async () => {
+          callOrder.push('llm-should');
+          return true;
+        }),
+        compress: jest.fn(async () => {
+          callOrder.push('llm-compress');
+          return replacedOutcome();
+        }),
+      };
+      const coordinator = createCoordinator(compactionService, microcompactService);
+      await coordinator.onPreStep(preStepPayload(ctx));
+      expect(callOrder).toEqual(['micro', 'llm-should', 'llm-compress']);
+      expect(compactionService.compress).toHaveBeenCalledTimes(1);
+    });
+
+    it('auto 熔断开启：向微压缩传入降级标记，且不调用二级压缩', async () => {
+      const ctx = createContext();
+      const microcompactService = {
+        maybeMicrocompact: jest.fn(async () => ({ applied: false, reason: 'below-min-savings' })),
+      };
+      const compactionService = {
+        shouldCompress: jest.fn(async () => true),
+        compress: jest.fn(async () => replacedOutcome()),
+      };
+      const coordinator = createCoordinator(compactionService, microcompactService);
+      (coordinator as any).autoCompactFailures.set('s1', 3);
+
+      await coordinator.onPreStep(preStepPayload(ctx));
+
+      expect(microcompactService.maybeMicrocompact).toHaveBeenCalledWith(
+        ctx,
+        expect.objectContaining({ compactionEscalationAvailable: false }),
+      );
+      expect(compactionService.shouldCompress).not.toHaveBeenCalled();
+      expect(compactionService.compress).not.toHaveBeenCalled();
     });
 
     it('auto 熔断：连续 3 次未替换 surface 后，跳过后续 auto 压缩', async () => {

@@ -5,8 +5,8 @@
  *
  * 覆盖：
  * - 档位 off 门控（自动两级全关）
- * - 触发阈值（min(0.9×LLM, LLM−2000)）与中止信号
- * - 最小收益门槛：不达标完全静默（无写入/无锚点/无流事件）
+ * - 统一触发阈值（floor(effectiveWindow × compressionTriggerRatio)）与中止信号
+ * - 收益门槛：按 compressionRetainRatio 计算“计划压缩量的 1/3”，不达标零写入/锚点/流事件
  * - 生效路径：start → appendPrune（工具裁剪）→ appendThinkingPrune（单条分界）→ 锚点 → end(tier=micro)
  * - 失败 fail-open：发 compression_error、不抛出
  */
@@ -36,7 +36,7 @@ function makePrunableHistory(): MicrocompactMessage[] {
         role: 'tool',
         kind: 'model',
         source: { kind: 'tool', toolCallId: 'call_1' },
-        content: [{ type: 'tool-result', toolCallId: 'call_1', name: 'shell', content: 'x'.repeat(5000) }],
+        content: [{ type: 'tool-result', toolCallId: 'call_1', name: 'shell', content: 'x'.repeat(120000) }],
       }),
       turnId: 't1',
     },
@@ -82,8 +82,8 @@ function createHarness(overrides: any = {}) {
       compressionRetainRatio: 0.4,
     })),
     getEffectiveContextWindow: jest.fn(() => 100000),
-    // 85000 >= min(0.9×90000, 90000−2000)=81000 → 达标
-    getTokenCount: jest.fn(async () => 85000),
+    // 统一阈值 = floor(100000 × 0.9) = 90000；90000 恰好达标
+    getTokenCount: jest.fn(async () => 90000),
     getHistory: jest.fn(async () => history),
     getPerMessageTokens: jest.fn(async () => []),
     getModelConfig: jest.fn(() => ({ modelName: 'deepseek-v4' })),
@@ -122,9 +122,9 @@ describe('MicrocompactService', () => {
     expect(published).toHaveLength(0);
   });
 
-  it('低于微压缩阈值：静默跳过', async () => {
+  it('低于统一压缩阈值：静默跳过', async () => {
     const { service, ds, published } = createHarness({
-      getTokenCount: jest.fn(async () => 50000), // < 81000
+      getTokenCount: jest.fn(async () => 89999), // < 90000
     });
     const outcome = await service.maybeMicrocompact(ds as any);
     expect(outcome.reason).toBe('below-threshold');
@@ -156,7 +156,7 @@ describe('MicrocompactService', () => {
     expect(published).toHaveLength(0);
   });
 
-  it('收益低于最小门槛：整批放弃（无写入/无锚点/无流事件）', async () => {
+  it('收益低于统一门槛：整批放弃（无写入/无锚点/无流事件）并返回计划/所需收益', async () => {
     const { service, ds, published } = createHarness({
       history: [
         { ...makeMessage({ id: 'u1', content: [{ type: 'text', text: 'q1' }] }), turnId: 't1' },
@@ -168,7 +168,7 @@ describe('MicrocompactService', () => {
             source: { kind: 'model', provider: 'test', model: 'deepseek-v4' },
             turnFinishReason: 'stop',
             content: [
-              { type: 'reasoning', summary: 'r'.repeat(200) }, // 50 token < 256
+              { type: 'reasoning', summary: 'r'.repeat(200) }, // 50 token
               { type: 'text', text: 'answer 1' },
             ],
           }),
@@ -178,7 +178,11 @@ describe('MicrocompactService', () => {
       ],
     });
     const outcome = await service.maybeMicrocompact(ds as any);
-    expect(outcome.reason).toBe('below-min-savings');
+    // beforeTokens=90000, retainRatio=0.4 → ceil(90000 × 0.6 / 3) = 18000
+    expect(outcome.applied).toBe(false);
+    expect(outcome.reason).toBe('insufficient-savings');
+    expect(outcome.plannedTokenSavings).toBe(50);
+    expect(outcome.requiredTokenSavings).toBe(18000);
     expect(ds.appendPrune).not.toHaveBeenCalled();
     expect(ds.appendThinkingPrune).not.toHaveBeenCalled();
     expect(ds.recordContextAnchor).not.toHaveBeenCalled();
@@ -213,7 +217,7 @@ describe('MicrocompactService', () => {
 
     // 锚点：beforeTokens = 触发时占用；savings 按视图 index 归属（工具 index 1 + 思考 index 2）
     expect(ds.recordContextAnchor).toHaveBeenCalledWith({
-      beforeTokens: 85000,
+      beforeTokens: 90000,
       savings: [
         { index: 1, tokens: expect.any(Number) },
         { index: 2, tokens: 100 },
@@ -234,6 +238,126 @@ describe('MicrocompactService', () => {
     expect(published[1].contextStats).toBeDefined();
   });
 
+  it('按 compressionRetainRatio 计算收益门槛：高保留比例降低所需收益', async () => {
+    const smallHistory = [
+      { ...makeMessage({ id: 'u1', content: [{ type: 'text', text: 'q1' }] }), turnId: 't1' },
+      {
+        ...makeMessage({
+          id: 't1_t',
+          role: 'tool',
+          kind: 'model',
+          source: { kind: 'tool', toolCallId: 'call_1' },
+          content: [{ type: 'tool-result', toolCallId: 'call_1', name: 'shell', content: 'x'.repeat(5000) }],
+        }),
+        turnId: 't1',
+      },
+      {
+        ...makeMessage({
+          id: 'a1',
+          role: 'assistant',
+          kind: 'model',
+          source: { kind: 'model', provider: 'test', model: 'deepseek-v4' },
+          turnFinishReason: 'stop',
+          content: [
+            { type: 'reasoning', summary: 'r'.repeat(400) }, // 100 token
+            { type: 'text', text: 'answer 1' },
+          ],
+        }),
+        turnId: 't1',
+      },
+      { ...makeMessage({ id: 'u2', content: [{ type: 'text', text: 'q2' }] }), turnId: 't2' },
+    ];
+
+    // retainRatio=0.4：ceil(90000×0.6/3)=18000 > 计划收益 → 不裁剪
+    const strict = createHarness({ history: smallHistory });
+    const strictOutcome = await strict.service.maybeMicrocompact(strict.ds as any);
+    expect(strictOutcome.applied).toBe(false);
+    expect(strictOutcome.reason).toBe('insufficient-savings');
+    expect(strictOutcome.requiredTokenSavings).toBe(18000);
+    expect(strict.ds.appendPrune).not.toHaveBeenCalled();
+
+    // retainRatio=0.99：ceil(90000×0.01/3)=300 <= 计划收益 → 只做一级裁剪
+    const loose = createHarness({
+      history: smallHistory,
+      getCompressionConfig: jest.fn(() => ({
+        enabled: true,
+        compressionTriggerRatio: 0.9,
+        compressionRetainRatio: 0.99,
+      })),
+    });
+    const looseOutcome = await loose.service.maybeMicrocompact(loose.ds as any);
+    expect(looseOutcome.applied).toBe(true);
+    expect(looseOutcome.requiredTokenSavings).toBe(300);
+    expect(loose.ds.appendPrune).toHaveBeenCalledTimes(1);
+    expect(loose.ds.appendThinkingPrune).toHaveBeenCalledTimes(1);
+  });
+
+  it('裁剪收益达门槛但裁后仍 >= 阈值：放弃裁剪并标记 still-above-threshold', async () => {
+    const harness = createHarness({
+      // beforeTokens=145000, retainRatio=0.4 → required=ceil((145000-58000)/3)=29000
+      // 默认历史计划收益约 29843（>=29000），但裁后约 115157 仍 >= 阈值 90000
+      getTokenCount: jest.fn(async () => 145000),
+    });
+    const outcome = await harness.service.maybeMicrocompact(harness.ds as any);
+
+    expect(outcome.applied).toBe(false);
+    expect(outcome.reason).toBe('still-above-threshold');
+    expect(outcome.plannedTokenSavings).toBeGreaterThanOrEqual(29000);
+    expect(outcome.requiredTokenSavings).toBe(29000);
+    expect(outcome.projectedAfterTokens).toBeGreaterThanOrEqual(90000);
+    expect(harness.ds.appendPrune).not.toHaveBeenCalled();
+    expect(harness.ds.appendThinkingPrune).not.toHaveBeenCalled();
+    expect(harness.ds.recordContextAnchor).not.toHaveBeenCalled();
+    expect(harness.published).toHaveLength(0);
+  });
+
+  it('compactionEscalationAvailable=false：降级为旧的最小收益门槛', async () => {
+    const smallHistory = [
+      { ...makeMessage({ id: 'u1', content: [{ type: 'text', text: 'q1' }] }), turnId: 't1' },
+      {
+        ...makeMessage({
+          id: 't1_t',
+          role: 'tool',
+          kind: 'model',
+          source: { kind: 'tool', toolCallId: 'call_1' },
+          content: [{ type: 'tool-result', toolCallId: 'call_1', name: 'shell', content: 'x'.repeat(5000) }],
+        }),
+        turnId: 't1',
+      },
+      { ...makeMessage({ id: 'u2', content: [{ type: 'text', text: 'q2' }] }), turnId: 't2' },
+    ];
+    const harness = createHarness({ history: smallHistory });
+    // 常规门槛 18000 不达标，但二级熔断时按旧规则 256 门槛允许裁剪
+    const outcome = await harness.service.maybeMicrocompact(harness.ds as any, {
+      compactionEscalationAvailable: false,
+    });
+    expect(outcome.applied).toBe(true);
+    expect(harness.ds.appendPrune).toHaveBeenCalledTimes(1);
+
+    const tiny = createHarness({
+      history: [
+        { ...makeMessage({ id: 'u1', content: [{ type: 'text', text: 'q1' }] }), turnId: 't1' },
+        {
+          ...makeMessage({
+            id: 'a1',
+            role: 'assistant',
+            kind: 'model',
+            source: { kind: 'model', provider: 'test', model: 'deepseek-v4' },
+            turnFinishReason: 'stop',
+            content: [{ type: 'reasoning', summary: 'r'.repeat(200) }, { type: 'text', text: 'answer 1' }],
+          }),
+          turnId: 't1',
+        },
+        { ...makeMessage({ id: 'u2', content: [{ type: 'text', text: 'q2' }] }), turnId: 't2' },
+      ],
+    });
+    const tinyOutcome = await tiny.service.maybeMicrocompact(tiny.ds as any, {
+      compactionEscalationAvailable: false,
+    });
+    expect(tinyOutcome.applied).toBe(false);
+    expect(tinyOutcome.reason).toBe('below-min-savings');
+  });
+
   it('只有思考可剥（无工具裁剪）也能生效', async () => {
     const { service, ds } = createHarness({
       history: [
@@ -246,7 +370,7 @@ describe('MicrocompactService', () => {
             source: { kind: 'model', provider: 'test', model: 'deepseek-v4' },
             turnFinishReason: 'stop',
             content: [
-              { type: 'reasoning', summary: 'r'.repeat(2000) }, // 500 token >= 256
+              { type: 'reasoning', summary: 'r'.repeat(100000) }, // 25000 token >= required 18000
               { type: 'text', text: 'answer 1' },
             ],
           }),
@@ -299,7 +423,7 @@ describe('MicrocompactService', () => {
             source: { kind: 'model', provider: 'test', model: 'deepseek-v4' },
             turnFinishReason: 'stop',
             content: [
-              { type: 'reasoning', summary: 'r'.repeat(2000) },
+              { type: 'reasoning', summary: 'r'.repeat(100000) },
               { type: 'text', text: 'answer 1' },
             ],
           }),

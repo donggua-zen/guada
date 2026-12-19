@@ -28,6 +28,7 @@ import {
 import { CompactionService } from "./compaction.service";
 import { MicrocompactService } from "./microcompact.service";
 import type { CompactionDataSource } from "./types";
+import { resolveCompactionThresholdTokens } from "./window-budget";
 import { CompactionCancelledError } from "./compaction-cancelled.error";
 import { buildCompactionErrorRecord } from "./compaction-error.util";
 import type { ISessionContext } from "../session-context";
@@ -120,8 +121,11 @@ export class CompactionCoordinatorService {
    * 只做副作用（压力压缩原地改写会话存储），返回 void 放行——
    * agent-engine 在钩子后重读 getMessages() 即得压缩后消息（请求消息派生自会话 surface）。
    *
-   * 顺序：微压缩（本地、便宜）先跑——生效后占用通常降到 LLM 阈值以下，
-   * LLM 压缩自然 didRun=false 跳过；微压缩收益不足时 LLM 同一步照常评估。
+   * 统一阈值门控：达到 `floor(effectiveWindow × compressionTriggerRatio)` 后严格二选一：
+   * - 一级微压缩计划收益 >= 计划压缩量（beforeTokens × (1 - retainRatio)）的 1/3，
+   *   且裁剪后预估占用 < 统一阈值：只执行一级裁剪并跳过本步二级压缩；
+   * - 否则放弃裁剪（不写任何裁剪事件），直接转二级 LLM 压缩；
+   * 同一请求内不会先小裁剪再摘要，也不会裁完仍超阈值再次触发压缩。
    * 手动/溢出路径不经过本钩子，只走二级。
    */
   @OnEvent(HOOKS.PRE_STEP)
@@ -129,23 +133,35 @@ export class CompactionCoordinatorService {
     // 模型/窗口变化提示（在压缩之前：让用户先看到"为什么这次会压缩/可能丢弃内容"）。
     // 常态每步零额外 token 计算——只在模型/窗口变化时读取占用。
     await this.notifyContextWindowChange(payload.sessionContext);
-    await this.microcompactService.maybeMicrocompact(payload.sessionContext, {
-      abortSignal: payload.abortSignal,
-    });
     const sessionId = payload.sessionContext.sessionId;
+    // auto 熔断：连续失败达上限后跳过自动压缩（上下文仍超阈值时每步重试一次摘要调用代价过高）
+    const autoCompactCircuitOpen =
+      (this.autoCompactFailures.get(sessionId) ?? 0) >=
+      CompactionCoordinatorService.MAX_AUTO_COMPACT_FAILURES;
+    const microOutcome = await this.microcompactService.maybeMicrocompact(
+      payload.sessionContext,
+      {
+        abortSignal: payload.abortSignal,
+        // 二级不可用时降级为旧的最小收益规则，避免两级都不执行
+        compactionEscalationAvailable: !autoCompactCircuitOpen,
+      },
+    );
     // 新一步迭代：配对修复重试预算复位（同一次 LLM 请求最多修复重试一次；跨步骤不累积，
     // 否则一次失败会永久禁用后续所有步骤的自愈）
     this.pairingRepairRetries.delete(sessionId);
-    // auto 熔断：连续失败达上限后跳过自动压缩（上下文仍超阈值时每步重试一次摘要调用代价过高）
-    if (
-      (this.autoCompactFailures.get(sessionId) ?? 0) >=
-      CompactionCoordinatorService.MAX_AUTO_COMPACT_FAILURES
-    ) {
+    if (microOutcome.applied) {
+      // 达到统一阈值后选择了本地裁剪：本步只做一级，直接放行，不再触发二级压缩
+      this.overflowRetries.delete(sessionId);
+      this.autoCompactFailures.delete(sessionId);
+      return;
+    }
+    if (autoCompactCircuitOpen) {
       this.logger.warn(
         `[compaction] auto compact circuit open (consecutive failures=${this.autoCompactFailures.get(sessionId)}); skipping`,
       );
       return;
     }
+    // 未裁剪（收益不足/无可裁/低于阈值等）→ 统一阈值下由 maybeCompress 决定是否执行二级
     const outcome = await this.maybeCompress(payload.sessionContext, {
       abortSignal: payload.abortSignal,
       reason: "auto",
@@ -206,7 +222,8 @@ export class CompactionCoordinatorService {
     const triggerRatio = config.compressionTriggerRatio ?? 0.8;
     const overWindow = usedTokens > effectiveWindow;
     const willAutoCompact =
-      config.enabled !== false && usedTokens >= effectiveWindow * triggerRatio;
+      config.enabled !== false &&
+      usedTokens >= resolveCompactionThresholdTokens(effectiveWindow, triggerRatio);
     const windowShrank =
       previous !== undefined && effectiveWindow < previous.effectiveWindow;
 

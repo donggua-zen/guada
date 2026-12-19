@@ -1,10 +1,12 @@
 /**
  * 微压缩服务（一级编排：本地裁剪，无 LLM 调用）
  *
- * 流程：档位门控 → 阈值 → 纯计划（microcompact.ts）→ 最小收益门 → start → 写入 → 占用锚点 → end。
+ * 流程：档位门控 → 统一压缩阈值 → 纯计划（microcompact.ts）→ 收益门槛 → start → 写入 → 占用锚点 → end。
  * - 档位 off（enabled=false）：与自动 LLM 压缩一起关闭（手动压缩仍可走二级）。
- * - 最小收益门：整批估算节省 < MICROCOMPACT_MIN_TOKEN_SAVINGS 时完全静默（不写库、不写锚点、不发事件），
- *   不为一两个字符的收益打断前缀缓存。
+ * - 统一阈值：与二级 LLM 压缩共用 floor(effectiveWindow × compressionTriggerRatio)。
+ * - 收益门槛：按当前 compressionRetainRatio 估算计划压缩量，裁剪收益需 >= 其 1/3
+ *   （并保留 MICROCOMPACT_MIN_TOKEN_SAVINGS 绝对下限），且裁剪后必须真正低于统一阈值；
+ *   任一不满足都不写库/不发事件，由协调器直接转二级压缩，避免小裁剪破坏前缀缓存后又做摘要。
  * - 事件与 LLM 压缩一致（compression_start/end），携带 tier='micro' 供前端区分。
  * - 写入：工具结果裁剪逐条 message/prune；思考剥离写一条 thinking/prune 分界事件
  *   （throughMessageId + 前缀整段剥离，避免逐消息事件膨胀）。随后 recordContextAnchor
@@ -23,17 +25,20 @@ import type {
 } from '../types/event-chunk.types';
 import {
   buildMicrocompactPlan,
-  buildMicrocompactThreshold,
+  computeRequiredPruneSavings,
   MICROCOMPACT_MIN_TOKEN_SAVINGS,
   type MicrocompactMessage,
 } from './microcompact';
 import { buildCompactionErrorRecord } from './compaction-error.util';
+import { resolveCompactionThresholdTokens } from './window-budget';
 
 export type MicrocompactSkipReason =
   | 'tier-disabled'
   | 'below-threshold'
   | 'nothing-to-do'
   | 'below-min-savings'
+  | 'insufficient-savings'
+  | 'still-above-threshold'
   | 'cancelled'
   | 'failed';
 
@@ -46,6 +51,12 @@ export interface MicrocompactOutcome {
   thinkingStripCount?: number;
   /** 估算总节省 token */
   totalTokenSavings?: number;
+  /** 计划估算节省 token（未达门槛时也返回，供诊断） */
+  plannedTokenSavings?: number;
+  /** 本次所需的最小收益（token） */
+  requiredTokenSavings?: number;
+  /** 预计裁剪后的占用（用于判断是否仍超阈值） */
+  projectedAfterTokens?: number;
   /** 压缩后占用（供事件与调用方复用） */
   contextStats?: ContextStatsPayload;
 }
@@ -59,19 +70,27 @@ export class MicrocompactService {
   /** 微压缩主入口（agent PRE_STEP 每步调用；只做本地计算与写库，无 LLM 调用） */
   async maybeMicrocompact(
     context: ISessionContext,
-    opts: { abortSignal?: AbortSignal } = {},
+    opts: {
+      abortSignal?: AbortSignal;
+      /**
+       * 二级自动压缩是否仍可作为后续路径（false=熔断/不可用）。
+       * 为 false 时降级回旧的最小收益规则，避免两级都不执行。
+       */
+      compactionEscalationAvailable?: boolean;
+    } = {},
   ): Promise<MicrocompactOutcome> {
     const ds = context as unknown as CompactionDataSource;
     const config = ds.getCompressionConfig();
     // 档位 off：自动两级全关（手动压缩不受此门控）
     if (config.enabled === false) return { applied: false, reason: 'tier-disabled' };
 
-    const llmThreshold = Math.floor(
-      ds.getEffectiveContextWindow() * (config.compressionTriggerRatio ?? 0.8),
+    // 与二级 LLM 压缩共用同一阈值：达到阈值后由收益门槛决定走一级裁剪还是二级摘要
+    const thresholdTokens = resolveCompactionThresholdTokens(
+      ds.getEffectiveContextWindow(),
+      config.compressionTriggerRatio,
     );
-    const microThreshold = buildMicrocompactThreshold(llmThreshold);
     const beforeTokens = await ds.getTokenCount();
-    if (beforeTokens < microThreshold) return { applied: false, reason: 'below-threshold' };
+    if (beforeTokens < thresholdTokens) return { applied: false, reason: 'below-threshold' };
     if (opts.abortSignal?.aborted) return { applied: false, reason: 'cancelled' };
 
     const modelName = ds.getModelConfig().modelName;
@@ -80,14 +99,44 @@ export class MicrocompactService {
       messages,
       estimateTextTokens: (text) => this.tokenMeter.estimateTextTokens(modelName, text),
     });
+    const escalationAvailable = opts.compactionEscalationAvailable !== false;
+    const retainRatio = config.compressionRetainRatio ?? 0.2;
+    const requiredSavings = escalationAvailable
+      ? computeRequiredPruneSavings(beforeTokens, retainRatio)
+      : MICROCOMPACT_MIN_TOKEN_SAVINGS;
+    const projectedAfterTokens = Math.max(0, beforeTokens - plan.totalTokenSavings);
     if (plan.entries.length === 0 && !plan.thinkingStrip) {
-      return { applied: false, reason: 'nothing-to-do' };
+      return {
+        applied: false,
+        reason: 'nothing-to-do',
+        plannedTokenSavings: 0,
+        requiredTokenSavings: requiredSavings,
+        projectedAfterTokens: beforeTokens,
+      };
     }
-    if (plan.totalTokenSavings < MICROCOMPACT_MIN_TOKEN_SAVINGS) {
+    const insufficientSavings = plan.totalTokenSavings < requiredSavings;
+    // 二级可用时，裁剪后必须真正降到统一阈值以下才选择“只裁剪不摘要”；
+    // 否则直接放弃裁剪转二级压缩，避免裁后仍超阈值再次触发压缩、造成两次缓存失效。
+    const stillAboveThreshold =
+      escalationAvailable && projectedAfterTokens >= thresholdTokens;
+    if (insufficientSavings || stillAboveThreshold) {
+      const reason = insufficientSavings
+        ? escalationAvailable
+          ? 'insufficient-savings'
+          : 'below-min-savings'
+        : 'still-above-threshold';
       this.logger.debug(
-        `[micro] skipped: savings ${plan.totalTokenSavings} < ${MICROCOMPACT_MIN_TOKEN_SAVINGS}`,
+        `[micro] skipped: savings ${plan.totalTokenSavings} (required ${requiredSavings}), ` +
+          `projectedAfter=${projectedAfterTokens}, threshold=${thresholdTokens} ` +
+          `(beforeTokens=${beforeTokens}, retainRatio=${retainRatio}, escalationAvailable=${escalationAvailable}, reason=${reason})`,
       );
-      return { applied: false, reason: 'below-min-savings' };
+      return {
+        applied: false,
+        reason,
+        plannedTokenSavings: plan.totalTokenSavings,
+        requiredTokenSavings: requiredSavings,
+        projectedAfterTokens,
+      };
     }
 
     // 计划与门槛全部通过后才上报（避免每步闪烁"压缩中"占位卡）
@@ -196,6 +245,9 @@ export class MicrocompactService {
       toolPruneCount: plan.toolPruneCount,
       thinkingStripCount: plan.thinkingStripCount,
       totalTokenSavings: plan.totalTokenSavings,
+      plannedTokenSavings: plan.totalTokenSavings,
+      requiredTokenSavings: requiredSavings,
+      projectedAfterTokens,
       contextStats,
     };
   }

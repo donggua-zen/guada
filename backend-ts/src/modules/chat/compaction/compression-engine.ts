@@ -29,6 +29,7 @@ import { CompactionCancelledError } from './compaction-cancelled.error';
 import { toolPairingBalancedBefore } from './tool-pairing';
 import { serializeSummaryMessages } from './summary-serializer';
 import { isContextWindowExceeded } from '../../llm-core/utils/retry-on-error.util';
+import { resolveCompactionThresholdTokens } from './window-budget';
 
 /** 压缩时保留的最近消息条数下限（token 预算过小时强制保留） */
 export const MIN_RETAINED_MESSAGES = 3;
@@ -513,7 +514,10 @@ export class CompressionEngine {
       options.requestTokens === undefined
         ? 0
         : Math.max(0, options.requestTokens - historyTokens);
-    const thresholdTokens = Math.floor(options.contextWindow * triggerRatio);
+    const thresholdTokens = resolveCompactionThresholdTokens(
+      options.contextWindow,
+      triggerRatio,
+    );
     const total = historyTokens + envelopeDelta;
     if (!options.force && total < thresholdTokens) {
       return {

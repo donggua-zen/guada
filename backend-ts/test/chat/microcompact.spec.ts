@@ -4,7 +4,7 @@
  * 微压缩纯计划模块单元测试
  *
  * 覆盖：
- * - 触发阈值公式（min(0.9×LLM, LLM−2000)）
+ * - 裁剪收益门槛公式 computeRequiredPruneSavings
  * - 工具结果裁剪：候选条件/头尾保留/幂等；保护 = 最后真实用户轮次起
  * - 思考轮次剥离：最新轮次保留、异常结束链向前回溯、正文回退判定、
  *   注入型回合不算轮次、整轮分界、幂等
@@ -12,7 +12,7 @@
  */
 import {
   buildMicrocompactPlan,
-  buildMicrocompactThreshold,
+  computeRequiredPruneSavings,
   MICROCOMPACT_MIN_TOKEN_SAVINGS,
   type MicrocompactMessage,
 } from '../../src/modules/chat/compaction/microcompact';
@@ -105,15 +105,40 @@ function toolResult(
   });
 }
 
-describe('buildMicrocompactThreshold', () => {
-  it('取 min(0.9×LLM, LLM−2000)：大阈值下比例项占优', () => {
-    // 128K 窗口 × 0.9 = 115200 → min(103680, 113200) = 103680
-    expect(buildMicrocompactThreshold(115200)).toBe(103680);
+describe('computeRequiredPruneSavings', () => {
+  it('按“保留比例→压缩量的 1/3”计算门槛：保留 25% 时需裁掉 25% 总占用', () => {
+    expect(computeRequiredPruneSavings(100000, 0.25)).toBe(25000);
   });
 
-  it('小阈值下缓冲项占优且不为负', () => {
-    expect(buildMicrocompactThreshold(3000)).toBe(1000); // min(2700, 1000)
-    expect(buildMicrocompactThreshold(1000)).toBe(0); // min(900, -1000) → 0
+  it('保留 20% 时压缩 80%，门槛约 26.67% 总占用（向上取整）', () => {
+    expect(computeRequiredPruneSavings(100000, 0.2)).toBe(26667);
+  });
+
+  it('保留 40% 时压缩 60%，门槛为 20% 总占用', () => {
+    expect(computeRequiredPruneSavings(100000, 0.4)).toBe(20000);
+  });
+
+  it('小窗口下仍受 MICROCOMPACT_MIN_TOKEN_SAVINGS 绝对下限约束', () => {
+    expect(computeRequiredPruneSavings(100, 0.25)).toBe(
+      MICROCOMPACT_MIN_TOKEN_SAVINGS,
+    );
+    // 1000 × 0.75 / 3 = 250 < 256
+    expect(computeRequiredPruneSavings(1000, 0.25)).toBe(
+      MICROCOMPACT_MIN_TOKEN_SAVINGS,
+    );
+  });
+
+  it('异常 retainRatio 会夹紧到 [0,1]，非法 beforeTokens 按 0 处理', () => {
+    // -1 夹紧到 0：计划压缩 100000 → ceil(100000/3) = 33334
+    expect(computeRequiredPruneSavings(100000, -1)).toBe(33334);
+    // 2 夹紧到 1：计划压缩 0 → 256 下限
+    expect(computeRequiredPruneSavings(100000, 2)).toBe(
+      MICROCOMPACT_MIN_TOKEN_SAVINGS,
+    );
+    // beforeTokens=NaN 按 0；retainRatio=NaN 回退 0.2
+    expect(computeRequiredPruneSavings(Number.NaN, Number.NaN)).toBe(
+      MICROCOMPACT_MIN_TOKEN_SAVINGS,
+    );
   });
 });
 

@@ -27,6 +27,7 @@ import {
 } from "../../../constants/settings.constants";
 import type { Message } from "../../../common/types/conversation.types";
 import type { CompactionDataSource } from "./types";
+import { resolveCompactionThresholdTokens } from "./window-budget";
 import { CompactionCancelledError } from "./compaction-cancelled.error";
 import type { ISessionContext } from "../session-context";
 import {
@@ -101,11 +102,13 @@ export class CompactionService {
     const total = await ds.getTokenCount();
     const window = ds.getEffectiveContextWindow();
     const ratio = total / window;
-    const triggerRatio = ds.getCompressionConfig().compressionTriggerRatio ?? 0.8;
+    const config = ds.getCompressionConfig();
+    const triggerRatio = config.compressionTriggerRatio ?? 0.8;
+    const thresholdTokens = resolveCompactionThresholdTokens(window, triggerRatio);
     this.logger.debug(
       `Token stats: ${total}/${window} (${(ratio * 100).toFixed(1)}%), trigger at ${triggerRatio}`,
     );
-    return ratio >= triggerRatio;
+    return total >= thresholdTokens;
   }
 
   /**
@@ -136,8 +139,9 @@ export class CompactionService {
     this.throwIfCancelled(opts.abortSignal);
     const window = ds.getEffectiveContextWindow();
     // 触发 = 验收线（thresholdRatio；force 绕过）
-    const thresholdTokens = Math.floor(
-      window * (config.compressionTriggerRatio ?? 0.8),
+    const thresholdTokens = resolveCompactionThresholdTokens(
+      window,
+      config.compressionTriggerRatio,
     );
     if (!opts.force && currentTokens < thresholdTokens) {
       this.logger.log(

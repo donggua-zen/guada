@@ -74,3 +74,16 @@ export function resolveContextWindowBudget(input: {
     outputReserveTokens,
   };
 }
+
+/**
+ * 压缩触发阈值（token）：一级微压缩与二级 LLM 压缩共用同一阈值。
+ *
+ * @param effectiveContextWindow 有效输入窗口（resolveContextWindowBudget().effectiveContextWindow）
+ * @param triggerRatio           压缩触发比例（CompactionConfig.compressionTriggerRatio，缺省 0.8）
+ */
+export function resolveCompactionThresholdTokens(
+  effectiveContextWindow: number,
+  triggerRatio: number | undefined,
+): number {
+  return Math.max(0, Math.floor(effectiveContextWindow * (triggerRatio ?? 0.8)));
+}

@@ -13,8 +13,8 @@
  *   D. 自动注入消息（kind='model' / source.kind!=='user'）不算轮次，向前判断时跳过；
  *   E. 思考剥离按整轮为界，写成一条 thinking/prune 分界事件（throughMessageId），
  *      不再逐消息落库。
- * - 最小收益门槛由调用方按 MICROCOMPACT_MIN_TOKEN_SAVINGS 判定：不达标整批放弃，
- *   不为一两个字符的收益打断前缀缓存。
+ * - 收益门槛由 MicrocompactService 判定：本次计划节省必须达到“计划压缩量的 1/3”才执行；
+ *   不达标时整批放弃（不写库、不打断前缀缓存），由调用方转二级 LLM 压缩。
  * - 收益范围：思考剥离对有思考能力的历史思考真实有效——默认策略下同模型历史轮次
  *   全部保留思考，此处才有块可剥；模型无思考能力时读取管线
  *   （message-transform.pipeline 的 reasoningPolicyStep）已把思考从视图剥离，
@@ -31,10 +31,6 @@ export const PRUNING_TOOL_RESULT_MAX_LENGTH = 1000;
  * 保证裁剪后必然更短——已裁剪内容不再入候选（幂等），不会写出零收益/变长事件。
  */
 export const MIN_PRUNE_GAIN = 200;
-/** 微压缩触发阈值相对 LLM 阈值的比例（min(0.9×auto, auto−buffer)） */
-export const MICROCOMPACT_THRESHOLD_RATIO = 0.9;
-/** 微压缩触发阈值相对 LLM 阈值的固定回退缓冲（token） */
-export const MICROCOMPACT_BUFFER_TOKENS = 2000;
 /** 最小收益门槛（token）：整批估算节省低于此值则放弃本次微压缩 */
 export const MICROCOMPACT_MIN_TOKEN_SAVINGS = 256;
 /** 恒不裁剪的工具结果（学习/待办类，裁剪会让模型失忆） */
@@ -108,13 +104,33 @@ export interface MicrocompactPlanOptions {
 }
 
 /**
- * 微压缩触发阈值：min(floor(LLM 阈值 × 0.9), LLM 阈值 − 2000)。
- * LLM 阈值 = floor(窗口 × triggerRatio)；比例项通常占优（大窗口下约为窗口的 81%）。
+ * 计算本次本地裁剪所需的最小收益（token）。
+ *
+ * 按当前档位的实际保留比例估算 LLM 压缩会压缩掉的总量：
+ *   plannedCompressedTokens = beforeTokens × (1 − retainRatio)
+ *   requiredSavings = ceil(plannedCompressedTokens / 3)
+ *
+ * 例：保留 25% → 计划压缩 75% → 至少裁掉总占用的 25% 才只走一级裁剪。
+ * 保留现有 MICROCOMPACT_MIN_TOKEN_SAVINGS 作为绝对下限。
  */
-export function buildMicrocompactThreshold(llmThresholdTokens: number): number {
-  const ratioThreshold = Math.floor(llmThresholdTokens * MICROCOMPACT_THRESHOLD_RATIO);
-  const bufferThreshold = llmThresholdTokens - MICROCOMPACT_BUFFER_TOKENS;
-  return Math.max(0, Math.min(ratioThreshold, bufferThreshold));
+export function computeRequiredPruneSavings(
+  beforeTokens: number,
+  retainRatio: number,
+): number {
+  const safeBeforeTokens = Number.isFinite(beforeTokens)
+    ? Math.max(0, beforeTokens)
+    : 0;
+  const safeRetainRatio = Number.isFinite(retainRatio)
+    ? Math.min(1, Math.max(0, retainRatio))
+    : 0.2;
+  // 用 beforeTokens − floor(beforeTokens × retainRatio) 计算计划压缩量，
+  // 避免 1 − retainRatio 的浮点尾差把恰好整除的值向上多取 1。
+  const retainTokens = Math.floor(safeBeforeTokens * safeRetainRatio);
+  const plannedCompressedTokens = Math.max(0, safeBeforeTokens - retainTokens);
+  return Math.max(
+    MICROCOMPACT_MIN_TOKEN_SAVINGS,
+    Math.ceil(plannedCompressedTokens / 3),
+  );
 }
 
 /**
