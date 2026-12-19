@@ -542,7 +542,10 @@ export class ExternalPluginLoader implements OnModuleInit {
     // 7. 实例化：代码包 require；纯数据包用通用包装插件
     let instance: PluginBase;
     if (entryPath) {
-      // 动态加载（清除缓存以支持热重载）
+      // 动态加载（清除缓存以支持热重载）：必须清掉插件目录下的**全部**模块，
+      // 不只是入口 —— 只删入口时 `require("./lib/xxx")` 仍命中 require.cache，
+      // 更新插件后后端跑的还是旧子模块（例如旧版归一化逻辑）。
+      this.clearRequireCacheInDir(pluginDir);
       try {
         delete require.cache[require.resolve(entryPath)];
       } catch {
@@ -818,6 +821,33 @@ export class ExternalPluginLoader implements OnModuleInit {
     const result = this.requireQueue.then(() => doRequire());
     this.requireQueue = result.then(() => undefined, () => undefined);
     return result;
+  }
+
+  /**
+   * 删除插件目录下所有已缓存模块（入口 + lib/ 等子模块）。
+   *
+   * 热重载（重扫 / 更新 / 重新安装）时必须连子模块一起清：Node 的 require.cache
+   * 按文件路径缓存，只删入口的话子模块仍是旧代码，插件更新后行为不会变。
+   * 目录可能经符号链接挂入（dev 模式），所以真实路径也一并比对。
+   */
+  private clearRequireCacheInDir(
+    dir: string,
+    cache: Record<string, unknown> = require.cache,
+  ): void {
+    const prefixes = new Set<string>([path.resolve(dir) + path.sep]);
+    try {
+      prefixes.add(fs.realpathSync(dir) + path.sep);
+    } catch {
+      /* 目录不存在时只用 resolve 结果 */
+    }
+    for (const key of Object.keys(cache)) {
+      for (const prefix of prefixes) {
+        if (key.startsWith(prefix)) {
+          delete cache[key];
+          break;
+        }
+      }
+    }
   }
 
   private validateManifest(m: ExternalManifest): void {

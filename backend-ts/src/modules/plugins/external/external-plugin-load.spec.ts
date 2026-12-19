@@ -77,6 +77,32 @@ describe("ExternalPluginLoader (local dir contract)", () => {
     ]);
   });
 
+  it("重载清理 require 缓存覆盖整个插件目录（入口 + lib/ 子模块）", () => {
+    const loader = new ExternalPluginLoader(
+      {
+        getPlugin: () => undefined,
+        registerPlugin: async () => undefined,
+      } as any,
+      { get: () => undefined } as any,
+      { registerBundle: () => undefined } as any,
+      { emit: () => undefined } as any,
+    );
+    // jest 的 require.cache 是只读视图，这里注入普通对象验证清理范围
+    const siblingDir = `${root}-other`;
+    const cache: Record<string, unknown> = {
+      [path.join(root, "lib", "util.js")]: {},
+      [path.join(root, "index.js")]: {},
+      [path.join(siblingDir, "x.js")]: {},
+    };
+
+    (loader as any).clearRequireCacheInDir(root, cache);
+
+    expect(cache[path.join(root, "lib", "util.js")]).toBeUndefined();
+    expect(cache[path.join(root, "index.js")]).toBeUndefined();
+    // 前缀必须带分隔符：同前缀的兄弟目录不能被误清
+    expect(cache[path.join(siblingDir, "x.js")]).toBeDefined();
+  });
+
   it("loads a v6 object plugin with apply/inject", async () => {
     writePlugin({
       "manifest.json": JSON.stringify({
