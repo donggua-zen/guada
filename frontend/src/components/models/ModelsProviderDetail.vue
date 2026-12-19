@@ -311,7 +311,7 @@
             </GdFormField>
 
             <GdFormField :label="t('settings.providerDetail.contextWindow')" label-width="120px" :error="errors.config_contextWindow">
-              <GdInputNumber v-model="editModelForm.config.contextWindow" placeholder="128000" style="width: 240px;">
+              <GdInputNumber v-model="editModelForm.config.contextWindow" placeholder="1000000" style="width: 240px;">
                 <template #suffix><span class="text-gray-400 text-xs ml-1">Tokens</span></template>
               </GdInputNumber>
             </GdFormField>
@@ -660,8 +660,8 @@ const editModelForm = ref<EditModelFormData>({  modelName: '',
   config: {
     inputCapabilities: ['text'],
     outputCapabilities: ['text'],
-    features: [],
-    contextWindow: null,
+    features: ['tools'],
+    contextWindow: 1000000,
     maxOutputTokens: null,
     temperature: null,
     topP: null,
@@ -813,8 +813,8 @@ const handleAddModel = () => {
     config: {
       inputCapabilities: ['text'],
       outputCapabilities: ['text'],
-      features: [],
-      contextWindow: null,
+      features: ['tools'],
+      contextWindow: 1000000,
       maxOutputTokens: null,
       temperature: null,
       topP: null,
@@ -983,7 +983,12 @@ const handleFetchModels = async () => {
       }
       return {
         ...apiModel,
-        config: apiModel.config || { features: [] }
+        config: apiModel.config || {
+          inputCapabilities: ['text'],
+          outputCapabilities: ['text'],
+          features: ['tools'],
+          contextWindow: 1000000,
+        }
       }
     })
     fetchedModels.value = enrichedModels

@@ -139,6 +139,8 @@ describe('预设库：顺序（具体模式必须先于 catch-all）', () => {
     ['kimi-k2.7-code', 'kimi-k2.7-code'],
     // 新代际
     ['gpt-6-astra', 'gpt-6-astra'],
+    ['gpt-6.3-astra', 'gpt-6.3-astra'],
+    ['gpt-6.2-nova', 'gpt-6-general'],
     ['gpt-6.1-terra', 'gpt-6.1-terra'],
     ['gpt-5.5-pro', 'gpt-5.5-pro'],
     ['gpt-5.4-mini', 'gpt-5.4-mini'],

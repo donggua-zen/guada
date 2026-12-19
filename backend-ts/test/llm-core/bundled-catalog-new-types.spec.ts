@@ -41,6 +41,23 @@ describe('bundled 目录：新增供应商与关键型号', () => {
     expect(glm53?.compat?.supportsReasoningEffort).toBe(true);
   });
 
+  it('gpt-6.3-astra 已进入 OpenAI 三个目录', () => {
+    for (const type of ['openai', 'openai-response', 'xqapi']) {
+      const model = catalog
+        .getCatalogModels(type)
+        .find((m) => m.modelName === 'gpt-6.3-astra');
+      expect(model).toBeDefined();
+      expect(model?.thinkingEfforts).toEqual([
+        'low',
+        'medium',
+        'high',
+        'xhigh',
+        'max',
+      ]);
+      expect(model?.config?.contextWindow).toBe(1050000);
+    }
+  });
+
   it('Anthropic 5.5 菜单不可关，4.5 走 budget 形态', () => {
     const models = catalog.getCatalogModels('anthropic');
     const opus55 = models.find((m) => m.modelName === 'claude-opus-5-5');

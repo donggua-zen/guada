@@ -353,4 +353,23 @@ describe('ModelService：thinking 载荷与白名单 patch', () => {
       }),
     );
   });
+
+  it('addModel 未命中 preset 时默认 1M 上下文并启用 tools', async () => {
+    const { store, service } = buildService();
+    await service.addModel({
+      providerId: 'p1',
+      modelName: 'x-unknown-model-000',
+      config: {},
+    });
+    expect(store.addModel).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({
+        modelName: 'x-unknown-model-000',
+        config: expect.objectContaining({
+          contextWindow: 1000000,
+          features: ['tools'],
+        }),
+      }),
+    );
+  });
 });

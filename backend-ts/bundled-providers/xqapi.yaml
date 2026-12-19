@@ -236,6 +236,25 @@ models:
       high: high
       xhigh: xhigh
       max: max
+  - modelName: gpt-6.3-astra
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    config:
+      inputCapabilities:
+        - text
+        - image
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1050000
+      maxOutputTokens: 128000
   - modelName: gpt-6-astra
     modelType: text
     supportsThinking: true

@@ -17,6 +17,16 @@ import {
   THINKING_PATCH_TEMPLATES,
 } from "../llm-core/thinking/thinking-patch-templates";
 
+/** 未命中目录/preset 的新模型默认配置：大多数模型支持 1M 上下文与工具调用 */
+function defaultUnmatchedModelConfig() {
+  return {
+    inputCapabilities: ["text"],
+    outputCapabilities: ["text"],
+    features: ["tools"],
+    contextWindow: 1000000,
+  };
+}
+
 /**
  * 供应商/模型管理面（providers/*.yaml 的 REST 视图）
  *
@@ -427,6 +437,8 @@ export class ModelService {
       if (preset) {
         config = preset.config;
         modelType = modelType || preset.modeType;
+      } else {
+        config = defaultUnmatchedModelConfig();
       }
     }
 
@@ -552,12 +564,7 @@ export class ModelService {
       return {
         modelName: m.id,
         modelType: "text" as const,
-        config: {
-          inputCapabilities: ["text"],
-          outputCapabilities: ["text"],
-          features: [],
-          contextWindow: 128000,
-        },
+        config: defaultUnmatchedModelConfig(),
       };
     });
 

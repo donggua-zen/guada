@@ -91,6 +91,18 @@ export const MODEL_PRESETS: ModelPreset[] = [
   //  o3/o4-mini API 仍可用
   // ════════════════════════════════════════════════════════
   {
+    id: 'gpt-6.3-astra',
+    label: 'GPT-6.3 Astra',
+    patterns: [/^gpt-6\.3-astra/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+  },
+  {
     id: 'gpt-6.1-terra',
     label: 'GPT-6.1 Terra',
     patterns: [/^gpt-6\.1-terra/],
@@ -152,6 +164,18 @@ export const MODEL_PRESETS: ModelPreset[] = [
     supportsThinking: true,
     thinkingEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
     thinkingEffortsMap: { none: 'none', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+  },
+  {
+    id: 'gpt-6-general',
+    label: 'GPT-6 (other)',
+    patterns: [/^gpt-6/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out128K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   },
   {
     id: 'gpt-5.6',
