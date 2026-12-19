@@ -150,7 +150,6 @@ export class ShellPlugin extends PluginBase {
 - Commands run in the foreground by default; the tool waits for completion and returns the output
 - Foreground commands that exceed **1 minute** will automatically switch to background mode
 - Prefer single-line commands when possible; for multi-line or long commands, write them to a script file first, then execute the script
-- **Electron main-process scripts**: avoid a bare \`electron <script.js>\` when the project provides a wrapper/runner (in this repo: \`node scripts/run-electron.cjs <script.js>\`). When an Electron main process throws, its built-in handler shows a modal error dialog and does **not** exit — the command then blocks until the timeout and no error text reaches you. If you must invoke \`electron\` directly, register \`process.on('uncaughtException')\` at the very top of the script and exit non-zero, and keep the script parse-clean (a syntax error never reaches that handler).
 - Background mode (explicit or after the 60s foreground timeout) returns a stable **job id**; manage it with the job tools.
 - **Remote workspaces**: commands with a \`workspace\` parameter run via POSIX sh on that remote server (\`encoding\` decodes raw output bytes agent-side); the 60s foreground timeout switches to background there too.`,
       inputSchema: z.object({
