@@ -12,6 +12,8 @@
  * - 安装成功后向官网上报计数，静默失败（市场统计，不阻塞用户）。
  */
 import { Injectable, Logger } from "@nestjs/common";
+import * as fs from "fs";
+import * as path from "path";
 import { fetchMarketJson, MarketFetchError } from "../../../common/http/market-http.client";
 import { ExternalPluginLoader } from "../external/external-plugin-loader";
 import {
@@ -124,13 +126,32 @@ export class PluginMarketService {
   }
 
   /**
-   * 从市场一键安装：按 id 查索引 → 校验安装源 → 复用既有安装任务。
+   * 把市场条目的安装源解析成「版本锁定」形式：`<base>#v<version>`。
+   *
+   * 规范：仓库每次发布打不可变 tag `v{manifest.version}`；市场索引只存仓库基地址
+   * （不带 #ref），安装时按版本落到具体 tag —— 同一个版本永远对应同一份代码。
+   * 条目没有 latest.version 时退化为原 install（不带 ref 即默认分支）。
+   */
+  private resolveVersionedSource(
+    plugin: MarketPluginDetail,
+    version?: string,
+  ): { install: string; version: string | null } {
+    const base = String(plugin.source.install).split("#")[0];
+    const raw = String(version || plugin.latest?.version || "").trim();
+    const normalized = raw.replace(/^v/i, "");
+    if (!normalized) return { install: plugin.source.install, version: null };
+    return { install: `${base}#v${normalized}`, version: normalized };
+  }
+
+  /**
+   * 从市场一键安装：按 id 查索引 → 解析版本 tag → 复用既有安装任务。
    * 返回 jobId 供前端轮询 install-log（与手动安装一致）。
    * overwrite：同 id 已安装时覆盖安装（市场「重新安装」按钮）。
+   * version：装指定版本（缺省 latest.version）。
    */
   async installFromMarket(
     id: string,
-    options?: { overwrite?: boolean; useMirror?: boolean },
+    options?: { overwrite?: boolean; useMirror?: boolean; version?: string },
   ): Promise<{ jobId: string; source: string }> {
     if (!this.isValidMarketId(id)) {
       throw new Error(`无效的插件 id: ${id}`);
@@ -139,12 +160,59 @@ export class PluginMarketService {
     if (!plugin?.source?.install) {
       throw new Error(`市场索引中找不到插件或缺少安装源: ${id}`);
     }
-    const install = plugin.source.install;
+    const { install, version } = this.resolveVersionedSource(
+      plugin,
+      options?.version,
+    );
     if (!isSafeInstallSource(install)) {
       throw new Error(`插件 ${id} 的安装源不受支持: ${install}`);
     }
-    const { jobId } = await this.externalLoader.installPluginJob(install, options);
+    const { jobId } = await this.externalLoader.installPluginJob(install, {
+      overwrite: options?.overwrite,
+      useMirror: options?.useMirror,
+      expectVersion: version ?? undefined,
+    });
     return { jobId, source: install };
+  }
+
+  /**
+   * 市场来源插件的更新：查索引 latest.version → 装 `#v{latest}`。
+   *
+   * 与 updatePluginJob（读 .gd-source 重装同一个源）的区别：
+   * 锁版本后 .gd-source 里是旧 tag（`#v0.1.0`），跟它走永远停在旧版；
+   * 市场来源的插件应当由索引告诉客户端「最新版本是哪一版」。
+   *
+   * 非市场来源（local: / dev / 别的 fork）→ 返回 null，调用方走 updatePluginJob。
+   */
+  async updateFromMarket(
+    id: string,
+    options?: { useMirror?: boolean },
+  ): Promise<{ jobId: string; source: string } | null> {
+    if (!this.isValidMarketId(id)) return null;
+    const dir = this.externalLoader.getPluginPath(id);
+    if (!dir) return null;
+    let recorded = "";
+    try {
+      recorded = (
+        await fs.promises.readFile(path.join(dir, ".gd-source"), "utf-8")
+      ).trim();
+    } catch {
+      return null;
+    }
+    if (!recorded) return null;
+
+    const plugin = await this.detail(id);
+    if (!plugin?.source?.install || !plugin.latest?.version) return null;
+    // 只接管「同一个仓库基地址」的安装：手动装了别的 fork 的，不抢它的分发源
+    if (recorded.split("#")[0] !== String(plugin.source.install).split("#")[0]) {
+      return null;
+    }
+
+    return await this.installFromMarket(id, {
+      overwrite: true,
+      useMirror: options?.useMirror,
+      version: plugin.latest.version,
+    });
   }
 
   /** 安装成功后上报计数（fire-and-forget，静默失败） */

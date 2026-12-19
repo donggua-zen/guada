@@ -178,7 +178,7 @@
                 <div>
                     <div class="text-xs text-gray-500 dark:text-[#8b8d95] mb-1">{{ t('plugins.market.sourceLabel') }}</div>
                     <div class="market-source-row">
-                        <code class="market-source-code">{{ currentPlugin.source.install }}</code>
+                        <code class="market-source-code">{{ pinnedSource(currentPlugin) }}</code>
                         <GdButton size="small" plain @click="copySource">{{ t('common.copy') }}</GdButton>
                     </div>
                 </div>
@@ -472,8 +472,22 @@ async function handleShowDialog(plugin: MarketPlugin) {
     }
 }
 
+/**
+ * 展示/复制用的安装源。
+ *
+ * 市场索引里的 source.install 是仓库基地址（不带 ref）；拼上 `#v{latest.version}`
+ * 才是「这个版本」的锁定源（仓库每次发布打不可变 tag `v{version}`）。
+ */
+function pinnedSource(p: MarketPlugin | MarketPluginDetail | null | undefined): string {
+    const base = p?.source?.install || ''
+    if (!base) return ''
+    const v = String(p?.latest?.version || '').trim().replace(/^v/i, '')
+    if (!v || base.includes('#')) return base
+    return `${base}#v${v}`
+}
+
 async function copySource() {
-    const src = currentPlugin.value?.source?.install
+    const src = pinnedSource(currentPlugin.value)
     if (!src) return
     // 必须走 utils/clipboard（Electron IPC → preload → Web API → execCommand 回退）：
     // 正式版页面源是 guada-app://，navigator.clipboard 在非安全上下文里不可用

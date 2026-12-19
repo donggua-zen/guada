@@ -63,11 +63,12 @@ export class PluginMarketController {
   @Post("install/:id")
   async install(
     @Param("id") id: string,
-    @Body() body?: { overwrite?: boolean; useMirror?: boolean },
+    @Body() body?: { overwrite?: boolean; useMirror?: boolean; version?: string },
   ): Promise<{ jobId: string; source: string }> {
     const { jobId, source } = await this.marketService.installFromMarket(id, {
       overwrite: body?.overwrite === true,
       useMirror: body?.useMirror !== false,
+      version: typeof body?.version === "string" && body.version.trim() ? body.version.trim() : undefined,
     });
     this.marketService.reportInstall(id);
     return { jobId, source };

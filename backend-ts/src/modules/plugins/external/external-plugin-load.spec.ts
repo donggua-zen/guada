@@ -396,6 +396,41 @@ describe("ExternalPluginLoader (install dir naming)", () => {
     expect(fs.readdirSync(userDir)).toEqual([]);
   });
 
+  it("期望版本与 manifest.version 不一致时拒绝安装（不落地）", async () => {
+    const src = writeSource("guada-plugin-demo", { id: "demo", version: "1.0.0" });
+    const { loader } = makeLoader();
+
+    await expect(
+      (loader as any).doInstall(`local:${src}`, undefined, undefined, {
+        expectVersion: "2.0.0",
+      }),
+    ).rejects.toThrow(/版本校验失败.*请求 v2\.0\.0/);
+    expect(fs.existsSync(path.join(userDir, "demo"))).toBe(false);
+    expect(fs.readdirSync(userDir).filter((n) => n.startsWith(".staging-"))).toEqual([]);
+  });
+
+  it("期望版本一致时正常安装", async () => {
+    const src = writeSource("guada-plugin-demo", { id: "demo", version: "1.0.0" });
+    const { loader } = makeLoader();
+
+    const result = await (loader as any).doInstall(`local:${src}`, undefined, undefined, {
+      expectVersion: "1.0.0",
+    });
+    expect(result.id).toBe("demo");
+    expect(fs.existsSync(path.join(userDir, "demo", "manifest.json"))).toBe(true);
+  });
+
+  it("仓库里没有该 tag 时给出可读错误", () => {
+    const { loader } = makeLoader();
+    const parsed = { display: "github:owner/repo#v0.2.0", ref: "v0.2.0" };
+    const msg = (loader as any).enhanceInstallError(
+      new Error("git clone 退出码 128: Remote branch v0.2.0 not found in upstream origin"),
+      parsed,
+      { expectVersion: "0.2.0" },
+    );
+    expect(msg.message).toMatch(/找不到版本 v0\.2\.0/);
+  });
+
   it("git 不可用（没装 git）时自动回退 ZIP 下载", async () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const AdmZip = require("adm-zip");

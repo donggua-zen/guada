@@ -14,7 +14,12 @@ import { PluginManifest, PLUGIN_API_VERSION } from "../types/plugin.types";
 import type { PluginPermission } from "../types/plugin.types";
 import { NlsService } from "../i18n/nls.service";
 import { EventBusService } from "../../../common/events/event-bus.service";
-import { buildCloneCandidates, parsePluginSource, type CloneCandidate } from "./plugin-source";
+import {
+  buildCloneCandidates,
+  parsePluginSource,
+  type CloneCandidate,
+  type ParsedPluginSource,
+} from "./plugin-source";
 import { buildZipCandidates, downloadZipCandidates } from "./plugin-zip";
 import { DataProviderPackPlugin } from "./data-provider-pack.plugin";
 import {
@@ -963,7 +968,7 @@ export class ExternalPluginLoader implements OnModuleInit {
     source: string,
     onLog?: (line: string) => void,
     signal?: AbortSignal,
-    options?: { overwrite?: boolean; useMirror?: boolean },
+    options?: { overwrite?: boolean; useMirror?: boolean; expectVersion?: string },
   ): Promise<{ id: string; dir: string }> {
     const parsed = parsePluginSource(source);
     const userDir = this.userPluginDir();
@@ -1014,6 +1019,15 @@ export class ExternalPluginLoader implements OnModuleInit {
         );
       }
 
+      // 2.5) 版本校验：请求装 vX 就必须拿到 manifest.version === X
+      // （防止 tag 打错位置/写错版本号时悄悄装成别的版本；此刻旧版本还没被移除）
+      const expectVersion = String(options?.expectVersion || "").trim();
+      if (expectVersion && String(manifest?.version || "").trim() !== expectVersion) {
+        throw new Error(
+          `版本校验失败：请求 v${expectVersion}，但 ${parsed.display} 的 manifest.version 是 ${manifest?.version ?? "(缺失)"}`,
+        );
+      }
+
       // 3) 同 id 是否已安装（含旧版按源名命名的目录）
       const existing = await this.findInstalledDir(userDir, pluginId);
       if (existing) {
@@ -1039,8 +1053,32 @@ export class ExternalPluginLoader implements OnModuleInit {
       await fs.promises
         .rm(stagingDir, { recursive: true, force: true })
         .catch(() => undefined);
-      throw err;
+      throw this.enhanceInstallError(err, parsed, options);
     }
+  }
+
+  /**
+   * 把「版本 tag 在仓库里不存在」的底层错误翻成人话。
+   *
+   * 锁版本安装走 `github:owner/repo#v0.2.0`：tag 没打/没推时 git 报
+   * `Remote branch v0.2.0 not found`，ZIP 回退报 `HTTP 404` —— 这两种都应该告诉
+   * 用户「这个版本在仓库里不存在」，而不是让他对着 404 猜。
+   */
+  private enhanceInstallError(
+    err: unknown,
+    parsed: ParsedPluginSource,
+    options?: { expectVersion?: string },
+  ): unknown {
+    const msg = String((err as any)?.message ?? err);
+    const expect = String(options?.expectVersion || "").trim();
+    const ref = parsed.ref || (expect ? `v${expect}` : "");
+    if (!ref) return err;
+    if (/Remote branch .* not found|Couldn't find remote ref|HTTP 404/i.test(msg)) {
+      return new Error(
+        `仓库 ${parsed.display} 中找不到版本 ${ref}（发布时需打 tag ${ref} 并推送）：${msg}`,
+      );
+    }
+    return err;
   }
 
   /** 安装落地后的收尾：记录分发源 → 加载 → 广播 */
@@ -1171,7 +1209,7 @@ export class ExternalPluginLoader implements OnModuleInit {
    */
   async installPluginJob(
     source: string,
-    options?: { overwrite?: boolean; useMirror?: boolean },
+    options?: { overwrite?: boolean; useMirror?: boolean; expectVersion?: string },
   ): Promise<{ jobId: string }> {
     const jobId = this.startInstallJob("install", (append, signal) =>
       this.doInstall(source, append, signal, options),

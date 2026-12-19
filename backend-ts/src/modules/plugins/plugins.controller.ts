@@ -28,6 +28,7 @@ import { normalizeConfigSchema, resolveConfigSchemaNls, withProviderOptions } fr
 import { PluginHttpRegistry } from "./http/plugin-http.registry";
 import { PluginHookRegistry } from "./hooks/plugin-hook.registry";
 import { PluginUpdatesService } from "./market/plugin-updates.service";
+import { PluginMarketService } from "./market/market.service";
 import { TurnReminderRegistry } from "./turn-reminders/turn-reminder.registry";
 import { LocalSlashCommandRegistry } from "../chat/commands/local-slash-command.registry";
 import { SkillRegistry } from "../skills/core/skill-registry.service";
@@ -51,6 +52,9 @@ export class PluginsController {
     /** 更新检查服务（PluginMarketModule 导出；测试环境可省略） */
     @Optional()
     private readonly pluginUpdatesService?: PluginUpdatesService,
+    /** 插件市场服务（市场来源插件的更新要按索引里的 latest 版本走；测试环境可省略） */
+    @Optional()
+    private readonly pluginMarketService?: PluginMarketService,
     /** 供应商包贡献（llm-core 提供；测试环境可省略） */
     @Optional()
     private readonly providerCoordinator?: ProviderContributionCoordinator,
@@ -757,17 +761,24 @@ export class PluginsController {
   }
 
   /**
-   * 更新已安装的外部插件（git 分发）
+   * 更新已安装的外部插件
    * 后台任务：返回 jobId，前端轮询 install-log（与安装同一套进度终端）
+   *
+   * 市场来源的插件由索引决定「最新版本」：解析成 `#v{latest.version}` 再装
+   * （锁版本后 .gd-source 指向旧 tag，跟它走会永远停在旧版）。
+   * 非市场来源（local: / dev / 别的 fork）仍按 .gd-source 重装。
    */
   @Post(":pluginId/update")
   async updatePlugin(
     @Param("pluginId") pluginId: string,
     @Body() body?: { useMirror?: boolean },
   ): Promise<{ jobId: string; source: string }> {
-    return await this.externalLoader.updatePluginJob(pluginId, {
-      useMirror: body?.useMirror !== false,
+    const useMirror = body?.useMirror !== false;
+    const fromMarket = await this.pluginMarketService?.updateFromMarket(pluginId, {
+      useMirror,
     });
+    if (fromMarket) return fromMarket;
+    return await this.externalLoader.updatePluginJob(pluginId, { useMirror });
   }
 
   // ── Plugin Data API: 插件数据自治 ──

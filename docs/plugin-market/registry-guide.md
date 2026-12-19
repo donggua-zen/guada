@@ -35,6 +35,15 @@
 
 安装即浅克隆到用户插件目录,`.gd-source` 记录来源,后续可一键更新。
 
+### 版本锁定（不可变 tag）
+
+索引里的 `source.install` 只存**仓库基地址**（`github:owner/repo`，不带 `#ref`）；客户端安装/更新时按 `latest.version` 解析成 `#v{version}`（如 `github:owner/repo#v1.2.3`），并校验下载到的 `manifest.version` 与请求版本一致。
+
+- 仓库每次发布必须打不可变 tag `v{manifest.version}`（`git tag v1.2.3 && git push origin v1.2.3`），**不重打、不移动**
+- 没有对应 tag 时安装报错「仓库中找不到版本 vX」，不会悄悄装成默认分支最新代码
+- 更新：市场来源的插件由索引的 `latest.version` 决定目标版本（不读本地 `.gd-source` 里的旧 tag）；非市场来源（`local:` / dev / 手动 `#ref`）仍按 `.gd-source` 重装
+- 想装指定版本：在安装框输入 `github:owner/repo#v1.2.3`
+
 `github:` / `gitee:` 源在 git clone 不可用时（本机没装 git、网络不通等）会自动回退到**仓库归档 ZIP 下载**（`https://github.com/{owner}/{repo}/archive/{ref}.zip`，同样走镜像），因此用户不装 git 也能安装。`git:` 自定义地址没有归档直链，仍依赖本机 git。
 
 ## 3. 官网索引 meta.json 格式
@@ -53,8 +62,8 @@
   "screenshots": ["/downloads/plugin-shots/qi-dusk-skin/1.webp"], // 相对路径自动补 BASE_URL
   "source": {
     "type": "github",                      // github | gitee | git
-    "ref": "main",
-    "install": "github:owner/repo#main"    // 客户端一键安装用
+    "ref": "main",                          // 仅作说明；安装按 latest.version → tag v{version}
+    "install": "github:owner/repo"          // 仓库基地址（不带 #ref）
   },
   "repository": "https://github.com/owner/repo",
   "homepage": "https://…",                 // 可选
