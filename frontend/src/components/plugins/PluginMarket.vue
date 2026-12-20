@@ -24,18 +24,18 @@
                 <span class="market-chip-count">{{ tag.count }}</span>
             </button>
             <span class="plugins-filter-row__spacer" />
-            <label class="market-sort">
+            <div class="market-sort">
                 <span class="market-sort__label">{{ t('plugins.market.sortLabel') }}</span>
-                <select
-                    v-model="sortBy"
-                    class="market-sort__select"
-                    :aria-label="t('plugins.market.sortLabel')"
-                    @change="handleSortChange"
-                >
-                    <option value="downloads">{{ t('plugins.market.sortDownloads') }}</option>
-                    <option value="recent">{{ t('plugins.market.sortPublished') }}</option>
-                </select>
-            </label>
+                <div class="market-sort__control">
+                    <GdSelect
+                        v-model="sortBy"
+                        :options="sortOptions"
+                        size="small"
+                        :aria-label="t('plugins.market.sortLabel')"
+                        @change="handleSortChange"
+                    />
+                </div>
+            </div>
         </div>
 
         <!-- 加载中骨架 -->
@@ -254,6 +254,7 @@ import GdButton from '@/components/ui/GdButton.vue'
 import GdTag from '@/components/ui/GdTag.vue'
 import GdCheckbox from '@/components/ui/GdCheckbox.vue'
 import GdDialog from '@/components/ui/GdDialog.vue'
+import GdSelect from '@/components/ui/GdSelect.vue'
 import CardAvatar from '@/components/ui/CardAvatar.vue'
 import PluginListRow from './PluginListRow.vue'
 // 引入视图条组件仅为加载其全局样式块（.plugins-chip / .plugins-skeleton 为非 scoped 共享样式）
@@ -306,6 +307,11 @@ const currentPage = ref(1)
 const selectedTag = ref('')
 /** 排序：默认按热度（安装量）；可选发布时间。与官网 /api/plugin-market/list?sort= 一致 */
 const sortBy = ref('downloads')
+/** 排序下拉项（GdSelect options） */
+const sortOptions = computed(() => [
+    { label: t('plugins.market.sortDownloads'), value: 'downloads' },
+    { label: t('plugins.market.sortPublished'), value: 'recent' },
+])
 const activated = ref(false)
 const loadMoreSentinel = ref<HTMLElement | null>(null)
 /** 重置/筛选后丢弃过期的分页响应 */
@@ -721,19 +727,10 @@ function formatCount(n: number): string {
     color: var(--gd-color-text-gray, #8b8d95);
 }
 
-.market-sort__select {
-    padding: 3px 8px;
-    border: 1px solid var(--gd-color-border, rgba(0, 0, 0, 0.12));
-    border-radius: 6px;
-    background: transparent;
-    color: var(--gd-color-text, inherit);
-    font: inherit;
-    cursor: pointer;
-}
-
-.market-sort__select:focus-visible {
-    outline: 2px solid var(--gd-color-primary, #6366f1);
-    outline-offset: 2px;
+/* GdSelect 基准宽度是 w-full：宽度必须由外层容器决定（不能直接给组件加 w-*，
+   同元素上两个宽度工具类特异性相同，谁生效取决于 Tailwind 产物顺序） */
+.market-sort__control {
+    width: 164px;
 }
 
 .market-load-more {
