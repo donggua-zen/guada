@@ -141,7 +141,40 @@ export interface PluginApi {
   /** 从分发源安装插件（后台任务，返回 jobId，轮询 install-log 看进度）；useMirror：GitHub 源走镜像加速 */
   installPlugin(source: string, useMirror?: boolean): Promise<{ jobId: string }>;
   /** 查询安装任务日志（假终端） */
-  getInstallLog(jobId: string): Promise<{ log: string[]; done: boolean; result?: { success: boolean; id?: string } }>;
+  getInstallLog(jobId: string): Promise<{
+    log: string[];
+    /** 结构化事件（新后端）；旧后端没有时前端回退到 log */
+    events?: Array<{
+      level?: 'info' | 'warn' | 'error' | 'success' | 'progress';
+      text: string;
+      detail?: string;
+    }>;
+    /** 当前安装阶段/源/进度（新后端） */
+    progress?: {
+      stage?: string;
+      code?: string;
+      attempt?: {
+        index: number;
+        total: number;
+        kind: 'git' | 'zip';
+        label: string;
+        viaMirror: boolean;
+        timeoutMs: number;
+      };
+      percent?: number;
+      startedAt?: number;
+      attemptStartedAt?: number;
+      updatedAt?: number;
+    };
+    done: boolean;
+    result?: {
+      success: boolean;
+      id?: string;
+      interrupted?: boolean;
+      cancelled?: boolean;
+      error?: string;
+    };
+  }>;
   /** 取消安装任务 */
   cancelInstall(jobId: string): Promise<{ cancelled: boolean }>;
   /** 卸载插件 */

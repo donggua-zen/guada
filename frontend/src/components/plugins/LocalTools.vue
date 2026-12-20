@@ -38,29 +38,36 @@
       </div>
     </div>
 
-    <!-- 本地视图：安装进度弹窗（输入 source → 假终端进度） -->
-    <GdDialog v-model="installDialogVisible" size="md" :close-on-click-modal="false" destroy-on-close @closed="handleInstallClosed">
-      <template #header>
-        <span>{{ t('plugins.localTools.installTitle') }}</span>
+    <!-- 本地视图：安装进度弹窗（输入 source → 共享进度弹窗） -->
+    <PluginInstallDialog
+      v-model="installVisible"
+      :title="t('plugins.localTools.installTitle')"
+      :status="installStatus"
+      :progress="installProgress"
+      :events="installEvents"
+      :elapsed-seconds="installElapsedSeconds"
+      :idle-seconds="installIdleSeconds"
+      :attempt-elapsed-seconds="installAttemptElapsedSeconds"
+      :error-message="installErrorMessage"
+      :poll-state="installPollState"
+      @retry="beginInstall"
+    >
+      <template #top>
+        <!-- 输入 + 安装按钮（并排） -->
+        <div class="install-row">
+          <GdInput
+            v-model="installSource"
+            :placeholder="t('plugins.localTools.installSourcePlaceholder')"
+            :disabled="installRunning"
+            clearable
+            @keyup.enter="beginInstall"
+          />
+          <GdButton type="primary" :loading="installRunning" @click="beginInstall">{{ t('plugins.localTools.installBtn') }}</GdButton>
+        </div>
+        <div class="text-xs text-gray-400">{{ t('plugins.localTools.installSourceHint') }}</div>
+        <div class="text-xs text-gray-400">{{ t('plugins.localTools.providerPackHint') }}</div>
       </template>
-      <!-- 输入 + 安装按钮（并排） -->
-      <div class="install-row">
-        <GdInput
-          v-model="installSource"
-          :placeholder="t('plugins.localTools.installSourcePlaceholder')"
-          clearable
-          @keyup.enter="beginInstall"
-        />
-        <GdButton type="primary" :loading="installing" @click="beginInstall">{{ t('plugins.localTools.installBtn') }}</GdButton>
-      </div>
-      <!-- 假终端（常驻） -->
-      <div ref="installLogBox" class="install-terminal">
-        <pre class="install-log">{{ installLog || t('plugins.localTools.installWaiting') }}</pre>
-        <span v-if="installing" class="terminal-cursor"></span>
-      </div>
-      <div class="text-xs text-gray-400 mt-2">{{ t('plugins.localTools.installSourceHint') }}</div>
-      <div class="text-xs text-gray-400 mt-1">{{ t('plugins.localTools.providerPackHint') }}</div>
-      <template #footer>
+      <template #footer-leading>
         <!-- 左下角：GitHub 源才显示镜像开关（全局记忆上次选择，缺省勾选） -->
         <div
           v-if="isGithubSource"
@@ -69,14 +76,12 @@
         >
           <GdCheckbox
             v-model="useMirror"
-            :disabled="installing"
+            :disabled="installRunning"
             :label="t('plugins.localTools.useMirror')"
           />
         </div>
-        <GdButton v-if="installing" @click="cancelInstallDialog">{{ t('common.cancel') }}</GdButton>
-        <GdButton v-else @click="installDialogVisible = false">{{ t('common.close') }}</GdButton>
       </template>
-    </GdDialog>
+    </PluginInstallDialog>
 
     <!-- 本地视图：分区行列表（v-show 保留状态） -->
     <div v-show="view === 'installed'" class="plugins-view-fade">
@@ -187,7 +192,7 @@
 
 <script setup lang="ts">
 import { getErrorMessage } from '@/utils/errorMessage'
-import { ref, computed, onMounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import GdButton from '@/components/ui/GdButton.vue';
@@ -204,18 +209,18 @@ import {
   Settings16Regular
 } from '@vicons/fluent'
 import { apiService } from '@/services/ApiService'
-import { pollInstallJob } from '@/services/pluginInstallJob'
+import { usePluginInstallJob } from '@/composables/usePluginInstallJob'
 import { getLocale } from '@/locales'
 import { usePopup } from '@/composables/usePopup'
 import { groupPlugins, isLabHiddenPlugin, isPluginLocked } from '@/utils/pluginGroups'
 import { resolvePluginIconUrl } from '@/utils/pluginIcon'
 import { openInExternalBrowser } from '@/utils/browserUtils'
-import GdDialog from '@/components/ui/GdDialog.vue'
 import CardAvatar from '@/components/ui/CardAvatar.vue'
 import PluginDetailDialog from './PluginDetailDialog.vue'
 import PluginListRow from './PluginListRow.vue'
 import PluginSection from './PluginSection.vue'
 import PluginViewSwitch from './PluginViewSwitch.vue'
+import PluginInstallDialog from './PluginInstallDialog.vue'
 import PluginMarket from './PluginMarket.vue'
 import PluginUpdates from './PluginUpdates.vue'
 import PluginConfigDialog from './PluginConfigDialog.vue'
@@ -238,7 +243,34 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 const updatingTools = ref<Set<string>>(new Set())
 const installSource = ref('')
-const installing = ref(false)
+
+// ── 安装任务状态（共享 composable：进度、耗时、失败原因、取消）──
+const {
+  visible: installVisible,
+  status: installStatus,
+  progress: installProgress,
+  events: installEvents,
+  elapsedSeconds: installElapsedSeconds,
+  idleSeconds: installIdleSeconds,
+  attemptElapsedSeconds: installAttemptElapsedSeconds,
+  errorMessage: installErrorMessage,
+  pollState: installPollState,
+  running: installRunning,
+  start: startInstallJob,
+  openIdle: openInstallDialog,
+} = usePluginInstallJob({
+  onSuccess: () => {
+    installSource.value = ''
+    void loadGlobalTools()
+  },
+  // 后端安装途中重启/失联：结论未知，去列表核对，别报 ❌
+  onInterrupted: () => {
+    void loadGlobalTools()
+  },
+  onLost: () => {
+    void loadGlobalTools()
+  },
+})
 
 // ── 安装镜像开关（GitHub 源）：全局记忆上次选择，缺省勾选 ──
 const { useMirror: useMirrorPref, setUseMirror } = usePluginMirrorPref()
@@ -320,89 +352,18 @@ function handlePluginCommand(command: string, tool: PluginQueryPlugin) {
   if (command === 'uninstall') void handleUninstall(tool.pluginId)
 }
 
-// ── 安装假终端（轮询日志）──
-const installDialogVisible = ref(false)
-const installLog = ref('')
-const installLogBox = ref<HTMLElement | null>(null)
-let installPollCancelled = false
-let activeInstallJobId: string | null = null
-
+// ── 安装进度弹窗（轮询日志由 usePluginInstallJob 统一管理）──
 function startInstallDialog() {
   // 打开弹窗，进入输入阶段（不立即安装）
   installSource.value = ''
-  installLog.value = ''
-  installDialogVisible.value = true
+  openInstallDialog()
 }
 
 function beginInstall() {
   const src = installSource.value.trim()
-  if (!src || installing.value) return
-  void startInstall()
+  if (!src || installRunning.value) return
+  void startInstallJob(() => apiService.installPlugin(src, useMirror.value))
 }
-
-async function startInstall() {
-  installing.value = true
-  installLog.value = ''
-  installPollCancelled = false
-  try {
-    const { jobId } = await apiService.installPlugin(installSource.value.trim(), useMirror.value)
-    activeInstallJobId = jobId
-    // 轮询断了不代表任务死了：连接失联时去本地列表核对，别把装好的报成失败
-    const outcome = await pollInstallJob(jobId, {
-      fetchLog: (id) => apiService.getInstallLog(id),
-      onLog: (text) => {
-        installLog.value = text
-      },
-      isCancelled: () => installPollCancelled,
-    })
-    activeInstallJobId = null
-    installing.value = false
-    if (outcome.kind === 'cancelled') return
-    if (outcome.kind === 'done') {
-      if (outcome.success) {
-        installLog.value += `\n\n✅ ${t('plugins.localTools.installSuccessLog')}`
-        installSource.value = ''
-        await loadGlobalTools()
-      } else if (outcome.interrupted) {
-        // 后端安装途中重启：结论未知，去列表核对，别报 ❌
-        await loadGlobalTools()
-        installLog.value += `\n\n⚠️ ${t('plugins.localTools.installLostLog')}`
-      } else {
-        installLog.value += `\n\n❌ ${t('plugins.localTools.installFailedLog')}`
-      }
-      return
-    }
-    await loadGlobalTools()
-    installLog.value += `\n\n⚠️ ${t('plugins.localTools.installLostLog')}`
-  } catch (err) {
-    installLog.value += '\n❌ ' + (getErrorMessage(err))
-    installing.value = false
-  }
-}
-
-function cancelInstallDialog() {
-  if (activeInstallJobId) {
-    apiService.cancelInstall(activeInstallJobId).catch(() => {})
-  }
-  installPollCancelled = true
-  activeInstallJobId = null
-  installing.value = false
-  // 取消 = 终止本次安装并关闭弹窗（只停轮询不关窗，按钮看起来没反应）
-  installDialogVisible.value = false
-}
-
-function handleInstallClosed() {
-  cancelInstallDialog()
-}
-
-// 自动滚动假终端到底部
-watch(installLog, () => {
-  nextTick(() => {
-    if (installLogBox.value) {
-      installLogBox.value.scrollTop = installLogBox.value.scrollHeight
-    }
-  })
-})
 
 async function loadGlobalTools() {
   loading.value = true
@@ -527,34 +488,6 @@ onMounted(() => {
 
 <style scoped>
 .install-row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
-.install-terminal {
-  background-color: #0d1117;
-  color: #c9d1d9;
-  border-radius: 8px;
-  padding: 12px;
-  min-height: 220px;
-  max-height: 320px;
-  overflow-y: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.5;
-}
-.install-log {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.terminal-cursor {
-  display: inline-block;
-  width: 7px;
-  height: 14px;
-  background: #58a6ff;
-  animation: blink 1s step-end infinite;
-  vertical-align: text-bottom;
-}
-@keyframes blink {
-  50% { opacity: 0; }
-}
 /* 折叠态图标行：只露图标，hover 给一点底托反馈，点击进详情 */
 .plugin-collapsed-icon {
   display: flex;

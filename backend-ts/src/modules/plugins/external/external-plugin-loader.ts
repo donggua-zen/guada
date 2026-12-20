@@ -35,6 +35,86 @@ export interface InstallJobResult {
   success: boolean;
   id?: string;
   interrupted?: boolean;
+  cancelled?: boolean;
+  /** 失败原因（面向用户的一句话） */
+  error?: string;
+}
+
+export type InstallJobEventLevel = "info" | "warn" | "error" | "success" | "progress";
+
+export interface InstallJobEvent {
+  level: InstallJobEventLevel;
+  text: string;
+  /** 原始技术输出（git stderr 等），前端默认折叠，仅排查时展开 */
+  detail?: string;
+}
+
+export type InstallJobStage =
+  | "preparing"
+  | "downloading"
+  | "verifying"
+  | "installing"
+  | "success"
+  | "failed"
+  | "cancelled";
+
+export interface InstallJobAttempt {
+  /** 1-based */
+  index: number;
+  total: number;
+  kind: "git" | "zip";
+  label: string;
+  viaMirror: boolean;
+  timeoutMs: number;
+}
+
+export interface InstallJobProgress {
+  stage: InstallJobStage;
+  /** 稳定的状态码，前端据此做 i18n 主状态文案 */
+  code: string;
+  attempt?: InstallJobAttempt;
+  percent?: number;
+  startedAt: number;
+  attemptStartedAt?: number;
+  updatedAt: number;
+}
+
+export interface InstallJobReporter {
+  log: (line: string, level?: InstallJobEventLevel, detail?: string) => void;
+  progress: (patch: Partial<InstallJobProgress>) => void;
+}
+
+/** 旧快照没有 events 字段时，按文案前缀恢复日志级别 */
+function classifyInstallLogLevel(line: string): InstallJobEventLevel {
+  if (/^\s*❌/.test(line)) return "error";
+  if (/^\s*✅|\[done\]/.test(line)) return "success";
+  if (/^\s*(⚠️|⛔)|^\[warn\]/.test(line)) return "warn";
+  return "info";
+}
+
+/** 对用户展示的失败原因摘要（原始 git 输出在 detail 里） */
+function summarizeGitError(err: any): string {
+  const message = String(err?.message || err || "");
+  const detail = String(err?.detail || "");
+  const text = `${message}\n${detail}`;
+  if (/aborted/i.test(message)) return "已取消";
+  if (/未检测到 git/.test(message)) return message;
+  if (/克隆超时/.test(message)) return message;
+  if (/lowSpeed|operation too slow|speed/i.test(text)) return "连接过慢，已超时";
+  if (/Remote branch .* not found|Couldn't find remote ref/i.test(text)) {
+    return "仓库中找不到指定分支或版本";
+  }
+  if (/Repository not found|Authentication failed|could not read Username/i.test(text)) {
+    return "仓库不存在或无权限访问";
+  }
+  if (
+    /Could not resolve host|Failed to connect|Connection timed out|Connection refused|unable to access/i.test(
+      text,
+    )
+  ) {
+    return "无法连接下载源";
+  }
+  return message || "下载失败";
 }
 
 /** 单次克隆尝试的硬超时（镜像可能半死不活，必须能主动放弃换下一档） */
@@ -60,6 +140,26 @@ function mirrorCloneEnv(): NodeJS.ProcessEnv {
     delete env[key];
   }
   return env;
+}
+
+/** 去掉 git 输出里的 ANSI 颜色/光标控制序列 */
+function stripAnsi(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "");
+}
+
+/**
+ * 从 git clone --progress 的输出行解析百分比。
+ * 例：`Receiving objects:  45% (123/270), 1.2 MiB | 500 KiB/s`
+ */
+function parseGitProgressPercent(line: string): number | null {
+  if (!/(Receiving objects|Resolving deltas|Compressing objects|Counting objects|Writing objects|Enumerating objects)/i.test(line)) {
+    return null;
+  }
+  const m = line.match(/:\s*(\d{1,3})%/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : null;
 }
 
 interface ExternalManifest {
@@ -149,6 +249,8 @@ export class ExternalPluginLoader implements OnModuleInit {
     string,
     {
       log: string[];
+      events: InstallJobEvent[];
+      progress: InstallJobProgress;
       done: boolean;
       result?: InstallJobResult;
       controller?: AbortController;
@@ -192,7 +294,14 @@ export class ExternalPluginLoader implements OnModuleInit {
   /** 写快照；节流（默认 400ms），任务结束时强制写 */
   private persistInstallJob(
     jobId: string,
-    job: { log: string[]; done: boolean; result?: InstallJobResult; noticeAdded?: boolean },
+    job: {
+      log: string[];
+      events?: InstallJobEvent[];
+      progress?: InstallJobProgress;
+      done: boolean;
+      result?: InstallJobResult;
+      noticeAdded?: boolean;
+    },
     force = false,
   ): void {
     const now = Date.now();
@@ -213,6 +322,8 @@ export class ExternalPluginLoader implements OnModuleInit {
 
   private readPersistedInstallJob(jobId: string): {
     log: string[];
+    events?: InstallJobEvent[];
+    progress?: InstallJobProgress;
     done: boolean;
     result?: InstallJobResult;
     noticeAdded?: boolean;
@@ -222,6 +333,11 @@ export class ExternalPluginLoader implements OnModuleInit {
       const data = JSON.parse(raw);
       return {
         log: Array.isArray(data?.log) ? data.log : [],
+        events: Array.isArray(data?.events) ? data.events : undefined,
+        progress:
+          data?.progress && typeof data.progress === "object"
+            ? data.progress
+            : undefined,
         done: data?.done === true,
         result: data?.result,
         noticeAdded: data?.noticeAdded === true,
@@ -1003,11 +1119,33 @@ export class ExternalPluginLoader implements OnModuleInit {
     source: string,
     onLog?: (line: string) => void,
     signal?: AbortSignal,
-    options?: { overwrite?: boolean; useMirror?: boolean; expectVersion?: string },
+    options?: {
+      overwrite?: boolean;
+      useMirror?: boolean;
+      expectVersion?: string;
+      reporter?: InstallJobReporter;
+    },
   ): Promise<{ id: string; dir: string }> {
     const parsed = parsePluginSource(source);
     const userDir = this.userPluginDir();
-    const push = (line: string) => onLog?.(line);
+    const push = (
+      line: string,
+      level: InstallJobEventLevel = "info",
+      detail?: string,
+    ) => {
+      if (options?.reporter) options.reporter.log(line, level, detail);
+      else onLog?.(line);
+    };
+    const setProgress = (patch: Partial<InstallJobProgress>) => {
+      options?.reporter?.progress(patch);
+    };
+    setProgress({
+      stage: "preparing",
+      code: "preparing",
+      attempt: undefined,
+      attemptStartedAt: undefined,
+      percent: undefined,
+    });
     const stagingDir = path.join(
       userDir,
       `.staging-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -1019,6 +1157,7 @@ export class ExternalPluginLoader implements OnModuleInit {
         if (!fs.existsSync(parsed.localPath)) {
           throw new Error(`本地插件路径不存在: ${parsed.localPath}`);
         }
+        setProgress({ stage: "downloading", code: "copy_local" });
         push(`[local] 复制本地插件: ${parsed.localPath}`);
         await fs.promises.cp(parsed.localPath, stagingDir, { recursive: true });
       } else {
@@ -1030,20 +1169,61 @@ export class ExternalPluginLoader implements OnModuleInit {
           push(`[git] 加速源: ${candidates.filter((c) => c.viaMirror).map((c) => c.label).join(" → ")}（失败自动回退直连）`);
         }
         try {
-          await this.gitClone(candidates, parsed.ref, stagingDir, push, signal);
+          await this.gitClone(
+            candidates,
+            parsed.ref,
+            stagingDir,
+            push,
+            signal,
+            setProgress,
+          );
           push(`[git] 下载完成`);
         } catch (err: any) {
           if (signal?.aborted) throw err;
           // git 克隆失败（常见：本机没装 git → ENOENT）→ 改用仓库归档 ZIP，不需要 git
           const zipCandidates = buildZipCandidates(parsed, useMirror);
           if (zipCandidates.length === 0) throw err;
-          const reason = String(err?.message || err);
-          push(`[git] 不可用（${reason}），改用 ZIP 下载`);
+          const reason = summarizeGitError(err);
+          push(`[git] 不可用（${reason}），改用 ZIP 下载`, "warn");
           await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
-          await downloadZipCandidates(zipCandidates, stagingDir, { onLog: push, signal });
+          setProgress({
+            stage: "downloading",
+            code: "fallback_zip",
+            attempt: undefined,
+            attemptStartedAt: undefined,
+            percent: undefined,
+          });
+          await downloadZipCandidates(zipCandidates, stagingDir, {
+            onLog: push,
+            signal,
+            onAttempt: (attempt) => {
+              setProgress({
+                stage: "downloading",
+                code: "trying_source",
+                attempt: {
+                  index: attempt.index,
+                  total: attempt.total,
+                  kind: "zip",
+                  label: attempt.label,
+                  viaMirror: attempt.viaMirror,
+                  timeoutMs: attempt.timeoutMs,
+                },
+                attemptStartedAt: Date.now(),
+                percent: undefined,
+              });
+            },
+          });
           push(`[zip] 下载完成`);
         }
       }
+
+      setProgress({
+        stage: "verifying",
+        code: "verifying",
+        attempt: undefined,
+        attemptStartedAt: undefined,
+        percent: undefined,
+      });
 
       // 2) 读 manifest 决定最终目录名（id 必须在暂存阶段就确定）
       const manifest = this.readManifest(stagingDir);
@@ -1062,6 +1242,8 @@ export class ExternalPluginLoader implements OnModuleInit {
           `版本校验失败：请求 v${expectVersion}，但 ${parsed.display} 的 manifest.version 是 ${manifest?.version ?? "(缺失)"}`,
         );
       }
+
+      setProgress({ stage: "installing", code: "installing" });
 
       // 3) 同 id 是否已安装（含旧版按源名命名的目录）
       const existing = await this.findInstalledDir(userDir, pluginId);
@@ -1082,7 +1264,14 @@ export class ExternalPluginLoader implements OnModuleInit {
       const targetDir = path.join(userDir, pluginId);
       await fs.promises.rename(stagingDir, targetDir);
 
-      await this.finalizeInstall(targetDir, source, pluginId, manifest, push);
+      await this.finalizeInstall(
+        targetDir,
+        source,
+        pluginId,
+        manifest,
+        push,
+        setProgress,
+      );
       return { id: pluginId, dir: targetDir };
     } catch (err) {
       await fs.promises
@@ -1105,13 +1294,17 @@ export class ExternalPluginLoader implements OnModuleInit {
     options?: { expectVersion?: string },
   ): unknown {
     const msg = String((err as any)?.message ?? err);
+    const detail = String((err as any)?.detail ?? "");
+    const text = `${msg}\n${detail}`;
     const expect = String(options?.expectVersion || "").trim();
     const ref = parsed.ref || (expect ? `v${expect}` : "");
     if (!ref) return err;
-    if (/Remote branch .* not found|Couldn't find remote ref|HTTP 404/i.test(msg)) {
-      return new Error(
-        `仓库 ${parsed.display} 中找不到版本 ${ref}（发布时需打 tag ${ref} 并推送）：${msg}`,
+    if (/Remote branch .* not found|Couldn't find remote ref|HTTP 404/i.test(text)) {
+      const enhanced = new Error(
+        `仓库 ${parsed.display} 中找不到版本 ${ref}（发布时需打 tag ${ref} 并推送）`,
       );
+      (enhanced as any).detail = detail || msg;
+      return enhanced;
     }
     return err;
   }
@@ -1122,7 +1315,12 @@ export class ExternalPluginLoader implements OnModuleInit {
     source: string,
     pluginId: string,
     manifest: ExternalManifest | null,
-    push: (line: string) => void,
+    push: (
+      line: string,
+      level?: InstallJobEventLevel,
+      detail?: string,
+    ) => void,
+    setProgress?: (patch: Partial<InstallJobProgress>) => void,
   ): Promise<void> {
     // 记录分发源（供 update/溯源）
     try {
@@ -1133,11 +1331,12 @@ export class ExternalPluginLoader implements OnModuleInit {
 
     const isProviderPack = !!manifest?.provides;
     if (isProviderPack) {
-      push(`[info] 供应商包：安装后可在 设置 → 模型供应商 中添加`);
+      push(`[info] 供应商包：安装后可在 设置 → 模型供应商 中添加`, "info");
       if (manifest?.main || manifest?.provides?.providerAdapters) {
-        push(`[warn] 该包包含代码适配器，将在后端主进程内执行`);
+        push(`[warn] 该包包含代码适配器，将在后端主进程内执行`, "warn");
       }
     }
+    setProgress?.({ stage: "installing", code: "loading_plugin" });
     push(`[load] 加载插件 ${pluginId} …`);
     await this.loadExternalPlugin(targetDir, "user");
     this.eventBus.emit("plugins.changed", { pluginId, action: "installed" });
@@ -1146,6 +1345,7 @@ export class ExternalPluginLoader implements OnModuleInit {
       isProviderPack
         ? `[done] 供应商包已安装: ${pluginId}`
         : `[done] 插件已安装: ${pluginId}`,
+      "success",
     );
   }
 
@@ -1202,35 +1402,98 @@ export class ExternalPluginLoader implements OnModuleInit {
   private startInstallJob(
     kind: "install" | "update",
     run: (
-      append: (line: string) => void,
+      append: (
+        line: string,
+        level?: InstallJobEventLevel,
+        detail?: string,
+      ) => void,
       signal: AbortSignal,
+      reporter: InstallJobReporter,
     ) => Promise<{ id: string; dir: string }>,
   ): string {
     const jobId = `plugin-${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const startedAt = Date.now();
     const job: {
       log: string[];
+      events: InstallJobEvent[];
+      progress: InstallJobProgress;
       done: boolean;
       result?: InstallJobResult;
       controller?: AbortController;
-    } = { log: [], done: false };
+    } = {
+      log: [],
+      events: [],
+      progress: {
+        stage: "preparing",
+        code: "preparing",
+        startedAt,
+        updatedAt: startedAt,
+      },
+      done: false,
+    };
     const controller = new AbortController();
     job.controller = controller;
     this.installJobs.set(jobId, job);
     this.persistInstallJob(jobId, job, true);
 
-    const append = (line: string) => {
+    const append = (
+      line: string,
+      level: InstallJobEventLevel = "info",
+      detail?: string,
+    ) => {
       job.log.push(line);
+      const event: InstallJobEvent = detail
+        ? { level, text: line, detail }
+        : { level, text: line };
+      job.events.push(event);
       this.persistInstallJob(jobId, job);
+    };
+    const reporter: InstallJobReporter = {
+      log: append,
+      progress: (patch) => {
+        job.progress = {
+          ...job.progress,
+          ...patch,
+          updatedAt: Date.now(),
+        };
+        this.persistInstallJob(jobId, job);
+      },
     };
 
     void (async () => {
       try {
-        const res = await run(append, controller.signal);
+        const res = await run(append, controller.signal, reporter);
+        if (job.done || controller.signal.aborted) return;
+        job.progress = {
+          ...job.progress,
+          stage: "success",
+          code: "success",
+          attempt: undefined,
+          attemptStartedAt: undefined,
+          percent: undefined,
+          updatedAt: Date.now(),
+        };
         job.result = { success: true, id: res.id };
         job.done = true;
       } catch (err: any) {
-        append(`❌ ${kind === "update" ? "更新" : "安装"}失败: ${err?.message || err}`);
-        job.result = { success: false };
+        // 已取消的 job 由 cancelInstall 收尾，不要把取消写成「安装失败」
+        if (job.done || controller.signal.aborted) {
+          job.done = true;
+          return;
+        }
+        const message = String(err?.message || err || "未知错误");
+        append(
+          `❌ ${kind === "update" ? "更新" : "安装"}失败: ${message}`,
+          "error",
+          err?.detail,
+        );
+        job.progress = {
+          ...job.progress,
+          stage: "failed",
+          code: "failed",
+          updatedAt: Date.now(),
+        };
+        job.result = { success: false, error: message };
         job.done = true;
       }
       this.persistInstallJob(jobId, job, true);
@@ -1246,8 +1509,8 @@ export class ExternalPluginLoader implements OnModuleInit {
     source: string,
     options?: { overwrite?: boolean; useMirror?: boolean; expectVersion?: string },
   ): Promise<{ jobId: string }> {
-    const jobId = this.startInstallJob("install", (append, signal) =>
-      this.doInstall(source, append, signal, options),
+    const jobId = this.startInstallJob("install", (append, signal, reporter) =>
+      this.doInstall(source, append, signal, { ...options, reporter }),
     );
     return { jobId };
   }
@@ -1261,42 +1524,111 @@ export class ExternalPluginLoader implements OnModuleInit {
    */
   async getInstallLog(jobId: string): Promise<{
     log: string[];
+    events: InstallJobEvent[];
+    progress: InstallJobProgress;
     done: boolean;
     result?: InstallJobResult;
   } | null> {
     const job = this.installJobs.get(jobId);
     if (job) {
-      return { log: job.log, done: job.done, result: job.result };
+      return {
+        log: job.log,
+        events: job.events,
+        progress: job.progress,
+        done: job.done,
+        result: job.result,
+      };
     }
 
     const persisted = this.readPersistedInstallJob(jobId);
     if (!persisted) return null;
 
+    const fallbackStartedAt =
+      typeof persisted.progress?.startedAt === "number"
+        ? persisted.progress.startedAt
+        : Date.now();
+    const fallbackProgress: InstallJobProgress = persisted.progress ?? {
+      stage: persisted.done ? (persisted.result?.success ? "success" : "failed") : "failed",
+      code: persisted.done
+        ? persisted.result?.success
+          ? "success"
+          : "failed"
+        : "interrupted",
+      startedAt: fallbackStartedAt,
+      updatedAt: Date.now(),
+    };
+    const persistedEvents: InstallJobEvent[] =
+      persisted.events && persisted.events.length > 0
+        ? persisted.events
+        : persisted.log.map((text) => ({
+            level: classifyInstallLogLevel(text),
+            text,
+          }));
+
     if (persisted.done) {
       if (!persisted.noticeAdded) {
-        persisted.log.push("（后端重启过，以上为重启前的安装日志）");
+        const notice = "（后端重启过，以上为重启前的安装日志）";
+        persisted.log.push(notice);
+        persisted.events = [...persistedEvents, { level: "warn", text: notice }];
         persisted.noticeAdded = true;
         this.persistInstallJob(jobId, persisted, true);
       }
-      return { log: persisted.log, done: true, result: persisted.result };
+      return {
+        log: persisted.log,
+        events: persisted.events ?? persistedEvents,
+        progress: fallbackProgress,
+        done: true,
+        result: persisted.result,
+      };
     }
 
     // 未完成 + 不在内存 = 上一个进程没来得及收尾
+    const interruptedLine =
+      "⚠️ 后端在安装过程中重启，任务已中断（插件可能已经装好，请刷新插件列表确认）";
     persisted.done = true;
     persisted.noticeAdded = true;
     persisted.result = { success: false, interrupted: true };
-    persisted.log.push("⚠️ 后端在安装过程中重启，任务已中断（插件可能已经装好，请刷新插件列表确认）");
+    persisted.log.push(interruptedLine);
+    persisted.events = [
+      ...persistedEvents,
+      { level: "warn", text: interruptedLine },
+    ];
+    persisted.progress = {
+      ...fallbackProgress,
+      stage: "failed",
+      code: "interrupted",
+      attempt: undefined,
+      updatedAt: Date.now(),
+    };
     this.persistInstallJob(jobId, persisted, true);
-    return { log: persisted.log, done: true, result: persisted.result };
+    return {
+      log: persisted.log,
+      events: persisted.events,
+      progress: persisted.progress,
+      done: true,
+      result: persisted.result,
+    };
   }
 
   /** 取消安装任务（窗口关闭/组件卸载时调用） */
   async cancelInstall(jobId: string): Promise<{ cancelled: boolean }> {
     const job = this.installJobs.get(jobId);
     if (!job || job.done) return { cancelled: false };
-    job.controller?.abort();
-    job.log.push("⛔ 已取消安装");
+    // 先落 done 再 abort：避免 abort 触发的 catch 把状态改写成「安装失败」
     job.done = true;
+    job.result = { success: false, cancelled: true };
+    job.progress = {
+      ...job.progress,
+      stage: "cancelled",
+      code: "cancelled",
+      attempt: undefined,
+      percent: undefined,
+      updatedAt: Date.now(),
+    };
+    job.log.push("⛔ 已取消安装");
+    job.events.push({ level: "warn", text: "⛔ 已取消安装" });
+    this.persistInstallJob(jobId, job, true);
+    job.controller?.abort();
     return { cancelled: true };
   }
 
@@ -1322,10 +1654,11 @@ export class ExternalPluginLoader implements OnModuleInit {
       throw new Error(`${pluginId} 无分发源记录，无法更新（仅 git 安装的插件可更新）`);
     }
 
-    const jobId = this.startInstallJob("update", (append, signal) =>
+    const jobId = this.startInstallJob("update", (append, signal, reporter) =>
       this.doInstall(source, append, signal, {
         overwrite: true,
         useMirror: options?.useMirror,
+        reporter,
       }),
     );
     return { jobId, source };
@@ -1333,44 +1666,87 @@ export class ExternalPluginLoader implements OnModuleInit {
 
   /**
    * git 浅克隆，支持分支/tag/commit
-   * onLog 实时推送 git 输出（进度条等），signal 可中止
    *
    * candidates 按优先级排列（镜像 → 直连兜底）：逐个尝试，前一个失败先清掉
-   * 半成品目录再换下一个。全部失败才抛最后一档的错误（通常是最有信息量的那条）。
+   * 半成品目录再换下一个。每次尝试通过 reporter.progress 汇报当前源与进度，
+   * 失败原因只输出一行摘要，原始 git 输出放进 detail 供前端折叠查看。
    */
   private async gitClone(
     candidates: CloneCandidate[],
     ref: string | undefined,
     dir: string,
-    onLog?: (line: string) => void,
+    onLog?: (
+      line: string,
+      level?: InstallJobEventLevel,
+      detail?: string,
+    ) => void,
     signal?: AbortSignal,
+    onProgress?: (patch: Partial<InstallJobProgress>) => void,
   ): Promise<void> {
     let lastError: unknown;
     const failures: string[] = [];
-    for (let i = 0; i < candidates.length; i += 1) {
+    const details: string[] = [];
+    const total = candidates.length;
+    for (let i = 0; i < total; i += 1) {
       if (signal?.aborted) throw new Error("aborted");
       const cand = candidates[i];
       if (i > 0) {
         // 失败尝试可能留下半成品（.git 破损），不清掉下一次 clone 会因目录非空失败
         await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-        onLog?.(`[warn] ${candidates[i - 1].label} 不可用，切换下载源: ${cand.label}`);
       }
+      const attemptStartedAt = Date.now();
+      onProgress?.({
+        stage: "downloading",
+        code: "trying_source",
+        attempt: {
+          index: i + 1,
+          total,
+          kind: "git",
+          label: cand.label,
+          viaMirror: cand.viaMirror,
+          timeoutMs: CLONE_ATTEMPT_TIMEOUT_MS,
+        },
+        attemptStartedAt,
+        percent: undefined,
+      });
+      onLog?.(
+        cand.viaMirror
+          ? `[git] 正在通过镜像 ${cand.label} 下载（${i + 1}/${total}）…`
+          : `[git] 正在直连 ${cand.label} 下载（${i + 1}/${total}）…`,
+        "info",
+      );
       try {
-        await this.cloneOnce(cand, ref, dir, onLog, signal);
-        if (cand.viaMirror) onLog?.(`[git] 经镜像下载: ${cand.label}`);
+        await this.cloneOnce(cand, ref, dir, signal, (percent) => {
+          onProgress?.({ percent });
+        });
+        if (cand.viaMirror) {
+          onLog?.(`[git] 经镜像下载成功: ${cand.label}`, "success");
+        }
         return;
       } catch (err: any) {
         if (signal?.aborted) throw new Error("aborted");
         // git 可执行文件不存在：换镜像/直连也一样，直接抛给上层（会回退 ZIP 下载）
         if (err?.code === "ENOENT") throw err;
         lastError = err;
-        onLog?.(`[warn] ${cand.label} 失败: ${err?.message || err}`);
-        failures.push(`${cand.label}（${err?.message || err}）`);
+        const summary = summarizeGitError(err);
+        const detail = String(err?.detail || err?.message || err || "");
+        failures.push(`${cand.label}（${summary}）`);
+        details.push(`[${cand.label}]\n${detail}`);
+        const next = candidates[i + 1];
+        onLog?.(
+          next
+            ? `[warn] ${cand.label} 不可用（${summary}），切换下载源: ${next.label}（${i + 2}/${total}）`
+            : `[warn] ${cand.label} 不可用（${summary}）`,
+          "warn",
+          detail,
+        );
       }
     }
-    // 全部源都失败时把每一档的结果汇总，避免只剩一句「退出码 128」看不出是镜像还是直连挂了
+    // 全部源都失败时只给一行摘要，每一档的原始输出挂在 detail 上
     if (failures.length > 0) {
-      throw new Error(`所有下载源均失败：${failures.join("；")}`);
+      const error = new Error(`所有下载源均失败：${failures.join("；")}`);
+      (error as any).detail = details.join("\n\n");
+      throw error;
     }
     throw lastError instanceof Error ? lastError : new Error("git clone 失败");
   }
@@ -1392,8 +1768,8 @@ export class ExternalPluginLoader implements OnModuleInit {
     candidate: CloneCandidate,
     ref: string | undefined,
     dir: string,
-    onLog?: (line: string) => void,
     signal?: AbortSignal,
+    onProgress?: (percent: number) => void,
   ): Promise<void> {
     return new Promise((resolve, reject) => {
       const args = [
@@ -1406,7 +1782,7 @@ export class ExternalPluginLoader implements OnModuleInit {
         // 空值 = 不用代理；同时清掉 env 里的 *_proxy，两端都堵死才真的直连
         args.push("-c", "http.proxy=", "-c", "https.proxy=");
       }
-      args.push("clone", "--depth", "1", "--single-branch");
+      args.push("clone", "--depth", "1", "--single-branch", "--progress");
       if (ref) {
         args.push("-b", ref);
       }
@@ -1418,6 +1794,16 @@ export class ExternalPluginLoader implements OnModuleInit {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let onAbort: () => void = () => undefined;
+      const detailLines: string[] = [];
+      const recordDetail = (line: string) => {
+        if (!line) return;
+        detailLines.push(line);
+        if (detailLines.length > 80) detailLines.shift();
+      };
+      const withDetail = (err: Error & { code?: string }) => {
+        if (detailLines.length > 0) (err as any).detail = detailLines.join("\n");
+        return err;
+      };
       const finish = (fn: () => void) => {
         if (settled) return;
         settled = true;
@@ -1428,12 +1814,18 @@ export class ExternalPluginLoader implements OnModuleInit {
       // 取消安装：立刻 kill git，而不是等它把整包拉完（否则「取消」看起来没反应）
       onAbort = () => {
         child.kill();
-        finish(() => reject(new Error("aborted")));
+        finish(() => reject(withDetail(new Error("aborted"))));
       };
       timer = setTimeout(() => {
         // Windows 上 git 会 fork git-remote-https 子进程，kill 父进程即可让管道断开
         child.kill();
-        finish(() => reject(new Error(`克隆超时（${Math.round(CLONE_ATTEMPT_TIMEOUT_MS / 1000)}s）`)));
+        finish(() =>
+          reject(
+            withDetail(
+              new Error(`克隆超时（${Math.round(CLONE_ATTEMPT_TIMEOUT_MS / 1000)}s）`),
+            ),
+          ),
+        );
       }, CLONE_ATTEMPT_TIMEOUT_MS);
       if (signal) {
         if (signal.aborted) {
@@ -1442,27 +1834,39 @@ export class ExternalPluginLoader implements OnModuleInit {
         }
         signal.addEventListener("abort", onAbort, { once: true });
       }
-      const push = (d: Buffer) => {
-        const s = d.toString().trim();
-        if (s) onLog?.(s);
+      const handleChunk = (d: Buffer) => {
+        // git 的进度条用 \r 刷新，不带 --progress 时非 TTY 几乎没有输出；
+        // 这里按 \r / \n 拆行，进度行转成 percent 事件，原始错误行只进 detail 缓冲。
+        for (const rawLine of d.toString().split(/[\r\n]+/)) {
+          const line = stripAnsi(rawLine).trim();
+          if (!line) continue;
+          const percent = parseGitProgressPercent(line);
+          if (percent !== null) {
+            onProgress?.(percent);
+            continue;
+          }
+          recordDetail(line);
+        }
       };
-      child.stdout?.on("data", push);
-      child.stderr?.on("data", push); // git 进度/错误走 stderr
+      child.stdout?.on("data", handleChunk);
+      child.stderr?.on("data", handleChunk); // git 进度/错误走 stderr
       child.on("error", (e: NodeJS.ErrnoException) =>
         finish(() =>
           reject(
-            e?.code === "ENOENT"
-              ? Object.assign(new Error("未检测到 git（未安装或不在 PATH 中）"), {
-                  code: "ENOENT",
-                })
-              : e,
+            withDetail(
+              e?.code === "ENOENT"
+                ? Object.assign(new Error("未检测到 git（未安装或不在 PATH 中）"), {
+                    code: "ENOENT",
+                  })
+                : e,
+            ),
           ),
         ),
       );
       child.on("close", (code) => {
         if (signal?.aborted) return finish(() => reject(new Error("aborted")));
         if (code === 0) finish(resolve);
-        else finish(() => reject(new Error(`git clone 退出码 ${code}`)));
+        else finish(() => reject(withDetail(new Error(`git clone 退出码 ${code}`))));
       });
     });
   }

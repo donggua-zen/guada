@@ -475,6 +475,26 @@ describe("ExternalPluginLoader (install dir naming)", () => {
     expect(fs.existsSync(path.join(userDir, "demo", "manifest.json"))).toBe(true);
   });
 
+  it("后台安装任务返回结构化进度/事件，完成后阶段为 success", async () => {
+    const src = writeSource("guada-plugin-demo", { id: "demo" });
+    const { loader } = makeLoader();
+
+    const { jobId } = await (loader as any).installPluginJob(`local:${src}`);
+    let state: any = null;
+    for (let i = 0; i < 100; i += 1) {
+      state = await (loader as any).getInstallLog(jobId);
+      if (state?.done) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(state?.done).toBe(true);
+    expect(state?.result?.success).toBe(true);
+    expect(state?.progress?.stage).toBe("success");
+    expect(Array.isArray(state?.events)).toBe(true);
+    expect(
+      state.events.some((e: any) => e.level === "success" && /插件已安装/.test(e.text)),
+    ).toBe(true);
+  });
+
   it("仓库里没有该 tag 时给出可读错误", () => {
     const { loader } = makeLoader();
     const parsed = { display: "github:owner/repo#v0.2.0", ref: "v0.2.0" };

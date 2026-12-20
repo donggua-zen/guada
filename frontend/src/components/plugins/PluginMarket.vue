@@ -238,20 +238,20 @@
             </template>
         </GdDialog>
 
-        <!-- 安装进度弹窗（复用假终端交互，与 LocalTools 一致） -->
-        <GdDialog v-model="installDialogVisible" size="md" :close-on-click-modal="false" destroy-on-close @closed="cancelInstallPoll">
-            <template #header>
-                <span>{{ t('plugins.market.installingTitle') }}</span>
-            </template>
-            <div ref="installLogBox" class="market-install-terminal">
-                <pre class="market-install-log">{{ installLog || t('plugins.localTools.installWaiting') }}</pre>
-                <span v-if="installDialogActive" class="terminal-cursor"></span>
-            </div>
-            <template #footer>
-                <GdButton v-if="installDialogActive" @click="cancelInstallPoll">{{ t('common.cancel') }}</GdButton>
-                <GdButton v-else @click="installDialogVisible = false">{{ t('common.close') }}</GdButton>
-            </template>
-        </GdDialog>
+        <!-- 安装进度弹窗（共享进度组件，状态/滚动/文案与 LocalTools 一致） -->
+        <PluginInstallDialog
+            v-model="installVisible"
+            :title="t('plugins.market.installingTitle')"
+            :status="installStatus"
+            :progress="installProgress"
+            :events="installEvents"
+            :elapsed-seconds="installElapsedSeconds"
+            :idle-seconds="installIdleSeconds"
+            :attempt-elapsed-seconds="installAttemptElapsedSeconds"
+            :error-message="installErrorMessage"
+            :poll-state="installPollState"
+            @retry="retryInstall"
+        />
     </div>
 </template>
 
@@ -266,11 +266,12 @@ import GdDialog from '@/components/ui/GdDialog.vue'
 import GdSelect from '@/components/ui/GdSelect.vue'
 import CardAvatar from '@/components/ui/CardAvatar.vue'
 import PluginListRow from './PluginListRow.vue'
+import PluginInstallDialog from './PluginInstallDialog.vue'
 // 引入视图条组件仅为加载其全局样式块（.plugins-chip / .plugins-skeleton 为非 scoped 共享样式）
 import PluginViewSwitch from './PluginViewSwitch.vue'
 import { toast } from '@/components/ui/toastService'
 import { apiService } from '@/services/ApiService'
-import { pollInstallJob } from '@/services/pluginInstallJob'
+import { usePluginInstallJob } from '@/composables/usePluginInstallJob'
 import { getErrorMessage } from '@/utils/errorMessage'
 import { writeTextToClipboard } from '@/utils/clipboard'
 import { usePluginMirrorPref } from '@/composables/usePluginMirrorPref'
@@ -365,15 +366,37 @@ const isGithubMarketPlugin = computed(() =>
     isGithubPluginSource(currentPlugin.value?.source?.install || ''),
 )
 
-// ── 安装假终端（与 LocalTools 同款交互） ──
-const installDialogVisible = ref(false)
-const installLog = ref('')
-const installLogBox = ref<HTMLElement | null>(null)
-// 弹窗内是否处于"安装中"：控制终端光标与 取消/关闭 按钮。
-// 不能用 installing（Set）判断——Set 对象恒为真，安装结束后按钮永远是「取消」且点了不关窗
-const installDialogActive = ref(false)
-let installPollCancelled = false
-let activeInstallJobId: string | null = null
+// ── 安装任务状态（共享 composable：进度、耗时、失败原因、取消）──
+const activeInstallPlugin = ref<MarketPlugin | null>(null)
+const lastInstallPlugin = ref<MarketPlugin | null>(null)
+const {
+    visible: installVisible,
+    status: installStatus,
+    progress: installProgress,
+    events: installEvents,
+    elapsedSeconds: installElapsedSeconds,
+    idleSeconds: installIdleSeconds,
+    attemptElapsedSeconds: installAttemptElapsedSeconds,
+    errorMessage: installErrorMessage,
+    pollState: installPollState,
+    running: installRunning,
+    start: startInstallJob,
+} = usePluginInstallJob({
+    onSuccess: () => {
+        const plugin = activeInstallPlugin.value
+        if (!plugin) return
+        installedIds.value.add(plugin.id)
+        emit('installed')
+        void loadInstalledIds()
+    },
+    // 后端安装途中重启/失联：结论未知，刷新列表核对，别报 ❌
+    onInterrupted: () => {
+        void loadInstalledIds()
+    },
+    onLost: () => {
+        void loadInstalledIds()
+    },
+})
 
 // 父级搜索词 → 列表查询（防抖 400ms，与官网 Skills 页一致）
 let keywordDebounce: ReturnType<typeof setTimeout> | null = null
@@ -557,74 +580,29 @@ function openRepo() {
 
 // ── 安装 ──
 async function handleInstall(plugin: MarketPlugin) {
-    if (installing.value.has(plugin.id)) return
+    if (installing.value.has(plugin.id) || installRunning.value) return
+    activeInstallPlugin.value = plugin
+    lastInstallPlugin.value = plugin
     showDetailDialog.value = false
     installing.value.add(plugin.id)
-    installLog.value = ''
-    installPollCancelled = false
-    installDialogActive.value = true
-    installDialogVisible.value = true
     try {
         // 已安装时走覆盖安装（重新安装）：不带 overwrite 会被后端以「已安装」拒绝
         // 镜像：沿用详情弹窗里记住的全局选择（未改动过则取上次的选择）
-        const { jobId } = await apiService.installFromMarket(plugin.id, {
-            overwrite: installedIds.value.has(plugin.id),
-            useMirror: useMirror.value && isGithubPluginSource(plugin.source?.install || ''),
-        })
-        activeInstallJobId = jobId
-        // 轮询断了不代表任务死了：连接失联时刷新已安装列表核对，别把装好的报成失败
-        const outcome = await pollInstallJob(jobId, {
-            fetchLog: (id) => apiService.getInstallLog(id),
-            onLog: (text) => {
-                installLog.value = text
-            },
-            isCancelled: () => installPollCancelled,
-        })
-        activeInstallJobId = null
-        if (outcome.kind === 'done') {
-            if (outcome.success) {
-                installLog.value += `\n\n✅ ${t('plugins.localTools.installSuccessLog')}`
-                installedIds.value.add(plugin.id)
-                emit('installed')
-                void loadInstalledIds()
-            } else if (outcome.interrupted) {
-                // 后端安装途中重启：结论未知，刷新列表核对，别报 ❌
-                await loadInstalledIds()
-                installLog.value += `\n\n⚠️ ${t('plugins.localTools.installLostLog')}`
-            } else {
-                installLog.value += `\n\n❌ ${t('plugins.localTools.installFailedLog')}`
-            }
-        } else if (outcome.kind === 'lost') {
-            await loadInstalledIds()
-            installLog.value += `\n\n⚠️ ${t('plugins.localTools.installLostLog')}`
-        }
-    } catch (err) {
-        installLog.value += '\n❌ ' + (getErrorMessage(err) || t('plugins.localTools.installFailedLog'))
+        await startInstallJob(() =>
+            apiService.installFromMarket(plugin.id, {
+                overwrite: installedIds.value.has(plugin.id),
+                useMirror: useMirror.value && isGithubPluginSource(plugin.source?.install || ''),
+            }),
+        )
     } finally {
         installing.value.delete(plugin.id)
-        installDialogActive.value = false
     }
 }
 
-function cancelInstallPoll() {
-    if (activeInstallJobId) {
-        apiService.cancelInstall(activeInstallJobId).catch(() => {})
-    }
-    installPollCancelled = true
-    activeInstallJobId = null
-    installDialogActive.value = false
-    // 取消 = 终止本次安装并关闭弹窗（此前只停轮询不关窗，点击看起来毫无反应）
-    installDialogVisible.value = false
+function retryInstall() {
+    const plugin = lastInstallPlugin.value
+    if (plugin) void handleInstall(plugin)
 }
-
-// 自动滚动假终端到底部
-watch(installLog, () => {
-    nextTick(() => {
-        if (installLogBox.value) {
-            installLogBox.value.scrollTop = installLogBox.value.scrollHeight
-        }
-    })
-})
 
 // 哨兵接近视口底部即加载下一页。
 // 插件页是嵌套 overflow-auto，用 getBoundingClientRect 判断比绑定某个滚动容器更稳。
@@ -812,42 +790,5 @@ function formatCount(n: number): string {
     border-radius: 6px;
     background: var(--gd-color-surface-subtle, rgba(127, 127, 127, 0.1));
     font-size: 12px;
-}
-
-/* 假终端（与 LocalTools 的 install-terminal 同款） */
-.market-install-terminal {
-    position: relative;
-    height: 220px;
-    overflow-y: auto;
-    padding: 10px 12px;
-    border-radius: 8px;
-    background: #16181d;
-}
-
-.market-install-log {
-    margin: 0;
-    font-family: var(--gd-font-mono, ui-monospace, monospace);
-    font-size: 12px;
-    /* 12 × 1.6 = 19.2 → 取整 */
-    line-height: 19px;
-    color: #9ecb8f;
-    white-space: pre-wrap;
-    word-break: break-all;
-}
-
-.terminal-cursor {
-    position: absolute;
-    bottom: 12px;
-    left: 14px;
-    width: 7px;
-    height: 14px;
-    background: #9ecb8f;
-    animation: market-cursor-blink 1s step-end infinite;
-}
-
-@keyframes market-cursor-blink {
-    50% {
-        opacity: 0;
-    }
 }
 </style>

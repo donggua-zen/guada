@@ -68,6 +68,32 @@ describe('pollInstallJob（安装日志轮询）', () => {
     expect(fetchLog).toHaveBeenCalledTimes(1)
   })
 
+  it('轮询抖动/恢复通过 onStatus 通知 UI，并回调完整状态', async () => {
+    const statuses: unknown[] = []
+    const states: InstallJobState[] = []
+    let calls = 0
+    const outcome = await pollInstallJob('job-status', {
+      fetchLog: async () => {
+        calls += 1
+        if (calls === 1) throw new Error('网络抖动')
+        return {
+          log: ['[git] 完成'],
+          events: [{ level: 'success', text: '[git] 完成' }],
+          progress: { stage: 'success', code: 'success' },
+          done: true,
+          result: { success: true },
+        }
+      },
+      onStatus: (s) => statuses.push(s),
+      onState: (state) => states.push(state),
+      sleep: async () => undefined,
+    })
+    expect(outcome).toEqual({ kind: 'done', success: true })
+    expect(statuses[0]).toMatchObject({ kind: 'retrying', attempt: 1, maxErrors: 8 })
+    expect(statuses[1]).toEqual({ kind: 'polling' })
+    expect(states[0].progress?.code).toBe('success')
+  })
+
   it('运行中会持续刷新日志直到结束', async () => {
     const snapshots = [runningState, runningState, doneState(true)]
     let index = 0

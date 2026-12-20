@@ -23,6 +23,16 @@ export interface ZipCandidate {
   viaMirror: boolean;
 }
 
+export interface ZipAttemptEvent {
+  index: number;
+  total: number;
+  label: string;
+  viaMirror: boolean;
+  timeoutMs: number;
+}
+
+export type ZipLogLevel = "info" | "warn" | "error" | "success";
+
 /** 压缩包体积上限（下载前按 Content-Length 与实收字节双重校验） */
 const MAX_ZIP_BYTES = 200 * 1024 * 1024;
 /** 解压后总大小上限（防 zip bomb） */
@@ -175,33 +185,52 @@ export async function downloadZipCandidates(
   candidates: ZipCandidate[],
   destDir: string,
   opts: {
-    onLog?: (line: string) => void;
+    onLog?: (line: string, level?: ZipLogLevel, detail?: string) => void;
     signal?: AbortSignal;
     timeoutMs?: number;
+    /** 每次尝试前回调（当前源序号/总数/名称），供任务进度展示 */
+    onAttempt?: (attempt: ZipAttemptEvent) => void;
   } = {},
 ): Promise<void> {
   const failures: string[] = [];
-  for (let i = 0; i < candidates.length; i += 1) {
+  const total = candidates.length;
+  const timeoutMs = opts.timeoutMs ?? ZIP_ATTEMPT_TIMEOUT_MS;
+  for (let i = 0; i < total; i += 1) {
     const cand = candidates[i];
     if (opts.signal?.aborted) throw new Error("aborted");
     if (i > 0) {
-      opts.onLog?.(
-        `[warn] ${candidates[i - 1].label} 不可用，切换下载源: ${cand.label}`,
-      );
+      // 失败尝试可能留下半成品，换源前清空
       await fs.promises.rm(destDir, { recursive: true, force: true }).catch(() => undefined);
     }
+    opts.onAttempt?.({
+      index: i + 1,
+      total,
+      label: cand.label,
+      viaMirror: cand.viaMirror,
+      timeoutMs,
+    });
     try {
       const buf = await fetchZip(cand.url, {
-        timeoutMs: opts.timeoutMs,
+        timeoutMs,
         signal: opts.signal,
       });
       await extractZipToDir(buf, destDir);
-      if (cand.viaMirror) opts.onLog?.(`[zip] 经镜像下载: ${cand.label}`);
+      if (cand.viaMirror) {
+        opts.onLog?.(`[zip] 经镜像下载成功: ${cand.label}`, "success");
+      }
       return;
     } catch (err: any) {
       if (opts.signal?.aborted) throw new Error("aborted");
-      const msg = err?.message || String(err);
-      opts.onLog?.(`[warn] ${cand.label} 失败: ${msg}`);
+      const rawMsg = err?.message || String(err);
+      const msg = rawMsg === "download timeout" ? "下载超时" : rawMsg;
+      const next = candidates[i + 1];
+      opts.onLog?.(
+        next
+          ? `[warn] 下载源 ${cand.label} 失败（${msg}），切换下载源: ${next.label}（${i + 2}/${total}）`
+          : `[warn] 下载源 ${cand.label} 失败（${msg}）`,
+        "warn",
+        rawMsg !== msg ? rawMsg : undefined,
+      );
       failures.push(`${cand.label}（${msg}）`);
     }
   }

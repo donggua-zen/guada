@@ -67,19 +67,21 @@
       {{ t('plugins.updates.checking') }}
     </div>
 
-    <!-- 更新进度终端（与安装弹窗同款交互） -->
-    <GdDialog v-model="logVisible" size="md" :close-on-click-modal="false" destroy-on-close @closed="handleLogClosed">
-      <template #header>
-        <span>{{ t('plugins.updates.updateTitle') }}</span>
-      </template>
-      <div class="update-terminal">
-        <pre class="update-log">{{ updateLog || t('plugins.localTools.installWaiting') }}</pre>
-      </div>
-      <template #footer>
-        <GdButton v-if="updatingId" @click="cancelUpdate">{{ t('common.cancel') }}</GdButton>
-        <GdButton v-else @click="logVisible = false">{{ t('common.close') }}</GdButton>
-      </template>
-    </GdDialog>
+    <!-- 更新进度弹窗（共享进度组件，与安装弹窗同款交互） -->
+    <PluginInstallDialog
+      v-model="updateVisible"
+      :title="t('plugins.updates.updateTitle')"
+      kind="update"
+      :status="updateStatus"
+      :progress="updateProgress"
+      :events="updateEvents"
+      :elapsed-seconds="updateElapsedSeconds"
+      :idle-seconds="updateIdleSeconds"
+      :attempt-elapsed-seconds="updateAttemptElapsedSeconds"
+      :error-message="updateErrorMessage"
+      :poll-state="updatePollState"
+      @retry="retryUpdate"
+    />
   </div>
 </template>
 
@@ -89,12 +91,11 @@ import { useI18n } from 'vue-i18n'
 import { ArrowClockwise16Regular } from '@vicons/fluent'
 import GdButton from '@/components/ui/GdButton.vue'
 import GdCheckbox from '@/components/ui/GdCheckbox.vue'
-import GdDialog from '@/components/ui/GdDialog.vue'
 import GdTag from '@/components/ui/GdTag.vue'
 import PluginListRow from './PluginListRow.vue'
+import PluginInstallDialog from './PluginInstallDialog.vue'
 import { apiService } from '@/services/ApiService'
-import { pollInstallJob } from '@/services/pluginInstallJob'
-import { getErrorMessage } from '@/utils/errorMessage'
+import { usePluginInstallJob } from '@/composables/usePluginInstallJob'
 import { resolvePluginIconUrl } from '@/utils/pluginIcon'
 import { readPluginMirrorPref } from '@/composables/usePluginMirrorPref'
 import { usePluginUpdatesStore } from '@/stores/pluginUpdates'
@@ -138,82 +139,49 @@ function iconSrc(item: PluginUpdateItem): string | null {
   return resolvePluginIconUrl(item.pluginId)
 }
 
-// ── 更新：job 式（后端 updatePluginJob），复用安装日志轮询 ──
+// ── 更新：job 式（后端 updatePluginJob），复用共享安装进度弹窗 ──
 const updatingId = ref<string | null>(null)
-const logVisible = ref(false)
-const updateLog = ref('')
-let pollCancelled = false
-let activeJobId: string | null = null
+let lastUpdateItem: PluginUpdateItem | null = null
+const {
+  visible: updateVisible,
+  status: updateStatus,
+  progress: updateProgress,
+  events: updateEvents,
+  elapsedSeconds: updateElapsedSeconds,
+  idleSeconds: updateIdleSeconds,
+  attemptElapsedSeconds: updateAttemptElapsedSeconds,
+  errorMessage: updateErrorMessage,
+  pollState: updatePollState,
+  running: updateRunning,
+  start: startUpdateJob,
+} = usePluginInstallJob({
+  onSuccess: () => {
+    emit('updated')
+    void store.check()
+  },
+  // 后端更新途中重启/失联：结论未知，刷新列表核对，别报 ❌
+  onInterrupted: () => {
+    emit('updated')
+  },
+  onLost: () => {
+    emit('updated')
+  },
+})
 
 async function startUpdate(item: PluginUpdateItem) {
-  if (updatingId.value) return
+  if (updatingId.value || updateRunning.value) return
   updatingId.value = item.pluginId
-  updateLog.value = ''
-  pollCancelled = false
-  logVisible.value = true
+  lastUpdateItem = item
   try {
-    const { jobId } = await apiService.updatePlugin(item.pluginId, readPluginMirrorPref())
-    activeJobId = jobId
-    const outcome = await pollInstallJob(jobId, {
-      fetchLog: (id) => apiService.getInstallLog(id),
-      onLog: (text) => {
-        updateLog.value = text
-      },
-      isCancelled: () => pollCancelled,
-    })
-    activeJobId = null
-    updatingId.value = null
-    if (outcome.kind === 'cancelled') return
-    if (outcome.kind === 'done') {
-      if (outcome.success) {
-        updateLog.value += `\n\n✅ ${t('plugins.updates.updateSuccessLog')}`
-        emit('updated')
-        void store.check()
-      } else if (outcome.interrupted) {
-        updateLog.value += `\n\n⚠️ ${t('plugins.localTools.installLostLog')}`
-        emit('updated')
-      } else {
-        updateLog.value += `\n\n❌ ${t('plugins.updates.updateFailedLog')}`
-      }
-      return
-    }
-    // 失联：后端可能已重启，刷新列表再确认
-    emit('updated')
-    updateLog.value += `\n\n⚠️ ${t('plugins.localTools.installLostLog')}`
-  } catch (err) {
-    updateLog.value += '\n❌ ' + getErrorMessage(err)
+    await startUpdateJob(() =>
+      apiService.updatePlugin(item.pluginId, readPluginMirrorPref()),
+    )
+  } finally {
     updatingId.value = null
   }
 }
 
-function cancelUpdate() {
-  if (activeJobId) {
-    apiService.cancelInstall(activeJobId).catch(() => {})
-  }
-  pollCancelled = true
-  activeJobId = null
-  updatingId.value = null
-  logVisible.value = false
-}
-
-function handleLogClosed() {
-  if (updatingId.value) cancelUpdate()
+function retryUpdate() {
+  if (lastUpdateItem) void startUpdate(lastUpdateItem)
 }
 </script>
-
-<style scoped>
-.update-terminal {
-  border-radius: 8px;
-  background: #0b0f14;
-  color: #c9d1d9;
-  padding: 12px;
-  min-height: 220px;
-  max-height: 320px;
-  overflow-y: auto;
-}
-.update-log {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-</style>
