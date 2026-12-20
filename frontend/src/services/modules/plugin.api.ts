@@ -161,13 +161,14 @@ export interface PluginApi {
     pluginId: string,
     values: Record<string, unknown>,
   ): Promise<{ success: boolean; updated: string[] }>;
-  /** 插件市场列表（官网索引透传，分页/keyword/tag/lang） */
+  /** 插件市场列表（官网索引透传，分页/keyword/tag/lang/sort） */
   fetchMarketList(params: {
     page?: number;
     pageSize?: number;
     keyword?: string;
     tag?: string;
     lang?: string;
+    sort?: string;
   }): Promise<MarketListResponse>;
   /** 插件市场详情 */
   fetchMarketDetail(id: string, lang?: string): Promise<MarketPluginDetail>;
@@ -364,6 +365,7 @@ export const pluginApi: PluginApi = {
     if (params.keyword) q.set("keyword", params.keyword);
     if (params.tag) q.set("tag", params.tag);
     if (params.lang) q.set("lang", params.lang);
+    if (params.sort) q.set("sort", params.sort);
     return await this._request<MarketListResponse>(`/plugins/market/list?${q.toString()}`);
   },
 

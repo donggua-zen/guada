@@ -63,6 +63,46 @@ describe("PluginMarketService（版本锁定：install → #v{version}）", () =
     );
   });
 
+  describe("list（排序透传 + 缓存键）", () => {
+    function makeListService() {
+      const loader = {} as any;
+      const svc = new PluginMarketService(loader);
+      const calls: string[] = [];
+      (svc as any).fetchJson = jest.fn(async (url: string) => {
+        calls.push(url);
+        return { items: [], pagination: { page: 1, pageSize: 24, total: 0, totalPages: 0 } };
+      });
+      return { svc, calls };
+    }
+
+    it("sort=downloads / recent 透传给官网", async () => {
+      const { svc, calls } = makeListService();
+      await svc.list({ page: 1, pageSize: 24, sort: "downloads" });
+      expect(calls[0]).toContain("sort=downloads");
+      await svc.list({ page: 1, pageSize: 24, sort: "recent" });
+      expect(calls[1]).toContain("sort=recent");
+    });
+
+    it("非法 sort 被忽略（不透传、不进缓存键）", async () => {
+      const { svc, calls } = makeListService();
+      await svc.list({ page: 1, pageSize: 24, sort: "drop;table" });
+      expect(calls[0]).not.toContain("sort=");
+    });
+
+    it("不同 sort 不共用缓存/在飞请求", async () => {
+      const { svc, calls } = makeListService();
+      const [a, b] = await Promise.all([
+        svc.list({ page: 1, pageSize: 24, sort: "downloads" }),
+        svc.list({ page: 1, pageSize: 24, sort: "recent" }),
+      ]);
+      expect(calls).toHaveLength(2);
+      expect(calls.some((u) => u.includes("sort=downloads"))).toBe(true);
+      expect(calls.some((u) => u.includes("sort=recent"))).toBe(true);
+      expect(a).toBeDefined();
+      expect(b).toBeDefined();
+    });
+  });
+
   describe("updateFromMarket（市场来源的更新按索引 latest 走）", () => {
     let dir: string;
 

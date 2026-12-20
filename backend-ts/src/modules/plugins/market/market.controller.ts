@@ -15,7 +15,7 @@ export class PluginMarketController {
 
   constructor(private readonly marketService: PluginMarketService) {}
 
-  /** 市场列表（分页/keyword/tag/lang） */
+  /** 市场列表（分页/keyword/tag/lang/sort） */
   @Public()
   @Get("list")
   async list(
@@ -24,6 +24,7 @@ export class PluginMarketController {
     @Query("keyword") keyword?: string,
     @Query("tag") tag?: string,
     @Query("lang") lang?: string,
+    @Query("sort") sort?: string,
   ): Promise<MarketListResponse> {
     return this.marketService.list({
       page: page ? parseInt(page, 10) : 1,
@@ -31,6 +32,7 @@ export class PluginMarketController {
       keyword,
       tag,
       lang,
+      sort,
     });
   }
 

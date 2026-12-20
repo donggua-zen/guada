@@ -2,8 +2,8 @@
     <!-- 插件市场：官网索引浏览 + 一键安装（走既有 git 协议安装任务）
          作为「插件」tab 的二级视图嵌入 LocalTools（视图条/搜索由父级持有） -->
     <div class="flex-1">
-        <!-- 标签筛选 -->
-        <div v-show="tags.length > 0" class="plugins-filter-row">
+        <!-- 标签筛选 + 排序 -->
+        <div v-show="tags.length > 0 || items.length > 0" class="plugins-filter-row">
             <button
                 type="button"
                 class="plugins-chip"
@@ -23,6 +23,19 @@
                 {{ tag.name }}
                 <span class="market-chip-count">{{ tag.count }}</span>
             </button>
+            <span class="plugins-filter-row__spacer" />
+            <label class="market-sort">
+                <span class="market-sort__label">{{ t('plugins.market.sortLabel') }}</span>
+                <select
+                    v-model="sortBy"
+                    class="market-sort__select"
+                    :aria-label="t('plugins.market.sortLabel')"
+                    @change="handleSortChange"
+                >
+                    <option value="downloads">{{ t('plugins.market.sortDownloads') }}</option>
+                    <option value="recent">{{ t('plugins.market.sortPublished') }}</option>
+                </select>
+            </label>
         </div>
 
         <!-- 加载中骨架 -->
@@ -50,10 +63,13 @@
             {{ t('plugins.market.empty') }}
         </div>
 
-        <!-- 瀑布流：按容器宽度自动分栏，卡片高度不一致也不会出现整行空档 -->
+        <!-- 瀑布流：按容器宽度分栏，卡片高度不一致也不会出现整行空档。
+             列由 JS 按「行优先」分发（waterfallColumns），视觉顺序才是左→中→右；
+             CSS column-count 会先把第一列填满，阅读顺序会变成先左下再中下。 -->
         <div v-else class="-mx-2 market-waterfall">
+            <div v-for="(column, ci) in waterfallColumns" :key="ci" class="market-waterfall__col">
             <div
-                v-for="plugin in items"
+                v-for="plugin in column"
                 :key="plugin.id"
                 class="market-waterfall__item"
             >
@@ -98,6 +114,7 @@
                         </GdButton>
                     </template>
                 </PluginListRow>
+            </div>
             </div>
         </div>
 
@@ -248,6 +265,7 @@ import { getErrorMessage } from '@/utils/errorMessage'
 import { writeTextToClipboard } from '@/utils/clipboard'
 import { usePluginMirrorPref } from '@/composables/usePluginMirrorPref'
 import { isGithubPluginSource } from '@/utils/pluginSource'
+import { distributeToColumns, waterfallColumnCount } from '@/utils/waterfall'
 import { getLocale } from '@/locales'
 import type { MarketPlugin, MarketPluginDetail, MarketTag } from '@/services/modules/plugin.api'
 
@@ -286,10 +304,30 @@ const items = ref<MarketPlugin[]>([])
 const tags = ref<MarketTag[]>([])
 const currentPage = ref(1)
 const selectedTag = ref('')
+/** 排序：默认按热度（安装量）；可选发布时间。与官网 /api/plugin-market/list?sort= 一致 */
+const sortBy = ref('downloads')
 const activated = ref(false)
 const loadMoreSentinel = ref<HTMLElement | null>(null)
 /** 重置/筛选后丢弃过期的分页响应 */
 let loadSeq = 0
+
+// ── 瀑布流分栏（行优先）──
+/** 断点与原 CSS 多列一致：<1024 一列、≥1024 两列、≥1536 三列 */
+const columnCount = ref(1)
+function updateColumnCount() {
+    columnCount.value = waterfallColumnCount(typeof window !== 'undefined' ? window.innerWidth : 1280)
+}
+/**
+ * 按行优先把卡片分到各列：第 i 张进第 i % 列。
+ * 这样视觉顺序才是「左 → 中 → 右，再下一行」；CSS column-count 会先把第一列填满。
+ */
+const waterfallColumns = computed<MarketPlugin[][]>(() =>
+    distributeToColumns(items.value, columnCount.value),
+)
+
+function handleSortChange() {
+    void loadPage(true)
+}
 
 // 已安装集合（与本地 /plugins/query 结果比对出徽标）
 const installedIds = ref<Set<string>>(new Set())
@@ -364,6 +402,7 @@ async function loadPage(reset: boolean) {
             keyword: keyword || undefined,
             tag: selectedTag.value || undefined,
             lang: marketLang(),
+            sort: sortBy.value,
         })
         if (seq !== loadSeq) return
 
@@ -591,16 +630,22 @@ function handleScroll() {
     maybeLoadMore()
 }
 
+function handleResize() {
+    updateColumnCount()
+    handleScroll()
+}
+
 onMounted(() => {
+    updateColumnCount()
     // scroll 不冒泡，捕获阶段能收到任意滚动容器的滚动
     document.addEventListener('scroll', handleScroll, true)
-    window.addEventListener('resize', handleScroll, { passive: true })
+    window.addEventListener('resize', handleResize, { passive: true })
     void nextTick(maybeLoadMore)
 })
 
 onBeforeUnmount(() => {
     document.removeEventListener('scroll', handleScroll, true)
-    window.removeEventListener('resize', handleScroll)
+    window.removeEventListener('resize', handleResize)
 })
 
 // 列表追加后如果仍接近底部（首屏不足一屏等），继续加载下一页
@@ -648,29 +693,47 @@ function formatCount(n: number): string {
     flex: 0 0 auto;
 }
 
-/* 瀑布流：CSS 多列，卡片按自身高度自然错落，不会被行高拉齐 */
+/* 瀑布流：列由 JS 按行优先分发（见 waterfallColumns），这里只负责并排与间距 */
 .market-waterfall {
-    column-count: 1;
-    column-gap: 24px;
+    display: flex;
+    align-items: flex-start;
+    gap: 24px;
 }
 
-@media (min-width: 1024px) {
-    .market-waterfall {
-        column-count: 2;
-    }
-}
-
-@media (min-width: 1536px) {
-    .market-waterfall {
-        column-count: 3;
-    }
+.market-waterfall__col {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
 }
 
 .market-waterfall__item {
     width: 100%;
-    break-inside: avoid;
-    -webkit-column-break-inside: avoid;
     margin-bottom: 12px;
+}
+
+/* 排序下拉：与官网市场工具条同款轻量样式 */
+.market-sort {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--gd-color-text-gray, #8b8d95);
+}
+
+.market-sort__select {
+    padding: 3px 8px;
+    border: 1px solid var(--gd-color-border, rgba(0, 0, 0, 0.12));
+    border-radius: 6px;
+    background: transparent;
+    color: var(--gd-color-text, inherit);
+    font: inherit;
+    cursor: pointer;
+}
+
+.market-sort__select:focus-visible {
+    outline: 2px solid var(--gd-color-primary, #6366f1);
+    outline-offset: 2px;
 }
 
 .market-load-more {

@@ -44,13 +44,14 @@ interface ListCache {
 export class PluginMarketService {
   private readonly logger = new Logger(PluginMarketService.name);
   private listCache: ListCache | null = null;
-  private inFlight: Promise<MarketListResponse> | null = null;
+  private inFlight: { key: string; promise: Promise<MarketListResponse> } | null = null;
 
   constructor(private readonly externalLoader: ExternalPluginLoader) {}
 
   /**
-   * 拉取市场列表（分页 + keyword + tag），60s 内存缓存。
+   * 拉取市场列表（分页 + keyword + tag + sort），60s 内存缓存。
    * 官网不可达 → 返回空分页（不抛错），前端空态可重试。
+   * sort：热度（downloads）/ 发布时间（recent）/ 名称（name）；缺省由官网默认排序决定。
    */
   async list(params: {
     page?: number;
@@ -58,20 +59,25 @@ export class PluginMarketService {
     keyword?: string;
     tag?: string;
     lang?: string;
+    sort?: string;
   }): Promise<MarketListResponse> {
     const page = Math.max(1, params.page ?? 1);
     const pageSize = Math.min(Math.max(1, params.pageSize ?? 12), 50);
     const keyword = (params.keyword ?? "").trim();
     const tag = (params.tag ?? "").trim();
+    // 排序白名单：只透传官网认识的几种，脏值直接忽略（也不让它污染缓存 key）
+    const rawSort = String(params.sort ?? "").trim();
+    const sort = ["downloads", "recent", "name"].includes(rawSort) ? rawSort : "";
     // 标签是成对存储的（`安全:zh` / `Security:en`），官网按 lang 返回对应语言
     const lang = params.lang === "en" ? "en" : "zh";
-    const key = JSON.stringify({ page, pageSize, keyword, tag, lang });
+    const key = JSON.stringify({ page, pageSize, keyword, tag, lang, sort });
 
     const now = Date.now();
     if (this.listCache && this.listCache.key === key && now - this.listCache.at < LIST_CACHE_MS) {
       return this.listCache.data;
     }
-    if (this.inFlight) return this.inFlight;
+    // 只在同一查询并发时才复用 in-flight：切换排序/标签时旧请求不能顶替新结果
+    if (this.inFlight && this.inFlight.key === key) return this.inFlight.promise;
 
     const query = new URLSearchParams({
       page: String(page),
@@ -80,8 +86,9 @@ export class PluginMarketService {
     });
     if (keyword) query.set("keyword", keyword);
     if (tag) query.set("tag", tag);
+    if (sort) query.set("sort", sort);
 
-    this.inFlight = this.fetchJson<MarketListResponse>(`${marketListUrl()}?${query.toString()}`)
+    const promise = this.fetchJson<MarketListResponse>(`${marketListUrl()}?${query.toString()}`)
       .then((data) => {
         this.listCache = { key, at: Date.now(), data };
         return data;
@@ -94,9 +101,10 @@ export class PluginMarketService {
         } satisfies MarketListResponse;
       })
       .finally(() => {
-        this.inFlight = null;
+        if (this.inFlight?.promise === promise) this.inFlight = null;
       });
-    return this.inFlight;
+    this.inFlight = { key, promise };
+    return promise;
   }
 
   /** 拉取插件详情；官网不可达或 id 非法 → null */
