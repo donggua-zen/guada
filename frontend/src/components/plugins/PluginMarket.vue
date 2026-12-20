@@ -730,7 +730,7 @@ function formatCount(n: number): string {
 /* GdSelect 基准宽度是 w-full：宽度必须由外层容器决定（不能直接给组件加 w-*，
    同元素上两个宽度工具类特异性相同，谁生效取决于 Tailwind 产物顺序） */
 .market-sort__control {
-    width: 164px;
+    width: 116px;
 }
 
 .market-load-more {

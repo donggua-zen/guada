@@ -21,7 +21,7 @@ export default {
     searchPlaceholder: '搜索插件名称、简介、作者…',
     tagAll: '全部',
     sortLabel: '排序',
-    sortDownloads: '按热度（安装量）',
+    sortDownloads: '按热度',
     sortPublished: '按发布时间',
     verified: '已审核',
     installed: '已安装',
