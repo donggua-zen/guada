@@ -92,9 +92,15 @@
                         <!-- 胶囊统一排在卡片底部独立一行：标题行只保留「已安装」；
                              标签最多露 2 个，其余折成 +N，避免底部也挤成一排 -->
                         <div v-if="plugin.verified || plugin.tags.length > 0" class="market-row-tags">
-                            <GdTag v-if="plugin.verified" type="success" size="small" effect="light">
-                                {{ t('plugins.market.verified') }}
-                            </GdTag>
+                            <!-- 已审核：绿色小盾牌（悬停提示文案），不再占一个胶囊位 -->
+                            <span
+                                v-if="plugin.verified"
+                                class="market-verified"
+                                v-tooltip="t('plugins.market.verified')"
+                                :aria-label="t('plugins.market.verified')"
+                            >
+                                <ShieldCheckmark16Filled />
+                            </span>
                             <GdTag v-for="tag in plugin.tags.slice(0, 2)" :key="tag" size="small" effect="light">
                                 {{ tag }}
                             </GdTag>
@@ -151,9 +157,14 @@
                     <CardAvatar :src="currentPlugin?.icon || undefined" :name="currentPlugin?.name" size="md" />
                     <div class="flex items-center gap-2 min-w-0">
                         <span class="text-base font-semibold text-gray-900 dark:text-[#e8e9ed] truncate">{{ currentPlugin?.name }}</span>
-                        <GdTag v-if="currentPlugin?.verified" type="success" size="small" effect="light">
-                            {{ t('plugins.market.verified') }}
-                        </GdTag>
+                        <span
+                            v-if="currentPlugin?.verified"
+                            class="market-verified"
+                            v-tooltip="t('plugins.market.verified')"
+                            :aria-label="t('plugins.market.verified')"
+                        >
+                            <ShieldCheckmark16Filled />
+                        </span>
                     </div>
                 </div>
             </template>
@@ -250,6 +261,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ShieldCheckmark16Filled } from '@vicons/fluent'
 import GdButton from '@/components/ui/GdButton.vue'
 import GdTag from '@/components/ui/GdTag.vue'
 import GdCheckbox from '@/components/ui/GdCheckbox.vue'
@@ -731,6 +743,22 @@ function formatCount(n: number): string {
    同元素上两个宽度工具类特异性相同，谁生效取决于 Tailwind 产物顺序） */
 .market-sort__control {
     width: 116px;
+}
+
+/* 已审核：绿色小盾牌（替代原「已审核」胶囊），悬停 title 提示文案 */
+.market-verified {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    color: var(--gd-color-success, #67c23a);
+}
+
+.market-verified svg {
+    width: 16px;
+    height: 16px;
 }
 
 .market-load-more {
