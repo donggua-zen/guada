@@ -310,7 +310,6 @@ export default {
     loading: '加载中...',
     noDescription: '暂无描述',
     sourceDev: 'DEV',
-    sourceUser: '外部',
     sourceProvider: '供应商包',
     providerPackHint: '提示：供应商包安装后，可在「设置 → 模型供应商」中添加使用。',
     config: '配置',

@@ -115,7 +115,6 @@
             <template #badges>
               <GdTag v-if="tool.provides" size="small" type="primary" effect="plain">{{ t('plugins.localTools.sourceProvider') }}</GdTag>
               <GdTag v-if="tool.source === 'dev'" size="small" type="warning" effect="dark">{{ t('plugins.localTools.sourceDev') }}</GdTag>
-              <GdTag v-else-if="tool.source === 'user'" size="small" type="success" effect="plain">{{ t('plugins.localTools.sourceUser') }}</GdTag>
             </template>
             <template #actions>
               <!-- 有配置表单的插件：行内直接给入口，与「…」并排 -->

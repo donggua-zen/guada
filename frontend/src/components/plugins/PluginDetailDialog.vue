@@ -13,9 +13,6 @@
           <GdTag v-if="plugin?.source === 'dev'" size="small" type="warning" effect="dark">
             {{ t('plugins.localTools.sourceDev') }}
           </GdTag>
-          <GdTag v-else-if="plugin?.source === 'user'" size="small" type="success" effect="plain">
-            {{ t('plugins.localTools.sourceUser') }}
-          </GdTag>
           <GdTag v-if="data && !isEnabled" size="small" type="warning" effect="dark">
             {{ t('plugins.localTools.detail.disabledTag') }}
           </GdTag>

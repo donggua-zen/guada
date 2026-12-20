@@ -310,7 +310,6 @@ export default {
     loading: 'Loading...',
     noDescription: 'No description',
     sourceDev: 'DEV',
-    sourceUser: 'External',
     sourceProvider: 'Provider pack',
     providerPackHint: 'Tip: after installing a provider pack, add it in Settings → Model Providers.',
     config: 'Configure',
