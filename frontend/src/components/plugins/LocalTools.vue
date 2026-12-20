@@ -113,7 +113,6 @@
             @command="(command) => handlePluginCommand(command, tool)"
           >
             <template #badges>
-              <GdTag v-if="tool.provides" size="small" type="primary" effect="plain">{{ t('plugins.localTools.sourceProvider') }}</GdTag>
               <GdTag v-if="tool.source === 'dev'" size="small" type="warning" effect="dark">{{ t('plugins.localTools.sourceDev') }}</GdTag>
             </template>
             <template #actions>

@@ -7,9 +7,6 @@
         <div class="flex items-center gap-2 flex-wrap min-w-0">
           <span class="text-base font-semibold text-gray-900 dark:text-[#e8e9ed] truncate">{{ displayName }}</span>
           <GdTag v-if="plugin?.version" size="small" type="info" effect="plain">v{{ plugin.version }}</GdTag>
-          <GdTag v-if="plugin?.providerApi" size="small" type="primary" effect="plain">
-            {{ t('plugins.localTools.sourceProvider') }}
-          </GdTag>
           <GdTag v-if="plugin?.source === 'dev'" size="small" type="warning" effect="dark">
             {{ t('plugins.localTools.sourceDev') }}
           </GdTag>
