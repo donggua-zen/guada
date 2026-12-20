@@ -3222,6 +3222,7 @@ defineExpose({
   getScrollElement: () => scrollContainerRef.value?.getScrollElement?.() || null, // 提供获取滚动元素的方法
   insertText: (text: string) => chatInputRef.value?.insertText(text),
   insertBadge: (data: SnipData) => chatInputRef.value?.insertBadge(data),
+  attachFiles: (files: File[]) => chatInputRef.value?.attachFiles(files),
 });
 
 /**

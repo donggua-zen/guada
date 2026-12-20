@@ -361,4 +361,13 @@
     loadFailed: 'Failed to load directory',
     pathPlaceholder: 'Enter an absolute path and press Enter',
   },
+
+  // ── System notifications from the mobile app shell (useMobileShell) ──
+  mobileShell: {
+    turnDone: 'Task finished',
+    turnFailed: 'Task failed',
+    askPending: 'Waiting for your response',
+    tapToOpen: 'Tap to view details',
+    untitled: 'New chat',
+  },
 }

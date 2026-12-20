@@ -1867,7 +1867,8 @@ function insertQuote(text: string): boolean {
   return true;
 }
 
-defineExpose({ insertText, insertBadge, insertQuote, focus: focusEditor });
+/** attachFiles：程序化附加文件（移动 App「分享到 GuaDa」），与选择 / 粘贴 / 拖入共用同一条分流管线 */
+defineExpose({ insertText, insertBadge, insertQuote, attachFiles: processFiles, focus: focusEditor });
 </script>
 <style scoped>
 /* 思考按钮激活状态 - 灯泡亮起 */

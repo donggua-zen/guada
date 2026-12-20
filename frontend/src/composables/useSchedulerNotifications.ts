@@ -3,6 +3,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { apiService } from '@/services/ApiService'
 import type { SessionEvent } from '@/services/modules/SessionEventsService'
+import { getShell } from '@/utils/shellBridge'
 
 /** 后端 scheduler.task_finished 的负载（见 stream.events.ts） */
 interface SchedulerFinishedPayload {
@@ -47,9 +48,10 @@ export function useSchedulerNotifications() {
         ? payload.error?.trim().slice(0, 140) || t('scheduler.notify.failedBody')
         : t('scheduler.notify.completedBody')
 
-    const api = window.electronAPI
-    if (api?.showNotification) {
-      void api.showNotification({
+    // 宿主壳（桌面 Electron / 移动 App）统一在这里取：两者都提供 showNotification
+    const shell = getShell()
+    if (shell?.showNotification) {
+      void shell.showNotification({
         title,
         body,
         sessionId: payload.sessionId ?? null,
@@ -77,7 +79,7 @@ export function useSchedulerNotifications() {
       notify(payload)
     })
 
-    offClick = window.electronAPI?.onNotificationClick?.((payload) => {
+    offClick = getShell()?.onNotificationClick?.((payload) => {
       openTarget(payload.sessionId ?? null)
     }) ?? null
   })

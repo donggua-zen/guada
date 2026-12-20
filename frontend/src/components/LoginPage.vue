@@ -92,10 +92,12 @@ const form = reactive<LoginForm>({
   password: ''
 })
 
-// 记住我：桌面端默认勾选 —— 主进程会把持久 Cookie 加密落盘，
-// 关闭应用后下次启动仍保持登录（桌面是主要使用形态）。
-// Web 端保持默认不勾选，会话 Cookie 随浏览器关闭失效。
-const rememberMe = ref(typeof window !== 'undefined' && !!window.electronAPI)
+// 记住我：有宿主壳时默认勾选 —— 桌面端由主进程把持久 Cookie 加密落盘，
+// 移动 App 的 WebView 同样靠持久 Cookie 在杀进程后保持登录；
+// 纯 Web 端保持默认不勾选，会话 Cookie 随浏览器关闭失效。
+const rememberMe = ref(
+  typeof window !== 'undefined' && !!(window.electronAPI || window.guadaMobile)
+)
 
 // 加载状态 - 类型化
 const loading = ref(false)

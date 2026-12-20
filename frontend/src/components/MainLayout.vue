@@ -43,6 +43,7 @@ import { apiService } from '@/services/ApiService'
 import { getLocale } from '@/locales'
 import { useSessionEvents } from '@/composables/useSessionEvents'
 import { useSchedulerNotifications } from '@/composables/useSchedulerNotifications'
+import { useMobileShell } from '@/composables/useMobileShell'
 import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar'
 import { setPluginToolDisplays } from '@/utils/toolDisplay'
 import SidebarLayout from './ui/SidebarLayout.vue'
@@ -60,6 +61,8 @@ const router = useRouter()
 const { init: initSessionEvents, cleanup: cleanupSessionEvents } = useSessionEvents()
 // 定时任务完成/失败通知（SSE 事件 + Electron 系统通知）
 useSchedulerNotifications()
+// 移动 App 壳：系统通知 + 系统分享进输入框（纯浏览器 / Electron 下自动跳过）
+useMobileShell()
 
 const isSettingsRoute = computed(() => route.name === 'SystemSettings')
 

@@ -281,6 +281,7 @@ import AssistantHeaderActions from '@/components/assistant/AssistantHeaderAction
 import AssistantModelNotice from '@/components/assistant/AssistantModelNotice.vue';
 import { useRouter, useRoute } from 'vue-router';
 import { usePopup } from "@/composables/usePopup";
+import { mobileSharedInbox, sharedFilesToFile } from "@/composables/useMobileShell";
 import { toast } from '@/components/ui/toastService';
 import { useSessionStore } from "@/stores/session";
 import { useSessionGroupStore } from "@/stores/sessionGroup";
@@ -1170,6 +1171,28 @@ function handleInsertToInput(path: string) {
     chatPanel.insertText(path);
   }
 }
+
+/**
+ * 移动 App「分享到 GuaDa」：把壳送来的文本 / 文件填进输入框（走普通附件管线）。
+ *
+ * 载荷由 useMobileShell 放进 mobileSharedInbox；面板还没挂载时先留在那里，
+ * 等挂载后再取（immediate 兼容「载荷先于页面到达」的冷启动顺序）。
+ */
+watch(
+  () => [mobileSharedInbox.value, !!chatPanelRef.value] as const,
+  async ([payload, panelReady]) => {
+    if (!payload || !panelReady) return;
+    const panel = chatPanelRef.value;
+    if (!panel) return;
+    mobileSharedInbox.value = null;
+    if (payload.files?.length) {
+      const files = await sharedFilesToFile(payload.files);
+      if (files.length) panel.attachFiles(files);
+    }
+    if (payload.text) panel.insertText(payload.text);
+  },
+  { immediate: true },
+);
 
 /**
  * 将选区 snip 徽标插入到聊天输入框

@@ -361,4 +361,13 @@ export default {
     loadFailed: '加载目录失败',
     pathPlaceholder: '输入绝对路径，回车跳转',
   },
+
+  // ── 移动 App 壳的系统通知（useMobileShell） ──
+  mobileShell: {
+    turnDone: '任务已完成',
+    turnFailed: '执行出错',
+    askPending: '等待你的回应',
+    tapToOpen: '点击查看详情',
+    untitled: '新对话',
+  },
 }
