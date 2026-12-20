@@ -72,6 +72,8 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+    /* 上下对称留白：之前只有下边距，筛选行贴着上方标题/视图条显得拥挤 */
+    margin-top: 12px;
     margin-bottom: 12px;
 }
 
