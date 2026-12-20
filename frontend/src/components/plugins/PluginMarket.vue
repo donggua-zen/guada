@@ -106,13 +106,14 @@
                         </div>
                     </template>
                     <template #actions>
+                        <!-- 未安装：直接装；已安装：按钮显示「已安装」，点击进详情弹窗（重装在弹窗里） -->
                         <GdButton
                             size="small"
                             plain
                             :loading="installing.has(plugin.id)"
-                            @click.stop="handleInstall(plugin)"
+                            @click.stop="installedIds.has(plugin.id) ? handleShowDialog(plugin) : handleInstall(plugin)"
                         >
-                            {{ installedIds.has(plugin.id) ? t('plugins.market.reinstall') : t('plugins.market.install') }}
+                            {{ installedIds.has(plugin.id) ? t('plugins.market.installed') : t('plugins.market.install') }}
                         </GdButton>
                     </template>
                 </PluginListRow>

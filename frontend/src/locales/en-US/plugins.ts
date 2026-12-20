@@ -24,6 +24,7 @@ export default {
     sortDownloads: 'Most installed',
     sortPublished: 'Newest first',
     verified: 'Verified',
+    installed: 'Installed',
     install: 'Install',
     reinstall: 'Reinstall',
     empty: 'No matching plugins',
