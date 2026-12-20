@@ -80,27 +80,23 @@
                     @click="handleShowDialog(plugin)"
                 >
                     <template #badges>
-                        <GdTag v-if="installedIds.has(plugin.id)" type="primary" size="small" effect="plain">
-                            {{ t('plugins.market.installed') }}
-                        </GdTag>
+                        <!-- 已审核：绿色小盾牌，放在标题行（原「已安装」徽标位；装没装看按钮文案就够了） -->
+                        <span
+                            v-if="plugin.verified"
+                            class="market-verified"
+                            v-tooltip="t('plugins.market.verified')"
+                            :aria-label="t('plugins.market.verified')"
+                        >
+                            <ShieldCheckmark16Filled />
+                        </span>
                     </template>
                     <template #meta>
                         <div class="market-row-meta">
                             <span v-if="plugin.latest?.version" class="market-row-meta__item">v{{ plugin.latest.version }}</span>
                             <span v-if="plugin.author" class="market-row-meta__item">{{ plugin.author }}</span>
                         </div>
-                        <!-- 胶囊统一排在卡片底部独立一行：标题行只保留「已安装」；
-                             标签最多露 2 个，其余折成 +N，避免底部也挤成一排 -->
-                        <div v-if="plugin.verified || plugin.tags.length > 0" class="market-row-tags">
-                            <!-- 已审核：绿色小盾牌（悬停提示文案），不再占一个胶囊位 -->
-                            <span
-                                v-if="plugin.verified"
-                                class="market-verified"
-                                v-tooltip="t('plugins.market.verified')"
-                                :aria-label="t('plugins.market.verified')"
-                            >
-                                <ShieldCheckmark16Filled />
-                            </span>
+                        <!-- 标签胶囊排在卡片底部独立一行：最多露 2 个，其余折成 +N -->
+                        <div v-if="plugin.tags.length > 0" class="market-row-tags">
                             <GdTag v-for="tag in plugin.tags.slice(0, 2)" :key="tag" size="small" effect="light">
                                 {{ tag }}
                             </GdTag>

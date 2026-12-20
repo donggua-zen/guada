@@ -24,7 +24,6 @@ export default {
     sortDownloads: '按热度',
     sortPublished: '按发布时间',
     verified: '已审核',
-    installed: '已安装',
     install: '安装',
     reinstall: '重新安装',
     empty: '没有匹配的插件',
