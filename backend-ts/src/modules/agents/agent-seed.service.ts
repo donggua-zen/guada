@@ -6,7 +6,7 @@ import {
   AgentFileStore,
   resolveBundledAgentsDir,
 } from "./agent-file.store";
-import { isValidAgentId } from "./agent-file.mapper";
+import { isAvatarFileName, isValidAgentId } from "./agent-file.mapper";
 
 /**
  * 默认助手补种
@@ -14,6 +14,7 @@ import { isValidAgentId } from "./agent-file.mapper";
  * `bundled-agents/<id>/` 是随包发布的只读默认助手模板（同 bundled-providers 的定位）。
  * 启动时对「用户根缺失且无墓碑」的默认 id 执行复制补种：
  * - 已存在绝不覆盖 → 用户改过的助手不会被冲掉
+ * - 已存在但缺头像 → 只补入模板里的 `avatar.*`（已有头像/用户自定义头像不动）
  * - 有墓碑（UI 主动删除）不复活 → 有意删除被尊重
  * - 文件管理器误删（无墓碑）→ 自动恢复默认版本
  */
@@ -43,27 +44,69 @@ export class AgentSeedService implements OnModuleInit {
     );
 
     let seeded = 0;
+    let avatarsBackfilled = 0;
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
       const id = entry.name;
       if (!isValidAgentId(id)) continue;
-      if (existing.has(id.toLowerCase())) continue;
+      const bundledAgentDir = path.join(bundledDir, id);
+      const userAgentDir = path.join(this.store.getDirectory(), id);
+      if (existing.has(id.toLowerCase())) {
+        if (!tombstones.has(id)) {
+          try {
+            if (await this.backfillMissingAvatar(bundledAgentDir, userAgentDir)) {
+              avatarsBackfilled++;
+            }
+          } catch (err) {
+            this.logger.warn(`补全默认助手头像失败 ${id}: ${String(err)}`);
+          }
+        }
+        continue;
+      }
       if (tombstones.has(id)) continue;
       try {
-        await copyDir(
-          path.join(bundledDir, id),
-          path.join(this.store.getDirectory(), id),
-        );
+        await copyDir(bundledAgentDir, userAgentDir);
         seeded++;
       } catch (err) {
         this.logger.warn(`补种默认助手失败 ${id}: ${String(err)}`);
       }
     }
 
-    if (seeded > 0) {
+    if (seeded > 0 || avatarsBackfilled > 0) {
       await this.store.reload();
-      this.logger.log(`已补种 ${seeded} 个默认助手`);
+      if (seeded > 0) this.logger.log(`已补种 ${seeded} 个默认助手`);
+      if (avatarsBackfilled > 0) {
+        this.logger.log(`已补全 ${avatarsBackfilled} 个默认助手头像`);
+      }
     }
+  }
+
+  /**
+   * 已存在的默认助手若没有头像，从内置模板补入 `avatar.<ext>`。
+   * 只补缺失：用户目录已有任意 `avatar.*`（含自定义上传）时直接跳过，绝不覆盖。
+   */
+  private async backfillMissingAvatar(
+    bundledAgentDir: string,
+    userAgentDir: string,
+  ): Promise<boolean> {
+    let bundledFiles: string[];
+    let userFiles: string[];
+    try {
+      bundledFiles = await fs.readdir(bundledAgentDir);
+      userFiles = await fs.readdir(userAgentDir);
+    } catch {
+      return false;
+    }
+    const bundledAvatar = bundledFiles
+      .filter(isAvatarFileName)
+      .sort((a, b) => a.localeCompare(b))[0];
+    if (!bundledAvatar) return false;
+    if (userFiles.some(isAvatarFileName)) return false;
+    await fs.copyFile(
+      path.join(bundledAgentDir, bundledAvatar),
+      path.join(userAgentDir, bundledAvatar),
+    );
+    return true;
   }
 }
 

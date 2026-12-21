@@ -1,8 +1,20 @@
-<svg width="24.000000000000004" height="24.000000000000004" xmlns="http://www.w3.org/2000/svg">
-
- <g>
-  <title>Layer 1</title>
-  <rect rx="4" id="svg_3" height="24" width="24" y="0" x="0" stroke-width="0" stroke="#000" fill="#fb7299"/>
-  <text transform="matrix(0.859363 0 0 0.841028 2.71065 3.88585)" stroke="#000" xml:space="preserve" text-anchor="start" font-family="Noto Sans JP" font-size="24" id="svg_2" y="16.31881" x="-0.79594" stroke-width="0" fill="#ffffff">@</text>
- </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="GuaDa G · 兔耳搭">
+  <title>兔耳搭</title>
+  <g transform="translate(14 2)" fill="#FF3975" stroke="#1B161D" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <g fill="#423741">
+      <path d="M151 429C142 441 136 454 136 464C136 477 149 482 176 482C207 482 217 476 218 457L216 434Z"/>
+      <path d="M267 436L270 457C272 472 284 476 313 476C339 476 350 472 350 460C350 448 340 434 329 422Z"/>
+    </g>
+    <path d="M142 175L108 105C91 71 106 42 135 31C167 19 193 32 201 63L224 147Z"/>
+    <path d="M261 146L281 92C290 68 313 61 336 70C359 79 360 99 350 118L325 163Z"/>
+    <path d="M53 311C53 207 132 125 249 119C354 113 427 182 431 282C436 390 367 447 245 452C129 457 53 420 53 311Z"/>
+    <g stroke="none">
+      <path fill="#1B161D" d="M110 285C110 214 192 157 280 152C357 147 405 190 410 257C415 316 349 344 263 356C167 370 110 353 110 285Z"/>
+      <g fill="#FFF9E9">
+        <path d="M169 289C170 267 187 249 207 247C225 245 241 256 247 272C250 281 241 286 235 279C227 270 218 267 209 268C196 269 187 278 182 294C179 304 168 302 169 289Z"/>
+        <path d="M310 259C310 239 324 222 342 221C359 220 371 232 377 248C380 257 372 261 366 255C359 246 353 242 344 242C334 242 327 249 323 262C320 271 310 269 310 259Z"/>
+        <path d="M273 294C282 303 296 299 299 289" fill="none" stroke="#FFF9E9" stroke-width="10"/>
+      </g>
+    </g>
+  </g>
 </svg>

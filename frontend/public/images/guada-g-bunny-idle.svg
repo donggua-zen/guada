@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="GuaDa · 兔耳搭">
+  <title>兔耳搭 · 待机动画</title>
+  <style>
+    /* 20s 一轮：前 5s 播放待机动作，其余 15s 保持静止帧；无动画环境也显示静止帧。 */
+    @media (prefers-reduced-motion: no-preference) {
+      .gd-bunny-motion {
+        transform-box: view-box;
+        animation: var(--motion) 20s ease-in-out infinite;
+      }
+      .gd-hop { --motion: gd-hop; }
+      .gd-shell { --motion: gd-shell; transform-origin: 242px 448px; }
+      .gd-left-ear { --motion: gd-left-ear; transform-origin: 183px 149px; }
+      .gd-right-ear { --motion: gd-right-ear; transform-origin: 293px 141px; }
+      .gd-visor { --motion: gd-visor; transform-origin: 260px 258px; }
+      .gd-happy { --motion: gd-happy; transform-origin: 0 0; }
+      .gd-look { --motion: gd-look; transform-origin: 0 0; }
+      .gd-look ellipse { --motion: gd-lid; transform-box: fill-box; transform-origin: center; }
+      .gd-smile { --motion: gd-smile; transform-origin: 286px 294px; }
+      .gd-feet { --motion: gd-feet; transform-origin: 242px 448px; }
+    }
+
+    /* Feet stay planted until takeoff. Two quadratic arcs meet at the apex. */
+    @keyframes gd-hop {
+      0%, 12% { transform: translateY(0); animation-timing-function: cubic-bezier(.333,.667,.667,1); }
+      13% { transform: translateY(-23px); animation-timing-function: cubic-bezier(.333,0,.667,.333); }
+      14%, 100% { transform: translateY(0); }
+    }
+    @keyframes gd-feet {
+      0%, 12%, 14%, 100% { transform: scale(1); }
+      13% { transform: scale(.92,1.08); }
+    }
+    @keyframes gd-shell {
+      0%, 100% { transform: rotate(0) scale(1); }
+      2.5% { transform: rotate(-1deg) scale(.994,1.012); }
+      4% { transform: rotate(-1.4deg) scale(1.012,.977); }
+      5.5% { transform: rotate(2.8deg) scale(.991,1.014); }
+      7% { transform: rotate(2deg) scale(1); }
+      9.75% { transform: rotate(-2.7deg) scale(.995,1.01); }
+      10.75% { transform: rotate(-2.5deg) scale(1); }
+      11.625% { transform: rotate(-1deg) scale(1.041,.928); }
+      12.25% { transform: rotate(-1.6deg) scale(.982,1.017); }
+      13% { transform: rotate(-2deg) scale(1); }
+      14% { transform: rotate(-.8deg) scale(.986,1.006); }
+      14.5% { transform: rotate(0) scale(1.043,.925); }
+      15.5% { transform: rotate(-.9deg) scale(.988,1.015); }
+      16.75% { transform: rotate(.35deg) scale(1.006,.99); }
+      18% { transform: rotate(0) scale(1); }
+      21.25% { transform: rotate(-.6deg) scale(.994,1.012); }
+    }
+    @keyframes gd-left-ear {
+      0%, 100% { transform: rotate(0); }
+      2.75% { transform: rotate(-4deg); }
+      4% { transform: rotate(14deg); }
+      5% { transform: rotate(5deg); }
+      6% { transform: rotate(10deg); }
+      8% { transform: rotate(7deg); }
+      10.5% { transform: rotate(-3deg); }
+      11.5% { transform: rotate(4deg); }
+      12.5% { transform: rotate(-24deg); }
+      13.25% { transform: rotate(-19deg); }
+      14.25% { transform: rotate(8deg); }
+      15% { transform: rotate(-13deg); }
+      16% { transform: rotate(5deg); }
+      17.25% { transform: rotate(-2deg); }
+      18.5% { transform: rotate(0); }
+      21.5% { transform: rotate(2deg); }
+    }
+    @keyframes gd-right-ear {
+      0%, 100% { transform: rotate(0); }
+      3.5% { transform: rotate(5deg); }
+      4.75% { transform: rotate(-21deg); }
+      5.75% { transform: rotate(-9deg); }
+      6.75% { transform: rotate(-13deg); }
+      9.25% { transform: rotate(3deg); }
+      11% { transform: rotate(0); }
+      11.75% { transform: rotate(-8deg); }
+      12.75% { transform: rotate(21deg); }
+      13.5% { transform: rotate(16deg); }
+      14.375% { transform: rotate(-12deg); }
+      15.25% { transform: rotate(13deg); }
+      16.25% { transform: rotate(-5deg); }
+      17.25% { transform: rotate(2deg); }
+      18.5% { transform: rotate(0); }
+      20.25% { transform: rotate(-9deg); }
+      21% { transform: rotate(4deg); }
+      22% { transform: rotate(0); }
+    }
+    @keyframes gd-visor {
+      0%, 100% { transform: translate(0,0) rotate(0); }
+      3.75% { transform: translate(-2px,4px) rotate(0); }
+      5.75% { transform: translate(-14px,-3px) rotate(4deg); }
+      7.25% { transform: translate(-13px,0) rotate(4deg); }
+      10% { transform: translate(3px,-2px) rotate(0); }
+      11.5% { transform: translate(2px,8px) rotate(0); }
+      13% { transform: translate(0,-8px) rotate(-2deg); }
+      14.75% { transform: translate(0,7px) rotate(0); }
+      16% { transform: translate(0,-2px) rotate(0); }
+      17.25% { transform: translate(0,0) rotate(0); }
+    }
+    /* Exchange the two eye shapes with the eyelids closed. */
+    @keyframes gd-happy {
+      0%, 3.25%, 12.75%, 100% { transform: scaleY(1); opacity: 1; }
+      4%, 11.75% { transform: scaleY(.17); opacity: 1; }
+      4.025%, 11.725% { transform: scaleY(.17); opacity: 0; }
+      14.75% { transform: scaleY(.8); opacity: 1; }
+      16% { transform: scaleY(1); opacity: 1; }
+    }
+    @keyframes gd-look {
+      0%, 4%, 11.75%, 100% { transform: scaleY(.09); opacity: 0; }
+      4.025%, 11.725% { transform: scaleY(.09); opacity: 1; }
+      5%, 7.25%, 8.5%, 10.75% { transform: scaleY(1); opacity: 1; }
+      7.875% { transform: scaleY(.1); opacity: 1; }
+    }
+    @keyframes gd-lid {
+      0%, 4.025%, 11.725%, 100% { transform: scaleX(1.86); }
+      5%, 7.25%, 8.5%, 10.75% { transform: scaleX(1); }
+      7.875% { transform: scaleX(1.25); }
+    }
+    @keyframes gd-smile {
+      0%, 3.25%, 17.5%, 100% { transform: scale(1); }
+      5.25%, 10.75% { transform: scale(.9,.9); }
+      12.75%, 14% { transform: scale(1.35,1.5); }
+    }
+  </style>
+  <g transform="translate(14 2)" fill="#FF3975" stroke="#1B161D" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <g class="gd-bunny-motion gd-hop">
+      <g class="gd-bunny-motion gd-feet" fill="#423741">
+        <path d="M151 429C142 441 136 454 136 464C136 477 149 482 176 482C207 482 217 476 218 457L216 434Z"/>
+        <path d="M267 436L270 457C272 472 284 476 313 476C339 476 350 472 350 460C350 448 340 434 329 422Z"/>
+      </g>
+      <g class="gd-bunny-motion gd-shell">
+        <path class="gd-bunny-motion gd-left-ear" d="M142 175L108 105C91 71 106 42 135 31C167 19 193 32 201 63L224 147Z"/>
+        <path class="gd-bunny-motion gd-right-ear" d="M261 146L281 92C290 68 313 61 336 70C359 79 360 99 350 118L325 163Z"/>
+        <path d="M53 311C53 207 132 125 249 119C354 113 427 182 431 282C436 390 367 447 245 452C129 457 53 420 53 311Z"/>
+        <g class="gd-bunny-motion gd-visor" stroke="none">
+          <path fill="#1B161D" d="M110 285C110 214 192 157 280 152C357 147 405 190 410 257C415 316 349 344 263 356C167 370 110 353 110 285Z"/>
+          <g fill="#FFF9E9">
+            <g transform="translate(276 258) rotate(-11)">
+              <g class="gd-bunny-motion gd-happy">
+                <g transform="rotate(11) translate(-276 -258)">
+                  <path d="M169 289C170 267 187 249 207 247C225 245 241 256 247 272C250 281 241 286 235 279C227 270 218 267 209 268C196 269 187 278 182 294C179 304 168 302 169 289Z"/>
+                  <path d="M310 259C310 239 324 222 342 221C359 220 371 232 377 248C380 257 372 261 366 255C359 246 353 242 344 242C334 242 327 249 323 262C320 271 310 269 310 259Z"/>
+                </g>
+              </g>
+              <g class="gd-bunny-motion gd-look" opacity="0">
+                <ellipse class="gd-bunny-motion" cx="-70" cy="0" rx="18.5" ry="31"/>
+                <ellipse class="gd-bunny-motion" cx="69" cy="0" rx="17.5" ry="29.5"/>
+              </g>
+            </g>
+            <path class="gd-bunny-motion gd-smile" d="M273 294C282 303 296 299 299 289" fill="none" stroke="#FFF9E9" stroke-width="10"/>
+          </g>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

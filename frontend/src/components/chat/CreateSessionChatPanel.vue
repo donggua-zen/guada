@@ -2,11 +2,11 @@
 
   <!-- 输入区域 -->
   <div class="px-5 pb-2.5 w-full flex-1 flex flex-col items-center justify-center mb-20">
-    <div class="w-full flex items-center justify-center mb-20">
+    <div class="w-full flex flex-col items-center justify-center mb-20">
       <div class="banner w-20 mb-4">
         <img :src="bannerPath" alt="" />
       </div>
-      <h1 class="text-4xl mb-6 text-(--gd-color-text) ml-5">
+      <h1 class="text-4xl mb-6 text-(--gd-color-text)">
         <span class="typewriter-text">{{ displayedText }}</span>
         <span class="typewriter-cursor" :class="{ 'cursor-blink': isTypingComplete }"></span>
       </h1>
@@ -97,8 +97,8 @@ const title = useTitle();
 // 计算属性：自适应 Banner 路径
 // const bannerPath = computed(() => fixFrontendAssetUrl('/images/chat_banner.webp'))
 
-// Logo 路径（使用 fixFrontendAssetUrl 适配 Electron 环境）
-const bannerPath = computed(() => fixFrontendAssetUrl('/images/guada_logo.png'))
+// 首页 Banner：带动画的兔耳搭 SVG
+const bannerPath = computed(() => fixFrontendAssetUrl('/images/guada-g-bunny-idle.svg'))
 
 // 智能体数据
 const agents = ref<Agent[]>([]);

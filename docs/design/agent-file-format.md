@@ -40,6 +40,8 @@ covers: backend-ts/src/modules/agents/
 
 内置默认助手模板在 `<BUNDLED_AGENTS_DIR>`（随包发布的 `bundled-agents/`），
 启动时对「用户目录缺失且无墓碑」的默认 id 执行复制补种，**已存在绝不覆盖**。
+若模板目录带 `avatar.*`（如默认智能助手的头像）而用户目录中该助手尚无头像，启动时会
+仅补入缺失头像；用户已有任意 `avatar.*`（含自定义上传）时保持原样。
 
 ## 文件格式
 
