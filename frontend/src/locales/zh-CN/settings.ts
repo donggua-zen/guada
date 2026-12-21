@@ -514,8 +514,8 @@ export default {
     lab: {
       title: '实验功能',
       hint: '实验功能还在打磨中，可能不稳定，也可能随时调整或下线。',
-      assistantTitle: '个人助理',
-      assistantDesc: '在侧边栏显示「个人助理」入口：跨会话的长期工作伙伴，带独立的长期记忆。',
+      assistantTitle: '豆豆',
+      assistantDesc: '在侧边栏显示「豆豆」入口：跨会话的长期工作伙伴，带独立的长期记忆。',
     },
     community: {
       feedback: '问题反馈',

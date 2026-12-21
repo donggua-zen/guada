@@ -194,7 +194,7 @@ export class FeishuAssistantChannel {
     return {
       id: 'assistant-feishu',
       platform: 'lark',
-      name: '个人助理（飞书）',
+      name: '豆豆（飞书）',
       enabled: true,
       platformConfig: {
         appId,

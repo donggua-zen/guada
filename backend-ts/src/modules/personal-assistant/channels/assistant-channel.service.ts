@@ -291,7 +291,7 @@ export class AssistantChannelService
       await this.replyThrottled(
         channel,
         message,
-        '这个助理还没有绑定使用者。请先在 GuaDa 桌面端的「个人助理 → 通道」里获取绑定码，然后发送：绑定 <6位数字>。',
+        '豆豆还没有绑定使用者。请先在 GuaDa 桌面端的「豆豆 → 通道」里获取绑定码，然后发送：绑定 <6位数字>。',
       );
       return;
     }
@@ -314,7 +314,7 @@ export class AssistantChannelService
       await this.replyThrottled(
         channel,
         message,
-        '个人助理初始化失败，请打开 GuaDa 桌面端检查助理设置。',
+        '豆豆初始化失败，请打开 GuaDa 桌面端检查豆豆设置。',
       );
       return;
     }
@@ -322,7 +322,7 @@ export class AssistantChannelService
       await this.replyThrottled(
         channel,
         message,
-        '请先在 GuaDa 桌面端的个人助理设置里选择一个模型，我才能回复你。',
+        '请先在 GuaDa 桌面端的豆豆设置里选择一个模型，我才能回复你。',
       );
       return;
     }

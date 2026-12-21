@@ -6,10 +6,10 @@ export default {
   newConversationBusy: 'A reply is still running. Wait for it to finish before starting a new conversation.',
   newConversationEmpty: 'The current conversation is still empty',
   channels: 'Channels',
-  settings: 'Assistant settings',
-  modelRequiredTitle: 'No model selected',
-  modelRequiredDesc: 'Pick a model in the input box below before chatting.',
-  sessionProtected: 'The personal assistant session cannot be deleted or archived',
+  settings: 'bean settings',
+  modelRequiredTitle: 'No model selected for bean',
+  modelRequiredDesc: 'Pick a model in the input box below before chatting with bean.',
+  sessionProtected: 'The bean session cannot be deleted or archived',
 
   proactive: {
     title: 'Proactive messages',
@@ -21,7 +21,7 @@ export default {
 
   channel: {
     title: 'Channel binding',
-    subtitle: 'Scan a QR code to bind WeChat or Feishu and chat with the assistant from IM.',
+    subtitle: 'Scan a QR code to bind WeChat or Feishu and chat with bean from IM.',
     wechat: 'WeChat',
     feishu: 'Feishu',
     status: {
@@ -36,7 +36,7 @@ export default {
     startBind: 'Start binding',
     rebind: 'Rebind',
     logout: 'Unbind',
-    scanWechat: 'Scan with the WeChat account that will act as the assistant',
+    scanWechat: 'Scan with the WeChat account that will act as bean',
     scanFeishu: 'Scan with Feishu and confirm app creation',
     openLink: 'Open in browser',
     qrExpired: 'QR code expired. Please retry.',

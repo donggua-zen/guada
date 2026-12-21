@@ -28,8 +28,9 @@
           <div class="agent-tab-scroll h-full overflow-y-auto px-4 py-4">
             <div class="flex flex-col gap-3">
               <div class="rounded-xl border border-gray-200 dark:border-[#2e3035] bg-white dark:bg-[#232428] overflow-hidden">
-                <!-- 头像设置 -->
-                <div class="agent-setting-row px-4 py-3.5 flex items-center justify-between gap-4 border-b border-gray-100 dark:border-[#2e3035] w-full">
+                <!-- 头像设置（个人助理固定豆豆机头像，暂不开放自定义入口） -->
+                <div v-if="props.variant !== 'assistant'"
+                  class="agent-setting-row px-4 py-3.5 flex items-center justify-between gap-4 border-b border-gray-100 dark:border-[#2e3035] w-full">
                   <div class="flex flex-col gap-1 w-1/2">
                     <span class="text-base text-gray-900 dark:text-[#e8e9ed]">{{ t('agents.setting.avatarTitle') }} <span class="text-xs text-gray-400">{{ t('agents.setting.avatarOptional') }}</span></span>
                     <span class="text-xs text-gray-500 dark:text-[#8b8d95]">{{ t('agents.setting.avatarHint') }}</span>

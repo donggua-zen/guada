@@ -230,7 +230,7 @@ export class WechatAssistantChannel {
     return {
       id: 'assistant-wechat',
       platform: 'wechat-personal',
-      name: '个人助理（微信）',
+      name: '豆豆（微信）',
       enabled: true,
       platformConfig: {
         baseUrl: 'https://ilinkai.weixin.qq.com',

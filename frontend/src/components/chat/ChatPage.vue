@@ -8,7 +8,7 @@
            改为两态切换——聊天列全宽；工作区打开时全屏覆盖（同一 WorkspaceSidebar 实例与数据流） -->
       <div v-if="isMobileDevice" class="flex-1 overflow-hidden relative">
         <div v-show="!layoutStore.workspaceVisible" class="absolute inset-0 flex flex-col">
-          <PageHeader :title="mainSession?.title || ''">
+          <PageHeader :title="pageTitle">
             <template #title-actions>
               <AssistantHeaderActions
                 v-if="assistantMode"
@@ -64,7 +64,7 @@
         <!-- 移动端工作区：全屏覆盖，关闭即回聊天列 -->
         <div v-if="layoutStore.workspaceVisible && mainSession && mainSession.id === routeSessionId"
           class="absolute inset-0 z-20 flex flex-col bg-(--gd-color-bg)">
-          <PageHeader :title="mainSession?.title || ''">
+          <PageHeader :title="pageTitle">
             <template #actions>
               <div class="header-icon-btn" @click="layoutStore.setWorkspaceVisible(false)">
                 <Dismiss24Regular class="w-5 h-5" />
@@ -87,7 +87,7 @@
             <div ref="paneContentRef" class="chat-pane-content"
               style="position: relative; height: 100%; display: flex; flex-direction: column;">
               <!-- 页面标题栏 -->
-              <PageHeader :title="mainSession?.title || ''"
+              <PageHeader :title="pageTitle"
                 :hide-window-controls="!!(layoutStore.workspaceVisible && mainSession && mainSession.id === routeSessionId)">
                 <!-- 标题后缀操作区：更多操作紧跟标题（不再随右侧操作组右对齐） -->
                 <template #title-actions>
@@ -740,6 +740,11 @@ const mainSession = computed<Session | null>(() => {
   if (!id || id === NEW_SESSION_ID) return null;
   return sessionStore.getSession(id) ?? null;
 });
+const pageTitle = computed(() =>
+  props.assistantMode
+    ? t('ui.sidebar.navAssistant')
+    : (mainSession.value?.title || '')
+);
 
 // 会话切换时同步浏览器 webview store（隐藏活跃预览，webview 不销毁）。
 // 必须 immediate：路由返回/组件重挂载时 mainSession 首帧就非空（会话对象已在
@@ -1210,10 +1215,13 @@ function handleInsertSnip(data: SnipData) {
 
 // 监听当前会话标题的变化，更新页面标题
 watch(
-  () => mainSession.value?.title,
-  (sessionTitle) => {
-    if (sessionTitle) {
-      title.value = `${sessionTitle}-${t('chat.panel.mainSession')}`;
+  [() => mainSession.value?.title, () => props.assistantMode],
+  ([sessionTitle]) => {
+    const heading = props.assistantMode
+      ? t('ui.sidebar.navAssistant')
+      : sessionTitle;
+    if (heading) {
+      title.value = `${heading}-${t('chat.panel.mainSession')}`;
     }
   },
   { immediate: true }

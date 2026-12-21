@@ -13,8 +13,13 @@ export const ASSISTANT_SESSION_ID = 'assistant';
  */
 export const ASSISTANT_AGENT_ID = 'guada-personal-assistant';
 export const ASSISTANT_SESSION_TYPE = 'assistant';
-export const ASSISTANT_TITLE = '个人助理';
+export const ASSISTANT_TITLE = '豆豆';
+export const ASSISTANT_NAME_EN = 'bean';
+export const ASSISTANT_DESCRIPTION = '豆豆（bean）：常驻的个人助理，支持桌面、微信与飞书对话。';
 export const ASSISTANT_SETTINGS_GROUP = 'personal-assistant';
+/** 豆豆机头像源文件（backend-ts/static 下）与写入智能体目录后的存储路径 */
+export const ASSISTANT_AVATAR_SOURCE = 'images/avatars/assistant-bean.png';
+export const ASSISTANT_AVATAR_STORAGE_PATH = `agents/${ASSISTANT_AGENT_ID}/avatar.png`;
 
 /** 固定工作区目录名：<USERDATA_DIR>/workspaces/assistant */
 export const ASSISTANT_WORKSPACE_DIRNAME = 'assistant';

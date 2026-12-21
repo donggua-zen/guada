@@ -519,8 +519,8 @@ export default {
     lab: {
       title: 'Experimental Features',
       hint: 'Experimental features are still being polished: they may be unstable and can change or be removed at any time.',
-      assistantTitle: 'Personal Assistant',
-      assistantDesc: 'Show the "Personal Assistant" entry in the sidebar: a long-term working partner across sessions with its own long-term memory.',
+      assistantTitle: 'bean',
+      assistantDesc: 'Show the "bean" entry in the sidebar: a long-term working partner across sessions with its own long-term memory.',
     },
     community: {
       feedback: 'Feedback',

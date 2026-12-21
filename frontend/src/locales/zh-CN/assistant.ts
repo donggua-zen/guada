@@ -6,10 +6,10 @@ export default {
   newConversationBusy: '当前正在回复中，请等本轮结束后再开启新对话',
   newConversationEmpty: '当前对话还没有内容',
   channels: '通道',
-  settings: '助理设置',
-  modelRequiredTitle: '尚未选择模型',
-  modelRequiredDesc: '请在下方输入框选择一个模型，否则无法开始对话。',
-  sessionProtected: '个人助理会话不可删除或归档',
+  settings: '豆豆设置',
+  modelRequiredTitle: '豆豆尚未选择模型',
+  modelRequiredDesc: '请在下方输入框选择一个模型，否则无法开始和豆豆对话。',
+  sessionProtected: '豆豆会话不可删除或归档',
 
   proactive: {
     title: '主动消息',
@@ -21,7 +21,7 @@ export default {
 
   channel: {
     title: '通道绑定',
-    subtitle: '扫码绑定微信或飞书后，可以直接在 IM 里和助理对话。',
+    subtitle: '扫码绑定微信或飞书后，可以直接在 IM 里和豆豆对话。',
     wechat: '微信',
     feishu: '飞书',
     status: {
@@ -36,7 +36,7 @@ export default {
     startBind: '开始绑定',
     rebind: '重新绑定',
     logout: '解绑',
-    scanWechat: '用要作为助理的微信扫描二维码',
+    scanWechat: '用要绑定豆豆的微信账号扫描二维码',
     scanFeishu: '用飞书扫描二维码，确认创建应用',
     openLink: '在浏览器中打开',
     qrExpired: '二维码已过期，请重新获取',

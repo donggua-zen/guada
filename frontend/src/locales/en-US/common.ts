@@ -181,7 +181,7 @@
   // ── Route Titles ──
   route: {
     chat: 'Chat',
-    assistant: 'Personal Assistant',
+    assistant: 'bean',
     agents: 'Agents',
     bots: 'Bots',
     settings: 'Settings',

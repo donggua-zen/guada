@@ -9,10 +9,14 @@ import { ChatRunnerService } from '../chat/chat-runner.service';
 import { MESSAGE_STORE_TOKEN } from '../../common/persistence/message-store.interface';
 import type { IMessageStore } from '../../common/persistence/message-store.interface';
 import { WorkspaceService } from '../../common/services/workspace.service';
+import { UrlService } from '../../common/services/url.service';
 import { AgentFileStore } from '../agents/agent-file.store';
 import type { AgentDefinition } from '../agents/agent-file.store';
 import {
   ASSISTANT_AGENT_ID,
+  ASSISTANT_AVATAR_SOURCE,
+  ASSISTANT_AVATAR_STORAGE_PATH,
+  ASSISTANT_DESCRIPTION,
   ASSISTANT_SESSION_ID,
   ASSISTANT_SESSION_TYPE,
   ASSISTANT_TITLE,
@@ -54,6 +58,7 @@ export class PersonalAssistantService {
     private readonly sessionStore: SessionStoreFacade,
     @Inject(MESSAGE_STORE_TOKEN)
     private readonly messageStore: IMessageStore,
+    private readonly urlService: UrlService,
   ) {}
 
   /**
@@ -92,7 +97,12 @@ export class PersonalAssistantService {
     // 所以「缺模型」只看会话自选。
     return {
       session,
-      agent,
+      agent: agent.avatarUrl
+        ? {
+            ...agent,
+            avatarUrl: this.urlService.toResourceAbsoluteUrl(agent.avatarUrl),
+          }
+        : agent,
       workspacePath,
       needsModel: !session.modelId,
     };
@@ -146,6 +156,8 @@ export class PersonalAssistantService {
         patch.sessionType = ASSISTANT_SESSION_TYPE;
       }
       if (!session.workspacePath) patch.workspacePath = workspacePath;
+      // 固定会话标题跟随产品名称（豆豆 / bean），老数据自愈
+      if (session.title !== ASSISTANT_TITLE) patch.title = ASSISTANT_TITLE;
       if (Object.keys(patch).length > 0) {
         session = (await this.sessionStore.update(ASSISTANT_SESSION_ID, patch)) ?? session;
       }
@@ -175,10 +187,11 @@ export class PersonalAssistantService {
       agent = await this.agentStore.create({
         id: ASSISTANT_AGENT_ID,
         name: ASSISTANT_TITLE,
-        description: '常驻的个人助理：支持桌面、微信与飞书对话。',
+        description: ASSISTANT_DESCRIPTION,
         settings,
       });
-      this.logger.log(`已创建个人助理智能体: ${ASSISTANT_AGENT_ID}`);
+      agent = await this.syncAssistantAvatar(agent);
+      this.logger.log(`已创建${ASSISTANT_TITLE}智能体: ${ASSISTANT_AGENT_ID}`);
       return agent;
     }
 
@@ -204,15 +217,19 @@ export class PersonalAssistantService {
     const needsHiddenFlag = settings.hidden !== true;
     const needsMarker = settings.__personalAssistant !== true;
     const needsCapabilityDefaults = capability.changed;
+    const needsIdentityRefresh =
+      agent.name !== ASSISTANT_TITLE || agent.description !== ASSISTANT_DESCRIPTION;
     if (
       needsPromptRefresh ||
       needsHiddenFlag ||
       needsMarker ||
-      needsCapabilityDefaults
+      needsCapabilityDefaults ||
+      needsIdentityRefresh
     ) {
       agent =
         (await this.agentStore.update(ASSISTANT_AGENT_ID, {
           name: ASSISTANT_TITLE,
+          description: ASSISTANT_DESCRIPTION,
           settings: {
             ...capability.settings,
             hidden: true,
@@ -222,7 +239,38 @@ export class PersonalAssistantService {
           },
         })) ?? agent;
     }
-    return agent;
+    return this.syncAssistantAvatar(agent);
+  }
+
+  /**
+   * 使用现有智能体头像机制写入豆豆机头像：落到 `<AGENTS_DATA_DIR>/<id>/avatar.png`，
+   * AgentFileStore 会自动生成 `avatarUrl`，所有会话/概览/设置视图复用同一 URL。
+   * 不匹配固定路径时覆盖旧头像，避免历史自定义头像残留。
+   */
+  private async syncAssistantAvatar(
+    agent: AgentDefinition,
+  ): Promise<AgentDefinition> {
+    if (agent.avatarUrl === ASSISTANT_AVATAR_STORAGE_PATH) return agent;
+    try {
+      const sourcePath = path.join(
+        process.env.STATIC_DIR || path.resolve(__dirname, '../../..', 'static'),
+        ASSISTANT_AVATAR_SOURCE,
+      );
+      const avatar = await fs.readFile(sourcePath);
+      const saved = await this.agentStore.saveAvatar(
+        ASSISTANT_AGENT_ID,
+        avatar,
+        'png',
+      );
+      if (!saved) return agent;
+      return (await this.agentStore.findById(ASSISTANT_AGENT_ID)) ?? {
+        ...agent,
+        avatarUrl: saved,
+      };
+    } catch (err: any) {
+      this.logger.warn(`写入${ASSISTANT_TITLE}头像失败: ${err?.message ?? err}`);
+      return agent;
+    }
   }
 
   /**

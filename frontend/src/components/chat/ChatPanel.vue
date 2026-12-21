@@ -67,7 +67,7 @@
                   </div>
                   <TurnItem v-else :data-turn-id="turn.id" :aria-hidden="isTurnAriaHidden(turn.id)" :class="{ 'opacity-0': showSkeleton, 'opacity-100': !showSkeleton }"
                     :turn="turn" :avatar="userAvater"
-                    :agent-name="currentSession?.agent?.name || (currentSession?.sessionType === 'sub_agent' ? currentSession?.title : undefined)"
+                    :agent-name="currentAgentName"
                     :agent-avatar="currentSession?.agent?.avatarUrl || currentSession?.avatarUrl" :is-last="index === visibleTurns.length - 1"
                     :allow-generate="!isStreaming && index === lastUserMessageIndex"
                     :animate-in="animateIds.includes(turn.id)" @delete="deleteTurnMessage"
@@ -444,6 +444,21 @@ const { tokenStats: sharedTokenStats } = useSessionTokenStats(currentSessionIdRe
  */
 const effectiveSessionId = computed(() => {
   return props.sessionId || props.session?.id || '';
+});
+
+const isAssistantSession = computed(() =>
+  effectiveSessionId.value === ASSISTANT_SESSION_ID ||
+  currentSession.value?.sessionType === 'assistant'
+);
+
+const currentAgentName = computed(() => {
+  if (isAssistantSession.value) return t('ui.sidebar.navAssistant');
+  return (
+    currentSession.value?.agent?.name ||
+    (currentSession.value?.sessionType === 'sub_agent'
+      ? currentSession.value?.title
+      : undefined)
+  );
 });
 
 /**
