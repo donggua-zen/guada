@@ -73,15 +73,16 @@ export function buildOutboundHeaders(
   );
 }
 
-/** 会话标识头：中转站据此做会话亲和与上游 prompt cache 路由。 */
-export const SESSION_ID_HEADER = "X-Session-Id";
+/** 会话标识头：统一用 `session-id`（Codex / CPA / sub2api / 中转站通吃的标准写法）。 */
+export const SESSION_ID_HEADER = "session-id";
 
 /**
- * 构造会话标识头：
- * - `X-Session-Id`：中转站（会话亲和/上游会话头）与 zcode 系客户端惯例；
- * - `Session-Id`：CLIProxyAPI/Codex 直接转发给 ChatGPT 后端的头（Go 规范化
- *   后与 `session-id` 等价）。直连 CPA 时若只带 X-Session-Id，CPA 会把它当
- *   显式通用会话、放弃 payload 派生的 prompt_cache_key，反而全 miss。
+ * 构造会话标识头（只发 `session-id` 一种）：
+ * - 中转站：会话亲和 + 上游会话头（${session_id}）；
+ * - 直连 CLIProxyAPI/Codex：CPA 原样转发给 ChatGPT 后端，作为 prompt cache 键
+ *   （不能用 X-Session-Id：CPA 会把它当显式通用会话、放弃 payload 派生的
+ *   prompt_cache_key，反而全 miss）；
+ * - sub2api：会话头白名单里 `session-id` 优先级最高。
  *
  * 值只允许中转站 sanitizeSessionID 接受的字符集（≤128）；非法/空值宁可不发，
  * 避免被丢弃后回退成首条消息指纹。
@@ -93,5 +94,5 @@ export function buildSessionHeaders(
   if (!value || value.length > 128 || !/^[A-Za-z0-9._:@+-]+$/.test(value)) {
     return {};
   }
-  return { [SESSION_ID_HEADER]: value, "Session-Id": value };
+  return { [SESSION_ID_HEADER]: value };
 }

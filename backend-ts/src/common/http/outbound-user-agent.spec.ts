@@ -73,10 +73,9 @@ describe("buildOutboundHeaders", () => {
 });
 
 describe("buildSessionHeaders", () => {
-  it("提供 sessionId 时同时生成 X-Session-Id 与 Session-Id（兼容直连 CPA），并去掉首尾空白", () => {
+  it("提供 sessionId 时只生成 session-id 一种头，并去掉首尾空白", () => {
     expect(buildSessionHeaders(" session-abc-123 ")).toEqual({
-      "X-Session-Id": "session-abc-123",
-      "Session-Id": "session-abc-123",
+      "session-id": "session-abc-123",
     });
   });
 
