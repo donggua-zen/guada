@@ -19,7 +19,8 @@ services:
       - NODE_ENV=production
       - PORT=3000
       - JWT_SECRET=${JWT_SECRET:-change-this-to-a-strong-secret-key-in-production}
-      - JWT_EXPIRES_IN=7d
+      # 会话有效期：滑动续期，每次有效 30 天、不设绝对上限
+      - JWT_EXPIRES_IN=30d
       # 登录方式：local（本地账户，缺省）/ oidc（对接外部账号体系）。
       # 注意：account.json（访问密码）与外部登录的资料镜像落在 SETTINGS_DIR（缺省 /app/.config，
       # 不在下面的持久化卷里），容器重建后需要重新登录。

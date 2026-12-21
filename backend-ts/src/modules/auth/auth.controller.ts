@@ -11,7 +11,10 @@ import {
 import type { Request, Response } from "express";
 import { AuthService } from "./auth.service";
 import { Public } from "./public.decorator";
-import { SessionCookieService } from "./session-cookie.service";
+import {
+  SessionCookieService,
+  resolveSessionCookieSecure,
+} from "./session-cookie.service";
 
 /**
  * 认证入口
@@ -28,7 +31,7 @@ export class AuthController {
 
   private isSecure(req: Request): boolean {
     // req.secure 已经过 trust proxy；显式 COOKIE_SECURE=1 用于反代未传协议的部署
-    return req.secure || process.env.COOKIE_SECURE === "1";
+    return resolveSessionCookieSecure(req);
   }
 
   /**
@@ -69,6 +72,7 @@ export class AuthController {
     const result = await this.authService.loginWithPassword(
       username,
       password ?? "",
+      { persistent: body?.rememberMe === true },
     );
     if (!result) {
       // 统一 401，不区分用户名不存在或密码错误

@@ -15,7 +15,10 @@ import {
   __resetCredentialVerifiersForTest,
   registerCredentialVerifier,
 } from "../../src/modules/auth/credentials/credential-verifier.registry";
-import { SESSION_COOKIE_NAME } from "../../src/modules/auth/session-cookie.service";
+import {
+  SESSION_COOKIE_NAME,
+  SessionCookieService,
+} from "../../src/modules/auth/session-cookie.service";
 import type {
   AuthPrincipal,
   AuthProviderPort,
@@ -92,22 +95,39 @@ function setup(options: RequestOptions = {}, state: { authRequired?: boolean } =
   const request: any = {
     headers: options.headers ?? {},
     query: options.query ?? {},
+    method: "GET",
+    path: "/probe/me",
   };
+  const response = { cookie: jest.fn(), clearCookie: jest.fn() } as any;
   const context = {
     getType: () => options.type ?? "http",
     getHandler: () => handler,
     getClass: () => ({}),
-    switchToHttp: () => ({ getRequest: () => request }),
+    switchToHttp: () => ({
+      getRequest: () => request,
+      getResponse: () => response,
+    }),
   };
   const reflector = { getAllAndOverride: jest.fn(() => handler.isPublic) };
-  const guard = new AuthGuard(reflector as any, authenticator);
+  // 用真实 SessionCookieService 观察续期时写入的 Cookie 属性
+  const sessionCookie = new SessionCookieService({
+    get: jest.fn(() => undefined),
+  } as any);
+  const guard = new AuthGuard(
+    reflector as any,
+    authenticator,
+    sessionToken,
+    sessionCookie,
+  );
 
   return {
     guard,
     context: context as any,
     request,
+    response,
     provider,
     sessionToken,
+    sessionCookie,
     authenticator,
     verifier,
   };
@@ -124,6 +144,39 @@ describe("SessionTokenService", () => {
       sub: "local",
       provider: "local",
     });
+  });
+
+  it("persistent 载荷随校验结果返回", async () => {
+    const token = sessionToken.sign(
+      { sub: "local", provider: "local" },
+      { persistent: true },
+    );
+
+    await expect(sessionToken.verify(token)).resolves.toEqual({
+      sub: "local",
+      provider: "local",
+      persistent: true,
+    });
+    await expect(sessionToken.verifyState(token)).resolves.toMatchObject({
+      persistent: true,
+      session: { sub: "local", provider: "local", persistent: true },
+    });
+  });
+
+  it("旧令牌没有 persistent 载荷 → verifyState 按持久 Cookie 兼容处理", async () => {
+    const legacy = new JwtService({ secret: SECRET }).sign(
+      { username: "guada" },
+      { expiresIn: "30d" },
+    );
+
+    const state = await sessionToken.verifyState(legacy);
+
+    expect(state).toMatchObject({
+      persistent: true,
+      session: { sub: "local", provider: "local" },
+    });
+    expect(state?.issuedAt).toEqual(expect.any(Number));
+    expect(state?.expiresAt).toEqual(expect.any(Number));
   });
 
   it("另一个密钥签的令牌 → null", async () => {
@@ -354,5 +407,71 @@ describe("AuthGuard", () => {
     await expect(guard.canActivate(context)).rejects.toMatchObject({
       message: "Missing authentication token",
     });
+  });
+
+  it("有效 Cookie 访问受保护接口 → 重签令牌并刷新持久 Cookie", async () => {
+    const { guard, context, request, response, sessionToken } = setup();
+    const token = sessionToken.sign(
+      { sub: "local", provider: "local" },
+      { persistent: true },
+    );
+    request.headers.cookie = sessionCookie(token);
+
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+
+    expect(response.cookie).toHaveBeenCalledTimes(1);
+    const [name, renewed, options] = response.cookie.mock.calls[0];
+    expect(name).toBe(SESSION_COOKIE_NAME);
+    expect(options).toMatchObject({
+      httpOnly: true,
+      sameSite: "strict",
+      path: "/",
+      secure: false,
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+    });
+    const state = await sessionToken.verifyState(renewed);
+    expect(state?.persistent).toBe(true);
+    expect(state?.session).toMatchObject({
+      sub: "local",
+      provider: "local",
+      persistent: true,
+    });
+  });
+
+  it("会话 Cookie 续期后仍为会话 Cookie（不写 Max-Age）", async () => {
+    const { guard, context, request, response, sessionToken } = setup();
+    const token = sessionToken.sign(
+      { sub: "local", provider: "local" },
+      { persistent: false },
+    );
+    request.headers.cookie = sessionCookie(token);
+
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+
+    const [, renewed, options] = response.cookie.mock.calls[0];
+    expect(options.maxAge).toBeUndefined();
+    const state = await sessionToken.verifyState(renewed);
+    expect(state?.persistent).toBe(false);
+  });
+
+  it("免密匿名进入（无 Cookie）→ 不做续期", async () => {
+    const { guard, context, response } = setup({}, { authRequired: false });
+
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    expect(response.cookie).not.toHaveBeenCalled();
+  });
+
+  it("登出请求不续签（由控制器统一清除 Cookie）", async () => {
+    const { guard, context, request, response, sessionToken } = setup();
+    const token = sessionToken.sign(
+      { sub: "local", provider: "local" },
+      { persistent: true },
+    );
+    request.method = "POST";
+    request.path = "/api/v1/auth/logout";
+    request.headers.cookie = sessionCookie(token);
+
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    expect(response.cookie).not.toHaveBeenCalled();
   });
 });

@@ -12,7 +12,10 @@ import {
   type RedirectBegin,
   type RedirectCallback,
 } from "./providers/auth-provider.port";
-import { SessionTokenService } from "./session-token.service";
+import {
+  SessionTokenService,
+  type SessionSignOptions,
+} from "./session-token.service";
 
 export interface AuthStatus {
   /** 是否设了本地密码（只有托管密码的 provider 才可能为 true；保留给前端的旧逻辑） */
@@ -56,9 +59,10 @@ export class AuthService {
   async loginWithPassword(
     username: string,
     password: string,
+    options: SessionSignOptions = {},
   ): Promise<AuthCredentials | null> {
     const principal = await this.provider.verifyPassword?.({ username, password });
-    return principal ? this.issueCredentials(principal) : null;
+    return principal ? this.issueCredentials(principal, options) : null;
   }
 
   /** 跳转式登录（如 OIDC）：生成授权地址；前端带上 state 跳过去，回来后调 completeRedirect */
@@ -74,7 +78,8 @@ export class AuthService {
   ): Promise<AuthCredentials> {
     const method = this.resolveRedirectMethod(methodId);
     const principal = await this.provider.completeRedirect!(method.id, callback);
-    return this.issueCredentials(principal);
+    // 跳转登录没有「记住我」选项，沿用既有语义：浏览器会话 Cookie
+    return this.issueCredentials(principal, { persistent: false });
   }
 
   /**
@@ -83,17 +88,24 @@ export class AuthService {
    */
   async autoLogin(): Promise<AuthCredentials | null> {
     const principal = await this.provider.resolveAnonymous();
-    return principal ? this.issueCredentials(principal) : null;
+    // 免密自动进入沿用既有语义：浏览器会话 Cookie
+    return principal ? this.issueCredentials(principal, { persistent: false }) : null;
   }
 
   /** 为已通过校验的主体签发登录凭据 */
-  async issueCredentials(principal: AuthPrincipal): Promise<AuthCredentials> {
+  async issueCredentials(
+    principal: AuthPrincipal,
+    options: SessionSignOptions = {},
+  ): Promise<AuthCredentials> {
     const authRequired = await this.provider.isAuthRequired();
     return {
-      accessToken: this.sessionToken.sign({
-        sub: principal.id,
-        provider: principal.provider,
-      }),
+      accessToken: this.sessionToken.sign(
+        {
+          sub: principal.id,
+          provider: principal.provider,
+        },
+        options,
+      ),
       user: toUserView(
         principal,
         {

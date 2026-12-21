@@ -90,6 +90,12 @@ test("parseSetCookie：持久但时间不可解析 → 回退 JWT exp", () => {
   assert.equal(parsed.expiresAt, NOW + 2 * DAY);
 });
 
+test("parseSetCookie：持久但时间不可解析且值不是 JWT → 回退 30 天", () => {
+  const parsed = parseSetCookie("a=plain-value; Expires=not-a-date", NOW);
+  assert.equal(parsed.persistent, true);
+  assert.equal(parsed.expiresAt, NOW + 30 * DAY);
+});
+
 test("parseSetCookie：非法行返回 null", () => {
   assert.equal(parseSetCookie("", NOW), null);
   assert.equal(parseSetCookie("no-equals", NOW), null);

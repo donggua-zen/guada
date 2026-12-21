@@ -41,10 +41,10 @@ describe("sessionTtlSecondsFromEnv", () => {
     expect(sessionTtlSecondsFromEnv("2")).toBe(2 * 24 * 60 * 60);
   });
 
-  it("缺省 / 无法解析 → 7 天", () => {
-    expect(sessionTtlSecondsFromEnv(undefined)).toBe(7 * 24 * 60 * 60);
-    expect(sessionTtlSecondsFromEnv("")).toBe(7 * 24 * 60 * 60);
-    expect(sessionTtlSecondsFromEnv("forever")).toBe(7 * 24 * 60 * 60);
+  it("缺省 / 无法解析 → 30 天", () => {
+    expect(sessionTtlSecondsFromEnv(undefined)).toBe(30 * 24 * 60 * 60);
+    expect(sessionTtlSecondsFromEnv("")).toBe(30 * 24 * 60 * 60);
+    expect(sessionTtlSecondsFromEnv("forever")).toBe(30 * 24 * 60 * 60);
   });
 });
 

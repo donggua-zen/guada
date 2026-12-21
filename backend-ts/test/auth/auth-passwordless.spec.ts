@@ -217,7 +217,9 @@ describe("AuthController.login 免密放行", () => {
     await expect(controller.login({ username: "guada" }, req, res)).resolves.toEqual({
       user: { username: "guada", passwordSet: false },
     });
-    expect(auth.loginWithPassword).toHaveBeenCalledWith("guada", "");
+    expect(auth.loginWithPassword).toHaveBeenCalledWith("guada", "", {
+      persistent: false,
+    });
     // 凭据只进 Cookie，不进响应体
     expect(sessionCookie.set).toHaveBeenCalledWith(res, "t", { persistent: false, secure: false });
   });

@@ -17,7 +17,8 @@ import {
  *
  * 规则（与浏览器语义对齐）：
  * - 只持久化**带 Max-Age/Expires 的持久 Cookie**；会话 Cookie 只留内存；
- * - 「记住我」登录 → 后端下发 Max-Age → 加密落盘 → 下次启动恢复；
+ * - 「记住我」登录 → 后端下发 Max-Age（30 天）→ 加密落盘 → 下次启动恢复；
+ * - 每次已认证请求后端的滑动续期会刷新 Max-Age 并下发新令牌 → 捕获后覆盖内存与落盘；
  * - 登出（后端返回清空 Cookie）→ 删除内存项并删除文件；
  * - 文件用 Electron safeStorage 加密（Windows DPAPI / macOS Keychain /
  *   Linux libsecret），只存在用户目录，不落密码、不进渲染进程；
@@ -48,7 +49,7 @@ interface Entry {
   expiresAt?: number;
 }
 
-/** 文件写入防抖：登录/登出各一次 Set-Cookie，不需要每次请求都写盘 */
+/** 文件写入防抖：滑动续期每次认证请求都会带 Set-Cookie，200ms 内合并落盘 */
 const PERSIST_DEBOUNCE_MS = 200;
 
 export class DesktopSessionJar {

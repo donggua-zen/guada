@@ -9,6 +9,7 @@ import { AuthGuard } from "./auth.guard";
 import { AuthenticatorService } from "./authenticator.service";
 import { SessionTokenService } from "./session-token.service";
 import { SessionCookieService } from "./session-cookie.service";
+import { DEFAULT_JWT_EXPIRES_IN } from "./session.constants";
 import { AccountFileStore } from "./account-file.store";
 import { LocalAuthProvider } from "./providers/local-auth.provider";
 import {
@@ -49,7 +50,8 @@ registerAuthProvider(OIDC_AUTH_PROVIDER_ID, () => createOidcAuthProviderFromEnv(
           "default-secret-change-in-production",
         signOptions: {
           expiresIn:
-            (configService.get<string>("JWT_EXPIRES_IN") as StringValue) || "7d",
+            (configService.get<string>("JWT_EXPIRES_IN") as StringValue) ||
+            DEFAULT_JWT_EXPIRES_IN,
         },
       }),
       inject: [ConfigService],

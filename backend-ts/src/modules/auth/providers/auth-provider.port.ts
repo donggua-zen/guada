@@ -38,6 +38,11 @@ export interface AuthPrincipal {
 export interface AuthSession {
   sub: string;
   provider: string;
+  /**
+   * 会话 Cookie 是否为持久 Cookie（「记住我」）。
+   * 续期时沿用同一形态；旧令牌缺省该字段时按持久 Cookie 处理，避免升级后丢掉桌面端登录态。
+   */
+  persistent?: boolean;
 }
 
 export type AuthMethodKind = "password" | "redirect";

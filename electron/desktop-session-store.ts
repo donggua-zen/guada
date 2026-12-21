@@ -26,12 +26,12 @@ export interface ParsedSetCookie {
   value: string;
   /** 是否带明确的持久化属性（Max-Age / Expires）；会话 Cookie 为 false */
   persistent: boolean;
-  /** epoch ms；persistent=true 时一定有值（无法解析时回退 JWT exp 或 7 天） */
+  /** epoch ms；persistent=true 时一定有值（无法解析时回退 JWT exp 或 30 天） */
   expiresAt?: number;
 }
 
 /** JWT 默认有效期（与后端 JWT_EXPIRES_IN 缺省值一致），仅作持久 Cookie 的兜底 */
-const DEFAULT_PERSIST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_PERSIST_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** 从 JWT（会话 Cookie 的值）里读 exp；不是 JWT 或解析失败返回 undefined */
 export function decodeJwtExpiry(token: string): number | undefined {
@@ -54,7 +54,7 @@ export function decodeJwtExpiry(token: string): number | undefined {
  *
  * - 只关心 name/value 与「是否持久」：值语义由调用方判断（空值 = 删除）；
  * - Max-Age 优先于 Expires；两者都没有 = 浏览器会话 Cookie（不落盘）；
- * - 声明了持久但过期时间不可解析时，回退 JWT exp，再回退 7 天，避免「永久有效」。
+ * - 声明了持久但过期时间不可解析时，回退 JWT exp，再回退 30 天，避免「永久有效」。
  */
 export function parseSetCookie(
   line: string,

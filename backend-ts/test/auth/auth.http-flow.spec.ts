@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import { Controller, Get, Global, Module, Post, Req } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
+import { JwtService } from "@nestjs/jwt";
 import { Test } from "@nestjs/testing";
 import type { INestApplication } from "@nestjs/common";
 import * as fs from "node:fs";
@@ -113,7 +114,7 @@ describe("HTTP 鉴权流程（真实容器）", () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "auth-http-"));
     process.env.SETTINGS_DIR = tmpDir;
     process.env.JWT_SECRET = "http-flow-secret";
-    process.env.JWT_EXPIRES_IN = "7d";
+    process.env.JWT_EXPIRES_IN = "30d";
     delete process.env.GUADA_AUTH_PROVIDER;
 
     // 已设密码 → authRequired=true
@@ -291,8 +292,142 @@ describe("HTTP 鉴权流程（真实容器）", () => {
 
     expect(res.status).toBe(201);
     const cookie = setCookies(res)[0];
-    const expectedMaxAge = sessionTtlSecondsFromEnv("7d");
+    const expectedMaxAge = sessionTtlSecondsFromEnv("30d");
+    expect(expectedMaxAge).toBe(30 * 24 * 60 * 60);
     expect(cookie).toContain(`Max-Age=${expectedMaxAge}`);
+  });
+
+  describe("滑动续期（每次有效 30 天，无绝对上限）", () => {
+    const THIRTY_DAYS = 30 * 24 * 60 * 60;
+
+    function decodePayload(token: string): {
+      sub?: string;
+      provider?: string;
+      persistent?: boolean;
+      iat?: number;
+      exp?: number;
+    } {
+      return JSON.parse(
+        Buffer.from(token.split(".")[1], "base64url").toString("utf8"),
+      );
+    }
+
+    function tokenFromSetCookie(line: string): string {
+      return line.split(";")[0].slice(SESSION_COOKIE_NAME.length + 1);
+    }
+
+    async function loginForRenewal(rememberMe?: boolean): Promise<string> {
+      const res = await request(port, "POST", "/auth/login", {
+        body: { username: "guada", password, rememberMe },
+      });
+      expect(res.status).toBe(201);
+      return setCookies(res)[0].split(";")[0];
+    }
+
+    it("有效 Cookie 访问受保护接口 → 重签 30 天令牌并刷新持久 Cookie", async () => {
+      const cookie = await loginForRenewal(true);
+
+      const res = await request(port, "GET", "/probe/me", {
+        headers: { cookie },
+      });
+
+      expect(res.status).toBe(200);
+      const renewed = setCookies(res);
+      expect(renewed).toHaveLength(1);
+      expect(renewed[0]).toContain(`Max-Age=${THIRTY_DAYS}`);
+
+      const payload = decodePayload(tokenFromSetCookie(renewed[0]));
+      expect(payload.sub).toBe("local");
+      expect(payload.provider).toBe("local");
+      expect(payload.persistent).toBe(true);
+      expect(payload.exp! - payload.iat!).toBe(THIRTY_DAYS);
+    });
+
+    it("未勾选记住我：续期后仍是会话 Cookie（不带 Max-Age）", async () => {
+      const cookie = await loginForRenewal(false);
+
+      const res = await request(port, "GET", "/probe/me", {
+        headers: { cookie },
+      });
+
+      expect(res.status).toBe(200);
+      const renewed = setCookies(res);
+      expect(renewed).toHaveLength(1);
+      expect(renewed[0]).not.toContain("Max-Age");
+      const payload = decodePayload(tokenFromSetCookie(renewed[0]));
+      expect(payload.persistent).toBe(false);
+      expect(payload.exp! - payload.iat!).toBe(THIRTY_DAYS);
+    });
+
+    it("临近过期但有效的旧令牌 → 续期后重置为完整 30 天", async () => {
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const jwt = new JwtService({ secret: "http-flow-secret" });
+      // 29 天前签发、还剩约 1 天有效期
+      const oldToken = jwt.sign(
+        {
+          sub: "local",
+          provider: "local",
+          persistent: true,
+          iat: nowSeconds - 29 * 24 * 60 * 60,
+        },
+        { expiresIn: "30d" },
+      );
+      const oldPayload = decodePayload(oldToken);
+      expect(oldPayload.exp!).toBeGreaterThan(nowSeconds);
+
+      const res = await request(port, "GET", "/probe/me", {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${oldToken}` },
+      });
+
+      expect(res.status).toBe(200);
+      const renewed = setCookies(res);
+      expect(renewed).toHaveLength(1);
+      expect(renewed[0]).toContain(`Max-Age=${THIRTY_DAYS}`);
+      const payload = decodePayload(tokenFromSetCookie(renewed[0]));
+      expect(payload.iat!).toBeGreaterThanOrEqual(nowSeconds);
+      expect(payload.exp! - payload.iat!).toBe(THIRTY_DAYS);
+      expect(payload.exp!).toBeGreaterThan(oldPayload.exp!);
+    });
+
+    it("签发时间很早的有效令牌也会被续期（不设绝对上限）", async () => {
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const jwt = new JwtService({ secret: "http-flow-secret" });
+      // 即使会话已持续 100 天，只要当前令牌仍有效就继续滑动续期
+      const longLived = jwt.sign(
+        {
+          sub: "local",
+          provider: "local",
+          persistent: true,
+          iat: nowSeconds - 100 * 24 * 60 * 60,
+          exp: nowSeconds + 60 * 60,
+        },
+        { noTimestamp: true },
+      );
+
+      const res = await request(port, "GET", "/probe/me", {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${longLived}` },
+      });
+
+      expect(res.status).toBe(200);
+      const payload = decodePayload(tokenFromSetCookie(setCookies(res)[0]));
+      expect(payload.iat!).toBeGreaterThanOrEqual(nowSeconds);
+      expect(payload.exp! - payload.iat!).toBe(THIRTY_DAYS);
+    });
+
+    it("升级前旧令牌（无 persistent 载荷）续期后保持持久 Cookie", async () => {
+      const jwt = new JwtService({ secret: "http-flow-secret" });
+      const legacy = jwt.sign({ username: "guada" }, { expiresIn: "30d" });
+
+      const res = await request(port, "GET", "/probe/me", {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${legacy}` },
+      });
+
+      expect(res.status).toBe(200);
+      const renewed = setCookies(res);
+      expect(renewed).toHaveLength(1);
+      expect(renewed[0]).toContain(`Max-Age=${THIRTY_DAYS}`);
+      expect(decodePayload(tokenFromSetCookie(renewed[0])).persistent).toBe(true);
+    });
   });
 
   it("Cookie 值不是 JWT 时 → 401 Invalid session", async () => {
@@ -305,6 +440,6 @@ describe("HTTP 鉴权流程（真实容器）", () => {
   });
 
   it("SessionCookieService 的 TTL 与 JWT_EXPIRES_IN 一致", () => {
-    expect(app.get(SessionCookieService).ttlSeconds).toBe(sessionTtlSecondsFromEnv("7d"));
+    expect(app.get(SessionCookieService).ttlSeconds).toBe(sessionTtlSecondsFromEnv("30d"));
   });
 });
