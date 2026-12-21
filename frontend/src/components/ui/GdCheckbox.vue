@@ -6,7 +6,7 @@
         :class="disabled ? 'cursor-not-allowed opacity-60' : ''" :data-checked="isChecked ? 'true' : 'false'">
         <!-- 原生 checkbox 视觉隐藏（可访问性保留），自绘方块 -->
         <input type="checkbox" class="peer sr-only" :checked="isChecked" :disabled="disabled"
-            @change="handleChange" @click.stop>
+            :aria-label="ariaLabel" @change="handleChange" @click.stop>
         <span class="gd-checkbox__box flex size-4 shrink-0 items-center justify-center rounded-sm border transition-colors duration-150"
             :class="isChecked
                 ? 'border-[var(--gd-color-primary)] bg-[var(--gd-color-primary)]'
@@ -36,6 +36,8 @@ const props = withDefaults(defineProps<{
     disabled?: boolean;
     /** 纯文本 label 快捷；富文本内容用默认插槽 */
     label?: string;
+    /** 无可见文案（只有勾选框）时给原生 input 的无障碍名称 */
+    ariaLabel?: string;
     /**
      * 组内取值（GdCheckboxGroup 的数组语义）：传了 value 且身处 Group 内时，
      * 选中态由组的 has(value) 决定，点击走组的 toggle(value)，无需外部写 @change。

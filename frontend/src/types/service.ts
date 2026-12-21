@@ -4,6 +4,7 @@
  */
 
 import type { FileRef, FileRefType } from './stream/content-block.types'
+import type { SidebarNavPreference } from '../utils/sidebarNav'
 
 // ========== 流式响应类型 ==========
 
@@ -254,6 +255,8 @@ export interface AppearanceGroupSettings {
     darkThemePreset?: string
     /** 界面语言（前端写、后端只存；随本组一起下发，见 composables/useLanguage） */
     language?: string
+    /** 主侧边栏入口的显隐与排序（前端写、后端只存；随本组一起下发） */
+    sidebarNav?: SidebarNavPreference
 }
 
 /** lab 分组：实验室的实验功能开关（前端写、后端只存；随启动批一起下发） */

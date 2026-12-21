@@ -46,6 +46,8 @@ interface Props {
     preferBelow?: boolean
     /** 与锚点的垂直间距（px），默认 8；表单选择面板可收紧到 4 */
     spacing?: number
+    /** 水平展开方向：auto=锚点上方/下方；right=锚点右侧（右侧空间不足时回退 auto） */
+    placement?: 'auto' | 'right'
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -60,6 +62,7 @@ const props = withDefaults(defineProps<Props>(), {
     align: 'center',
     preferBelow: false,
     spacing: 8,
+    placement: 'auto',
 })
 
 const emit = defineEmits<{
@@ -122,6 +125,28 @@ const updatePosition = () => {
         const popoverWidth = popoverElement.offsetWidth
             || (typeof props.width === 'number' ? props.width : 320)
         const spacing = props.spacing
+
+        // 优先向右展开（侧边栏「更多」等）：贴着锚点右侧，纵向与锚点顶部对齐；
+        // 右侧剩余空间不够时继续走下面的上方/下方逻辑，窄屏自动回退。
+        if (props.placement === 'right') {
+            const rightLeft = rect.right + spacing
+            if (rightLeft + popoverWidth <= window.innerWidth - 10) {
+                const top = Math.min(
+                    Math.max(10, rect.top),
+                    Math.max(10, window.innerHeight - actualHeight - 10),
+                )
+                delete popoverElement.dataset.showAbove
+                popoverElement.dataset.placement = 'right'
+                positionStyle.value = {
+                    position: 'fixed',
+                    left: `${rightLeft}px`,
+                    top: `${top}px`,
+                    bottom: 'auto'
+                }
+                return
+            }
+        }
+        delete popoverElement.dataset.placement
 
         // 计算水平位置：start 左缘对齐锚点，center 以按钮为中心对齐（默认）
         let left = props.align === 'start'
@@ -313,6 +338,13 @@ onUnmounted(() => {
 .popover-fade-enter-from:not([data-show-above]),
 .popover-fade-leave-to:not([data-show-above]) {
     opacity: 0;
+}
+
+/* 向右展开：从侧栏方向轻微滑入（覆盖上面的上下位移动画） */
+.popover-fade-enter-from[data-placement="right"],
+.popover-fade-leave-to[data-placement="right"] {
+    opacity: 0;
+    transform: translateX(-4px);
 }
 
 /* 移动端适配：宽度不得超过视口。

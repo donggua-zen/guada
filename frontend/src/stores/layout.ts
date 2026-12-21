@@ -15,6 +15,7 @@ import {
 } from '@/composables/useFloatingChatPanel'
 import type { AppearanceGroupSettings, BootSettingsGroups } from '@/types/service'
 import { useSessionStore } from '@/stores/session'
+import { useSidebarNavStore } from '@/stores/sidebarNav'
 
 /** 启动期同批读取的设置分组（GET /settings?groups=...），见 useLayoutStore 的 loadBootSettings */
 const BOOT_SETTINGS_GROUPS = ['browser', 'appearance', 'pet', 'lab']
@@ -451,8 +452,13 @@ export const useLayoutStore = defineStore('layout', () => {
   let appearancePending: Promise<void> | null = null
 
   /** 应用一次 appearance 分组响应（启动批与单组读取共用） */
-  const applyAppearanceSettings = (response: AppearanceGroupSettings): void => {
+  const applyAppearanceSettings = (
+    response: AppearanceGroupSettings,
+    sidebarNavRevision?: number,
+  ): void => {
     appearanceSettings.value = response
+
+    useSidebarNavStore().applyServerPrefs(response.sidebarNav, sidebarNavRevision)
 
     if (response.wallpaperUrl !== undefined) {
       wallpaperUrl.value = response.wallpaperUrl || null
@@ -505,6 +511,7 @@ export const useLayoutStore = defineStore('layout', () => {
 
   const fetchBootSettings = async (): Promise<boolean> => {
     const labSeq = labSaveSeq
+    const sidebarNavRevision = useSidebarNavStore().revision
     try {
       const response = apiService.fetchSettingsGroups<BootSettingsGroups>(BOOT_SETTINGS_GROUPS)
       // browser 分组的缓存与单飞状态在 utils/browserViewport：把这次请求挂上去，
@@ -518,7 +525,7 @@ export const useLayoutStore = defineStore('layout', () => {
       if (groups.lab && labSeq === labSaveSeq) {
         labAssistantEnabled.value = groups.lab.assistantEnabled === true
       }
-      if (groups.appearance) applyAppearanceSettings(groups.appearance)
+      if (groups.appearance) applyAppearanceSettings(groups.appearance, sidebarNavRevision)
       applyPetGroup(groups.pet, groups.appearance)
       return true
     } catch (error) {
@@ -563,9 +570,10 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 
   const fetchAndApplyAppearance = async (): Promise<boolean> => {
+    const sidebarNavRevision = useSidebarNavStore().revision
     try {
       const response = await apiService.fetchGroupSettings<AppearanceGroupSettings>('appearance')
-      applyAppearanceSettings(response)
+      applyAppearanceSettings(response, sidebarNavRevision)
       return true
     } catch (error) {
       console.error('加载外观设置失败:', error)

@@ -48,6 +48,7 @@ vi.mock('@/stores/session', () => ({
 }))
 
 import { useLayoutStore } from './layout'
+import { useSidebarNavStore } from './sidebarNav'
 
 // 持久化走 localStorage；node 测试环境没有可用的实现，这里提供最小内存实现。
 const storage = new Map<string, string>()
@@ -149,6 +150,24 @@ describe('useLayoutStore.loadBootSettings', () => {
     await store.loadBootSettings()
 
     expect(store.labAssistantEnabled).toBe(false)
+  })
+
+  it('启动批里的 appearance.sidebarNav 应用到侧边栏偏好 store', async () => {
+    fetchMock.mockResolvedValue({
+      appearance: {
+        sidebarNav: { order: ['plugins', 'agents'], hidden: ['agents'] },
+      },
+      pet: {},
+      lab: {},
+    })
+    const store = useLayoutStore()
+
+    await store.loadBootSettings()
+
+    expect(useSidebarNavStore().prefs).toEqual({
+      order: ['plugins', 'agents'],
+      hidden: ['agents'],
+    })
   })
 
   it('启动批之后加载外观配置不再单发请求', async () => {

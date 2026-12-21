@@ -7,7 +7,7 @@
     </div>
     <!-- 导航菜单 -->
     <div class="px-2 py-2 space-y-0.5">
-      <div v-for="item in navItems" :key="item.key" @click="handleNavClick(item.key)"
+      <div v-for="item in displayedNavItems" :key="item.key" @click="handleNavClick(item.key)"
         class="nav-item flex items-center gap-1.5 px-2 py-1.5 rounded-lg cursor-pointer transition-all duration-200 ease-in-out"
         :class="currentActiveTab === item.key
           ? 'nav-item-active bg-(--gd-color-sidebar-bg-active) text-(--gd-color-sidebar-text-active)'
@@ -20,7 +20,42 @@
           {{ item.shortcut }}
         </span>
       </div>
+
+      <!-- 更多：未直接显示的入口收在这里；也承载「自定义侧边栏」入口 -->
+      <div
+        ref="moreButtonRef"
+        class="nav-item flex items-center gap-1.5 px-2 py-1.5 rounded-lg cursor-pointer transition-all duration-200 ease-in-out"
+        :class="isMoreActive || morePanelVisible
+          ? 'nav-item-active bg-(--gd-color-sidebar-bg-active) text-(--gd-color-sidebar-text-active)'
+          : 'text-(--gd-color-text) hover:bg-(--gd-color-sidebar-bg-hover) hover:text-(--gd-color-sidebar-text-hover)'"
+        role="button"
+        tabindex="0"
+        aria-haspopup="menu"
+        :aria-expanded="morePanelVisible"
+        @click="toggleMorePanel"
+        @mouseenter="handleMoreMouseEnter"
+        @mouseleave="handleMoreMouseLeave"
+        @keydown.enter.prevent="toggleMorePanel"
+        @keydown.space.prevent="toggleMorePanel"
+      >
+        <GridDots20Regular class="w-4 h-4 shrink-0" />
+        <span class="text-sm font-medium flex-1 truncate">{{ t('ui.sidebar.more') }}</span>
+        <span v-if="moreBadge" class="nav-badge" :aria-label="String(moreBadge)">{{ moreBadge > 99 ? '99+' : moreBadge }}</span>
+      </div>
     </div>
+
+    <SidebarNavMorePanel
+      v-model:show="morePanelVisible"
+      v-model:mode="morePanelMode"
+      :anchor-el="moreButtonRef"
+      :items="resolvedSidebarNav.ordered"
+      :more-items="moreNavItems"
+      :prefs="sidebarNavStore.prefs"
+      :active-key="currentActiveTab"
+      @select="handleNavClick"
+      @hover-enter="cancelMoreHoverClose"
+      @hover-leave="scheduleMoreHoverClose"
+    />
 
     <!-- 分组模式切换：普通分组 / 按工作目录；右侧快捷操作默认隐藏，hover 本行时显示 -->
     <div class="px-2 pb-1 flex items-center gap-1 group/mode-row">
@@ -365,7 +400,7 @@ import { resolveGroupWorkspacePath } from '@/utils/newSessionEntry'
 import { ASSISTANT_SESSION_ID, NEW_SESSION_ID, SIDEBAR_PINNED_SECTION_LIMIT, SIDEBAR_GROUP_COUNT_STORAGE_KEY } from '@/constants'
 import { resolveSidebarPageSize } from '@/utils/sidebarPaging'
 import { relativeTimeParts } from '@/utils/relativeTime'
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, markRaw, defineComponent, h, type Component, type ComponentPublicInstance } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, markRaw, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter, useRoute } from 'vue-router'
 import { useStorage } from '@vueuse/core'
@@ -376,13 +411,14 @@ import { useWorkflowRunsStore } from '../stores/workflowRuns'
 import { useSessionGroupStore, GENERAL_PROJECT_GROUP_ID } from '../stores/sessionGroup'
 import { useWorkspaceStore } from '../stores/workspace'
 import { usePluginSlots } from '../stores/pluginSlots'
-import { usePluginUpdatesStore } from '../stores/pluginUpdates'
+import { useSidebarNavStore } from '../stores/sidebarNav'
 import { UNGROUPED_ID } from '../stores/session'
 import { useTheme, type ThemeMode } from '../composables/useTheme'
+import { useSidebarNavItems } from '../composables/useSidebarNavItems'
 import { isMobileDevice } from '../composables/useDevice'
 import { usePopup } from '../composables/usePopup'
 import { toast } from '@/components/ui/toastService';
-import { resolvePluginIconUrl } from '@/utils/pluginIcon'
+import { resolveSidebarNav } from '@/utils/sidebarNav'
 import { useFullscreen } from '../composables/useFullscreen'
 import { Avatar, ScrollContainer } from './ui'
 import GdViewSwitch from './ui/GdViewSwitch.vue'
@@ -392,14 +428,9 @@ import DropdownMenu from './ui/DropdownMenu.vue'
 import DropdownMenuItem from './ui/DropdownMenuItem.vue'
 import GroupEditDialog from './session/GroupEditDialog.vue'
 import GroupIcon from './session/GroupIcon.vue'
+import SidebarNavMorePanel from './sidebar/SidebarNavMorePanel.vue'
 // 侧栏图标为 src/assets/icons/sidebar/*.svg；?component 让 vite-svg-loader 输出 Vue 组件，
 // 保留 currentColor 继承与 class 透传（尺寸仍由使用处的 w-4.5 / w-4 决定）。
-import NewTaskIcon from '@/assets/icons/sidebar/new-task.svg?component'
-import AgentIcon from '@/assets/icons/sidebar/agent.svg?component'
-import BotIcon from '@/assets/icons/sidebar/bot.svg?component'
-import KnowledgeIcon from '@/assets/icons/sidebar/knowledge.svg?component'
-import PluginsIcon from '@/assets/icons/sidebar/plugins.svg?component'
-import ScheduleIcon from '@/assets/icons/sidebar/schedule.svg?component'
 import PhoneIcon from '@/assets/icons/sidebar/phone.svg?component'
 import SettingsIcon from '@/assets/icons/sidebar/settings.svg?component'
 import GdDialog from '@/components/ui/GdDialog.vue'
@@ -422,7 +453,6 @@ import {
   FolderAdd16Regular,
   ArrowMaximize16Regular,
   ArrowMinimize16Regular,
-  PuzzlePiece20Regular,
   Edit16Regular,
   Delete20Regular,
   Folder20Regular,
@@ -434,7 +464,7 @@ import {
   WeatherMoon20Filled,
   Desktop16Regular,
 } from '@vicons/fluent'
-import { MoreHorizontal20Filled, ArrowSync16Regular } from '@vicons/fluent'
+import { MoreHorizontal20Filled, ArrowSync16Regular, GridDots20Regular } from '@vicons/fluent'
 import TitlebarLeftPanel from './TitlebarLeftPanel.vue'
 import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar'
 
@@ -448,9 +478,10 @@ const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
 const pluginSlots = usePluginSlots()
-const pluginUpdatesStore = usePluginUpdatesStore()
 void pluginSlots.init()
 const layoutStore = useLayoutStore()
+const sidebarNavStore = useSidebarNavStore()
+const { fixedItem, customizableItems } = useSidebarNavItems()
 const sessionStore = useSessionStore()
 const sessionGroupStore = useSessionGroupStore()
 const workspaceStore = useWorkspaceStore()
@@ -781,112 +812,6 @@ const openNewSession = async (group: SidebarGroupItem) => {
   router.replace({ name: 'Chat', params: { sessionId: NEW_SESSION_ID } })
 }
 
-/**
- * 插件侧栏图标：
- * - 优先使用 slot.meta.iconSvg 内联 SVG，颜色跟随导航项 currentColor；
- * - 没有 inline SVG 时回退 manifest.icon（/plugins/:id/icon），再失败回退拼图。
- */
-const PluginNavIcon = defineComponent({
-  name: 'PluginNavIcon',
-  props: {
-    pluginId: { type: String, required: true },
-    rev: { type: String, default: '' },
-    svg: { type: String, default: '' },
-  },
-  setup(props) {
-    const failed = ref(false)
-    return () => {
-      if (props.svg.trim().startsWith('<svg')) {
-        return h('span', {
-          class: 'flex shrink-0 items-center justify-center',
-          style: { width: '16px', height: '16px' },
-          'aria-hidden': 'true',
-          innerHTML: props.svg,
-        })
-      }
-      const url = resolvePluginIconUrl(props.pluginId, props.rev)
-      if (!url || failed.value) return h(PuzzlePiece20Regular, { class: 'w-4 h-4 shrink-0' })
-      return h('img', {
-        src: url,
-        alt: '',
-        'aria-hidden': 'true',
-        draggable: false,
-        class: 'w-4 h-4 shrink-0 object-contain',
-        onError: () => { failed.value = true },
-      })
-    }
-  },
-})
-
-// 导航项配置
-interface SidebarNavItem {
-  key: string
-  label: string
-  icon: Component
-  shortcut?: string
-  /** 导航项右侧角标（如「插件」入口的可升级数量）；0 / 空不显示 */
-  badge?: number
-  /** 传给 icon 组件的额外 props（目前用于插件内联 SVG 图标） */
-  iconProps?: Record<string, unknown>
-}
-
-const navItems = computed<SidebarNavItem[]>(() => [
-  {
-    key: 'chat',
-    label: t('ui.sidebar.navNewTask'),
-    icon: NewTaskIcon,
-    shortcut: isElectron ? 'Ctrl N' : 'Ctrl Alt N'
-  },
-  {
-    key: 'assistant',
-    label: t('ui.sidebar.navAssistant'),
-    icon: Person16Regular,
-    badge: sessionStore.getSidebarFlag(ASSISTANT_SESSION_ID, 'unread') ? 1 : undefined
-  },
-  {
-    key: 'agents',
-    label: t('ui.sidebar.navAgents'),
-    icon: AgentIcon
-  },
-  {
-    key: 'bots',
-    label: t('ui.sidebar.navBots'),
-    icon: BotIcon
-  },
-  {
-    key: 'knowledge-base',
-    label: t('ui.sidebar.navKnowledgeBase'),
-    icon: KnowledgeIcon
-  },
-  {
-    key: 'plugins',
-    label: t('ui.sidebar.navPlugins'),
-    icon: PluginsIcon,
-    // 有可升级插件时在「插件」入口显示角标（数量来自全局更新检查）
-    badge: pluginUpdatesStore.count || undefined
-  },
-  {
-    key: 'scheduler',
-    label: t('ui.sidebar.navScheduler'),
-    icon: ScheduleIcon
-  },
-  // v3：插件全页工作台（`main` slot）自动出现在导航里，无需插件改宿主
-  ...pluginSlots
-    .rawOf('main')
-    .map((item) => ({
-      key: `plugin:${item.pluginId}:${item.component}`,
-      label: String(item.meta?.label || item.pluginId),
-      icon: PluginNavIcon,
-      iconProps: {
-        pluginId: item.pluginId,
-        rev: item.iconRev || item.rev || '',
-        svg: typeof item.meta?.iconSvg === 'string' ? item.meta.iconSvg : '',
-      },
-      shortcut: '' as string,
-    })),
-  // 个人助理是实验功能：实验室开关关闭时不显示
-  ].filter((item) => item.key !== 'assistant' || layoutStore.labAssistantEnabled))
-
 // 当前激活的 tab（根据路由）
 const currentActiveTab = computed(() => {
   const routeName = route.name as string
@@ -910,6 +835,109 @@ const currentActiveTab = computed(() => {
     return `plugin:${Array.isArray(pluginId) ? pluginId[0] : pluginId}:${Array.isArray(slotKey) ? slotKey[0] : (slotKey || '')}`
   }
   return ''
+})
+
+// 可自定义导航：固定「新建任务」+ 按偏好拆分出直接显示 / 「更多」入口
+const resolvedSidebarNav = computed(() =>
+  resolveSidebarNav(customizableItems.value, sidebarNavStore.prefs),
+)
+const displayedNavItems = computed(() => [fixedItem.value, ...resolvedSidebarNav.value.visible])
+const moreNavItems = computed(() => resolvedSidebarNav.value.more)
+const moreBadge = computed(() => {
+  const total = moreNavItems.value.reduce((sum, item) => sum + (item.badge || 0), 0)
+  return total > 0 ? total : undefined
+})
+const isMoreActive = computed(() =>
+  moreNavItems.value.some((item) => item.key === currentActiveTab.value),
+)
+
+// 「更多」弹层：more = 快捷入口列表；customize = 勾选/拖拽草稿
+const moreButtonRef = ref<HTMLElement | null>(null)
+const morePanelVisible = ref(false)
+const morePanelMode = ref<'more' | 'customize'>('more')
+/** 记录本次是 hover 打开的，避免随后点击「更多」把刚展开的菜单又关掉 */
+let moreOpenedByHover = false
+let moreHoverOpenTimer: number | null = null
+let moreHoverCloseTimer: number | null = null
+
+const cancelMoreHoverOpen = () => {
+  if (moreHoverOpenTimer === null) return
+  window.clearTimeout(moreHoverOpenTimer)
+  moreHoverOpenTimer = null
+}
+
+const cancelMoreHoverClose = () => {
+  if (moreHoverCloseTimer === null) return
+  window.clearTimeout(moreHoverCloseTimer)
+  moreHoverCloseTimer = null
+}
+
+const cancelMoreHoverTimers = () => {
+  cancelMoreHoverOpen()
+  cancelMoreHoverClose()
+}
+
+const scheduleMoreHoverClose = () => {
+  if (!morePanelVisible.value || morePanelMode.value === 'customize') return
+  cancelMoreHoverClose()
+  moreHoverCloseTimer = window.setTimeout(() => {
+    moreHoverCloseTimer = null
+    if (morePanelMode.value === 'customize') return
+    morePanelVisible.value = false
+  }, 180)
+}
+
+const handleMoreMouseEnter = () => {
+  cancelMoreHoverClose()
+  if (morePanelVisible.value || moreHoverOpenTimer !== null) return
+  // 略作延迟，避免鼠标划过侧栏时闪出弹层；进入弹层会取消关闭计时
+  moreHoverOpenTimer = window.setTimeout(() => {
+    moreHoverOpenTimer = null
+    if (morePanelVisible.value) return
+    morePanelMode.value = 'more'
+    morePanelVisible.value = true
+    moreOpenedByHover = true
+  }, 120)
+}
+
+const handleMoreMouseLeave = () => {
+  cancelMoreHoverOpen()
+  scheduleMoreHoverClose()
+}
+
+const closeMorePanel = () => {
+  cancelMoreHoverTimers()
+  moreOpenedByHover = false
+  morePanelVisible.value = false
+  morePanelMode.value = 'more'
+}
+
+const toggleMorePanel = () => {
+  cancelMoreHoverTimers()
+  if (morePanelVisible.value) {
+    // 自定义模式不能从「更多」按钮直接关闭，避免丢掉尚未点「完成」的草稿
+    if (morePanelMode.value === 'customize') return
+    // hover 展开后点击按钮保持展开，关闭交给移出/点外部
+    if (moreOpenedByHover) return
+    morePanelVisible.value = false
+    return
+  }
+  moreOpenedByHover = false
+  morePanelMode.value = 'more'
+  morePanelVisible.value = true
+}
+
+watch(morePanelVisible, (visible) => {
+  if (!visible) {
+    cancelMoreHoverTimers()
+    moreOpenedByHover = false
+  }
+})
+
+onBeforeUnmount(cancelMoreHoverTimers)
+
+watch(() => route.fullPath, () => {
+  closeMorePanel()
 })
 
 // 当前会话 ID
@@ -1560,6 +1588,7 @@ const selectSession = (session: Session) => {
 
 // 处理导航点击
 const handleNavClick = (tab: string) => {
+  closeMorePanel()
   // 移动端抽屉：导航跳转后自动收起侧栏
   if (isMobileDevice) layoutStore.setSidebarVisible(false)
   if (tab === 'chat') {
