@@ -70,6 +70,39 @@ describe('ProviderFileStore', () => {
     expect(store.listLoadErrors().map((e) => e.file)).toEqual(['broken.yaml']);
   });
 
+  it('读视图按 provider 协议过滤输入能力（Anthropic 隐藏 audio）', async () => {
+    await store.saveProvider({
+      id: 'anth',
+      type: 'anthropic',
+      name: 'Anthropic',
+      enabled: true,
+      protocol: 'anthropic',
+      apiUrl: 'https://api.anthropic.com',
+      apiKey: 'sk-test',
+      models: [
+        {
+          modelName: 'claude-test',
+          modelType: 'text',
+          config: {
+            inputCapabilities: ['text', 'image', 'video', 'audio', 'pdf'],
+            outputCapabilities: ['text'],
+          },
+        },
+      ],
+    });
+    const provider = store.getProvider('anth')!;
+    const model = store
+      .resolveMergedModels(provider)
+      .find((m) => m.modelName === 'claude-test')!;
+    const view = store.resolveModelView(provider, model);
+    expect(view.config.inputCapabilities).toEqual([
+      'text',
+      'image',
+      'video',
+      'pdf',
+    ]);
+  });
+
   it('未知协议原样保留（不再静默回退 openai）', async () => {
     await store.saveProvider({
       id: 'weird',

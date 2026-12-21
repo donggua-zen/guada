@@ -45,6 +45,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -58,6 +59,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -71,6 +73,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -84,6 +87,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -97,6 +101,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -110,6 +115,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -123,6 +129,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -136,6 +143,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -153,6 +161,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -170,6 +179,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -187,6 +197,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -220,6 +231,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -237,6 +249,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -255,6 +268,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -268,6 +282,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -286,6 +301,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -304,6 +320,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -319,6 +336,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -337,6 +355,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -361,6 +380,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -383,6 +403,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -400,6 +421,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -413,6 +435,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -432,6 +455,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -457,6 +481,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -482,6 +507,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -505,6 +531,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -524,6 +551,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -547,6 +575,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -567,6 +596,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -594,6 +624,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -621,6 +652,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -648,6 +680,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -674,6 +707,8 @@ models:
       inputCapabilities:
         - text
         - image
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -693,6 +728,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -713,6 +749,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -740,6 +777,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -766,6 +804,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -786,6 +825,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -864,6 +904,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -883,6 +924,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -907,6 +949,7 @@ models:
       inputCapabilities:
         - text
         - image
+        - pdf
       outputCapabilities:
         - text
       features:

@@ -144,8 +144,10 @@ describe("buildSessionLlmParams 媒体预算集成", () => {
     expect(params.requestMedia).toEqual({
       attachedBytes: 2 * base64Bytes(150 * 1024),
       retainedImages: 2,
+      retainedMedia: 2,
       budgetBytes: 8 * 1024 * 1024,
       omittedImages: 0,
+      omittedMedia: 0,
     });
   });
 
@@ -172,8 +174,10 @@ describe("buildSessionLlmParams 媒体预算集成", () => {
     expect(params.requestMedia).toEqual({
       attachedBytes: base64Bytes(150 * 1024),
       retainedImages: 1,
+      retainedMedia: 1,
       budgetBytes: 210 * 1024,
       omittedImages: 1,
+      omittedMedia: 1,
       mediaOverlay: [
         {
           messageId: "t1:tool-images",
@@ -198,8 +202,10 @@ describe("buildSessionLlmParams 媒体预算集成", () => {
     expect(params.requestMedia).toEqual({
       attachedBytes: 0,
       retainedImages: 0,
+      retainedMedia: 0,
       budgetBytes: expect.any(Number),
       omittedImages: 0,
+      omittedMedia: 0,
     });
   });
 });

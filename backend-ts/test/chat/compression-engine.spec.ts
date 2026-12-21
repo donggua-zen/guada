@@ -1054,7 +1054,12 @@ it('buildParams 复用：摘要请求参数与主请求同源，system/tools/max
     const call = llmService.completions.mock.calls[0][0];
     expect(call.model).toBe('summary-model');
     expect(call.providerConfig.id).toBe('summary-provider');
-    expect(call.modelCapabilities).toEqual({ supportsImageInput: false });
+    expect(call.modelCapabilities).toEqual({
+      supportsImageInput: false,
+      supportsVideoInput: false,
+      supportsAudioInput: false,
+      supportsPdfInput: false,
+    });
     expect(call.thinkingEffort).toBe('none');
     expect(call.temperature).toBe(0.2);
   });

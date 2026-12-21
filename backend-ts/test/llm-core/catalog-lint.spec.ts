@@ -43,6 +43,8 @@ interface CardModel {
   thinking?: { style?: unknown };
   compat?: { thinkingFormat?: unknown };
   config?: {
+    inputCapabilities?: unknown;
+    outputCapabilities?: unknown;
     features?: string[];
     contextWindow?: number;
     maxOutputTokens?: number;
@@ -213,6 +215,42 @@ describe('类型卡目录 lint', () => {
           const menu = menuOf(m);
           if (format === 'openrouter' && menu?.includes('on')) {
             offenders.push(m.modelName || '(unknown)');
+          }
+        }
+        expect(offenders).toEqual([]);
+      });
+
+      it('inputCapabilities 值域合法、含 text、无重复', () => {
+        const allowed = new Set(['text', 'image', 'video', 'audio', 'pdf']);
+        const offenders: string[] = [];
+        for (const m of models) {
+          const caps = m.config?.inputCapabilities;
+          if (caps === undefined) continue;
+          if (!Array.isArray(caps)) {
+            offenders.push(`${m.modelName}: not-array`);
+            continue;
+          }
+          const values = caps.map(String);
+          if (values.some((v) => !allowed.has(v))) {
+            offenders.push(`${m.modelName}: unknown=${values.filter((v) => !allowed.has(v)).join(',')}`);
+          }
+          if (new Set(values).size !== values.length) {
+            offenders.push(`${m.modelName}: duplicate`);
+          }
+          if (!isEmbedding(m) && !values.includes('text')) {
+            offenders.push(`${m.modelName}: missing-text`);
+          }
+        }
+        expect(offenders).toEqual([]);
+      });
+
+      it('outputCapabilities 仅允许 text（字段保留）', () => {
+        const offenders: string[] = [];
+        for (const m of models) {
+          if (isEmbedding(m)) continue;
+          const out = m.config?.outputCapabilities;
+          if (!Array.isArray(out) || out.length !== 1 || out[0] !== 'text') {
+            offenders.push(`${m.modelName}: ${JSON.stringify(out)}`);
           }
         }
         expect(offenders).toEqual([]);

@@ -22,8 +22,8 @@ import { createMockSessionContext } from "./helpers/mock-factories";
  * 本套件钉住：
  * - imageRefs（磁盘引用）→ 会话目录外转码落副本、会话目录内零复制转正；
  * - images（base64，MCP 等兜底）→ 解码物化；
- * - 物化失败降级 data: URL / 追加文本告知，回合不失败；
- * - 任何成功路径的 tool-result 都不出现 data: URL；
+ * - 物化失败不内联 data: URL，追加文本告知，回合不失败；
+ * - 任何 tool-result 都不出现 data: URL（持久化只存路径指针）；
  * - 不再生成隐藏 user 消息。
  */
 
@@ -395,12 +395,12 @@ describe("AgentEngine - tool image materialization", () => {
     expect(block.images).toBeUndefined();
     expect(JSON.stringify(toolParts)).not.toMatch(/data:image/);
     expect(block.content).toContain("[image unavailable:");
-    expect(block.content).toContain("unsupported image format (declared image/bmp)");
+    expect(block.content).toContain("logo.bmp");
     // 回合不失败：能走到这里说明 tool-result 块照常产出（抛错会让整个用例 reject）
     expect(block.isError).toBe(false);
   });
 
-  it("imageRefs 指向合法 JPEG 但物化失败 → 降级 data: URL，MIME 按魔数纠正", async () => {
+  it("imageRefs 指向合法 JPEG 但物化失败 → 不内联，以文本告知，不产生 data: URL", async () => {
     // 字节合法（魔数可识别）只是物化环节出错 → 允许原样内联，但 MIME 不能照抄声明
     const jpgDir = path.join(tmpRoot, "misdeclared");
     fs.mkdirSync(jpgDir, { recursive: true });
@@ -424,10 +424,11 @@ describe("AgentEngine - tool image materialization", () => {
     });
     saveSpy.mockRestore();
 
-    const image = toolImages(toolParts)[0];
-    expect(image.url).toMatch(/^data:image\/jpeg;base64,/);
-    expect(image.mediaType).toBe("image/jpeg");
-    expect(image.bytes).toBe(jpg.byteLength);
+    const block = toolResultBlock(toolParts);
+    expect(block.images).toBeUndefined();
+    expect(block.content).toContain("[image unavailable:");
+    expect(block.content).toContain("disk full");
+    expect(JSON.stringify(toolParts)).not.toMatch(/data:image/);
   });
 
   it("images base64 损坏 → 不内联，以文本告知模型，回合不失败", async () => {
@@ -441,12 +442,12 @@ describe("AgentEngine - tool image materialization", () => {
 
     const block = toolResultBlock(toolParts);
     expect(block.content).toContain("[image unavailable:");
-    expect(block.content).toContain("unsupported image format (declared image/png)");
+    expect(block.content).toContain("tool-image");
     expect(block.images).toBeUndefined();
     expect(JSON.stringify(toolParts)).not.toMatch(/data:image/);
   });
 
-  it("images base64 是合法 PNG 但转码失败 → 降级 data: URL，MIME 按魔数判定", async () => {
+  it("images base64 是合法 PNG 但转码失败 → 不内联，以文本告知，不产生 data: URL", async () => {
     // 字节本身是合法可内联格式、只是转码环节出问题（如落盘失败）→ 允许原样内联。
     // 用 spyOn 让 SessionImageStore.save 抛错来模拟「转码/落盘失败但字节合法」。
     const png = await sharp({
@@ -465,10 +466,31 @@ describe("AgentEngine - tool image materialization", () => {
     });
     saveSpy.mockRestore();
 
-    const image = toolImages(toolParts)[0];
-    expect(image.url).toMatch(/^data:image\/png;base64,/);
-    expect(image.mediaType).toBe("image/png");
-    expect(image.bytes).toBe(png.byteLength);
+    const block = toolResultBlock(toolParts);
+    expect(block.images).toBeUndefined();
+    expect(block.content).toContain("[image unavailable:");
+    expect(block.content).toContain("disk full");
+    expect(JSON.stringify(toolParts)).not.toMatch(/data:image/);
+  });
+
+  it("工具返回 data: URL 文件 → 拒绝写入 JSONL，以文本告知模型", async () => {
+    const { toolParts } = await runWithResponse({
+      content: "ok",
+      files: [
+        {
+          mediaType: "application/pdf",
+          bytes: 3,
+          name: "inline.pdf",
+          url: "data:application/pdf;base64,QUJD",
+        },
+      ],
+    });
+
+    const block = toolResultBlock(toolParts);
+    expect(block.files).toBeUndefined();
+    expect(block.content).toContain("[file unavailable:");
+    expect(block.content).toContain("inline data URL is not supported");
+    expect(JSON.stringify(toolParts)).not.toContain("data:application/pdf");
   });
 
   it("图片内嵌 tool-result，不再生成隐藏 user 消息；SSE 条目同带图片", async () => {

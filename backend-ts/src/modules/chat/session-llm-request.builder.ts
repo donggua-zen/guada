@@ -14,10 +14,11 @@ import type { Message } from "../../common/types/conversation.types";
 import type { ISessionContext } from "./session-context";
 import { ToolExecutor } from "../tools/tool-executor.service";
 import { ensureToolPairing } from "../llm-core/tool-pairing.guard";
-import { acceptsImageInput } from "../llm-core/utils/model-config.helper";
-import { expandToolResultImages } from "../llm-core/tool-image-expansion";
+import { resolveEffectiveInputCapabilities } from "../llm-core/utils/model-capabilities.util";
+import { expandToolResultMedia } from "../llm-core/tool-image-expansion";
 import {
   getMediaBudgetBytesForSession,
+  getProtocolMediaBudgetCapBytes,
   projectMessagesForMediaBudget,
 } from "../llm-core/media-budget";
 
@@ -46,26 +47,43 @@ export function buildSessionLlmParams(
   opts: BuildCompletionParamsOptions,
 ): LLMCompletionParams {
   const modelConfig = ctx.getModelConfig();
-  const supportsImageInput = acceptsImageInput(modelConfig);
+  const mediaCaps = resolveEffectiveInputCapabilities(modelConfig);
+  const supportsImageInput = mediaCaps.supportsImageInput;
+  const supportsVideoInput = mediaCaps.supportsVideoInput;
+  const supportsAudioInput = mediaCaps.supportsAudioInput;
+  const supportsPdfInput = mediaCaps.supportsPdfInput;
   // 出站前统一做工具配对兜底（主请求/摘要/记忆同步共用本组装器）：
   // 历史里残留的「有 tool_calls 无 tool 消息」脏形状不报送上游 400，而是补占位结果。
   const paired = ensureToolPairing(opts.messages, { sessionId: ctx.sessionId });
-  // 工具图片派生：存储层把 FileRef 挂在 tool-result.images（归属可追溯），
-  // wire 视图再展开为隐藏 user 消息——多模态协议不允许 tool 结果消息携带图片。
+  // 工具媒体派生：存储层把 FileRef 挂在 tool-result.images/files（归属可追溯），
+  // wire 视图再展开为隐藏 user 消息——多模态协议不允许 tool 结果消息携带媒体。
   // 与 ensureToolPairing 同层（只改本次请求，不写回存储）；L1 管线保持 1:1 不变量。
   const expanded = (opts.deriveToolResultImages ?? true)
-    ? expandToolResultImages(paired, {
+    ? expandToolResultMedia(paired, {
         supportsImageInput,
+        supportsVideoInput,
+        supportsAudioInput,
+        supportsPdfInput,
         workspaceDir: ctx.getWorkspacePath?.() ?? null,
       })
     : paired;
-  // 请求级媒体字节预算：单图转码只约束体积，张数无上限会让请求体无限膨胀
-  // （每轮都把全部历史截图重新 base64 化）。这里按字节算总账，旧图换带路径的占位。
-  // 关闭图片派生时本可跳过（没有 image 块），但用户上传图同样计入，故统一执行。
+  // 请求级媒体字节预算：单文件大小只约束单条，总账无上限会让请求体无限膨胀
+  // （每轮都把全部历史媒体重新 base64 化）。这里按字节算总账，旧媒体换带路径的占位。
+  // 关闭工具媒体派生时本可跳过，但用户上传媒体同样计入，故统一执行。
+  const sessionBudget = getMediaBudgetBytesForSession(ctx.sessionId);
+  const protocolCap = getProtocolMediaBudgetCapBytes(
+    modelConfig.provider?.protocol,
+  );
+  const maxMediaBytes =
+    opts.requestMediaBudgetBytes !== undefined
+      ? protocolCap !== undefined
+        ? Math.min(opts.requestMediaBudgetBytes, protocolCap)
+        : opts.requestMediaBudgetBytes
+      : protocolCap !== undefined
+        ? Math.min(sessionBudget, protocolCap)
+        : sessionBudget;
   const mediaProjection = projectMessagesForMediaBudget(expanded, {
-    maxMediaBytes:
-      opts.requestMediaBudgetBytes ??
-      getMediaBudgetBytesForSession(ctx.sessionId),
+    maxMediaBytes,
     workspaceDir: ctx.getWorkspacePath?.() ?? null,
   });
   return {
@@ -79,8 +97,10 @@ export function buildSessionLlmParams(
     requestMedia: {
       attachedBytes: mediaProjection.projectedMediaBytes,
       retainedImages: mediaProjection.retainedImageCount,
+      retainedMedia: mediaProjection.retainedMediaCount,
       budgetBytes: mediaProjection.maxMediaBytes,
       omittedImages: mediaProjection.omittedImageCount,
+      omittedMedia: mediaProjection.omittedMediaCount,
       ...(mediaProjection.omittedRefs.length > 0
         ? {
             mediaOverlay: mediaProjection.omittedRefs.flatMap((ref) => {
@@ -106,6 +126,9 @@ export function buildSessionLlmParams(
     providerConfig: modelConfig.provider,
     modelCapabilities: {
       supportsImageInput,
+      supportsVideoInput,
+      supportsAudioInput,
+      supportsPdfInput,
       // 思考能力（菜单非空）：chat 适配器的 reasoning_content 空字段回填按它判定
       supportsReasoning:
         modelConfig.supportsReasoning ??

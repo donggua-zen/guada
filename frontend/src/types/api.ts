@@ -47,6 +47,8 @@ export interface ProviderProtocol {
     protocol: string
     displayName: string
     capabilities: ProviderProtocolCapabilities
+    /** 协议允许的输入能力；null/缺省 = 未知插件协议不限制 */
+    inputCapabilities?: string[] | null
     source: 'builtin' | 'plugin'
     pluginId?: string
 }

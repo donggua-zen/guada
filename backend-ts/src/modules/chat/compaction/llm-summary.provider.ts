@@ -17,6 +17,7 @@ import {
   acceptsImageInput,
   resolveThinkingEffort,
 } from '../../llm-core/utils/model-config.helper';
+import { resolveEffectiveInputCapabilities } from '../../llm-core/utils/model-capabilities.util';
 import type { RuntimeProviderConfig } from '../../llm-core/utils/provider-runtime.util';
 import { BlockAssembler } from '../block-assembler';
 import type { Message } from '../../../common/types/conversation.types';
@@ -202,8 +203,12 @@ export class LLMSummaryProvider implements SummaryProvider {
         // 否则摘要请求会发到主模型端点（预算按摘要模型窗口算、请求却走主模型）。
         params.model = this.model.modelName || params.model;
         params.providerConfig = this.model.provider ?? params.providerConfig;
+        const mediaCaps = resolveEffectiveInputCapabilities(this.model);
         params.modelCapabilities = {
-          supportsImageInput: acceptsImageInput(this.model),
+          supportsImageInput: mediaCaps.supportsImageInput,
+          supportsVideoInput: mediaCaps.supportsVideoInput,
+          supportsAudioInput: mediaCaps.supportsAudioInput,
+          supportsPdfInput: mediaCaps.supportsPdfInput,
         };
         params.thinkingEffort = resolveThinkingEffort(this.model, 'none');
         params.temperature = this.model.config?.temperature ?? 0.4;

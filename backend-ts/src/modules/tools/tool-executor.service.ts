@@ -357,6 +357,7 @@ export class ToolExecutor {
 
       let images: ImageContent[] | undefined;
       let imageRefs: import("../plugins/api/plugin-api").ImageRefContent[] | undefined;
+      let files: import("../plugins/api/plugin-api").ToolFileContent[] | undefined;
       let meta: Record<string, any> | undefined;
       let followUpUserInput: string | undefined;
       let resultIsError = false;
@@ -371,6 +372,7 @@ export class ToolExecutor {
           // ToolResultObject — structured return
           images = (obj as ToolResultObject).images;
           imageRefs = (obj as ToolResultObject).imageRefs;
+          files = (obj as ToolResultObject).files;
           meta = (obj as ToolResultObject).meta;
           followUpUserInput = (obj as ToolResultObject).followUpUserInput;
           resultIsError = (obj as ToolResultObject).isError === true;
@@ -407,6 +409,7 @@ export class ToolExecutor {
         isError: resultIsError,
         images,
         imageRefs,
+        ...(files?.length ? { files } : {}),
         meta,
         // 不随大结果处理丢弃：反馈正文是协作语义载体，与 content 的截断/spill 无关
         ...(followUpUserInput ? { followUpUserInput } : {}),

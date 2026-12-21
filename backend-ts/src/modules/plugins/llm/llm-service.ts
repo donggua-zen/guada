@@ -16,6 +16,7 @@ import type {
 import type { LLMCompletionResult, ToolDefinition } from "../../llm-core/types/llm.types";
 import type { ModelWithProvider } from "../../llm-core/provider-file.store";
 import { toRuntimeProviderConfig } from "../../llm-core/utils/provider-runtime.util";
+import { resolveEffectiveInputCapabilities } from "../../llm-core/utils/model-capabilities.util";
 import {
   PluginLlmError,
   type PluginLlmAssistantState,
@@ -610,24 +611,42 @@ export class LlmService {
 
   private toModelCapabilities(
     model: ModelWithProvider,
-  ): { supportsImageInput?: boolean; supportsReasoning?: boolean } | undefined {
+  ):
+    | {
+        supportsImageInput?: boolean;
+        supportsVideoInput?: boolean;
+        supportsAudioInput?: boolean;
+        supportsPdfInput?: boolean;
+        supportsReasoning?: boolean;
+      }
+    | undefined {
     const config = (model as any)?.config ?? {};
     const inputCapabilities = Array.isArray(config.inputCapabilities)
       ? config.inputCapabilities.map((item: unknown) => String(item))
       : [];
-    const supportsImageInput =
+    const effective =
       inputCapabilities.length > 0
-        ? inputCapabilities.includes("image")
+        ? resolveEffectiveInputCapabilities({
+            config: { inputCapabilities },
+            provider: (model as any).provider,
+          })
         : undefined;
     const supportsReasoning =
       Array.isArray(config.thinkingEfforts) && config.thinkingEfforts.length > 0
         ? true
         : undefined;
-    if (supportsImageInput === undefined && supportsReasoning === undefined) {
+    if (!effective && supportsReasoning === undefined) {
       return undefined;
     }
     return {
-      ...(supportsImageInput === undefined ? {} : { supportsImageInput }),
+      ...(effective
+        ? {
+            supportsImageInput: effective.supportsImageInput,
+            supportsVideoInput: effective.supportsVideoInput,
+            supportsAudioInput: effective.supportsAudioInput,
+            supportsPdfInput: effective.supportsPdfInput,
+          }
+        : {}),
       ...(supportsReasoning === undefined ? {} : { supportsReasoning }),
     };
   }

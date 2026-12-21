@@ -286,7 +286,7 @@ describe('预设库：规格抽样', () => {
   it('MiMo v2.5 为 1M 多模态', () => {
     const s = specOf('mimo-v2.5')!;
     expect(s.ctx).toBe(1000000);
-    expect(s.input).toBe('text+image');
+    expect(s.input).toBe('text+image+video+audio');
     expect(s.tools).toBe(true);
   });
 
@@ -300,7 +300,7 @@ describe('预设库：规格抽样', () => {
   it('gpt-4.1 为 1M 多模态（非 8K，验证未被 gpt-4-general 抢走）', () => {
     const s = specOf('gpt-4.1-mini')!;
     expect(s.ctx).toBe(1000000);
-    expect(s.input).toBe('text+image');
+    expect(s.input).toBe('text+image+pdf');
   });
 
   it('gpt-4 走兜底为 8K 纯文本', () => {

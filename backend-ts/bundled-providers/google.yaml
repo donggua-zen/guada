@@ -25,6 +25,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -45,6 +48,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -65,6 +71,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -105,6 +114,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -125,6 +137,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -145,6 +160,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -165,7 +183,6 @@ models:
         - image
       outputCapabilities:
         - text
-        - image
       features:
         - tools
       contextWindow: 65536
@@ -183,6 +200,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -202,6 +222,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -222,6 +245,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -242,6 +268,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -262,6 +291,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -281,6 +313,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -300,6 +335,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -319,6 +357,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -339,6 +380,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:
@@ -359,6 +403,9 @@ models:
       inputCapabilities:
         - text
         - image
+        - video
+        - audio
+        - pdf
       outputCapabilities:
         - text
       features:

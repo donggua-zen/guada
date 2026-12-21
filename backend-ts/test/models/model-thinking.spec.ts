@@ -215,6 +215,9 @@ class StubStore {
   updateModel = jest.fn();
   addModel = jest.fn();
 
+  getProvider(id: string) {
+    return this.provider.id === id ? this.provider : undefined;
+  }
   listProviders() {
     return [this.provider];
   }
@@ -246,11 +249,15 @@ class StubStore {
 }
 
 describe('ModelService：thinking 载荷与白名单 patch', () => {
-  const buildService = () => {
+  const buildService = (protocols: any[] = []) => {
     const store = new StubStore();
     const service = new ModelService(
       store as any,
-      { hasAdapter: () => true, listAllProtocols: () => [] } as any,
+      {
+        hasAdapter: () => true,
+        listProtocols: () => protocols,
+        listAllProtocols: () => protocols,
+      } as any,
       { getType: () => undefined, hasType: () => false, getTypeSource: () => undefined } as any,
     );
     return { store, service };
@@ -286,7 +293,11 @@ describe('ModelService：thinking 载荷与白名单 patch', () => {
     });
     expect(store.updateModel).toHaveBeenCalledWith('p1', 'm-override', {
       modelType: 'text',
-      config: { contextWindow: 1 },
+      config: {
+        contextWindow: 1,
+        inputCapabilities: ['text'],
+        outputCapabilities: ['text'],
+      },
       thinkingEfforts: ['none', 'high'],
       thinkingEffortsMap: { low: 'low', high: 'max' },
       compat: { thinkingFormat: 'qwen' },
@@ -368,6 +379,91 @@ describe('ModelService：thinking 载荷与白名单 patch', () => {
         config: expect.objectContaining({
           contextWindow: 1000000,
           features: ['tools'],
+          outputCapabilities: ['text'],
+        }),
+      }),
+    );
+  });
+
+  it('写入口归一 inputCapabilities；outputCapabilities 固定 text', async () => {
+    const { store, service } = buildService();
+    await service.updateModel('p1:m-override', {
+      config: {
+        inputCapabilities: ['pdf', 'image', 'text', 'image'],
+        outputCapabilities: ['text', 'image'],
+        contextWindow: 128000,
+      },
+    });
+    expect(store.updateModel).toHaveBeenCalledWith('p1', 'm-override', {
+      config: {
+        inputCapabilities: ['text', 'image', 'pdf'],
+        outputCapabilities: ['text'],
+        contextWindow: 128000,
+      },
+    });
+  });
+
+  it('写入口非法 inputCapabilities fail-loud（400）', async () => {
+    const { service } = buildService();
+    await expect(
+      service.updateModel('p1:m-override', {
+        config: { inputCapabilities: ['image', 'bogus'] },
+      }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.updateModel('p1:m-override', {
+        config: { inputCapabilities: 'image' },
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('getProtocols 下发协议允许的输入能力矩阵（未知协议为 null）', () => {
+    const { service } = buildService([
+      { protocol: 'anthropic', displayName: 'Anthropic', capabilities: {} },
+      { protocol: 'openai-response', displayName: 'Responses', capabilities: {} },
+      { protocol: 'plugin-custom', displayName: 'Plugin', capabilities: {} },
+    ]);
+    const protocols = service.getProtocols() as any[];
+    expect(
+      protocols.find((p) => p.protocol === 'anthropic')?.inputCapabilities,
+    ).toEqual(['text', 'image', 'video', 'pdf']);
+    expect(
+      protocols.find((p) => p.protocol === 'openai-response')?.inputCapabilities,
+    ).toEqual(['text', 'image', 'audio', 'pdf']);
+    expect(
+      protocols.find((p) => p.protocol === 'plugin-custom')?.inputCapabilities,
+    ).toBeNull();
+  });
+
+  it('写入口按 provider 协议强制剔除不支持的输入能力', async () => {
+    const { store, service } = buildService();
+    store.provider.protocol = 'anthropic';
+    await service.updateModel('p1:m-override', {
+      config: {
+        inputCapabilities: ['text', 'image', 'video', 'audio', 'pdf'],
+        outputCapabilities: ['text', 'image'],
+      },
+    });
+    expect(store.updateModel).toHaveBeenCalledWith('p1', 'm-override', {
+      config: {
+        inputCapabilities: ['text', 'image', 'video', 'pdf'],
+        outputCapabilities: ['text'],
+      },
+    });
+
+    store.provider.protocol = 'openai-response';
+    await service.addModel({
+      providerId: 'p1',
+      modelName: 'custom-audio',
+      config: { inputCapabilities: ['text', 'audio', 'video'] },
+    });
+    expect(store.addModel).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({
+        modelName: 'custom-audio',
+        config: expect.objectContaining({
+          inputCapabilities: ['text', 'audio'],
+          outputCapabilities: ['text'],
         }),
       }),
     );

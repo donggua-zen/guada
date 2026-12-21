@@ -52,6 +52,8 @@ export interface ToolCallResponse {
    * 不落 base64。优先级高于 images。
    */
   imageRefs?: import("../../plugins/api/plugin-api").ImageRefContent[];
+  /** 工具返回的 video/pdf 媒体引用（原样透传，按模型能力投影/原生发送） */
+  files?: import("../../plugins/api/plugin-api").ToolFileContent[];
   /**
    * 工具转交的用户输入正文。语义是一体的：**非空 ⇒ 引擎终止当前轮**（finishReason=plan_rejected），
    * 文字随 run() 返回值交回 chat-runner，作为**真实用户消息入队开启新轮次**（与手打消息同一条

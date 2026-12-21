@@ -103,6 +103,7 @@ export class UniversalToolsPlugin extends PluginBase {
           result.isError ||
           result.images?.length ||
           result.imageRefs?.length ||
+          result.files?.length ||
           result.meta
         ) {
           return {
@@ -110,6 +111,7 @@ export class UniversalToolsPlugin extends PluginBase {
             ...(result.isError ? { isError: true } : {}),
             ...(result.images?.length ? { images: result.images } : {}),
             ...(result.imageRefs?.length ? { imageRefs: result.imageRefs } : {}),
+            ...(result.files?.length ? { files: result.files } : {}),
             ...(result.meta ? { meta: result.meta } : {}),
           };
         }

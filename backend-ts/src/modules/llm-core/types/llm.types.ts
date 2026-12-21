@@ -88,6 +88,9 @@ export interface LLMCompletionParams {
   /** 模型能力声明（由会话层从 modelConfig 派生）：adapter 据此做 fail-loud 断言 */
   modelCapabilities?: {
     supportsImageInput?: boolean;
+    supportsVideoInput?: boolean;
+    supportsAudioInput?: boolean;
+    supportsPdfInput?: boolean;
     /** 模型是否具备思考能力（thinkingEfforts 菜单非空）；chat 空字段回填判定用 */
     supportsReasoning?: boolean;
   };
@@ -106,10 +109,14 @@ export interface LLMRequestMediaStats {
   attachedBytes: number;
   /** 实际保留的图片张数 */
   retainedImages: number;
+  /** 实际保留的全部媒体数量（image/video/audio/pdf） */
+  retainedMedia?: number;
   /** 本次生效的媒体预算 */
   budgetBytes: number;
   /** 被替换为路径占位的图片张数 */
   omittedImages: number;
+  /** 被替换为路径占位的全部媒体数量（image/video/audio/pdf） */
+  omittedMedia?: number;
   /**
    * 被占位替换的图片明细（消息 id + 块下标 + 占位文本；无替换时缺省）。
    * 由 builder 从 media-budget 的 omittedRefs 映射而来，agent-engine 随 step/end

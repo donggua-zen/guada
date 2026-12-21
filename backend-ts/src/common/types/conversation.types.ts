@@ -196,6 +196,14 @@ export interface ToolResultBlock {
    */
   prunedImages?: FileRef[];
   /**
+   * 工具产出的其它媒体文件（video/audio/pdf）。
+   * 与 images 同口径：存储原样落库，LLM 侧由请求组装边界按模型/协议能力派生为
+   * 隐藏 user 媒体消息；不支持的模型由 L1 投影为带路径的文本占位。
+   */
+  files?: FileRef[];
+  /** 被裁剪移出请求上下文的工具结果文件（仅 LLM 视图；请求组装时转为路径文案） */
+  prunedFiles?: FileRef[];
+  /**
    * UI 渲染元数据（仅前端消费，不进 LLM 上下文）。
    * card 标识结果卡片类型（terminal/diff/read/...），其余为该卡片的结构化字段。
    */

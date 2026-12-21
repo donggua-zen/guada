@@ -35,6 +35,7 @@
         :provider="currentProvider"
         :models="currentModels"
         :model-presets="modelPresets"
+        :protocols="providerProtocols"
         :knowledge-base-setup="isKnowledgeBaseSetup"
         @back="showDetail = false"
         @changed="reloadProvidersAndModels"

@@ -36,7 +36,8 @@ import {
 } from "../types/llm.types";
 import type { Message, ContentBlock } from "../../../common/types/conversation.types";
 import { attachmentToPart, fileBlockToText } from "../utils/attachment.util";
-import { assertNoImageContent } from "../utils/content.util";
+import { assertNoUnsupportedMediaContent } from "../utils/content.util";
+import { mediaKindOfAttachment } from "../utils/model-capabilities.util";
 import { StreamBlockTracker } from "../utils/block-lifecycle.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { insecureFetch } from "../utils/tls.util";
@@ -287,10 +288,10 @@ export class OpenAIAdapter implements IProtocolAdapter {
   async *chatCompletion(
     params: LLMCompletionParams,
   ): AsyncGenerator<StreamChunk> {
-    // fail-loud 最终防线：L1 管线绕过时，图片不得静默发给纯文本模型
-    assertNoImageContent(
+    // fail-loud 最终防线：L1 管线绕过时，不支持的媒体不得静默发给上游
+    assertNoUnsupportedMediaContent(
       params.messages,
-      params.modelCapabilities?.supportsImageInput,
+      params.modelCapabilities,
       this.protocol,
       params.model,
     );
@@ -308,6 +309,7 @@ export class OpenAIAdapter implements IProtocolAdapter {
       params.messages,
       params.system,
       backfillReasoningContent,
+      params.modelCapabilities,
     );
 
     // 构建最终请求参数
@@ -385,6 +387,7 @@ export class OpenAIAdapter implements IProtocolAdapter {
     messages: Message[],
     system?: string,
     backfillReasoningContent = false,
+    modelCapabilities?: LLMCompletionParams["modelCapabilities"],
   ) {
     const result: any[] = [];
     // OpenAI 协议：system 必须作为消息数组首条（无 system 时不插）
@@ -411,7 +414,7 @@ export class OpenAIAdapter implements IProtocolAdapter {
       // 普通消息：按 ContentBlock 块拆分 content
       const filtered: any = {
         role: msg.role === "assistant" ? "assistant" : "user",
-        content: await this.resolveLocalImageParts(msg.content),
+        content: await this.resolveLocalImageParts(msg.content, modelCapabilities),
       };
 
       // reasoning 块 → reasoning_content（多块按出现顺序拼接；仅 assistant 承载）
@@ -451,13 +454,19 @@ export class OpenAIAdapter implements IProtocolAdapter {
   }
 
   /**
-   * 将 ContentBlock[] 转为 OpenAI content 数组（text/image_url/file→路径）。
+   * 将 ContentBlock[] 转为 OpenAI content 数组：
+   * text → text；image → image_url；file 按 MIME/能力映射为
+   * PDF file / audio input_audio / video video_url（兼容网关），否则路径文本。
    * 存储层只存引用（FileRef.url），此处是 adapter 序列化边界，读文件转 base64。
    */
   private async resolveLocalImageParts(
     content: ContentBlock[],
+    modelCapabilities?: LLMCompletionParams["modelCapabilities"],
   ): Promise<Array<Record<string, any>>> {
     const parts: Array<Record<string, any>> = [];
+    const fallbackFile = (attachment: any) => {
+      parts.push({ type: "text", text: fileBlockToText(attachment) });
+    };
     for (const block of content) {
       if (block.type === "text") {
         if (block.text) parts.push({ type: "text", text: block.text });
@@ -479,10 +488,69 @@ export class OpenAIAdapter implements IProtocolAdapter {
           });
         }
       } else if (block.type === "file") {
-        parts.push({ type: "text", text: fileBlockToText(block.attachment) });
+        const attachment = block.attachment;
+        const kind = mediaKindOfAttachment(attachment);
+        if (kind === "pdf" && modelCapabilities?.supportsPdfInput) {
+          const part = await attachmentToPart(attachment, attachment.mediaType);
+          if (part?.kind === "base64") {
+            parts.push({
+              type: "file",
+              file: {
+                filename: attachment.name ?? "document.pdf",
+                file_data: `data:${part.mimeType};base64,${part.base64}`,
+              },
+            });
+            continue;
+          }
+          fallbackFile(attachment);
+          continue;
+        }
+        if (kind === "audio" && modelCapabilities?.supportsAudioInput) {
+          const part = await attachmentToPart(attachment, attachment.mediaType);
+          const audioFormat =
+            part?.kind === "base64"
+              ? this.resolveOpenAiAudioFormat(part.mimeType)
+              : null;
+          if (part?.kind === "base64" && audioFormat) {
+            parts.push({
+              type: "input_audio",
+              input_audio: { data: part.base64, format: audioFormat },
+            });
+            continue;
+          }
+          fallbackFile(attachment);
+          continue;
+        }
+        if (kind === "video" && modelCapabilities?.supportsVideoInput) {
+          const part = await attachmentToPart(attachment, attachment.mediaType);
+          if (part) {
+            parts.push({
+              type: "video_url",
+              video_url: {
+                url: part.kind === "base64"
+                  ? `data:${part.mimeType};base64,${part.base64}`
+                  : part.url,
+              },
+            });
+            continue;
+          }
+          fallbackFile(attachment);
+          continue;
+        }
+        fallbackFile(attachment);
       }
     }
     return parts;
+  }
+
+  /** OpenAI input_audio 仅接受 wav/mp3 */
+  private resolveOpenAiAudioFormat(mimeType: string): "wav" | "mp3" | null {
+    const bare = mimeType.split(";")[0]!.trim().toLowerCase();
+    if (bare === "audio/wav" || bare === "audio/x-wav" || bare === "audio/wave") {
+      return "wav";
+    }
+    if (bare === "audio/mpeg" || bare === "audio/mp3") return "mp3";
+    return null;
   }
 
   /**

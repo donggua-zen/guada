@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, Logger } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable, Logger } from "@nestjs/common";
 import { randomBytes } from "crypto";
 import { ProviderFileStore, ProviderFileConfig, ProviderFileModel } from "../llm-core/provider-file.store";
 import { AdapterRegistry } from "../llm-core/adapter-registry.service";
@@ -12,6 +12,11 @@ import { suggestThinkingFormat } from "./thinking-format-suggestion";
 import {
   PATCH_EXPR_MAX_LENGTH,
 } from "../llm-core/thinking/cel-evaluator";
+import {
+  DEFAULT_OUTPUT_CAPABILITIES,
+  filterInputCapabilitiesForProtocol,
+  protocolInputCapabilities,
+} from "../llm-core/utils/model-capabilities.util";
 import {
   PATCH_EXPR_VARIABLES,
   THINKING_PATCH_TEMPLATES,
@@ -192,13 +197,18 @@ export class ModelService {
 
   /** 全部可用协议（前端协议下拉/标签的数据源；含能力标记与来源） */
   getProtocols() {
-    return this.adapterRegistry.listProtocols().map((p) => ({
-      protocol: p.protocol,
-      displayName: p.displayName || p.protocol,
-      capabilities: p.capabilities || {},
-      source: p.source,
-      pluginId: p.pluginId,
-    }));
+    return this.adapterRegistry.listProtocols().map((p) => {
+      const inputCapabilities = protocolInputCapabilities(p.protocol);
+      return {
+        protocol: p.protocol,
+        displayName: p.displayName || p.protocol,
+        capabilities: p.capabilities || {},
+        // 协议实际允许的输入能力（与运行时有效能力同一矩阵）；null = 未知/插件协议不限制
+        inputCapabilities: inputCapabilities ? [...inputCapabilities] : null,
+        source: p.source,
+        pluginId: p.pluginId,
+      };
+    });
   }
 
   /**
@@ -443,11 +453,16 @@ export class ModelService {
     }
 
     const { patch: thinkingPatch } = parseThinkingPatch(data);
+    const protocol = this.store.getProvider(data.providerId)?.protocol;
+    const normalizedConfig =
+      config && typeof config === "object"
+        ? this.normalizeWriteConfig(config, protocol)
+        : config;
     const model: ProviderFileModel = {
       modelName: data.modelName,
       modelType: modelType || "text",
       name: data.name || undefined,
-      config: config || undefined,
+      config: normalizedConfig || undefined,
       isFavorite: data.isFavorite === true,
       isActive: data.isActive !== false,
       ...thinkingPatch,
@@ -458,8 +473,42 @@ export class ModelService {
 
   async updateModel(modelId: string, data: any) {
     const { providerId, modelName } = this.splitModelId(modelId);
-    await this.store.updateModel(providerId, modelName, this.buildModelPatch(data));
+    const protocol = this.store.getProvider(providerId)?.protocol;
+    await this.store.updateModel(
+      providerId,
+      modelName,
+      this.buildModelPatch(data, protocol),
+    );
     return { id: modelId };
+  }
+
+  /**
+   * 写入口配置归一：inputCapabilities 值域/去重/规范序（严格校验），再与当前
+   * provider 协议允许列表取交集（协议不支持的输入能力强制剔除）；
+   * outputCapabilities 字段保留并统一为 ['text']（无 LLM 支持图像输出）。
+   */
+  private normalizeWriteConfig(config: any, protocol?: string): any {
+    const rawInput = config.inputCapabilities;
+    if (rawInput !== undefined && !Array.isArray(rawInput)) {
+      throw new BadRequestException(
+        "inputCapabilities must be an array of capability names",
+      );
+    }
+    let inputCapabilities;
+    try {
+      inputCapabilities = filterInputCapabilitiesForProtocol(
+        rawInput,
+        protocol,
+        { strict: true },
+      );
+    } catch (error: any) {
+      throw new BadRequestException(error?.message ?? "Invalid inputCapabilities");
+    }
+    return {
+      ...config,
+      inputCapabilities,
+      outputCapabilities: [...DEFAULT_OUTPUT_CAPABILITIES],
+    };
   }
 
   /**
@@ -467,12 +516,19 @@ export class ModelService {
    * thinking 声明经 parseThinkingPatch 校验（fail-loud）；
    * thinkingEfforts/thinking 的 null 值原样下发，由 store 翻译为"清除覆盖"。
    */
-  private buildModelPatch(data: any): Partial<ProviderFileModel> {
+  private buildModelPatch(
+    data: any,
+    protocol?: string,
+  ): Partial<ProviderFileModel> {
     const { patch: thinkingPatch, clears } = parseThinkingPatch(data);
     const patch: any = {
       ...(typeof data.modelType === "string" ? { modelType: data.modelType } : {}),
       ...(typeof data.name === "string" ? { name: data.name } : data.name === null ? { name: null } : {}),
-      ...(data.config && typeof data.config === "object" ? { config: data.config } : data.config === null ? { config: null } : {}),
+      ...(data.config && typeof data.config === "object"
+        ? { config: this.normalizeWriteConfig(data.config, protocol) }
+        : data.config === null
+          ? { config: null }
+          : {}),
       ...(typeof data.isFavorite === "boolean" ? { isFavorite: data.isFavorite } : {}),
       ...(typeof data.isActive === "boolean" ? { isActive: data.isActive } : {}),
       ...(typeof data.deleted === "boolean" ? { deleted: data.deleted } : {}),

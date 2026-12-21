@@ -22,6 +22,10 @@ import { resolveThinkingMenu } from './thinking/resolve-thinking-efforts';
 import type { ThinkingAwareModelEntry } from './thinking/resolve-thinking-efforts';
 import { BundledCatalogService } from './bundled-catalog.service';
 import { findModelPreset } from './model-preset-library';
+import {
+  DEFAULT_OUTPUT_CAPABILITIES,
+  filterInputCapabilitiesForProtocol,
+} from './utils/model-capabilities.util';
 import { atomicWriteFile } from '../../common/persistence/file-store-kit';
 
 /** 单个供应商实例配置（providers/*.yaml 的 schema） */
@@ -592,12 +596,28 @@ export class ProviderFileStore {
       // 档位未知时的兜底要跟着格式走：开关型格式给不了强度档，别造假菜单
       { supportsEffort: compat.supportsReasoningEffort },
     );
+    const rawConfig = model.config || {};
+    // 读路径宽容归一：存量 outputCapabilities 统一为 ['text']；输入能力按当前
+    // provider 协议取交集（协议不支持的声明在视图/运行时强制禁用），去重/规范序。
+    const config = {
+      ...rawConfig,
+      outputCapabilities: [...DEFAULT_OUTPUT_CAPABILITIES],
+      ...(model.modelType !== 'embedding' ||
+      rawConfig.inputCapabilities !== undefined
+        ? {
+            inputCapabilities: filterInputCapabilitiesForProtocol(
+              rawConfig.inputCapabilities,
+              provider.protocol,
+            ),
+          }
+        : {}),
+    };
     return {
       id: `${provider.id}:${model.modelName}`,
       modelName: model.modelName,
       name: model.name || model.modelName,
       modelType: model.modelType || 'text',
-      config: model.config || {},
+      config,
       isFavorite: model.isFavorite === true,
       isActive: model.isActive !== false,
       provider: {

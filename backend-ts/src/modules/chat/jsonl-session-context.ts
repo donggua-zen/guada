@@ -63,7 +63,7 @@ import {
 import { resolveContextWindowBudget } from './compaction/window-budget';
 import { ToolExecutor } from '../tools/tool-executor.service';
 import { toRuntimeProviderConfig } from '../llm-core/utils/provider-runtime.util';
-import { acceptsImageInput } from '../llm-core/utils/model-config.helper';
+import { resolveEffectiveInputCapabilities } from '../llm-core/utils/model-capabilities.util';
 import { resolveSessionModel } from './session-model.resolver';
 import {
   clampThinkingEffort,
@@ -368,8 +368,12 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
   private buildTransformCtx(): TransformContext {
     const shouldLoadReasoning =
       this.thinkingEffortValue && this.thinkingEffortValue !== 'none';
+    const mediaCaps = resolveEffectiveInputCapabilities(this.modelConfig);
     return {
-      supportsImageInput: acceptsImageInput(this.modelConfig),
+      supportsImageInput: mediaCaps.supportsImageInput,
+      supportsVideoInput: mediaCaps.supportsVideoInput,
+      supportsAudioInput: mediaCaps.supportsAudioInput,
+      supportsPdfInput: mediaCaps.supportsPdfInput,
       thinkingMode: !!shouldLoadReasoning,
       // 能力与开关分离：菜单为空才是「不能思考」；用户选 none 只是本次不发思考参数，
       // 历史思考仍按同模型策略回放（thinking disabled 不剥离历史）。
@@ -387,8 +391,12 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
 
   /** 变换上下文指纹：模型能力/思考模式/协议/回传策略/回合/工作目录变化即失效重建 */
   private transformKey(): string {
+    const mediaCaps = resolveEffectiveInputCapabilities(this.modelConfig);
     return [
-      acceptsImageInput(this.modelConfig) ? 'img' : 'noimg',
+      mediaCaps.supportsImageInput ? 'img' : 'noimg',
+      mediaCaps.supportsVideoInput ? 'vid' : 'novid',
+      mediaCaps.supportsAudioInput ? 'aud' : 'noaud',
+      mediaCaps.supportsPdfInput ? 'pdf' : 'nopdf',
       this.thinkingEffortValue && this.thinkingEffortValue !== 'none'
         ? 'think'
         : 'nothink',

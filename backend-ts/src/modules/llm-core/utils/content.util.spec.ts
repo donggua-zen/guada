@@ -1,5 +1,9 @@
 import type { Message } from '../../../common/types/conversation.types';
-import { hasImageBlock, assertNoImageContent } from './content.util';
+import {
+  hasImageBlock,
+  assertNoImageContent,
+  assertNoUnsupportedMediaContent,
+} from './content.util';
 
 function msgWithImage(hasImage: boolean): Message {
   return {
@@ -94,5 +98,75 @@ describe('content.util', () => {
         assertNoImageContent([msg], false, 'openai', 'deepseek-chat'),
       ).toThrow(/^UNSUPPORTED_CONTENT:/);
     });
+  });
+});
+
+describe('assertNoUnsupportedMediaContent', () => {
+  const fileMsg = (mediaType: string): Message => ({
+    id: 'm-file',
+    role: 'user',
+    kind: 'user',
+    source: { kind: 'user' },
+    metadata: {},
+    content: [
+      {
+        type: 'file',
+        attachment: { mediaType, bytes: 1, name: 'f', url: 'data:x;base64,QQ==' },
+      },
+    ],
+  });
+
+  it('支持对应媒体类型时不抛错', () => {
+    expect(() =>
+      assertNoUnsupportedMediaContent(
+        [fileMsg('application/pdf'), fileMsg('video/mp4'), fileMsg('audio/wav')],
+        {
+          supportsImageInput: true,
+          supportsVideoInput: true,
+          supportsAudioInput: true,
+          supportsPdfInput: true,
+        },
+        'openai',
+        'gpt-4o',
+      ),
+    ).not.toThrow();
+  });
+
+  it('声明 false 且残留对应 file 块 → 抛 UNSUPPORTED_CONTENT', () => {
+    expect(() =>
+      assertNoUnsupportedMediaContent(
+        [fileMsg('video/mp4')],
+        { supportsVideoInput: false },
+        'openai-response',
+        'gpt-5',
+      ),
+    ).toThrow(/does not support video input/);
+    expect(() =>
+      assertNoUnsupportedMediaContent(
+        [fileMsg('application/pdf')],
+        { supportsPdfInput: false },
+        'anthropic',
+        'claude',
+      ),
+    ).toThrow(/does not support pdf input/);
+    expect(() =>
+      assertNoUnsupportedMediaContent(
+        [fileMsg('audio/wav')],
+        { supportsAudioInput: false },
+        'anthropic',
+        'claude',
+      ),
+    ).toThrow(/does not support audio input/);
+  });
+
+  it('未声明（undefined）时跳过该类型检查', () => {
+    expect(() =>
+      assertNoUnsupportedMediaContent(
+        [fileMsg('application/pdf')],
+        {},
+        'openai',
+        'm',
+      ),
+    ).not.toThrow();
   });
 });

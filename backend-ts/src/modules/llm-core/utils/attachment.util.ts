@@ -20,6 +20,7 @@ import {
   resolveSessionsBasePath,
   assertValidId,
 } from '../../../common/utils/session-path.util';
+import { mimeFromExtension } from '../../../common/utils/media-type.util';
 
 // ─── 中性解析结果 ───
 
@@ -221,27 +222,9 @@ export function resolveModelVisiblePath(
 
 // ─── MIME 猜测 ───
 
-/** 按扩展名猜测 MIME（供缺省 mediaType 使用） */
+/** 按扩展名猜测 MIME（供缺省 mediaType 使用；复用统一扩展名表，覆盖音视频/pdf） */
 export function guessMediaType(filePath: string): string {
-  const ext = path.extname(filePath).toLowerCase();
-  const map: Record<string, string> = {
-    '.png': 'image/png',
-    '.jpg': 'image/jpeg',
-    '.jpeg': 'image/jpeg',
-    '.webp': 'image/webp',
-    '.gif': 'image/gif',
-    '.bmp': 'image/bmp',
-    '.tiff': 'image/tiff',
-    '.tif': 'image/tiff',
-    '.pdf': 'application/pdf',
-    '.txt': 'text/plain',
-    '.md': 'text/markdown',
-    '.json': 'application/json',
-    '.csv': 'text/csv',
-    '.html': 'text/html',
-    '.xml': 'application/xml',
-  };
-  return map[ext] ?? 'application/octet-stream';
+  return mimeFromExtension(path.extname(filePath));
 }
 
 /** 解析 data URL 为 { mimeType, base64 }；非 data URL 返回 null */
@@ -260,7 +243,14 @@ interface CacheEntry {
 }
 
 const CACHE_MAX_ENTRIES = 200;
+/** 非图片媒体单文件缓存上限：大视频/PDF 不常驻内存 */
+const NON_IMAGE_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 const cache = new Map<string, CacheEntry>();
+
+function shouldCachePart(byteSize: number, mimeType: string): boolean {
+  if (mimeType.startsWith('image/')) return true;
+  return byteSize <= NON_IMAGE_CACHE_MAX_BYTES;
+}
 
 function cacheGet(key: string, mtimeMs: number): Base64ImagePart | null {
   const hit = cache.get(key);
@@ -321,12 +311,15 @@ export async function attachmentToPart(
       const cached = cacheGet(physical, mtimeMs);
       if (cached) return cached;
       const buf = await fs.readFile(physical);
+      const mimeType = mediaType ?? guessMediaType(physical);
       const part: Base64ImagePart = {
         kind: 'base64',
-        mimeType: mediaType ?? guessMediaType(physical),
+        mimeType,
         base64: buf.toString('base64'),
       };
-      cachePut(physical, mtimeMs, buf.byteLength, part);
+      if (shouldCachePart(buf.byteLength, mimeType)) {
+        cachePut(physical, mtimeMs, buf.byteLength, part);
+      }
       return part;
     } catch {
       return { kind: 'url', url: storagePath };
@@ -343,12 +336,15 @@ export async function attachmentToPart(
     if (cached) return cached;
 
     const buf = await fs.readFile(physical);
+    const mimeType = mediaType ?? guessMediaType(physical);
     const part: Base64ImagePart = {
       kind: 'base64',
-      mimeType: mediaType ?? guessMediaType(physical),
+      mimeType,
       base64: buf.toString('base64'),
     };
-    cachePut(physical, mtimeMs, buf.byteLength, part);
+    if (shouldCachePart(buf.byteLength, mimeType)) {
+      cachePut(physical, mtimeMs, buf.byteLength, part);
+    }
     return part;
   } catch {
     // 文件缺失/不可读 → 返回 null，由调用方决定降级策略

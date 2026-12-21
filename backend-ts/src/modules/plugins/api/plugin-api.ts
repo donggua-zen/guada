@@ -77,11 +77,24 @@ export interface ImageRefContent {
   previewUrl?: string;
 }
 
+/** 工具返回的媒体文件引用（video/audio/pdf），由引擎按模型能力展开或文本占位 */
+export interface ToolFileContent {
+  mediaType: string;
+  bytes: number;
+  name?: string;
+  url?: string;
+  refType?: "local" | "workspace" | "session" | "store";
+  fileExtension?: string;
+  originalPath?: string;
+}
+
 export interface ToolResultObject {
   content: string;
   images?: ImageContent[];
   /** 磁盘图片引用（优先于 images）：引擎物化进会话 images 目录，持久化只落路径指针 */
   imageRefs?: ImageRefContent[];
+  /** 工具产出的 video/pdf 媒体引用（已有磁盘路径；按模型能力投影/原生发送） */
+  files?: ToolFileContent[];
   /**
    * UI 渲染元数据（仅前端消费，不进 LLM 上下文）。
    * card 标识结果卡片类型（terminal/diff/read/...），其余为该卡片的结构化字段。

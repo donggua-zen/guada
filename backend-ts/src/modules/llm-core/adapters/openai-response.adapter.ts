@@ -30,7 +30,8 @@ import {
   type ReasoningModelIdentity,
 } from "../thinking/reasoning-relay";
 import { attachmentToPart, fileBlockToText } from "../utils/attachment.util";
-import { assertNoImageContent } from "../utils/content.util";
+import { assertNoUnsupportedMediaContent } from "../utils/content.util";
+import { mediaKindOfAttachment } from "../utils/model-capabilities.util";
 import { StreamBlockTracker } from "../utils/block-lifecycle.util";
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -199,10 +200,10 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
   async *chatCompletion(
     params: LLMCompletionParams,
   ): AsyncGenerator<StreamChunk> {
-    // fail-loud 最终防线：L1 管线绕过时，图片不得静默发给纯文本模型
-    assertNoImageContent(
+    // fail-loud 最终防线：L1 管线绕过时，不支持的媒体不得静默发给上游
+    assertNoUnsupportedMediaContent(
       params.messages,
-      params.modelCapabilities?.supportsImageInput,
+      params.modelCapabilities,
       this.protocol,
       params.model,
     );
@@ -230,6 +231,7 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
         params.system,
         currentIdentity,
         replayEncrypted,
+        params.modelCapabilities,
       );
       const requestParams = this.buildRequestParam(params, formattedInput, {
         includeEncrypted,
@@ -378,6 +380,7 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     system: string | undefined,
     current: ReasoningModelIdentity,
     replayEncrypted: boolean,
+    modelCapabilities?: LLMCompletionParams["modelCapabilities"],
   ): Promise<any[]> {
     const items: any[] = [];
     // Responses API：system 以首条 message item 形式出现（无 system 时不插）
@@ -474,11 +477,41 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
             });
           }
         } else if (block.type === "file") {
+          // PDF 走 Responses 原生 input_file；audio 走 input_audio（内联 audio_url，
+          // 官方文档支持 wav/mp3/m4a/webm/ogg；远程 URL 回退文本）。
+          // video 理解走 video_read 工具，不走直接 content part，L1 已投影为文本。
+          const attachment = block.attachment;
+          const kind = mediaKindOfAttachment(attachment);
+          if (kind === "pdf" && modelCapabilities?.supportsPdfInput) {
+            const part = await attachmentToPart(attachment, attachment.mediaType);
+            if (part?.kind === "base64") {
+              contentParts.push({
+                type: "input_file",
+                filename: attachment.name ?? "document.pdf",
+                file_data: `data:${part.mimeType};base64,${part.base64}`,
+              });
+              continue;
+            }
+          }
+          if (kind === "audio" && modelCapabilities?.supportsAudioInput) {
+            const part = await attachmentToPart(attachment, attachment.mediaType);
+            const audioMime =
+              part?.kind === "base64"
+                ? this.resolveResponsesAudioMime(part.mimeType)
+                : null;
+            if (part?.kind === "base64" && audioMime) {
+              contentParts.push({
+                type: "input_audio",
+                audio_url: `data:${audioMime};base64,${part.base64}`,
+              });
+              continue;
+            }
+          }
           // 文件引用投影成文本 part，与普通文本同角色处理——assistant 消息里出现
           // input_text 一样会被原生 Responses 拒绝。
           contentParts.push({
             type: textPartType,
-            text: fileBlockToText(block.attachment),
+            text: fileBlockToText(attachment),
           });
         }
       }
@@ -518,6 +551,24 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     }
 
     return items;
+  }
+
+  /**
+   * Responses API 内联音频支持的 MIME 归一（官方格式：wav/mp3/m4a/webm/ogg）。
+   * pcm 需附带采样率 format 对象，当前不自动推断；flac 等其它格式返回 null 回退文本。
+   */
+  private resolveResponsesAudioMime(mimeType: string): string | null {
+    const bare = mimeType.split(";")[0]!.trim().toLowerCase();
+    if (bare === "audio/wav" || bare === "audio/x-wav" || bare === "audio/wave") {
+      return "audio/wav";
+    }
+    if (bare === "audio/mpeg" || bare === "audio/mp3") return "audio/mpeg";
+    if (bare === "audio/mp4" || bare === "audio/m4a" || bare === "audio/x-m4a") {
+      return "audio/mp4";
+    }
+    if (bare === "audio/webm") return "audio/webm";
+    if (bare === "audio/ogg") return "audio/ogg";
+    return null;
   }
 
   /**

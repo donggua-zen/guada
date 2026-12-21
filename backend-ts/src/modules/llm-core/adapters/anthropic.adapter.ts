@@ -29,7 +29,8 @@ import {
 } from "../types/llm.types";
 import type { Message, ContentBlock } from "../../../common/types/conversation.types";
 import { attachmentToPart, fileBlockToText } from "../utils/attachment.util";
-import { assertNoImageContent } from "../utils/content.util";
+import { assertNoUnsupportedMediaContent } from "../utils/content.util";
+import { mediaKindOfAttachment } from "../utils/model-capabilities.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { ProviderConfig, ConnectionTestResult, RemoteModel } from "../types/provider.types";
 import { insecureFetch } from "../utils/tls.util";
@@ -161,10 +162,10 @@ export class AnthropicAdapter implements IProtocolAdapter {
   async *chatCompletion(
     params: LLMCompletionParams,
   ): AsyncGenerator<StreamChunk> {
-    // fail-loud 最终防线：L1 管线绕过时，图片不得静默发给纯文本模型
-    assertNoImageContent(
+    // fail-loud 最终防线：L1 管线绕过时，不支持的媒体不得静默发给上游
+    assertNoUnsupportedMediaContent(
       params.messages,
-      params.modelCapabilities?.supportsImageInput,
+      params.modelCapabilities,
       this.protocol,
       params.model,
     );
@@ -177,6 +178,18 @@ export class AnthropicAdapter implements IProtocolAdapter {
     }
 
     const client = this.createClient(providerConfig);
+    const includesPdf =
+      params.modelCapabilities?.supportsPdfInput === true &&
+      params.messages.some((m) =>
+        m.content.some(
+          (b) =>
+            b.type === "file" &&
+            mediaKindOfAttachment(b.attachment) === "pdf",
+        ),
+      );
+    const requestHeaders = includesPdf
+      ? { "anthropic-beta": "pdfs-2024-09-25" }
+      : undefined;
 
     const providerId = providerConfig.id;
     const compat = resolveEffectiveThinkingCompat(providerConfig);
@@ -216,6 +229,7 @@ export class AnthropicAdapter implements IProtocolAdapter {
         prefixDigests: prefix?.digests,
         replaySignatures,
         allowEmptySignature: compat.allowEmptySignature === true,
+        modelCapabilities: params.modelCapabilities,
       });
 
       const requestParams: Anthropic.MessageCreateParams = {
@@ -313,7 +327,7 @@ export class AnthropicAdapter implements IProtocolAdapter {
               ...finalRequestParams,
               stream: true,
             },
-            { signal: params.abortSignal },
+            { signal: params.abortSignal, ...(requestHeaders ? { headers: requestHeaders } : {}) },
           );
 
           for await (const chunk of this.handleStreamResponse(stream as any)) {
@@ -326,7 +340,7 @@ export class AnthropicAdapter implements IProtocolAdapter {
               ...finalRequestParams,
               stream: false,
             },
-            { signal: params.abortSignal },
+            { signal: params.abortSignal, ...(requestHeaders ? { headers: requestHeaders } : {}) },
           )) as Anthropic.Messages.Message;
 
           for await (const chunk of this.handleNonStreamResponse(message)) {
@@ -683,6 +697,8 @@ export class AnthropicAdapter implements IProtocolAdapter {
       replaySignatures?: boolean;
       /** 同模型但缺签名时，是否发送空 signature 的 thinking（缺省 false = 省略） */
       allowEmptySignature?: boolean;
+      /** 模型能力（PDF/video 原生块按能力门控） */
+      modelCapabilities?: LLMCompletionParams["modelCapabilities"];
     },
   ): Promise<Anthropic.Messages.MessageParam[]> {
     const result: Anthropic.Messages.MessageParam[] = [];
@@ -861,7 +877,58 @@ export class AnthropicAdapter implements IProtocolAdapter {
             });
           }
         } else if (block.type === "file") {
-          blocks.push({ type: "text", text: fileBlockToText(block.attachment) });
+          const attachment = block.attachment;
+          const kind = mediaKindOfAttachment(attachment);
+          if (kind === "pdf" && opts?.modelCapabilities?.supportsPdfInput) {
+            const part = await attachmentToPart(attachment, attachment.mediaType);
+            if (part?.kind === "base64") {
+              blocks.push({
+                type: "document",
+                source: {
+                  type: "base64",
+                  media_type: part.mimeType || "application/pdf",
+                  data: part.base64,
+                },
+                ...(attachment.name ? { title: attachment.name } : {}),
+              });
+              continue;
+            }
+            if (part?.kind === "url") {
+              blocks.push({
+                type: "document",
+                source: { type: "url", url: part.url },
+                ...(attachment.name ? { title: attachment.name } : {}),
+              });
+              continue;
+            }
+            blocks.push({ type: "text", text: fileBlockToText(attachment) });
+            continue;
+          }
+          if (kind === "video" && opts?.modelCapabilities?.supportsVideoInput) {
+            const part = await attachmentToPart(attachment, attachment.mediaType);
+            if (part?.kind === "base64") {
+              blocks.push({
+                type: "video",
+                source: {
+                  type: "base64",
+                  media_type: part.mimeType,
+                  data: part.base64,
+                },
+              });
+              continue;
+            }
+            if (part?.kind === "url") {
+              blocks.push({
+                type: "video",
+                source: { type: "url", url: part.url },
+              });
+              continue;
+            }
+            blocks.push({ type: "text", text: fileBlockToText(attachment) });
+            continue;
+          }
+          // Anthropic Messages 无 audio 输入块（模型声明也不会开启）
+          blocks.push({ type: "text", text: fileBlockToText(attachment) });
         }
       }
       if (blocks.length > 0) {

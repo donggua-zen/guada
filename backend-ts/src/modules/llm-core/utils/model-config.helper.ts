@@ -1,5 +1,10 @@
 import { clampThinkingEffort } from '../thinking/thinking-effort-policy';
 import type { ThinkingEffort } from '../thinking/thinking-vocabulary';
+import {
+  DEFAULT_OUTPUT_CAPABILITIES,
+  normalizeInputCapabilities,
+  resolveEffectiveInputCapabilities,
+} from './model-capabilities.util';
 
 /**
  * 模型配置片段类型
@@ -20,10 +25,14 @@ export const ConfigFragments = {
   // 输入能力
   TextOnly: { inputCapabilities: ['text'] },
   Multimodal: { inputCapabilities: ['text', 'image'] },
+  VideoInput: { inputCapabilities: ['video'] },
+  AudioInput: { inputCapabilities: ['audio'] },
+  PdfInput: { inputCapabilities: ['pdf'] },
 
-  // 输出能力
+  // 输出能力（仅保留 text；ImageOutput 为历史别名，不再提供图像输出）
   TextOutput: { outputCapabilities: ['text'] },
-  ImageOutput: { outputCapabilities: ['text', 'image'] },
+  /** @deprecated 无 LLM 支持图像输出；保留常量兼容旧调用，值归一为 ['text'] */
+  ImageOutput: { outputCapabilities: ['text'] },
 
   // 功能特性（只表达独立能力；"能不能思考"由 preset 的 thinkingEfforts 表达，
   // 不再用 features 里的 thinking 标记——能力与档位只允许一份数据）
@@ -67,10 +76,32 @@ export const ConfigFragments = {
 };
 
 /**
- * 合并多个配置片段，后面的覆盖前面的
+ * 合并多个配置片段，后面的覆盖前面的；
+ * 能力数组例外：inputCapabilities 取并集（按规范序），outputCapabilities 统一为 ['text']。
  */
 export function mergeConfig(...fragments: ModelConfigFragment[]): any {
-  return Object.assign({}, ...fragments);
+  const merged: Record<string, any> = {};
+  let hasInput = false;
+  let hasOutput = false;
+  for (const fragment of fragments) {
+    if (!fragment) continue;
+    for (const [key, value] of Object.entries(fragment)) {
+      if (key === 'inputCapabilities') {
+        hasInput = true;
+        merged.inputCapabilities = normalizeInputCapabilities([
+          ...(merged.inputCapabilities ?? []),
+          ...(Array.isArray(value) ? value : []),
+        ]);
+      } else if (key === 'outputCapabilities') {
+        hasOutput = true;
+      } else {
+        merged[key] = value;
+      }
+    }
+  }
+  if (!hasInput) delete merged.inputCapabilities;
+  if (hasOutput) merged.outputCapabilities = [...DEFAULT_OUTPUT_CAPABILITIES];
+  return merged;
 }
 
 /**
@@ -172,15 +203,34 @@ export function resolveThinkingEffort(
 
 /**
  * 模型是否接受图片输入 —— L1 管线、请求组装、摘要回退与 image_view 共用的**唯一判据**
- * （inputCapabilities 含 image）。
+ * （inputCapabilities 含 image，且当前协议实际支持图片输入）。
  *
- * 必须只有这一份：管线按它决定图片块是原样送出还是投影成文本，image_view 按它决定
- * 直接回图还是交给视觉助手描述。两处判定一旦不一致（此前插件额外认 features 里的
- * vision 标记），就会出现「工具把图回给模型 → 模型其实收不到 → 投影文案又让模型
- * 再调一次工具」的循环。
+ * 协议可由第二参显式指定；缺省读 model.provider.protocol。
  */
 export function acceptsImageInput(
-  model: { config?: { inputCapabilities?: string[] } } | undefined | null,
+  model: { config?: { inputCapabilities?: string[] }; provider?: { protocol?: string } } | undefined | null,
+  protocol?: string | null,
 ): boolean {
-  return model?.config?.inputCapabilities?.includes('image') ?? false;
+  return resolveEffectiveInputCapabilities(model, protocol).supportsImageInput;
+}
+
+export function acceptsVideoInput(
+  model: { config?: { inputCapabilities?: string[] }; provider?: { protocol?: string } } | undefined | null,
+  protocol?: string | null,
+): boolean {
+  return resolveEffectiveInputCapabilities(model, protocol).supportsVideoInput;
+}
+
+export function acceptsAudioInput(
+  model: { config?: { inputCapabilities?: string[] }; provider?: { protocol?: string } } | undefined | null,
+  protocol?: string | null,
+): boolean {
+  return resolveEffectiveInputCapabilities(model, protocol).supportsAudioInput;
+}
+
+export function acceptsPdfInput(
+  model: { config?: { inputCapabilities?: string[] }; provider?: { protocol?: string } } | undefined | null,
+  protocol?: string | null,
+): boolean {
+  return resolveEffectiveInputCapabilities(model, protocol).supportsPdfInput;
 }

@@ -306,10 +306,10 @@ describe("媒体预算配置与压力状态", () => {
     clearMediaBudgetPressure("s-test");
   });
 
-  it("默认 24MiB", () => {
+  it("默认 40MiB", () => {
     delete process.env.CHAT_REQUEST_MEDIA_BUDGET_MB;
-    expect(getRequestMediaBudgetBytes()).toBe(24 * 1024 * 1024);
-    expect(DEFAULT_REQUEST_MEDIA_BUDGET_BYTES).toBe(24 * 1024 * 1024);
+    expect(getRequestMediaBudgetBytes()).toBe(40 * 1024 * 1024);
+    expect(DEFAULT_REQUEST_MEDIA_BUDGET_BYTES).toBe(40 * 1024 * 1024);
   });
 
   it("env 可覆盖并夹在 1..256MiB", () => {
@@ -355,5 +355,68 @@ describe("媒体预算配置与压力状态", () => {
     shrinkMediaBudgetForSession("s-test");
     clearMediaBudgetPressure("s-test");
     expect(getMediaBudgetBytesForSession("s-test")).toBe(getRequestMediaBudgetBytes());
+  });
+});
+
+describe("多模态媒体预算（video / audio / pdf）", () => {
+  function fileBlock(name: string, mediaType: string, bytes = 150 * 1024): ContentBlock {
+    return {
+      type: "file",
+      attachment: {
+        mediaType,
+        bytes,
+        name,
+        url: `C:/tmp/${name}`,
+        refType: "local",
+      },
+    };
+  }
+
+  it("file 媒体计入总预算；超预算时旧媒体替换为带路径占位", () => {
+    const oldVideo = fileBlock("old.mp4", "video/mp4");
+    const newPdf = fileBlock("new.pdf", "application/pdf");
+    const messages = [
+      pluginMessage("p1", [oldVideo]),
+      pluginMessage("p2", [newPdf]),
+    ];
+    const out = projectMessagesForMediaBudget(messages, {
+      maxMediaBytes: base64Bytes(150 * 1024),
+    });
+    expect(out.omittedMediaCount).toBe(1);
+    expect(out.omittedImageCount).toBe(0);
+    expect(out.retainedMediaCount).toBe(1);
+    const placeholder = out.messages[0].content[0] as { type: string; text: string };
+    expect(placeholder.type).toBe("text");
+    expect(placeholder.text).toContain("Video omitted");
+    expect(placeholder.text).toContain("old.mp4");
+    expect(out.messages[1].content[0]).toEqual(newPdf);
+    expect(out.omittedRefs[0].mediaKind).toBe("video");
+  });
+
+  it("单文件超过类型上限：即使是最新真实用户媒体也降级为占位", () => {
+    const big = fileBlock("big.mp4", "video/mp4", 5 * 1024 * 1024);
+    const messages = [userMessage("u1", [big])];
+    const out = projectMessagesForMediaBudget(messages, {
+      maxMediaBytes: 100 * 1024 * 1024,
+      maxFileBytesByKind: { video: 1 * 1024 * 1024 },
+    });
+    expect(out.omittedMediaCount).toBe(1);
+    const placeholder = out.messages[0].content[0] as { type: string; text: string };
+    expect(placeholder.type).toBe("text");
+    expect(placeholder.text).toContain("per-file media limit");
+    expect(placeholder.text).toContain("big.mp4");
+  });
+
+  it("audio 媒体也计入预算并可被淘汰", () => {
+    const oldAudio = fileBlock("old.wav", "audio/wav");
+    const newAudio = fileBlock("new.wav", "audio/wav");
+    const out = projectMessagesForMediaBudget(
+      [pluginMessage("p1", [oldAudio]), pluginMessage("p2", [newAudio])],
+      { maxMediaBytes: base64Bytes(150 * 1024) },
+    );
+    const placeholder = out.messages[0].content[0] as { type: string; text: string };
+    expect(placeholder.type).toBe("text");
+    expect(placeholder.text).toContain("Audio omitted");
+    expect(out.omittedRefs[0].mediaKind).toBe("audio");
   });
 });

@@ -56,18 +56,14 @@
                     <div v-if="model.modelType === 'text'"
                       class="flex items-center gap-1 px-2 py-0.5 rounded-md bg-gray-50 dark:bg-[#2a2c30] border border-gray-100 dark:border-[#2e3035]">
                       <div class="flex items-center gap-0.5">
-                        <template v-for="cap in (model.config?.inputCapabilities || [])" :key="'in-' + cap">
-                          <span v-tooltip="t('settings.providerDetail.input') + (cap === 'text' ? t('settings.providerDetail.text') : t('settings.providerDetail.image'))" class="hover:text-primary transition-colors w-4 h-4"><TextT24Regular v-if="cap === 'text'" />
-                              <Image24Regular v-else-if="cap === 'image'" /></span>
-                        </template>
-                      </div>
-                      
-                        <ArrowRight24Regular class="text-gray-300 dark:text-[#3e4046] mx-0.5 w-3 h-3"  />
-                      
-                      <div class="flex items-center gap-0.5">
-                        <template v-for="cap in (model.config?.outputCapabilities || [])" :key="'out-' + cap">
-                          <span v-tooltip="t('settings.providerDetail.output') + (cap === 'text' ? t('settings.providerDetail.text') : t('settings.providerDetail.image'))" class="hover:text-primary transition-colors w-4 h-4"><TextT24Regular v-if="cap === 'text'" />
-                              <Image24Regular v-else-if="cap === 'image'" /></span>
+                        <template v-for="cap in filterInputCapabilitiesByProtocol(model.config?.inputCapabilities)" :key="'in-' + cap">
+                          <span v-tooltip="t('settings.providerDetail.input') + getCapabilityLabel(cap)" class="hover:text-primary transition-colors w-4 h-4">
+                            <TextT24Regular v-if="cap === 'text'" />
+                            <Image24Regular v-else-if="cap === 'image'" />
+                            <Video24Regular v-else-if="cap === 'video'" />
+                            <Mic24Regular v-else-if="cap === 'audio'" />
+                            <DocumentPdf24Regular v-else-if="cap === 'pdf'" />
+                          </span>
                         </template>
                       </div>
                       <template v-if="(model.config?.features || []).length > 0 || (model.thinkingEfforts?.length ?? 0) > 0">
@@ -144,28 +140,28 @@
                     <LockClosed16Regular v-tooltip="t('settings.providerDetail.capabilityLocked')" class="size-4 text-[var(--gd-color-text-disabled)]"  />
                   </span>
                 </GdCheckbox>
-                <GdCheckbox value="image">
+                <GdCheckbox v-if="isInputCapabilityAllowed('image')" value="image">
                   <span class="flex items-center gap-2">
                     <Image24Regular class="size-4"  />
                     <span class="text-[13px] leading-none">{{ t('settings.providerDetail.image') }}</span>
                   </span>
                 </GdCheckbox>
-              </GdCheckboxGroup>
-            </GdFormField>
-
-            <GdFormField :label="t('settings.providerDetail.outputCapabilities')" label-width="120px" :error="errors.config_outputCapabilities">
-              <GdCheckboxGroup v-model="editModelForm.config.outputCapabilities">
-                <GdCheckbox value="text" disabled>
+                <GdCheckbox v-if="isInputCapabilityAllowed('video')" value="video">
                   <span class="flex items-center gap-2">
-                    <TextT24Regular class="size-4"  />
-                    <span class="text-[13px] leading-none">{{ t('settings.providerDetail.text') }}</span>
-                    <LockClosed16Regular v-tooltip="t('settings.providerDetail.capabilityLocked')" class="size-4 text-[var(--gd-color-text-disabled)]"  />
+                    <Video24Regular class="size-4"  />
+                    <span class="text-[13px] leading-none">{{ t('settings.providerDetail.video') }}</span>
                   </span>
                 </GdCheckbox>
-                <GdCheckbox value="image">
+                <GdCheckbox v-if="isInputCapabilityAllowed('audio')" value="audio">
                   <span class="flex items-center gap-2">
-                    <Image24Regular class="size-4"  />
-                    <span class="text-[13px] leading-none">{{ t('settings.providerDetail.image') }}</span>
+                    <Mic24Regular class="size-4"  />
+                    <span class="text-[13px] leading-none">{{ t('settings.providerDetail.audio') }}</span>
+                  </span>
+                </GdCheckbox>
+                <GdCheckbox v-if="isInputCapabilityAllowed('pdf')" value="pdf">
+                  <span class="flex items-center gap-2">
+                    <DocumentPdf24Regular class="size-4"  />
+                    <span class="text-[13px] leading-none">{{ t('settings.providerDetail.pdf') }}</span>
                   </span>
                 </GdCheckbox>
               </GdCheckboxGroup>
@@ -449,8 +445,31 @@ const props = defineProps<{
   provider: ModelProvider
   models: Model[]
   modelPresets: ModelPreset[]
+  protocols?: ProviderProtocol[]
   knowledgeBaseSetup?: boolean
 }>()
+
+/**
+ * 当前 provider 协议允许的输入能力集合（后端协议矩阵下发）。
+ * null = 未加载协议列表 / 插件未知协议 → 不限制，沿用历史行为。
+ */
+const allowedInputCapabilities = computed<Set<string> | null>(() => {
+  const entry = props.protocols?.find((p) => p.protocol === props.provider?.protocol)
+  if (!entry || !Array.isArray(entry.inputCapabilities)) return null
+  return new Set(entry.inputCapabilities)
+})
+
+const isInputCapabilityAllowed = (cap: string) =>
+  !allowedInputCapabilities.value || allowedInputCapabilities.value.has(cap)
+
+/** 过滤表单/展示用的输入能力：协议不支持的能力强制禁用并剔除，text 始终保留 */
+const filterInputCapabilitiesByProtocol = (caps?: string[] | null): string[] => {
+  const list = Array.isArray(caps) ? caps : ['text']
+  const filtered = allowedInputCapabilities.value
+    ? list.filter((cap) => allowedInputCapabilities.value!.has(cap))
+    : [...list]
+  return filtered.includes('text') ? Array.from(new Set(filtered)) : ['text', ...Array.from(new Set(filtered))]
+}
 const embeddingOnly = ref(props.knowledgeBaseSetup === true)
 const visibleModels = computed(() => embeddingOnly.value
   ? props.models.filter(model => model.modelType === 'embedding') : props.models)
@@ -466,7 +485,7 @@ const emit = defineEmits<{
 import { useDebounceFn } from '@vueuse/core'
 import Avatar from '../ui/Avatar.vue'
 import {
-  TextT24Regular, LightbulbFilament24Regular, Image24Regular, WrenchScrewdriver24Regular, Group24Regular, ArrowRight24Regular, Box16Regular, LockClosed16Regular, ChevronRight16Regular, ArrowSync16Regular,
+  TextT24Regular, LightbulbFilament24Regular, Image24Regular, Video24Regular, Mic24Regular, DocumentPdf24Regular, WrenchScrewdriver24Regular, Group24Regular, Box16Regular, LockClosed16Regular, ChevronRight16Regular, ArrowSync16Regular,
   Settings16Regular, SubtractCircle16Regular, Search16Regular, ChevronLeft20Regular, Add16Regular, ArrowDownload16Regular, Beaker16Regular, Wand16Regular
 } from '@vicons/fluent'
 import { apiService } from '../../services/ApiService'
@@ -489,7 +508,7 @@ import {
 } from '@/utils/celExpression'
 import GdDialog from '@/components/ui/GdDialog.vue'
 import CelExpressionEditor from './CelExpressionEditor.vue'
-import type { Model, ModelProvider, ModelPreset } from '@/types/api'
+import type { Model, ModelProvider, ModelPreset, ProviderProtocol } from '@/types/api'
 import type { ThinkingPatchPayload } from '../../services/modules/model.api'
 const formatSuggestion = ref<{ format: string; vendor: string } | null>(null)
 const suggestionLoaded = ref(false)
@@ -711,8 +730,9 @@ const matchedPreset = computed(() => {
 const applyPreset = (preset: ModelPreset) => {
   editModelForm.value.modelType = preset.modeType
   editModelForm.value.config = {
-    inputCapabilities: preset.config.inputCapabilities || ['text'],
-    outputCapabilities: preset.config.outputCapabilities || ['text'],
+    inputCapabilities: filterInputCapabilitiesByProtocol(preset.config.inputCapabilities || ['text']),
+    // 输出能力仅保留字段并固定 text（无 LLM 支持图像输出，界面不再配置）
+    outputCapabilities: ['text'],
     features: preset.config.features || [],
     contextWindow: preset.config.contextWindow || null,
     maxOutputTokens: preset.config.maxOutputTokens || null,
@@ -756,6 +776,24 @@ const getLableName = (type: string) => {
   }
 }
 
+/** 输入能力展示名（模型列表 tooltip；未知值回退原样，避免误标成图像） */
+const getCapabilityLabel = (cap: string) => {
+  switch (cap) {
+    case 'text':
+      return t('settings.providerDetail.text')
+    case 'image':
+      return t('settings.providerDetail.image')
+    case 'video':
+      return t('settings.providerDetail.video')
+    case 'audio':
+      return t('settings.providerDetail.audio')
+    case 'pdf':
+      return t('settings.providerDetail.pdf')
+    default:
+      return cap
+  }
+}
+
 // 获取模型头像路径
 const getModelAvatarForSetting = (model: { modelName: string }) => {
   if (!model || !model.modelName) return undefined
@@ -784,8 +822,8 @@ const handleSelectFromFetch = (model: Model) => {
     thinkingEffortsMenu: [],
     thinkingPatchExpr: '',
     config: {
-      inputCapabilities: model.config?.inputCapabilities || ['text'],
-      outputCapabilities: model.config?.outputCapabilities || ['text'],
+      inputCapabilities: filterInputCapabilitiesByProtocol(model.config?.inputCapabilities),
+      outputCapabilities: ['text'],
       features: model.config?.features || [],
       contextWindow: model.config?.contextWindow || null,
       maxOutputTokens: model.config?.maxOutputTokens || null,
@@ -842,8 +880,8 @@ const handleEditClick = (model: Model) => {
     // 仅回填条目级覆盖；继承链的表达式不回填（避免保存时误写覆盖）
     thinkingPatchExpr: model.thinkingPatchExprOverride || '',
     config: {
-      inputCapabilities: config.inputCapabilities || ['text'],
-      outputCapabilities: config.outputCapabilities || ['text'],
+      inputCapabilities: filterInputCapabilitiesByProtocol(config.inputCapabilities),
+      outputCapabilities: ['text'],
       features: config.features || [],
       contextWindow: config.contextWindow || null,
       maxOutputTokens: config.maxOutputTokens || null,
@@ -887,9 +925,18 @@ const handleSaveModel = async () => {
     }
 
     // 表单态字段（thinkingMode / thinkingEffortsMenu）不进 payload；
-    // 思考域按三态 + null 清除语义由 buildThinkingPayload 组装
+    // 思考域按三态 + null 清除语义由 buildThinkingPayload 组装。
+    // outputCapabilities 字段保留并固定 ['text']；inputCapabilities 保证含 text。
     const { thinkingMode, thinkingEffortsMenu, ...formRest } = editModelForm.value
-    const body = { ...formRest, ...buildThinkingPayload() }
+    const body = {
+      ...formRest,
+      config: {
+        ...formRest.config,
+        inputCapabilities: filterInputCapabilitiesByProtocol(formRest.config.inputCapabilities),
+        outputCapabilities: ['text'],
+      },
+      ...buildThinkingPayload(),
+    }
 
     if (isEditMode.value) {
       if (currentEditModelId.value) {
@@ -983,12 +1030,14 @@ const handleFetchModels = async () => {
       }
       return {
         ...apiModel,
-        config: apiModel.config || {
-          inputCapabilities: ['text'],
-          outputCapabilities: ['text'],
-          features: ['tools'],
-          contextWindow: 1000000,
-        }
+        config: apiModel.config
+          ? { ...apiModel.config, outputCapabilities: ['text'] }
+          : {
+              inputCapabilities: ['text'],
+              outputCapabilities: ['text'],
+              features: ['tools'],
+              contextWindow: 1000000,
+            }
       }
     })
     fetchedModels.value = enrichedModels

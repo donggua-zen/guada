@@ -26,7 +26,8 @@ import {
 } from "../types/llm.types";
 import type { Message, ContentBlock } from "../../../common/types/conversation.types";
 import { attachmentToPart, fileBlockToText } from "../utils/attachment.util";
-import { assertNoImageContent } from "../utils/content.util";
+import { assertNoUnsupportedMediaContent } from "../utils/content.util";
+import { mediaKindOfAttachment } from "../utils/model-capabilities.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { StreamBlockTracker } from "../utils/block-lifecycle.util";
 import { ProviderConfig, ConnectionTestResult, RemoteModel } from "../types/provider.types";
@@ -115,10 +116,10 @@ export class GeminiAdapter implements IProtocolAdapter {
   async *chatCompletion(
     params: LLMCompletionParams,
   ): AsyncGenerator<StreamChunk> {
-    // fail-loud 最终防线：L1 管线绕过时，图片不得静默发给纯文本模型
-    assertNoImageContent(
+    // fail-loud 最终防线：L1 管线绕过时，不支持的媒体不得静默发给上游
+    assertNoUnsupportedMediaContent(
       params.messages,
-      params.modelCapabilities?.supportsImageInput,
+      params.modelCapabilities,
       this.protocol,
       params.model,
     );
@@ -160,7 +161,10 @@ export class GeminiAdapter implements IProtocolAdapter {
 
     // 历史与当前输入统一走 formatMessages：最后一条消息可能是 tool 结果，
     // 必须转换成 functionResponse 而不是原样透传给 SDK。
-    const contents = await this.formatMessages(params.messages);
+    const contents = await this.formatMessages(
+      params.messages,
+      params.modelCapabilities,
+    );
     const chat = model.startChat({ history: contents.slice(0, -1) });
 
     try {
@@ -381,7 +385,10 @@ export class GeminiAdapter implements IProtocolAdapter {
     return config;
   }
 
-  private async formatMessages(messages: Message[]): Promise<any[]> {
+  private async formatMessages(
+    messages: Message[],
+    modelCapabilities?: LLMCompletionParams["modelCapabilities"],
+  ): Promise<any[]> {
     const result: any[] = [];
     for (let i = 0; i < messages.length; i++) {
       const msg = messages[i];
@@ -433,7 +440,26 @@ export class GeminiAdapter implements IProtocolAdapter {
             parts.push({ text: `[远程图片: ${part.url}]` });
           }
         } else if (block.type === "file") {
-          parts.push({ text: fileBlockToText(block.attachment) });
+          const attachment = block.attachment;
+          const kind = mediaKindOfAttachment(attachment);
+          const supported =
+            (kind === "pdf" && modelCapabilities?.supportsPdfInput) ||
+            (kind === "video" && modelCapabilities?.supportsVideoInput) ||
+            (kind === "audio" && modelCapabilities?.supportsAudioInput);
+          if (supported) {
+            const part = await attachmentToPart(attachment, attachment.mediaType);
+            if (part?.kind === "base64") {
+              parts.push({
+                inlineData: {
+                  data: part.base64,
+                  mimeType: part.mimeType,
+                },
+              });
+              continue;
+            }
+            // Gemini inlineData 不支持远程 URL（fileData 需要 Google 托管 URI），退回文本
+          }
+          parts.push({ text: fileBlockToText(attachment) });
         } else if (block.type === "tool-call") {
           const part: any = {
             functionCall: {

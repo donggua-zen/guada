@@ -10,11 +10,12 @@
  * 步骤顺序即注册顺序（run() 按 registration order 执行）：
  *   0. kb-ref-projection  — KB 引用块 → 引用清单文本（结构化块不进协议层；
  *                          存储原样保留，前端按 chips 渲染 kbRefs）
- *   1. image-projection   — 模型不支持图片输入时，image 块 → 含文件路径（请求时桥接的
+ *   1. media-projection   — 模型/协议不支持对应输入类型时，image 块与
+ *                          file 媒体块（video/audio/pdf）→ 含文件路径（请求时桥接的
  *                          绝对物理路径）的英文占位文本（不内联 base64；文案点明可凭路径
- *                          调用 image_view，纯文本模型上该工具返回视觉助手的文字描述）
- *   2. image-path-annotation — 多模态模型：image 块后追加只读绝对路径注解文本块
- *                          （normalized-copy 文案，模型可用工具二次处理图片）
+ *                          调用工具，纯文本模型上 image_view 返回视觉助手的文字描述）
+ *   2. media-path-annotation — 多模态模型：image/file 媒体块后追加只读绝对路径注解文本块
+ *                          （normalized-copy 文案，模型可用工具二次处理文件）
  *   3. file-path-bridge   — 'workspace' 形态的 file 块引用（会话工作目录相对路径）
  *                          → 绝对路径副本，使 adapter 侧的 fileBlockToText 无需会话上下文；
  *                          存储层仍保留相对引用（工作目录迁移后仍可重新桥接）
@@ -34,6 +35,11 @@ import {
   FileRef,
 } from '../../common/types/conversation.types';
 import { resolveModelVisiblePath, resolveRefPhysicalPath, normalizeRefType } from '../llm-core/utils/attachment.util';
+import {
+  mediaKindLabel,
+  mediaKindOfAttachment,
+  type MediaInputKind,
+} from '../llm-core/utils/model-capabilities.util';
 import { kbRefsToText } from '../../common/utils/kb-ref.util';
 import { isSameReasoningIdentity } from '../llm-core/thinking/reasoning-relay';
 
@@ -44,8 +50,14 @@ export { isFullReasoningRelayModel } from '../llm-core/thinking/reasoning-relay'
 
 /** 变换上下文：由会话层从 modelConfig / settings 派生 */
 export interface TransformContext {
-  /** 模型是否支持图片输入（inputCapabilities 含 'image'） */
+  /** 模型是否支持图片输入（inputCapabilities 含 'image' 且协议支持） */
   supportsImageInput: boolean;
+  /** 模型/协议是否支持视频输入（显式 false 时才投影；使旧调用方缺省保持原行为） */
+  supportsVideoInput?: boolean;
+  /** 模型/协议是否支持音频输入 */
+  supportsAudioInput?: boolean;
+  /** 模型/协议是否支持 PDF 输入 */
+  supportsPdfInput?: boolean;
   /** 是否处于思考模式（thinkingEffort 存在且非 'none'） */
   thinkingMode: boolean;
   /**
@@ -111,57 +123,170 @@ export const kbRefProjectionStep: TransformStep = {
   },
 };
 
+/** 能力开关：显式 false 才投影（旧调用方缺省字段时保持既有行为） */
+function mediaCapabilityDisabled(
+  ctx: TransformContext,
+  kind: MediaInputKind,
+): boolean {
+  if (kind === 'image') return !ctx.supportsImageInput;
+  if (kind === 'video') return ctx.supportsVideoInput === false;
+  if (kind === 'audio') return ctx.supportsAudioInput === false;
+  return ctx.supportsPdfInput === false;
+}
+
+function mediaCapabilityEnabled(
+  ctx: TransformContext,
+  kind: MediaInputKind,
+): boolean {
+  if (kind === 'image') return ctx.supportsImageInput;
+  if (kind === 'video') return ctx.supportsVideoInput === true;
+  if (kind === 'audio') return ctx.supportsAudioInput === true;
+  return ctx.supportsPdfInput === true;
+}
+
 /**
- * 步骤 1：图片投影。
- * 不支持图片输入的模型：image 块 → 确定性占位文本（含文件路径，英文）。
- * 工具结果内嵌图片（tool-result.images）同口径处理：占位文本追加到 tool-result
- * 的 content 尾部并从视图副本移除 images（存储层原样保留）。
+ * 步骤 1：媒体投影。
+ * 不支持对应输入的模型：image 块与 file 媒体块（video/audio/pdf）→ 确定性占位文本
+ * （含文件路径，英文）。工具结果内嵌媒体（tool-result.images/files）同口径处理：
+ * 占位文本追加到 tool-result 的 content 尾部并从视图副本移除对应字段（存储层原样保留）。
  * 路径经请求时桥接为模型工具可读的绝对物理路径（存储层只存相对引用，引用不当路径用）；
- * 无法桥接（data: 内联图/未配置上传目录）时明确告知无可用文件路径。
- * 纯信息占位，不内联 base64；文案点明可凭此路径调用 image_view——纯文本模型上该工具
- * 返回视觉助手的文字描述（工具名与多模态路径一致，模型只需认一个名字）。
- * 存储层原样保留 image 块与 tool-result.images，仅在读取视图投影。
+ * 无法桥接（data: 内联/未配置上传目录）时明确告知无可用文件路径。
+ * 纯信息占位，不内联 base64；存储层原样保留，仅在读取视图投影。
  */
-export const imageProjectionStep: TransformStep = {
-  name: 'image-projection',
+export const mediaProjectionStep: TransformStep = {
+  name: 'media-projection',
   apply(messages, ctx) {
-    if (ctx.supportsImageInput) return messages;
+    const imageDisabled = !ctx.supportsImageInput;
+    const videoDisabled = ctx.supportsVideoInput === false;
+    const audioDisabled = ctx.supportsAudioInput === false;
+    const pdfDisabled = ctx.supportsPdfInput === false;
+    if (!imageDisabled && !videoDisabled && !audioDisabled && !pdfDisabled) {
+      return messages;
+    }
+    const hasOmissible = (block: ContentBlock): boolean => {
+      if (block.type === 'image') return imageDisabled;
+      if (block.type === 'file') {
+        const kind = mediaKindOfAttachment(block.attachment);
+        if (kind === 'video') return videoDisabled;
+        if (kind === 'audio') return audioDisabled;
+        if (kind === 'pdf') return pdfDisabled;
+        return false;
+      }
+      if (block.type === 'tool-result') {
+        const hasImageProjection =
+          imageDisabled &&
+          ((block.images?.length ?? 0) > 0 ||
+            (block.prunedImages?.length ?? 0) > 0);
+        const hasFileProjection =
+          [...(block.files ?? []), ...(block.prunedFiles ?? [])].some(
+            (attachment) => {
+              const kind = mediaKindOfAttachment(attachment);
+              if (kind === 'video' || kind === 'audio' || kind === 'pdf') {
+                return mediaCapabilityDisabled(ctx, kind);
+              }
+              // 工具结果里的 image 按图片能力投影
+              if (kind === 'image') return imageDisabled;
+              return false;
+            },
+          );
+        return hasImageProjection || hasFileProjection;
+      }
+      return false;
+    };
+
     return messages.map((msg) => {
-      const hasImage = msg.content.some(
-        (b) =>
-          b.type === 'image' ||
-          (b.type === 'tool-result' &&
-            ((b.images?.length ?? 0) > 0 || (b.prunedImages?.length ?? 0) > 0)),
-      );
-      if (!hasImage) return msg;
+      if (!msg.content.some(hasOmissible)) return msg;
       return {
         ...msg,
         content: msg.content.map((block): ContentBlock => {
           if (block.type === 'image') {
+            if (!imageDisabled) return block;
             return {
               type: 'text',
               text: imageOmissionText(block.attachment, ctx),
             };
           }
-          if (
-            block.type === 'tool-result' &&
-            ((block.images?.length ?? 0) > 0 ||
-              (block.prunedImages?.length ?? 0) > 0)
-          ) {
-            const omissions = [
+          if (block.type === 'file') {
+            const kind = mediaKindOfAttachment(block.attachment);
+            if (kind !== 'video' && kind !== 'audio' && kind !== 'pdf') {
+              return block;
+            }
+            if (!mediaCapabilityDisabled(ctx, kind)) return block;
+            return {
+              type: 'text',
+              text: mediaOmissionText(kind, block.attachment, ctx),
+            };
+          }
+          if (block.type === 'tool-result') {
+            const images = [
               ...(block.images ?? []),
               ...(block.prunedImages ?? []),
-            ]
-              .map((attachment) => imageOmissionText(attachment, ctx))
-              .join('\n');
-            // 从视图副本移除 images/prunedImages：adapter 只读 content，保留会让 fail-loud
-            // 断言误判；存储层不受影响
+            ];
+            const imageOmissions = images
+              .filter(() => imageDisabled)
+              .map((attachment) => imageOmissionText(attachment, ctx));
+            const shouldOmitFile = (attachment: FileRef): boolean => {
+              const kind = mediaKindOfAttachment(attachment);
+              if (kind === 'image') return imageDisabled;
+              if (kind === 'video' || kind === 'audio' || kind === 'pdf') {
+                return mediaCapabilityDisabled(ctx, kind);
+              }
+              // 其它文件（文本/Office 等）不参与媒体投影，保留在 content 里由适配器处理
+              return false;
+            };
+            const fileOmissions: string[] = [];
+            const keepFiles: FileRef[] = [];
+            const keepPrunedFiles: FileRef[] = [];
+            const collectFile = (
+              attachment: FileRef,
+              keep: FileRef[],
+            ): void => {
+              if (!shouldOmitFile(attachment)) {
+                keep.push(attachment);
+                return;
+              }
+              const kind = mediaKindOfAttachment(attachment);
+              if (kind === 'image') {
+                fileOmissions.push(imageOmissionText(attachment, ctx));
+              } else if (
+                kind === 'video' ||
+                kind === 'audio' ||
+                kind === 'pdf'
+              ) {
+                fileOmissions.push(mediaOmissionText(kind, attachment, ctx));
+              }
+            };
+            for (const attachment of block.files ?? []) {
+              collectFile(attachment, keepFiles);
+            }
+            for (const attachment of block.prunedFiles ?? []) {
+              collectFile(attachment, keepPrunedFiles);
+            }
+            // prunedImages 也参与图片投影；这里保持既有 images/prunedImages 的同进同出行为
+            const imageProjected = imageOmissions.length > 0;
+            const fileProjected = fileOmissions.length > 0;
+            const omissions = [
+              ...imageOmissions,
+              ...fileOmissions,
+            ];
+            if (omissions.length === 0) return block;
+            // 从视图副本移除已投影的媒体：adapter 只读 content，保留会让 fail-loud
+            // 断言误判；未投影的附件（例如支持的 audio/pdf）保留，供后续展开为隐藏
+            // user 消息。存储层不受影响。
             const rest = { ...block };
-            delete rest.images;
-            delete rest.prunedImages;
+            if (imageProjected) {
+              delete rest.images;
+              delete rest.prunedImages;
+            }
+            if (fileProjected) {
+              if (keepFiles.length > 0) rest.files = keepFiles;
+              else delete rest.files;
+              if (keepPrunedFiles.length > 0) rest.prunedFiles = keepPrunedFiles;
+              else delete rest.prunedFiles;
+            }
             return {
               ...rest,
-              content: `${rest.content}${rest.content ? '\n' : ''}${omissions}`,
+              content: `${rest.content}${rest.content ? '\n' : ''}${omissions.join('\n')}`,
             };
           }
           return block;
@@ -170,6 +295,9 @@ export const imageProjectionStep: TransformStep = {
     });
   },
 };
+
+/** @deprecated 使用 mediaProjectionStep；保留导出兼容既有测试/调用 */
+export const imageProjectionStep = mediaProjectionStep;
 
 /** 非多模态模型的图片占位文案（image 块与 tool-result.images 共用） */
 function imageOmissionText(
@@ -189,33 +317,79 @@ function imageOmissionText(
   );
 }
 
+/** video/audio/pdf 的能力不足占位文案（file 块与 tool-result.files 共用） */
+function mediaOmissionText(
+  kind: Exclude<MediaInputKind, 'image'>,
+  attachment: FileRef,
+  ctx: TransformContext,
+): string {
+  const label = mediaKindLabel(kind);
+  const visiblePath = resolveModelVisiblePath(attachment, {
+    workspaceDir: ctx.workspaceDir,
+  });
+  const pathInfo = visiblePath
+    ? kind === 'pdf'
+      ? ` PDF file path: ${visiblePath}. To inspect it, call doc_parse with file_path set to the absolute path above.`
+      : ` ${label} file path: ${visiblePath}.`
+    : ` No readable file path is available for this ${kind} (it was provided inline).`;
+  const inputName = kind === 'pdf' ? 'PDF' : kind;
+  return `[${label} omitted: the current model does not support ${inputName} input.${pathInfo}]`;
+}
+
 /**
  * 步骤 1b：多模态路径注解。
- * 支持图片输入的模型：image 块后追加同消息 text 块，附上桥接后的绝对路径（只读语义），
- * 使模型能用工具（image_view / read / run_command）直接处理图片，不必向用户询问路径。
- * data: 内联图（工具产出）无物理路径，跳过。存储层不受影响。
+ * 支持对应输入的模型：image/file 媒体块后追加同消息 text 块，附上桥接后的绝对路径
+ * （只读语义），使模型能用工具（image_view / read / run_command）直接处理文件，
+ * 不必向用户询问路径。data: 内联（工具产出）无物理路径，跳过。存储层不受影响。
  */
-export const imagePathAnnotationStep: TransformStep = {
-  name: 'image-path-annotation',
+export const mediaPathAnnotationStep: TransformStep = {
+  name: 'media-path-annotation',
   apply(messages, ctx) {
-    if (!ctx.supportsImageInput) return messages;
+    const annotateImage = ctx.supportsImageInput;
+    const annotateVideo = ctx.supportsVideoInput === true;
+    const annotateAudio = ctx.supportsAudioInput === true;
+    const annotatePdf = ctx.supportsPdfInput === true;
+    if (!annotateImage && !annotateVideo && !annotateAudio && !annotatePdf) {
+      return messages;
+    }
     let changed = false;
     const out = messages.map((msg) => {
-      if (!msg.content.some((b) => b.type === 'image')) return msg;
+      if (
+        !msg.content.some(
+          (b) => b.type === 'image' || b.type === 'file',
+        )
+      ) {
+        return msg;
+      }
       const content: ContentBlock[] = [];
       for (const block of msg.content) {
         content.push(block);
-        if (block.type !== 'image') continue;
-        // 仅存储锚点 url 可桥接（attachmentId 是旧数据标识，不是路径）
-        const imagePath = resolveModelVisiblePath(block.attachment, {
+        if (block.type === 'image') {
+          if (!annotateImage) continue;
+          const imagePath = resolveModelVisiblePath(block.attachment, {
+            workspaceDir: ctx.workspaceDir,
+          });
+          if (!imagePath) continue;
+          changed = true;
+          content.push({
+            type: 'text',
+            text:
+              `[Image attachment (read-only): ${imagePath}. ]`,
+          });
+          continue;
+        }
+        if (block.type !== 'file') continue;
+        const kind = mediaKindOfAttachment(block.attachment);
+        if (kind !== 'video' && kind !== 'audio' && kind !== 'pdf') continue;
+        if (!mediaCapabilityEnabled(ctx, kind)) continue;
+        const mediaPath = resolveModelVisiblePath(block.attachment, {
           workspaceDir: ctx.workspaceDir,
         });
-        if (!imagePath) continue;
+        if (!mediaPath) continue;
         changed = true;
         content.push({
           type: 'text',
-          text:
-            `[Image attachment (read-only): ${imagePath}. ]`,
+          text: `[${mediaKindLabel(kind)} attachment (read-only): ${mediaPath}. ]`,
         });
       }
       return { ...msg, content };
@@ -223,6 +397,9 @@ export const imagePathAnnotationStep: TransformStep = {
     return changed ? out : messages;
   },
 };
+
+/** @deprecated 使用 mediaPathAnnotationStep；保留导出兼容既有测试/调用 */
+export const imagePathAnnotationStep = mediaPathAnnotationStep;
 
 /**
  * 步骤 1c：文件块引用桥接（'workspace' 引用 → 绝对路径副本）。
@@ -469,12 +646,12 @@ export class MessageTransformPipeline {
   }
 }
 
-/** 组装默认管线（顺序即契约：KB 引用投影 → 图片投影 → 图片路径注解 → 文件块引用桥接 → reasoning → 空 content 兼容） */
+/** 组装默认管线（顺序即契约：KB 引用投影 → 媒体投影 → 媒体路径注解 → 文件块引用桥接 → reasoning → 空 content 兼容） */
 export function createDefaultMessageTransformPipeline(): MessageTransformPipeline {
   return new MessageTransformPipeline()
     .register(kbRefProjectionStep)
-    .register(imageProjectionStep)
-    .register(imagePathAnnotationStep)
+    .register(mediaProjectionStep)
+    .register(mediaPathAnnotationStep)
     .register(filePathBridgeStep)
     .register(reasoningPolicyStep)
     .register(emptyContentCompatStep);
