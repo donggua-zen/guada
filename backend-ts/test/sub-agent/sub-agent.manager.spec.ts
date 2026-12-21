@@ -325,6 +325,52 @@ describe("SubAgentManager", () => {
       expect(sessionStore.createCalls[0].settings.systemPrompt).toContain("Sub Agent");
     });
 
+    it("通用子代理优先使用主代理智能体配置的默认模型，而非父会话切换的模型", async () => {
+      const { manager, sessionStore, chatRunner, agentStore } = setup();
+      completesImmediately(chatRunner);
+      agentStore.agents.set("parent-agent", {
+        id: "parent-agent",
+        name: "Parent Agent",
+        modelId: "m-agent-default",
+      });
+
+      await manager.spawn({
+        parentContext: createFakeParentContext({
+          agentId: "parent-agent",
+          getModelConfig: () => ({ id: "m-session-override" }),
+        }),
+        name: "x",
+        task: "t",
+        agentId: "generic",
+      });
+
+      expect(sessionStore.createCalls[0].modelId).toBe("m-agent-default");
+    });
+
+    it("主代理智能体未配置模型或查不到时，通用子代理回退父会话当前模型", async () => {
+      const { manager, sessionStore, chatRunner, agentStore } = setup();
+      completesImmediately(chatRunner);
+      agentStore.agents.set("parent-agent", {
+        id: "parent-agent",
+        name: "Parent Agent",
+        modelId: null,
+      });
+
+      await manager.spawn({
+        parentContext: createFakeParentContext({ agentId: "parent-agent" }),
+        name: "x",
+        task: "t",
+      });
+      await manager.spawn({
+        parentContext: createFakeParentContext({ agentId: "missing-agent" }),
+        name: "y",
+        task: "t",
+      });
+
+      expect(sessionStore.createCalls[0].modelId).toBe("model-1");
+      expect(sessionStore.createCalls[1].modelId).toBe("model-1");
+    });
+
     it("subagent.created 携带继承 agent 的名称，供前端显示角色名", async () => {
       const { manager, chatRunner, eventBus, agentStore } = setup();
       agentStore.agents.set("parent-agent", {
@@ -1161,6 +1207,28 @@ describe("SubAgentManager", () => {
 
       expect(sessionStore.createCalls[0].agentId).toBe("parent-agent");
       expect(sessionStore.createCalls[0].settings.systemPrompt).toContain("Sub Agent");
+    });
+
+    it("通用 workflow 子代理同样优先使用主代理智能体默认模型", async () => {
+      const { manager, sessionStore, chatRunner, agentStore } = setup();
+      completesImmediately(chatRunner);
+      agentStore.agents.set("parent-agent", {
+        id: "parent-agent",
+        name: "Parent Agent",
+        modelId: "m-agent-default",
+      });
+
+      await manager.spawnForWorkflow({
+        parentContext: createFakeParentContext({
+          agentId: "parent-agent",
+          getModelConfig: () => ({ id: "m-session-override" }),
+        }),
+        name: "wf",
+        task: "t",
+        workflow: { runId: "r1" },
+      });
+
+      expect(sessionStore.createCalls[0].modelId).toBe("m-agent-default");
     });
 
     it("runId/label/phase 写入 settings.workflow（不再写 lifecycle）", async () => {

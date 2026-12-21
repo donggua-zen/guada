@@ -602,6 +602,9 @@ export class SubAgentManager implements OnModuleInit {
       // 继承父会话的 agentId，使 visibleTo 专属技能/工具包对通用子代理可见；
       // 同时保留 SUB_AGENT_DEFAULT_PROMPT，不把子代理变成父智能体人格。
       finalAgentId = parentContext.agentId ?? null;
+      // 模型优先级与指定智能体子代理一致：主代理（智能体）配置的默认模型
+      // → 父会话当前模型（父会话临时切换模型时仍以智能体默认模型为准）
+      finalModelId = await this.resolveParentAgentModelId(parentContext);
       settings.systemPrompt = SUB_AGENT_DEFAULT_PROMPT;
       settings.plugins = inheritedPlugins;
       settings.skills = inheritedSkillsConfig;
@@ -651,6 +654,32 @@ export class SubAgentManager implements OnModuleInit {
           }
         : null,
     };
+  }
+
+  /**
+   * 通用子代理的模型解析：主代理（父会话绑定的智能体）配置的默认模型
+   * → 父会话当前模型。
+   *
+   * 与指定智能体子代理的 `agent.modelId || 父会话模型` 保持同一优先级语义：
+   * 通用子代理无独立智能体配置，沿用主代理的智能体默认模型。
+   */
+  private async resolveParentAgentModelId(
+    parentContext: ISessionContext,
+  ): Promise<string> {
+    const parentSessionModelId = parentContext.getModelConfig().id;
+    const parentAgentId = parentContext.agentId;
+    if (!parentAgentId) return parentSessionModelId;
+    try {
+      const agent = await this.agentStore.findById(parentAgentId);
+      return agent?.modelId || parentSessionModelId;
+    } catch (error) {
+      this.logger.warn(
+        `读取主代理智能体模型失败，回退父会话模型: ${parentAgentId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return parentSessionModelId;
+    }
   }
 
   /**
@@ -1128,6 +1157,7 @@ export class SubAgentManager implements OnModuleInit {
     } else {
       // 通用子代理：继承父 agentId（visibleTo 能力），但保留通用子代理 prompt。
       finalAgentId = parentContext.agentId ?? null;
+      finalModelId = await this.resolveParentAgentModelId(parentContext);
       settings.systemPrompt = SUB_AGENT_DEFAULT_PROMPT;
       settings.plugins = parentContext.getSettings("plugins");
       settings.skills = parentContext.getSettings("skills");
