@@ -377,9 +377,9 @@ The script may use top-level await and must end with \`return <JSON-serializable
       });
       if (attached.length < withRef.length) {
         // 明确告知模型「附图有截断」：否则它可能以为看到了全部截图而漏看关键画面
-        output.content = `${output.content}\n\nAttached ${attached.length} of ${
+        output.content = `${output.content}\n\nSelected ${attached.length} of ${
           withRef.length
-        } screenshots (the most recent ones). Use image_view with a path above to look at any other screenshot.`;
+        } most recent screenshots. Use image_view with a path above to look at any other screenshot.`;
       }
     }
 

@@ -150,6 +150,17 @@ export class LLMService {
       `Using ${protocol} adapter for provider ${params.providerConfig?.id || providerType}`,
     );
 
+    // 直连/插件调用未经过会话请求组装器时，按协议声明补全原生工具结果媒体能力
+    if (params.modelCapabilities?.nativeToolResultMedia === undefined) {
+      const declaredNative = entry.capabilities?.nativeToolResultMedia;
+      if (declaredNative && declaredNative.length > 0) {
+        params.modelCapabilities = {
+          ...params.modelCapabilities,
+          nativeToolResultMedia: [...declaredNative],
+        };
+      }
+    }
+
     // ===== 思考选择校验（能力向 ModelCapabilityService 要，不由调用方搬运） =====
     // 折中语义：模型无思考能力却请求非 none → fail-loud；
     //           档位不受支持（换模型后的存量设置）→ 静默调整到合法档。

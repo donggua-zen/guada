@@ -90,7 +90,13 @@ describe("expandToolResultImages", () => {
     expect(out).toHaveLength(messages.length + 1);
     expect(out[0]).toBe(messages[0]);
     expect(out[1]).toBe(messages[1]);
-    expect(out[2]).toBe(tool);
+    // 非原生媒体：wire tool-result 副本移除 images 并追加动态交付说明
+    expect(out[2]).not.toBe(tool);
+    const sanitizedBlock: any = out[2].content[0];
+    expect(sanitizedBlock.images).toBeUndefined();
+    expect(sanitizedBlock.content).toContain(
+      "[Image will be provided in the following user message.]",
+    );
     // 派生消息紧跟整组工具结果，位于后续 assistant 之前
     const derived = out[3];
     expect(derived.role).toBe("user");
@@ -415,6 +421,66 @@ describe("expandToolResultMedia（video / audio / pdf 工具结果）", () => {
     const derived = out[1];
     expect(derived.content.some((b: any) => b.type === "file" && b.attachment === audio)).toBe(true);
     expect(derived.content.some((b: any) => b.type === "file" && b.attachment === pdf)).toBe(false);
+  });
+
+  it("原生 image：保留在 tool-result 内，不派生隐藏 user 消息，也不追加后续消息说明", () => {
+    const ref = imageRef("native.png");
+    const tool = toolMessage("t1", "call_1", "image_view", [ref]);
+    const messages = [
+      textMessage("u1", "看图"),
+      assistantMessage("a1"),
+      tool,
+      assistantMessage("a2"),
+    ];
+    const out = expandToolResultMedia(messages, {
+      supportsImageInput: true,
+      nativeToolResultMedia: ["image"],
+    });
+    expect(out).toBe(messages);
+    const block: any = out[2].content[0];
+    expect(block.images).toEqual([ref]);
+    expect(block.content).toBe("ok");
+  });
+
+  it("混合媒体：原生 pdf 留在 tool-result，非原生 audio 派生并从 wire 块移除", () => {
+    const pdf = fileRef("doc.pdf", "application/pdf");
+    const audio = fileRef("voice.wav", "audio/wav");
+    const tool = mediaMessage("t1", "c1", "read", [pdf, audio]);
+    const out = expandToolResultMedia([tool], {
+      supportsImageInput: false,
+      supportsAudioInput: true,
+      supportsPdfInput: true,
+      nativeToolResultMedia: ["pdf"],
+      workspaceDir: null,
+    });
+    expect(out).toHaveLength(2);
+    const block: any = out[0].content[0];
+    expect(block.files).toEqual([pdf]);
+    expect(block.content).toContain(
+      "[Audio will be provided in the following user message.]",
+    );
+    const derived = out[1];
+    expect(derived.content[0]).toEqual({
+      type: "text",
+      text: "[Audio returned by read]",
+    });
+    expect(derived.content.some((b: any) => b.type === "file" && b.attachment === audio)).toBe(true);
+    expect(derived.content.some((b: any) => b.type === "file" && b.attachment === pdf)).toBe(false);
+  });
+
+  it("原生 pdf：保留在 tool-result，不派生也不移除字段", () => {
+    const pdf = fileRef("doc.pdf", "application/pdf");
+    const tool = mediaMessage("t1", "c1", "read", [pdf]);
+    const out = expandToolResultMedia([tool], {
+      supportsImageInput: false,
+      supportsPdfInput: true,
+      nativeToolResultMedia: ["pdf"],
+      workspaceDir: null,
+    });
+    expect(out).toHaveLength(1);
+    const block: any = out[0].content[0];
+    expect(block.files).toEqual([pdf]);
+    expect(block.content).toBe("ok");
   });
 
   it("prunedFiles：转路径文案追加到 tool-result.content 并移除字段（含 audio 标签）", () => {

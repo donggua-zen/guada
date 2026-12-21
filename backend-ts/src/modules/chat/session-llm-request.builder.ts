@@ -15,7 +15,11 @@ import type { ISessionContext } from "./session-context";
 import { ToolExecutor } from "../tools/tool-executor.service";
 import { ensureToolPairing } from "../llm-core/tool-pairing.guard";
 import { resolveEffectiveInputCapabilities } from "../llm-core/utils/model-capabilities.util";
-import { expandToolResultMedia } from "../llm-core/tool-image-expansion";
+import type { MediaInputKind } from "../llm-core/utils/model-capabilities.util";
+import {
+  expandToolResultMedia,
+  stripToolResultMediaForWire,
+} from "../llm-core/tool-image-expansion";
 import {
   getMediaBudgetBytesForSession,
   getProtocolMediaBudgetCapBytes,
@@ -52,21 +56,34 @@ export function buildSessionLlmParams(
   const supportsVideoInput = mediaCaps.supportsVideoInput;
   const supportsAudioInput = mediaCaps.supportsAudioInput;
   const supportsPdfInput = mediaCaps.supportsPdfInput;
+  // 协议原生工具结果媒体能力：必须与模型有效输入能力取交集（模型不支持时仍由 L1 投影）
+  const supportByKind: Record<MediaInputKind, boolean> = {
+    image: supportsImageInput,
+    video: supportsVideoInput,
+    audio: supportsAudioInput,
+    pdf: supportsPdfInput,
+  };
+  const nativeToolResultMedia = (ctx.getNativeToolResultMedia?.() ?? []).filter(
+    (kind) => supportByKind[kind],
+  );
+  const deriveToolResultMedia = opts.deriveToolResultImages ?? true;
   // 出站前统一做工具配对兜底（主请求/摘要/记忆同步共用本组装器）：
   // 历史里残留的「有 tool_calls 无 tool 消息」脏形状不报送上游 400，而是补占位结果。
   const paired = ensureToolPairing(opts.messages, { sessionId: ctx.sessionId });
-  // 工具媒体派生：存储层把 FileRef 挂在 tool-result.images/files（归属可追溯），
-  // wire 视图再展开为隐藏 user 消息——多模态协议不允许 tool 结果消息携带媒体。
+  // 工具媒体派生：原生声明的媒体保留在 tool-result 内（由适配器原生序列化），
+  // 其余媒体展开为隐藏 user 消息——多模态协议不允许某些 tool 结果消息携带媒体。
   // 与 ensureToolPairing 同层（只改本次请求，不写回存储）；L1 管线保持 1:1 不变量。
-  const expanded = (opts.deriveToolResultImages ?? true)
+  // 摘要/压缩路径关闭派生时必须剥离全部 tool-result 媒体，避免原生协议误携带。
+  const expanded = deriveToolResultMedia
     ? expandToolResultMedia(paired, {
         supportsImageInput,
         supportsVideoInput,
         supportsAudioInput,
         supportsPdfInput,
+        nativeToolResultMedia,
         workspaceDir: ctx.getWorkspacePath?.() ?? null,
       })
-    : paired;
+    : stripToolResultMediaForWire(paired);
   // 请求级媒体字节预算：单文件大小只约束单条，总账无上限会让请求体无限膨胀
   // （每轮都把全部历史媒体重新 base64 化）。这里按字节算总账，旧媒体换带路径的占位。
   // 关闭工具媒体派生时本可跳过，但用户上传媒体同样计入，故统一执行。
@@ -85,6 +102,9 @@ export function buildSessionLlmParams(
   const mediaProjection = projectMessagesForMediaBudget(expanded, {
     maxMediaBytes,
     workspaceDir: ctx.getWorkspacePath?.() ?? null,
+    nativeToolResultMedia: deriveToolResultMedia
+      ? nativeToolResultMedia
+      : [],
   });
   return {
     model: modelConfig.modelName,
@@ -129,6 +149,7 @@ export function buildSessionLlmParams(
       supportsVideoInput,
       supportsAudioInput,
       supportsPdfInput,
+      nativeToolResultMedia: deriveToolResultMedia ? nativeToolResultMedia : [],
       // 思考能力（菜单非空）：chat 适配器的 reasoning_content 空字段回填按它判定
       supportsReasoning:
         modelConfig.supportsReasoning ??

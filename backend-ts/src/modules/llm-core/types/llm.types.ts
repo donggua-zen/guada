@@ -91,6 +91,8 @@ export interface LLMCompletionParams {
     supportsVideoInput?: boolean;
     supportsAudioInput?: boolean;
     supportsPdfInput?: boolean;
+    /** 本协议原生 tool result 支持的媒体类型（与模型能力取交集后的有效值） */
+    nativeToolResultMedia?: readonly import("../utils/model-capabilities.util").MediaInputKind[];
     /** 模型是否具备思考能力（thinkingEfforts 菜单非空）；chat 空字段回填判定用 */
     supportsReasoning?: boolean;
   };

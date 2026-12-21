@@ -146,6 +146,30 @@ describe('Anthropic 前缀摘要', () => {
       content: 'y',
     };
     expect(digestOf(resultChanged).finalDigest).not.toBe(base);
+
+    const toolMediaChanged = baseMessages();
+    (toolMediaChanged[2].content[0] as any).images = [
+      {
+        mediaType: 'image/png',
+        bytes: 10,
+        name: 'shot.png',
+        url: 'sessions/s1/images/shot.png',
+        refType: 'session',
+      },
+    ];
+    expect(digestOf(toolMediaChanged).finalDigest).not.toBe(base);
+
+    const toolFileAdded = baseMessages();
+    (toolFileAdded[2].content[0] as any).files = [
+      {
+        mediaType: 'application/pdf',
+        bytes: 20,
+        name: 'doc.pdf',
+        url: 'uploads/doc.pdf',
+        refType: 'workspace',
+      },
+    ];
+    expect(digestOf(toolFileAdded).finalDigest).not.toBe(digestOf(toolMediaChanged).finalDigest);
   });
 
   it('同一 tools schema 不同对象键序 → 摘要相同', () => {

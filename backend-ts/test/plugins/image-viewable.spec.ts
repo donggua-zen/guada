@@ -371,6 +371,7 @@ describe("image_view 工具（唯一看图入口）", () => {
     const result = await tool.execute({ image_path: "a.png" }, { session: makeSession(tmpDir, true) });
 
     expect(result.content).toMatch(/^Image loaded successfully\./);
+    expect(result.content).not.toContain("subsequent user message");
     expect(result.imageRefs).toHaveLength(1);
     expect(result.imageRefs[0]).toMatchObject({
       refType: "local",

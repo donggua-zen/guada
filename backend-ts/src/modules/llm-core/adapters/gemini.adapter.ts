@@ -26,7 +26,10 @@ import {
 } from "../types/llm.types";
 import type { Message, ContentBlock } from "../../../common/types/conversation.types";
 import { attachmentToPart, fileBlockToText } from "../utils/attachment.util";
-import { assertNoUnsupportedMediaContent } from "../utils/content.util";
+import {
+  assertNativeToolResultMedia,
+  assertNoUnsupportedMediaContent,
+} from "../utils/content.util";
 import { mediaKindOfAttachment } from "../utils/model-capabilities.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { StreamBlockTracker } from "../utils/block-lifecycle.util";
@@ -62,6 +65,7 @@ export class GeminiAdapter implements IProtocolAdapter {
     tools: true,
     vision: true,
     reasoning: true,
+    nativeToolResultMedia: [] as const,
   };
   private readonly logger = new Logger(GeminiAdapter.name);
 
@@ -120,6 +124,13 @@ export class GeminiAdapter implements IProtocolAdapter {
     assertNoUnsupportedMediaContent(
       params.messages,
       params.modelCapabilities,
+      this.protocol,
+      params.model,
+    );
+    assertNativeToolResultMedia(
+      params.messages,
+      params.modelCapabilities?.nativeToolResultMedia ??
+        this.capabilities.nativeToolResultMedia,
       this.protocol,
       params.model,
     );

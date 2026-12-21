@@ -319,6 +319,8 @@ export interface ToolResultData {
    * LLM 侧在请求组装边界派生为独立 user 消息，不在此处拆分。
    */
   images?: import('../types/conversation.types').FileRef[];
+  /** 工具产出的其它媒体引用（video/audio/pdf），同样只存路径指针 */
+  files?: import('../types/conversation.types').FileRef[];
   /** UI 渲染元数据（不进 LLM 上下文），来自 tool-result 块 */
   meta?: Record<string, unknown> | null;
   metadata?: Record<string, unknown> | null;

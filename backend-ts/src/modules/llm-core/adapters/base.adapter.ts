@@ -1,11 +1,13 @@
 import { LLMCompletionParams, StreamChunk } from "../types/llm.types";
+import type { MediaInputKind } from "../utils/model-capabilities.util";
 import { ProviderConfig, ConnectionTestResult, RemoteModel } from "../types/provider.types";
 
 /**
  * 协议能力标记
  *
- * 供管理面展示与前端能力提示使用；未声明一律视为「未知/未支持」，
- * 运行时不做强制校验（能力的真实约束由适配器自己 fail-loud）。
+ * 供管理面展示与前端能力提示使用；未声明一律视为「未知/未支持」。
+ * `nativeToolResultMedia` 同时作为运行时工具结果原生媒体能力的声明来源
+ * （由协议适配器声明，请求组装按它决定原生合并或隐藏 user 消息）。
  */
 export interface ProtocolCapabilities {
   /** 是否支持流式响应 */
@@ -22,6 +24,11 @@ export interface ProtocolCapabilities {
   promptCaching?: boolean;
   /** 是否支持远程模型列表同步 */
   modelDiscovery?: boolean;
+  /**
+   * 协议原生 tool result 中可直接携带的媒体类型。
+   * 未声明/空数组 = 不支持，工具媒体统一转隐藏 user 消息。
+   */
+  nativeToolResultMedia?: readonly MediaInputKind[];
 }
 
 /** embedding 请求参数（知识库向量化走适配器，不再直连 OpenAI SDK） */

@@ -240,6 +240,7 @@ function stripSummaryInputContent(entries: readonly Message[]): {
             ...block,
             content: `[tool result omitted: ${block.content.length} chars]`,
             images: undefined,
+            files: undefined,
           });
           break;
         case 'reasoning':

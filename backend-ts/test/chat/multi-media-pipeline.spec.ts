@@ -10,6 +10,7 @@ import type {
 import {
   mediaProjectionStep,
   mediaPathAnnotationStep,
+  filePathBridgeStep,
   createDefaultMessageTransformPipeline,
   type TransformContext,
 } from "../../src/modules/chat/message-transform.pipeline";
@@ -221,5 +222,45 @@ describe("默认管线：媒体投影先于路径注解", () => {
     expect(out[0].content[0].type).toBe("file");
     expect(out[0].content[1].type).toBe("text");
     expect((out[0].content[1] as any).text).toContain("PDF attachment");
+  });
+
+  it("file-path-bridge 同时桥接 tool-result.files 的 workspace 引用", () => {
+    const msgs: Message[] = [
+      {
+        id: "t1",
+        role: "tool",
+        kind: "model",
+        source: { kind: "tool", toolCallId: "c1" },
+        metadata: {},
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "c1",
+            name: "read",
+            content: "ok",
+            files: [
+              {
+                mediaType: "application/pdf",
+                bytes: 3,
+                name: "doc.pdf",
+                url: "uploads/doc.pdf",
+                refType: "workspace",
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const out = filePathBridgeStep.apply(msgs, {
+      ...baseCtx,
+      workspaceDir: "/ws",
+    });
+    const block: any = out[0].content[0];
+    expect(block.files[0].refType).toBe("local");
+    expect(block.files[0].url).toBe(
+      path.join(path.resolve("/ws"), "uploads/doc.pdf"),
+    );
+    // 存储层原视图不变
+    expect((msgs[0].content[0] as any).files[0].refType).toBe("workspace");
   });
 });

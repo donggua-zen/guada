@@ -29,7 +29,10 @@ import {
 } from "../types/llm.types";
 import type { Message, ContentBlock } from "../../../common/types/conversation.types";
 import { attachmentToPart, fileBlockToText } from "../utils/attachment.util";
-import { assertNoUnsupportedMediaContent } from "../utils/content.util";
+import {
+  assertNativeToolResultMedia,
+  assertNoUnsupportedMediaContent,
+} from "../utils/content.util";
 import { mediaKindOfAttachment } from "../utils/model-capabilities.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { ProviderConfig, ConnectionTestResult, RemoteModel } from "../types/provider.types";
@@ -83,6 +86,7 @@ export class AnthropicAdapter implements IProtocolAdapter {
     vision: true,
     reasoning: true,
     promptCaching: true,
+    nativeToolResultMedia: ["image", "pdf"] as const,
   };
   private readonly logger = new Logger(AnthropicAdapter.name);
 
@@ -169,6 +173,13 @@ export class AnthropicAdapter implements IProtocolAdapter {
       this.protocol,
       params.model,
     );
+    assertNativeToolResultMedia(
+      params.messages,
+      params.modelCapabilities?.nativeToolResultMedia ??
+        this.capabilities.nativeToolResultMedia,
+      this.protocol,
+      params.model,
+    );
 
     const providerConfig = params.providerConfig || {};
     const apiKey = providerConfig.apiKey || process.env.ANTHROPIC_API_KEY;
@@ -183,8 +194,12 @@ export class AnthropicAdapter implements IProtocolAdapter {
       params.messages.some((m) =>
         m.content.some(
           (b) =>
-            b.type === "file" &&
-            mediaKindOfAttachment(b.attachment) === "pdf",
+            (b.type === "file" &&
+              mediaKindOfAttachment(b.attachment) === "pdf") ||
+            (b.type === "tool-result" &&
+              (b.files ?? []).some(
+                (file) => mediaKindOfAttachment(file) === "pdf",
+              )),
         ),
       );
     const requestHeaders = includesPdf
@@ -719,7 +734,7 @@ export class AnthropicAdapter implements IProtocolAdapter {
           toolBlocks.push({
             type: "tool_result",
             tool_use_id: tr?.toolCallId ?? "",
-            content: tr?.content ?? "",
+            content: await this.buildToolResultContent(tr, opts?.modelCapabilities),
             is_error: tr?.isError ?? false,
           } as any);
           i++;
@@ -943,6 +958,109 @@ export class AnthropicAdapter implements IProtocolAdapter {
     this.patchMissingToolResults(result);
 
     return result;
+  }
+
+  /**
+   * 构建 tool_result.content：
+   * - 无原生媒体 → 字符串（兼容旧行为）；
+   * - 含协议原生工具结果媒体（image/pdf）→ text/image/document block 数组。
+   */
+  private async buildToolResultContent(
+    tr: Extract<ContentBlock, { type: "tool-result" }> | undefined,
+    modelCapabilities?: LLMCompletionParams["modelCapabilities"],
+  ): Promise<string | any[]> {
+    if (!tr) return "";
+    const native = new Set(
+      modelCapabilities?.nativeToolResultMedia ??
+        this.capabilities.nativeToolResultMedia ??
+        [],
+    );
+    const images = native.has("image") ? tr.images ?? [] : [];
+    const files = (tr.files ?? []).filter((file) => {
+      const kind = mediaKindOfAttachment(file);
+      return (
+        (kind === "pdf" && native.has("pdf")) ||
+        (kind === "image" && native.has("image"))
+      );
+    });
+    if (images.length === 0 && files.length === 0) {
+      return tr.content ?? "";
+    }
+
+    const blocks: any[] = [];
+    if (tr.content) blocks.push({ type: "text", text: tr.content });
+    for (const image of images) {
+      const block = await this.toAnthropicImageBlock(image);
+      if (block) blocks.push(block);
+    }
+    for (const file of files) {
+      const kind = mediaKindOfAttachment(file);
+      if (kind === "image") {
+        const block = await this.toAnthropicImageBlock(file);
+        if (block) blocks.push(block);
+        continue;
+      }
+      const block = await this.toAnthropicPdfBlock(file);
+      if (block) blocks.push(block);
+    }
+    return blocks.length > 0 ? blocks : tr.content ?? "";
+  }
+
+  private async toAnthropicImageBlock(attachment: {
+    mediaType?: string;
+    url?: string;
+  }): Promise<any | null> {
+    const part = await attachmentToPart(
+      attachment as any,
+      attachment.mediaType,
+    );
+    if (part?.kind === "base64") {
+      return {
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: part.mimeType,
+          data: part.base64,
+        },
+      };
+    }
+    if (part?.kind === "url") {
+      return {
+        type: "image",
+        source: { type: "url", url: part.url },
+      };
+    }
+    return null;
+  }
+
+  private async toAnthropicPdfBlock(attachment: {
+    mediaType?: string;
+    name?: string;
+    url?: string;
+  }): Promise<any | null> {
+    const part = await attachmentToPart(
+      attachment as any,
+      attachment.mediaType,
+    );
+    if (part?.kind === "base64") {
+      return {
+        type: "document",
+        source: {
+          type: "base64",
+          media_type: part.mimeType || "application/pdf",
+          data: part.base64,
+        },
+        ...(attachment.name ? { title: attachment.name } : {}),
+      };
+    }
+    if (part?.kind === "url") {
+      return {
+        type: "document",
+        source: { type: "url", url: part.url },
+        ...(attachment.name ? { title: attachment.name } : {}),
+      };
+    }
+    return null;
   }
 
   /**

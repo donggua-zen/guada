@@ -126,13 +126,14 @@ export class TokenMeterService {
           false,
         );
       case 'tool-result':
-        // 工具结果内嵌图片与 image 块同口径（图像统一按 1500 估算）
+        // 工具结果内嵌媒体与 image 块同口径（统一按 1500 估算）
         return (
           (await this.tokenizer.countTextTokens(
             modelName,
             block.content,
             false,
-          )) + (block.images?.length ?? 0) * 1500
+          )) +
+          ((block.images?.length ?? 0) + (block.files?.length ?? 0)) * 1500
         );
       case 'image':
         return 1500;

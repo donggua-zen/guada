@@ -417,18 +417,43 @@ export const filePathBridgeStep: TransformStep = {
   name: 'file-path-bridge',
   apply(messages, ctx) {
     if (!ctx.workspaceDir) return messages;
+    const bridgeAttachment = (att: FileRef): FileRef | null => {
+      if (normalizeRefType(att.refType) !== 'workspace') return null;
+      const absPath = resolveRefPhysicalPath(att, {
+        workspaceDir: ctx.workspaceDir,
+      });
+      if (!absPath) return null;
+      return { ...att, url: absPath, refType: 'local' };
+    };
     let anyChanged = false;
     const out = messages.map((msg) => {
-      if (!msg.content.some((b) => b.type === 'file')) return msg;
+      const hasCandidate = msg.content.some(
+        (b) =>
+          b.type === 'file' ||
+          (b.type === 'tool-result' && (b.files?.length ?? 0) > 0),
+      );
+      if (!hasCandidate) return msg;
       let msgChanged = false;
       const content = msg.content.map((block): ContentBlock => {
-        if (block.type !== 'file') return block;
-        const att = block.attachment;
-        if (normalizeRefType(att.refType) !== 'workspace') return block;
-        const absPath = resolveRefPhysicalPath(att, { workspaceDir: ctx.workspaceDir });
-        if (!absPath) return block;
-        msgChanged = true;
-        return { ...block, attachment: { ...att, url: absPath, refType: 'local' } };
+        if (block.type === 'file') {
+          const bridged = bridgeAttachment(block.attachment);
+          if (!bridged) return block;
+          msgChanged = true;
+          return { ...block, attachment: bridged };
+        }
+        if (block.type === 'tool-result' && block.files?.length) {
+          let filesChanged = false;
+          const files = block.files.map((att) => {
+            const bridged = bridgeAttachment(att);
+            if (!bridged) return att;
+            filesChanged = true;
+            return bridged;
+          });
+          if (!filesChanged) return block;
+          msgChanged = true;
+          return { ...block, files };
+        }
+        return block;
       });
       if (!msgChanged) return msg;
       anyChanged = true;

@@ -196,7 +196,7 @@ Rules:
 
 - Do not call snapshot() and screenshot() in the same step by default; pick the observation channel the next decision actually needs.
 - Never screenshot inside a loop "to check progress" - return the state you need (count, text, url, element state) and screenshot once at the end if it matters.
-- Every screenshot is saved once into the session attachment directory and the tool result lists its absolute path. The most recent screenshots (at most 6 per script run) are attached to the result; use image_view with a path to look at any other screenshot.
+- Every screenshot is saved once into the session attachment directory and the tool result lists its absolute path. Up to the 6 most recent screenshots per script run are included for the model context; use image_view with a path to look at any other screenshot.
 - tab.screenshot({ fullPage?, saveTo? }): fullPage captures the whole scrollable page. saveTo ('assets/x.png', relative to the workspace) additionally exports the original-resolution PNG into the workspace - use it only when the image is a deliverable the user needs as a project file.
 
 ## Return shapes

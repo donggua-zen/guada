@@ -64,6 +64,8 @@ import { resolveContextWindowBudget } from './compaction/window-budget';
 import { ToolExecutor } from '../tools/tool-executor.service';
 import { toRuntimeProviderConfig } from '../llm-core/utils/provider-runtime.util';
 import { resolveEffectiveInputCapabilities } from '../llm-core/utils/model-capabilities.util';
+import type { MediaInputKind } from '../llm-core/utils/model-capabilities.util';
+import type { AdapterRegistry } from '../llm-core/adapter-registry.service';
 import { resolveSessionModel } from './session-model.resolver';
 import {
   clampThinkingEffort,
@@ -263,6 +265,8 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
      * 用回调而不是直接注入服务，避免上下文对事件服务的直接依赖与潜在循环。
      */
     private readonly answerSurfaceProbe?: () => boolean,
+    /** 协议适配器注册表（解析工具结果原生媒体能力；单测可缺省） */
+    private readonly adapterRegistry?: AdapterRegistry,
   ) {
     this.sessionId = session.id;
     this.sessionType = session.sessionType || 'web';
@@ -932,6 +936,15 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
 
   getModelConfig(): ModelConfig {
     return this.modelConfig;
+  }
+
+  /** 当前协议原生 tool result 支持的媒体类型（由 adapter capabilities 声明） */
+  getNativeToolResultMedia(): MediaInputKind[] {
+    const protocol = this.modelConfig?.provider?.protocol;
+    if (!protocol || !this.adapterRegistry) return [];
+    const declared =
+      this.adapterRegistry.getEntry(protocol)?.capabilities?.nativeToolResultMedia;
+    return Array.isArray(declared) ? [...declared] : [];
   }
 
   supportsFeature(feature: ModelFeature): boolean {

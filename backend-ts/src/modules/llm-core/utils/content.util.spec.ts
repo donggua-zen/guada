@@ -3,6 +3,7 @@ import {
   hasImageBlock,
   assertNoImageContent,
   assertNoUnsupportedMediaContent,
+  assertNativeToolResultMedia,
 } from './content.util';
 
 function msgWithImage(hasImage: boolean): Message {
@@ -168,5 +169,53 @@ describe('assertNoUnsupportedMediaContent', () => {
         'm',
       ),
     ).not.toThrow();
+  });
+});
+
+describe('assertNativeToolResultMedia', () => {
+  const toolMsg = (images?: any[], files?: any[]): Message => ({
+    id: 't1',
+    role: 'tool',
+    kind: 'model',
+    source: { kind: 'tool', toolCallId: 'c1' },
+    metadata: {},
+    content: [
+      {
+        type: 'tool-result',
+        toolCallId: 'c1',
+        name: 'read',
+        content: 'ok',
+        ...(images ? { images } : {}),
+        ...(files ? { files } : {}),
+      },
+    ],
+  });
+
+  it('残留媒体全部属于原生声明时通过', () => {
+    const img = { mediaType: 'image/png', bytes: 1, url: 'C:/tmp/a.png' };
+    const pdf = { mediaType: 'application/pdf', bytes: 1, url: 'C:/tmp/a.pdf' };
+    expect(() =>
+      assertNativeToolResultMedia(
+        [toolMsg([img], [pdf])],
+        ['image', 'pdf'],
+        'openai-response',
+        'gpt-6.3-astra',
+      ),
+    ).not.toThrow();
+  });
+
+  it('残留非原生媒体时 fail-loud', () => {
+    const img = { mediaType: 'image/png', bytes: 1, url: 'C:/tmp/a.png' };
+    expect(() =>
+      assertNativeToolResultMedia([toolMsg([img])], [], 'openai', 'gpt-4o'),
+    ).toThrow(/does not allow it/);
+    expect(() =>
+      assertNativeToolResultMedia(
+        [toolMsg([], [img])],
+        ['pdf'],
+        'anthropic',
+        'claude',
+      ),
+    ).toThrow(/Image/);
   });
 });

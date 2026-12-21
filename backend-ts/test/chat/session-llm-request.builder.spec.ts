@@ -86,7 +86,10 @@ function userMessage(id: string, text: string): Message {
 
 function createContext(
   messages: Message[],
-  opts: { inputCapabilities?: string[] } = {},
+  opts: {
+    inputCapabilities?: string[];
+    nativeToolResultMedia?: Array<"image" | "video" | "audio" | "pdf">;
+  } = {},
 ): ISessionContext {
   const modelConfig = {
     id: "m1",
@@ -110,6 +113,7 @@ function createContext(
     getResolvedPlugins: () => [],
     getThinkingEffort: () => undefined,
     getWorkspacePath: () => null,
+    getNativeToolResultMedia: () => opts.nativeToolResultMedia ?? [],
   } as unknown as ISessionContext;
 }
 
@@ -206,6 +210,60 @@ describe("buildSessionLlmParams 媒体预算集成", () => {
       budgetBytes: expect.any(Number),
       omittedImages: 0,
       omittedMedia: 0,
+    });
+  });
+
+  it("原生工具图片：保留在 tool-result，不生成隐藏 user 消息，并计入 requestMedia", () => {
+    const messages = [
+      userMessage("u1", "go"),
+      assistantWithCall("a1", "c1", "browser_run"),
+      toolMessage("t1", "c1", "browser_run", [imageRef("a.jpg")]),
+    ];
+    const params = buildSessionLlmParams(
+      createContext(messages, {
+        inputCapabilities: ["text", "image"],
+        nativeToolResultMedia: ["image"],
+      }),
+      { messages },
+    );
+    expect(params.messages.some((m) => m.metadata?.hidden === true)).toBe(false);
+    expect(imageBlocks(params.messages)).toBe(0);
+    const tool = params.messages.find((m) => m.id === "t1")!;
+    const block: any = tool.content[0];
+    expect(block.images).toHaveLength(1);
+    expect(block.content).not.toContain("following user message");
+    expect(params.modelCapabilities?.nativeToolResultMedia).toEqual(["image"]);
+    expect(params.requestMedia).toMatchObject({
+      attachedBytes: base64Bytes(150 * 1024),
+      retainedImages: 1,
+      retainedMedia: 1,
+      omittedImages: 0,
+      omittedMedia: 0,
+    });
+  });
+
+  it("deriveToolResultImages=false：剥离原生 tool-result 媒体（摘要不携带）", () => {
+    const messages = [
+      userMessage("u1", "go"),
+      assistantWithCall("a1", "c1", "browser_run"),
+      toolMessage("t1", "c1", "browser_run", [imageRef("a.jpg")]),
+    ];
+    const params = buildSessionLlmParams(
+      createContext(messages, {
+        inputCapabilities: ["text", "image"],
+        nativeToolResultMedia: ["image"],
+      }),
+      { messages, deriveToolResultImages: false },
+    );
+    expect(params.messages.some((m) => m.metadata?.hidden === true)).toBe(false);
+    const tool = params.messages.find((m) => m.id === "t1")!;
+    const block: any = tool.content[0];
+    expect(block.images).toBeUndefined();
+    expect(params.modelCapabilities?.nativeToolResultMedia).toEqual([]);
+    expect(params.requestMedia).toMatchObject({
+      attachedBytes: 0,
+      retainedImages: 0,
+      retainedMedia: 0,
     });
   });
 });

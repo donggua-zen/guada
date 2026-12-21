@@ -45,9 +45,12 @@ export function serializeSummaryMessages(
               SUMMARY_TOOL_RESULT_MAX_CHARS,
             )}`,
           );
-          // 工具图片不拆分落库：在摘要里保留轻量标记，避免"工具产出过图片"这一事实丢失
+          // 工具媒体不拆分落库：在摘要里保留轻量标记，避免"工具产出过媒体"这一事实丢失
           for (const image of block.images ?? []) {
             parts.push(`[image ${image.name ?? '(attachment)'}]`);
+          }
+          for (const file of block.files ?? []) {
+            parts.push(`[file ${file.name ?? '(attachment)'}]`);
           }
           break;
         }

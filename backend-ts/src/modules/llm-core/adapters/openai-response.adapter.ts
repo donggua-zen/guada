@@ -30,7 +30,10 @@ import {
   type ReasoningModelIdentity,
 } from "../thinking/reasoning-relay";
 import { attachmentToPart, fileBlockToText } from "../utils/attachment.util";
-import { assertNoUnsupportedMediaContent } from "../utils/content.util";
+import {
+  assertNativeToolResultMedia,
+  assertNoUnsupportedMediaContent,
+} from "../utils/content.util";
 import { mediaKindOfAttachment } from "../utils/model-capabilities.util";
 import { StreamBlockTracker } from "../utils/block-lifecycle.util";
 import {
@@ -137,6 +140,7 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     reasoning: true,
     promptCaching: true,
     modelDiscovery: true,
+    nativeToolResultMedia: ["image", "pdf"] as const,
   };
 
   constructor(private readonly capability: ModelCapabilityService) {}
@@ -204,6 +208,13 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     assertNoUnsupportedMediaContent(
       params.messages,
       params.modelCapabilities,
+      this.protocol,
+      params.model,
+    );
+    assertNativeToolResultMedia(
+      params.messages,
+      params.modelCapabilities?.nativeToolResultMedia ??
+        this.capabilities.nativeToolResultMedia,
       this.protocol,
       params.model,
     );
@@ -398,7 +409,7 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
         items.push({
           type: "function_call_output",
           call_id: msg.source.toolCallId,
-          output: tr?.content ?? "",
+          output: await this.buildToolResultOutput(tr, modelCapabilities),
         });
         continue;
       }
@@ -551,6 +562,77 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     }
 
     return items;
+  }
+
+  /**
+   * 构建 function_call_output.output：
+   * - 无原生媒体 → 保持字符串（兼容旧行为）；
+   * - 含协议原生工具结果媒体（image/pdf）→ content 数组 input_text/input_image/input_file。
+   */
+  private async buildToolResultOutput(
+    tr: Extract<ContentBlock, { type: "tool-result" }> | undefined,
+    modelCapabilities?: LLMCompletionParams["modelCapabilities"],
+  ): Promise<any> {
+    if (!tr) return "";
+    const native = new Set(
+      modelCapabilities?.nativeToolResultMedia ??
+        this.capabilities.nativeToolResultMedia ??
+        [],
+    );
+    const images = native.has("image") ? tr.images ?? [] : [];
+    const files = (tr.files ?? []).filter((file) => {
+      const kind = mediaKindOfAttachment(file);
+      return (
+        (kind === "pdf" && native.has("pdf")) ||
+        (kind === "image" && native.has("image"))
+      );
+    });
+    if (images.length === 0 && files.length === 0) {
+      return tr.content;
+    }
+
+    const parts: Array<Record<string, any>> = [];
+    const pushText = (text: string) => {
+      if (text) parts.push({ type: "input_text", text });
+    };
+    pushText(tr.content);
+    const pushImage = async (attachment: typeof images[number]) => {
+      const part = await attachmentToPart(attachment, attachment.mediaType);
+      if (part?.kind === "base64") {
+        parts.push({
+          type: "input_image",
+          image_url: `data:${part.mimeType};base64,${part.base64}`,
+          detail: "auto",
+        });
+      } else if (part?.kind === "url") {
+        parts.push({
+          type: "input_image",
+          image_url: part.url,
+          detail: "auto",
+        });
+      } else {
+        pushText(fileBlockToText(attachment));
+      }
+    };
+    for (const image of images) await pushImage(image);
+    for (const file of files) {
+      const kind = mediaKindOfAttachment(file);
+      if (kind === "image") {
+        await pushImage(file);
+        continue;
+      }
+      const part = await attachmentToPart(file, file.mediaType);
+      if (part?.kind === "base64") {
+        parts.push({
+          type: "input_file",
+          filename: file.name ?? "document.pdf",
+          file_data: `data:${part.mimeType};base64,${part.base64}`,
+        });
+      } else {
+        pushText(fileBlockToText(file));
+      }
+    }
+    return parts.length > 0 ? parts : tr.content;
   }
 
   /**

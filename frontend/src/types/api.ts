@@ -40,6 +40,8 @@ export interface ProviderProtocolCapabilities {
     embeddings?: boolean
     promptCaching?: boolean
     modelDiscovery?: boolean
+    /** 协议原生 tool result 支持的媒体类型 */
+    nativeToolResultMedia?: string[]
 }
 
 /** 可用 wire 协议（GET /providers/protocols） */

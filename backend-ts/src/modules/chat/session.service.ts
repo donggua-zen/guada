@@ -1195,6 +1195,7 @@ export class SessionService {
         blocks?: any[];
         content?: any[];
         images?: any[];
+        files?: any[];
       };
       const blocks =
         event.type === "user/message"
@@ -1206,12 +1207,14 @@ export class SessionService {
       if (Array.isArray(blocks)) {
         for (const block of blocks) {
           if (block?.attachment) refs.push(block.attachment);
-          // tool-result 块内嵌图片（兼容形态）
+          // tool-result 块内嵌媒体（兼容形态）
           if (Array.isArray(block?.images)) refs.push(...block.images);
+          if (Array.isArray(block?.files)) refs.push(...block.files);
         }
       }
-      if (event.type === "tool/result" && Array.isArray(data?.images)) {
-        refs.push(...data.images);
+      if (event.type === "tool/result") {
+        if (Array.isArray(data?.images)) refs.push(...data.images);
+        if (Array.isArray(data?.files)) refs.push(...data.files);
       }
       for (const ref of refs) {
         if (ref?.refType !== "session") continue;

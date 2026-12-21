@@ -12,12 +12,12 @@
  * - 最新一条真实用户消息的媒体受保护（用户刚发的媒体不应该被丢弃）；
  * - 但单文件超过按类型上限（image 20 / video 30 / audio 20 / pdf 20 MiB）时，
  *   即使受保护也降级为带路径的文本占位（避免必然 413 的请求）；
- * - 其余媒体（image 块与 file 媒体块）按从新到旧贪心装入预算，装不下的替换为带路径的
- *   文本占位——模型仍能凭路径调用工具按需回看，信息没有真正丢失；
  * - 只改本次请求的 wire 副本，存储层原样保留（历史与前端展示不变）。
  *
- * 位置：必须排在 expandToolResultMedia 之后（工具媒体此时已全部是 image/file 块），
- * 与 ensureToolPairing 同层——只改本次请求视图，不写回存储。
+ * 位置：必须排在 expandToolResultMedia 之后——非原生工具媒体已展开为顶层
+ * image/file 块；原生媒体仍留在 tool-result.images/files 内，这里按
+ * nativeToolResultMedia 一并统计与淘汰。与 ensureToolPairing 同层——
+ * 只改本次请求视图，不写回存储。
  *
  * 压力状态（shrinkMediaBudgetForSession）：上游真的返回 413 时，把该会话的预算对半砍并
  * 重试一次（见 compaction-coordinator 的 request_error 恢复路径）。状态放模块级 Map 并带
@@ -28,6 +28,7 @@ import type {
   ContentBlock,
   FileRef,
   Message,
+  ToolResultBlock,
 } from '../../common/types/conversation.types';
 import { resolveModelVisiblePath } from './utils/attachment.util';
 import {
@@ -179,6 +180,11 @@ export interface MediaBudgetProjectionOptions {
   evictionOvershoot?: number;
   /** 按媒体类型的单文件上限覆盖（字节；测试注入用，缺省用 MEDIA_FILE_LIMIT_MB） */
   maxFileBytesByKind?: Partial<Record<MediaInputKind, number>>;
+  /**
+   * 协议原生 tool result 支持的媒体类型；缺省不限制（仅在 tool-result 中统计
+   * 声明为原生的类型，已展开到隐藏 user 的媒体作为顶层块正常统计）。
+   */
+  nativeToolResultMedia?: readonly MediaInputKind[];
 }
 
 export interface MediaBudgetProjectionResult {
@@ -214,15 +220,28 @@ export interface MediaBudgetOmittedRef {
   placeholder: string;
 }
 
+type MediaSlot = 'image-block' | 'file-block' | 'tool-image' | 'tool-file';
+
 interface MediaBlockRef {
   messageIndex: number;
   blockIndex: number;
+  slot: MediaSlot;
+  attachmentIndex: number;
   mediaKind: MediaInputKind;
   attachment: FileRef;
   requestBytes: number;
   fileBytes: number;
   protected: boolean;
   oversize: boolean;
+}
+
+function mediaRefKey(ref: {
+  messageIndex: number;
+  blockIndex: number;
+  slot: MediaSlot;
+  attachmentIndex: number;
+}): string {
+  return `${ref.messageIndex}:${ref.blockIndex}:${ref.slot}:${ref.attachmentIndex}`;
 }
 
 /**
@@ -265,20 +284,77 @@ function mediaBlockSizes(
   };
 }
 
-/** 从块提取媒体信息；非媒体块返回 null */
-function extractMediaBlock(
+interface ExtractedMediaSlot {
+  slot: MediaSlot;
+  attachmentIndex: number;
+  kind: MediaInputKind;
+  attachment: FileRef;
+}
+
+/**
+ * 从块提取媒体槽位：
+ * - 顶层 image/file 块（slot: image-block/file-block）
+ * - tool-result.images / tool-result.files（原生保留在 tool result 的媒体）
+ */
+function extractMediaSlots(
   block: ContentBlock,
-): { kind: MediaInputKind; attachment: FileRef } | null {
+  nativeToolResultMedia?: ReadonlySet<MediaInputKind>,
+): ExtractedMediaSlot[] {
   if (block.type === 'image') {
-    return { kind: 'image', attachment: block.attachment };
+    return [
+      {
+        slot: 'image-block',
+        attachmentIndex: 0,
+        kind: 'image',
+        attachment: block.attachment,
+      },
+    ];
   }
   if (block.type === 'file') {
     const kind = mediaKindOfAttachment(block.attachment);
     if (kind === 'video' || kind === 'audio' || kind === 'pdf') {
-      return { kind, attachment: block.attachment };
+      return [
+        {
+          slot: 'file-block',
+          attachmentIndex: 0,
+          kind,
+          attachment: block.attachment,
+        },
+      ];
     }
+    return [];
   }
-  return null;
+  if (block.type === 'tool-result') {
+    const slots: ExtractedMediaSlot[] = [];
+    (block.images ?? []).forEach((attachment, attachmentIndex) => {
+      if (nativeToolResultMedia && !nativeToolResultMedia.has('image')) return;
+      slots.push({
+        slot: 'tool-image',
+        attachmentIndex,
+        kind: 'image',
+        attachment,
+      });
+    });
+    (block.files ?? []).forEach((attachment, attachmentIndex) => {
+      const kind = mediaKindOfAttachment(attachment);
+      if (
+        kind === 'image' ||
+        kind === 'video' ||
+        kind === 'audio' ||
+        kind === 'pdf'
+      ) {
+        if (nativeToolResultMedia && !nativeToolResultMedia.has(kind)) return;
+        slots.push({
+          slot: 'tool-file',
+          attachmentIndex,
+          kind,
+          attachment,
+        });
+      }
+    });
+    return slots;
+  }
+  return [];
 }
 
 /** 最后一条真实用户消息（source.kind === 'user'）的下标；找不到返回 -1 */
@@ -403,26 +479,32 @@ export function projectMessagesForMediaBudget(
 
   const refs: MediaBlockRef[] = [];
   const messagesWithMedia = new Set<number>();
+  const nativeToolResultSet = opts.nativeToolResultMedia
+    ? new Set(opts.nativeToolResultMedia)
+    : undefined;
   messages.forEach((message, messageIndex) => {
     message.content.forEach((block, blockIndex) => {
-      const media = extractMediaBlock(block);
-      if (!media) return;
-      const { requestBytes, fileBytes } = mediaBlockSizes(
-        media.kind,
-        media.attachment,
-      );
-      refs.push({
-        messageIndex,
-        blockIndex,
-        mediaKind: media.kind,
-        attachment: media.attachment,
-        requestBytes,
-        fileBytes,
-        protected: false,
-        oversize:
-          fileBytes > getMediaFileLimitBytes(media.kind, opts.maxFileBytesByKind),
-      });
-      messagesWithMedia.add(messageIndex);
+      for (const slot of extractMediaSlots(block, nativeToolResultSet)) {
+        const { requestBytes, fileBytes } = mediaBlockSizes(
+          slot.kind,
+          slot.attachment,
+        );
+        refs.push({
+          messageIndex,
+          blockIndex,
+          slot: slot.slot,
+          attachmentIndex: slot.attachmentIndex,
+          mediaKind: slot.kind,
+          attachment: slot.attachment,
+          requestBytes,
+          fileBytes,
+          protected: false,
+          oversize:
+            fileBytes >
+            getMediaFileLimitBytes(slot.kind, opts.maxFileBytesByKind),
+        });
+        messagesWithMedia.add(messageIndex);
+      }
     });
   });
 
@@ -462,7 +544,7 @@ export function projectMessagesForMediaBudget(
   let remainingBytes = maxMediaBytes;
   for (const ref of refs) {
     if (!ref.protected || ref.oversize) continue;
-    retained.add(`${ref.messageIndex}:${ref.blockIndex}`);
+    retained.add(mediaRefKey(ref));
     remainingBytes -= ref.requestBytes;
   }
 
@@ -472,40 +554,111 @@ export function projectMessagesForMediaBudget(
   const evictCount = resolveEvictCount(evictable, remainingBytes, overshoot);
   for (let i = evictCount; i < evictable.length; i++) {
     const ref = evictable[i]!;
-    retained.add(`${ref.messageIndex}:${ref.blockIndex}`);
+    retained.add(mediaRefKey(ref));
   }
 
   const workspaceDir = opts.workspaceDir ?? null;
   const omittedRefs: MediaBudgetOmittedRef[] = [];
+
+  const placeholderFor = (ref: MediaBlockRef): string => {
+    const placeholder = mediaOmittedText(
+      ref.mediaKind,
+      ref.attachment,
+      workspaceDir,
+      ref.oversize,
+    );
+    omittedRefs.push({
+      messageIndex: ref.messageIndex,
+      blockIndex: ref.blockIndex,
+      mediaKind: ref.mediaKind,
+      placeholder,
+    });
+    return placeholder;
+  };
+
+  const refsByBlock = new Map<
+    string,
+    { images: MediaBlockRef[]; files: MediaBlockRef[] }
+  >();
+  for (const ref of refs) {
+    const key = `${ref.messageIndex}:${ref.blockIndex}`;
+    const entry = refsByBlock.get(key) ?? { images: [], files: [] };
+    if (ref.slot === 'tool-image' || ref.slot === 'tool-file') {
+      entry[ref.slot === 'tool-image' ? 'images' : 'files'].push(ref);
+    }
+    refsByBlock.set(key, entry);
+  }
+
   const messagesWithBudget = messages.map((message, messageIndex) => {
     if (!messagesWithMedia.has(messageIndex)) return message;
     const content: ContentBlock[] = message.content.map((block, blockIndex) => {
-      const media = extractMediaBlock(block);
-      if (!media) return block;
-      if (retained.has(`${messageIndex}:${blockIndex}`)) return block;
+      if (block.type === 'tool-result') {
+        const blockRefs = refsByBlock.get(`${messageIndex}:${blockIndex}`);
+        if (!blockRefs) return block;
+        const retainedKey = (ref: MediaBlockRef) => mediaRefKey(ref);
+        const next: ToolResultBlock = { ...block };
+        const omissions: string[] = [];
+        let changed = false;
+
+        if (blockRefs.images.length > 0) {
+          const omitted = blockRefs.images.filter(
+            (ref) => !retained.has(retainedKey(ref)),
+          );
+          if (omitted.length > 0) {
+            changed = true;
+            for (const ref of omitted) omissions.push(placeholderFor(ref));
+            const omittedIndexes = new Set(omitted.map((r) => r.attachmentIndex));
+            const keptImages = (block.images ?? []).filter(
+              (_attachment, index) => !omittedIndexes.has(index),
+            );
+            if (keptImages.length > 0) next.images = keptImages;
+            else delete next.images;
+          }
+        }
+        if (blockRefs.files.length > 0) {
+          const omitted = blockRefs.files.filter(
+            (ref) => !retained.has(retainedKey(ref)),
+          );
+          if (omitted.length > 0) {
+            changed = true;
+            for (const ref of omitted) omissions.push(placeholderFor(ref));
+            const omittedIndexes = new Set(omitted.map((r) => r.attachmentIndex));
+            const keptFiles = (block.files ?? []).filter(
+              (_attachment, index) => !omittedIndexes.has(index),
+            );
+            if (keptFiles.length > 0) next.files = keptFiles;
+            else delete next.files;
+          }
+        }
+        if (!changed) return block;
+        next.content = `${next.content}${next.content ? '\n' : ''}${omissions.join('\n')}`;
+        return next;
+      }
+
+      const slots = extractMediaSlots(block);
+      if (slots.length === 0) return block;
       const ref = refs.find(
-        (r) => r.messageIndex === messageIndex && r.blockIndex === blockIndex,
-      )!;
-      const placeholder = mediaOmittedText(
-        ref.mediaKind,
-        ref.attachment,
-        workspaceDir,
-        ref.oversize,
+        (item) =>
+          item.messageIndex === messageIndex &&
+          item.blockIndex === blockIndex &&
+          item.slot !== 'tool-image' &&
+          item.slot !== 'tool-file',
       );
-      omittedRefs.push({
-        messageIndex,
-        blockIndex,
-        mediaKind: ref.mediaKind,
-        placeholder,
-      });
+      if (!ref) return block;
+      if (retained.has(mediaRefKey(ref))) return block;
       return {
         type: 'text',
-        text: placeholder,
+        text: placeholderFor(ref),
       };
     });
     return { ...message, content };
   });
 
+  const retainedMedia = refs.filter((ref) => retained.has(mediaRefKey(ref)));
+  const projectedMediaBytes = retainedMedia.reduce(
+    (sum, ref) => sum + ref.requestBytes,
+    0,
+  );
   if (omittedRefs.length === 0) {
     return {
       messages: messages as Message[],
@@ -514,24 +667,17 @@ export function projectMessagesForMediaBudget(
       omittedMediaCount: 0,
       retainedMediaCount: retained.size,
       totalMediaBytes,
-      projectedMediaBytes: refs
-        .filter((ref) => retained.has(`${ref.messageIndex}:${ref.blockIndex}`))
-        .reduce((sum, ref) => sum + ref.requestBytes, 0),
+      projectedMediaBytes,
       maxMediaBytes,
       omittedRefs: [],
     };
   }
 
-  const projectedMediaBytes = refs
-    .filter((ref) => retained.has(`${ref.messageIndex}:${ref.blockIndex}`))
-    .reduce((sum, ref) => sum + ref.requestBytes, 0);
   const omittedImageCount = omittedRefs.filter(
     (ref) => ref.mediaKind === 'image',
   ).length;
-  const retainedImageCount = refs.filter(
-    (ref) =>
-      ref.mediaKind === 'image' &&
-      retained.has(`${ref.messageIndex}:${ref.blockIndex}`),
+  const retainedImageCount = retainedMedia.filter(
+    (ref) => ref.mediaKind === 'image',
   ).length;
 
   logger.warn(

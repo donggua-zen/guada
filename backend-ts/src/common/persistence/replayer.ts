@@ -771,6 +771,7 @@ export function toolResultFromData(data: ToolResultData, time: number): ThreeTie
         content: data.content,
         isError: data.isError ?? false,
         ...(data.images?.length ? { images: data.images } : {}),
+        ...(data.files?.length ? { files: data.files } : {}),
         ...(data.meta ? { meta: data.meta } : {}),
       },
     ],

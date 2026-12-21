@@ -77,6 +77,50 @@ function hasUnsupportedKind(
     : hasMediaKind(messages, kind);
 }
 
+/** 收集 wire 视图中仍留在 tool-result 内的媒体类型（images/files） */
+export function collectToolResultMediaKinds(
+  messages: Message[],
+): MediaInputKind[] {
+  const kinds = new Set<MediaInputKind>();
+  for (const message of messages) {
+    for (const block of message.content) {
+      if (block.type !== 'tool-result') continue;
+      if ((block.images?.length ?? 0) > 0) kinds.add('image');
+      for (const file of block.files ?? []) {
+        const kind = mediaKindOfAttachment(file);
+        if (kind !== 'other') kinds.add(kind);
+      }
+    }
+  }
+  return [...kinds];
+}
+
+/**
+ * 协议原生 tool result 媒体断言：wire 视图中仍留在 tool-result 内的媒体，
+ * 必须全部属于当前协议声明且已被请求组装保留的 `nativeToolResultMedia`。
+ * 未声明的媒体应已被展开为隐藏 user 消息或由 L1 投影为文本。
+ */
+export function assertNativeToolResultMedia(
+  messages: Message[],
+  nativeToolResultMedia: readonly MediaInputKind[] | undefined,
+  protocol: string,
+  model: string,
+): void {
+  const kinds = collectToolResultMediaKinds(messages);
+  if (kinds.length === 0) return;
+  const allowed = new Set<MediaInputKind>(nativeToolResultMedia ?? []);
+  const unsupported = kinds.filter((kind) => !allowed.has(kind));
+  if (unsupported.length === 0) return;
+  const labels = unsupported.map((kind) =>
+    kind === 'pdf' ? 'PDF' : kind.charAt(0).toUpperCase() + kind.slice(1),
+  );
+  throw new Error(
+    `UNSUPPORTED_CONTENT: model "${model}" (${protocol}) received ${labels.join(', ')} ` +
+      `inside tool-result, but protocol native tool result support does not allow it. ` +
+      `Tool result media must be moved to a hidden user message or projected to text first.`,
+  );
+}
+
 /**
  * fail-loud 断言：模型/协议明确不支持某类媒体输入时，历史中不得残留对应媒体块。
  * 每类能力只有显式 false 才检查；undefined（未知/未声明）跳过断言（向后兼容旧调用方）。

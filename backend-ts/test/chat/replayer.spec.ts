@@ -368,4 +368,38 @@ describe('replayer 折叠 - tool/result 图片引用', () => {
     expect(block.name).toBe('image_view');
     expect(block.images).toEqual(images);
   });
+
+  it('tool/result.files 原样恢复到 tool-result 块（video/audio/pdf）', () => {
+    const files: FileRef[] = [
+      {
+        mediaType: 'application/pdf',
+        bytes: 456,
+        name: 'doc.pdf',
+        url: 'uploads/20261221/doc.pdf',
+        refType: 'workspace',
+      },
+    ];
+    const state = foldEvents([
+      turnStart('t1', 1),
+      ev({
+        type: 'tool/result',
+        seq: 2,
+        data: {
+          messageId: 'tool2',
+          toolCallId: 'call_2',
+          name: 'read',
+          content: 'ok',
+          files,
+        },
+      }),
+      turnFinish('t1', 3),
+    ]);
+    const node = state.messages.find((m) => m.id === 'tool2')!;
+    const block = node.content[0] as {
+      type: string;
+      files?: FileRef[];
+    };
+    expect(block.type).toBe('tool-result');
+    expect(block.files).toEqual(files);
+  });
 });

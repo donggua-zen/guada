@@ -176,6 +176,8 @@ export interface ISessionContext {
   // === 模型配置 ===
   /** 获取完整模型配置（含运行时调用参数） */
   getModelConfig(): ModelConfig;
+  /** 当前协议原生 tool result 支持的媒体类型（未声明/未知协议返回空数组） */
+  getNativeToolResultMedia?(): import("../llm-core/utils/model-capabilities.util").MediaInputKind[];
   /** 检查模型是否支持指定特性 */
   supportsFeature(feature: ModelFeature): boolean;
 

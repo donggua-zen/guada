@@ -163,7 +163,7 @@ export class ImageRecognitionPlugin extends PluginBase {
             // media_type 取**字节探测出的真实格式**，不按扩展名猜：声明错了下游要么
             // 转码失败、要么把错的 MIME 发给模型。
             return {
-              content: "Image loaded successfully. It will be injected as a subsequent user message in the current conversation for your visual analysis.",
+              content: "Image loaded successfully.",
               imageRefs: [
                 {
                   url: physicalPath,

@@ -289,3 +289,143 @@ describe("Anthropic PDF beta header", () => {
     expect(JSON.stringify(body.messages)).toContain('"type":"document"');
   });
 });
+
+function dataUrlAttachment(mediaType: string, name: string): FileRef {
+  return {
+    mediaType,
+    bytes: 3,
+    name,
+    url: `data:${mediaType};base64,QUJD`,
+    refType: "local",
+  };
+}
+
+function toolResultMsg(content: string, images: FileRef[], files: FileRef[]): Message {
+  return {
+    id: "t1",
+    role: "tool",
+    kind: "model",
+    source: { kind: "tool", toolCallId: "call_1" },
+    metadata: {},
+    content: [
+      {
+        type: "tool-result",
+        toolCallId: "call_1",
+        name: "read",
+        content,
+        ...(images.length ? { images } : {}),
+        ...(files.length ? { files } : {}),
+      },
+    ],
+  };
+}
+
+describe("原生 tool result 媒体 wire", () => {
+  it("OpenAI Responses：tool result 媒体映射为 input_image/input_file 数组", async () => {
+    const adapter = new OpenAIResponseAdapter(capability);
+    const image = dataUrlAttachment("image/png", "shot.png");
+    const pdf = dataUrlAttachment("application/pdf", "doc.pdf");
+    const out: any[] = await (adapter as any).formatInput(
+      [toolResultMsg("loaded", [image], [pdf])],
+      undefined,
+      { providerId: "p1", protocol: "openai-response", modelName: "gpt-6.3-astra" },
+      true,
+      {
+        supportsImageInput: true,
+        supportsPdfInput: true,
+        nativeToolResultMedia: ["image", "pdf"],
+      },
+    );
+    expect(out[0].type).toBe("function_call_output");
+    expect(out[0].output).toEqual([
+      { type: "input_text", text: "loaded" },
+      {
+        type: "input_image",
+        image_url: "data:image/png;base64,QUJD",
+        detail: "auto",
+      },
+      {
+        type: "input_file",
+        filename: "doc.pdf",
+        file_data: "data:application/pdf;base64,QUJD",
+      },
+    ]);
+  });
+
+  it("OpenAI Responses：纯文本 tool result 保持字符串", async () => {
+    const adapter = new OpenAIResponseAdapter(capability);
+    const out: any[] = await (adapter as any).formatInput(
+      [toolResultMsg("plain", [], [])],
+      undefined,
+      { providerId: "p1", protocol: "openai-response", modelName: "gpt-5.4" },
+      true,
+      {},
+    );
+    expect(out[0]).toEqual({
+      type: "function_call_output",
+      call_id: "call_1",
+      output: "plain",
+    });
+  });
+
+  it("Anthropic：tool_result.content 输出 text/image/document 数组", async () => {
+    const adapter = new AnthropicAdapter(capability);
+    const image = dataUrlAttachment("image/png", "shot.png");
+    const pdf = dataUrlAttachment("application/pdf", "doc.pdf");
+    const out: any[] = await (adapter as any).formatMessages(
+      [toolResultMsg("loaded", [image], [pdf])],
+      {
+        modelCapabilities: {
+          supportsImageInput: true,
+          supportsPdfInput: true,
+          nativeToolResultMedia: ["image", "pdf"],
+        },
+      },
+    );
+    const block = out[0].content[0];
+    expect(block.type).toBe("tool_result");
+    expect(block.content).toEqual([
+      { type: "text", text: "loaded" },
+      {
+        type: "image",
+        source: { type: "base64", media_type: "image/png", data: "QUJD" },
+      },
+      {
+        type: "document",
+        source: { type: "base64", media_type: "application/pdf", data: "QUJD" },
+        title: "doc.pdf",
+      },
+    ]);
+  });
+
+  it("Anthropic：tool result 内 PDF 也触发 pdfs-2024-09-25 beta 头", async () => {
+    const adapter = new AnthropicAdapter(capability);
+    const create = jest.fn().mockResolvedValue({
+      content: [],
+      usage: { input_tokens: 1, output_tokens: 0 },
+      stop_reason: "end_turn",
+    });
+    jest
+      .spyOn(adapter as any, "createClient")
+      .mockReturnValue({ messages: { create } });
+    const pdf = dataUrlAttachment("application/pdf", "doc.pdf");
+    const params: any = {
+      model: "claude-sonnet-4-5",
+      messages: [toolResultMsg("loaded", [], [pdf])],
+      providerConfig: { apiKey: "sk-test", apiUrl: "https://api.anthropic.com" },
+      modelCapabilities: {
+        supportsPdfInput: true,
+        nativeToolResultMedia: ["pdf"],
+      },
+      stream: false,
+    };
+    for await (const _chunk of adapter.chatCompletion(params)) {
+      // drain
+    }
+    expect(create.mock.calls[0][1].headers?.["anthropic-beta"]).toBe(
+      "pdfs-2024-09-25",
+    );
+    const body = create.mock.calls[0][0];
+    expect(JSON.stringify(body.messages)).toContain('"type":"document"');
+  });
+});

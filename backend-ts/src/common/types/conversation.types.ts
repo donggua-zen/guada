@@ -186,8 +186,9 @@ export interface ToolResultBlock {
   isError?: boolean;
   /**
    * 工具产出的图片（物化后的 FileRef 路径指针，归属与 name/toolCallId 同块）。
-   * 存储层原样落库；LLM 侧由请求组装边界派生为独立 user 消息（多模态模型），
-   * 纯文本模型由 L1 管线投影为占位文本。
+   * 存储层原样落库；LLM 侧由请求组装边界按协议原生 tool result 能力与模型输入
+   * 能力决定：原生协议保留在 tool-result 内，其余派生为隐藏 user 媒体消息，
+   * 不支持的模型由 L1 管线投影为占位文本。
    */
   images?: FileRef[];
   /**

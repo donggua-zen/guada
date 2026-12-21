@@ -105,6 +105,12 @@ function projectBlock(block: ContentBlock): unknown {
         name: block.name,
         content: block.content,
         error: block.isError === true,
+        ...(block.images?.length
+          ? { images: block.images.map(canonicalAttachment) }
+          : {}),
+        ...(block.files?.length
+          ? { files: block.files.map(canonicalAttachment) }
+          : {}),
       };
     case 'image':
       return { t: 'image', attachment: canonicalAttachment(block.attachment) };

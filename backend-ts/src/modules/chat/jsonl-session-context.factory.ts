@@ -4,7 +4,7 @@
  * 生产 JsonlSessionContext 实例。消息存储经 MESSAGE_STORE_TOKEN 注入（不感知具体后端）。
  * 注入补齐能力所需的全部依赖（设置合并/模型解析/插件决议/提示词拼接/token 统计/压缩/摘要 LLM）。
  */
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { JsonlSessionContext } from './jsonl-session-context';
 import {
   IMessageStore,
@@ -21,6 +21,7 @@ import { RemoteBindingStateService } from '../remote-workspace/remote-binding-st
 import { SESSION_STORE_TOKEN } from './session-store.facade';
 import type { SessionStoreFacade } from './session-store.facade';
 import { SessionEventsService } from './session-events.service';
+import { AdapterRegistry } from '../llm-core/adapter-registry.service';
 
 @Injectable()
 export class JsonlSessionContextFactory {
@@ -41,6 +42,9 @@ export class JsonlSessionContextFactory {
      * 不要求它正 watch 本会话（否则用户切走会话后，回合中段的审批会被误判成"无人可批"）。
      */
     private readonly sessionEvents: SessionEventsService,
+    /** 协议能力来源（解析工具结果原生媒体能力）；可选兼容单测手工构造 */
+    @Optional()
+    private readonly adapterRegistry?: AdapterRegistry,
   ) {}
 
   async createFromSession(session: any): Promise<JsonlSessionContext> {
@@ -57,6 +61,7 @@ export class JsonlSessionContextFactory {
       this.bindingState,
       this.sessionMetaStore,
       () => this.sessionEvents.hasConnectedClients(),
+      this.adapterRegistry,
     );
     await context.initialize();
     return context;

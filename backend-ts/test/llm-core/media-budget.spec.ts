@@ -420,3 +420,75 @@ describe("多模态媒体预算（video / audio / pdf）", () => {
     expect(out.omittedRefs[0].mediaKind).toBe("audio");
   });
 });
+
+describe("tool-result 原生媒体预算", () => {
+  function toolMessage(id: string, images?: FileRef[], files?: FileRef[]): Message {
+    return {
+      id,
+      role: "tool",
+      kind: "model",
+      source: { kind: "tool", toolCallId: `call-${id}` },
+      metadata: {},
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: `call-${id}`,
+          name: "read",
+          content: "ok",
+          ...(images ? { images } : {}),
+          ...(files ? { files } : {}),
+        },
+      ],
+    };
+  }
+  function pdfRef(name: string, bytes = 150 * 1024): FileRef {
+    return {
+      mediaType: "application/pdf",
+      bytes,
+      name,
+      url: `C:/tmp/${name}`,
+      refType: "local",
+    };
+  }
+
+  it("原生 tool-result 图片计入预算，超预算时移除并追加占位", () => {
+    const oldImg = imageRef("old.jpg");
+    const newImg = imageRef("new.jpg");
+    const messages = [
+      toolMessage("t1", [oldImg]),
+      toolMessage("t2", [newImg]),
+    ];
+    const out = projectMessagesForMediaBudget(messages, {
+      maxMediaBytes: base64Bytes(150 * 1024),
+      nativeToolResultMedia: ["image"],
+    });
+    expect(out.omittedMediaCount).toBe(1);
+    expect(out.retainedMediaCount).toBe(1);
+    const oldBlock: any = out.messages[0].content[0];
+    expect(oldBlock.images).toBeUndefined();
+    expect(oldBlock.content).toContain("Image omitted from this request");
+    expect(oldBlock.content).toContain("old.jpg");
+    const newBlock: any = out.messages[1].content[0];
+    expect(newBlock.images).toEqual([newImg]);
+    // 存储不变
+    expect((messages[0].content[0] as any).images).toEqual([oldImg]);
+  });
+
+  it("原生 tool-result PDF 计入预算并可被淘汰", () => {
+    const oldPdf = pdfRef("old.pdf");
+    const newPdf = pdfRef("new.pdf");
+    const messages = [
+      toolMessage("t1", [], [oldPdf]),
+      toolMessage("t2", [], [newPdf]),
+    ];
+    const out = projectMessagesForMediaBudget(messages, {
+      maxMediaBytes: base64Bytes(150 * 1024),
+      nativeToolResultMedia: ["pdf"],
+    });
+    const oldBlock: any = out.messages[0].content[0];
+    expect(oldBlock.files).toBeUndefined();
+    expect(oldBlock.content).toContain("PDF omitted from this request");
+    expect(out.omittedRefs[0].mediaKind).toBe("pdf");
+    expect(out.retainedMediaCount).toBe(1);
+  });
+});

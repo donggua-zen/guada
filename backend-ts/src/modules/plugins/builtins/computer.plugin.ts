@@ -331,7 +331,7 @@ Input actions follow the Computer Use action policy (allow/ask/deny) and invalid
         };
       });
       if (attached.length < withRef.length) {
-        output.content = `${output.content}\n\nAttached ${attached.length} of ${withRef.length} screenshots (the most recent ones). Use image_view with a path above to look at any other screenshot.`;
+        output.content = `${output.content}\n\nSelected ${attached.length} of ${withRef.length} most recent screenshots. Use image_view with a path above to look at any other screenshot.`;
       }
     }
 

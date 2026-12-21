@@ -36,7 +36,10 @@ import {
 export class MockAdapter implements IProtocolAdapter {
   readonly protocol = "mock";
   readonly displayName = "Mock";
-  readonly capabilities = { streaming: true };
+  readonly capabilities = {
+    streaming: true,
+    nativeToolResultMedia: [] as const,
+  };
   private readonly logger = new Logger(MockAdapter.name);
 
   /** 记录每个模型名当前的尝试次数，用于 mock-429-N 行为 */
