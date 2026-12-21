@@ -250,6 +250,11 @@ export class LLMService {
     const adapterResult = await adapter.chatCompletion({
       ...params,
       messages: sanitizedMessages,
+      // 把解析后的会话 id（含 RequestContext 兜底）带给适配器，作为出站会话头
+      usageContext: {
+        ...(params.usageContext ?? {}),
+        ...(usageContext.sessionId ? { sessionId: usageContext.sessionId } : {}),
+      },
       thinkingEffort,
       thinkingPatch,
       thinkingPatchReplacesFormat,

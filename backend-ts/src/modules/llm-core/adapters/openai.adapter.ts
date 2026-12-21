@@ -45,7 +45,7 @@ import { StreamBlockTracker } from "../utils/block-lifecycle.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { insecureFetch } from "../utils/tls.util";
 import { withRequestBodyCompression } from "../utils/compression.util";
-import { buildOutboundHeaders } from "../../../common/http/outbound-user-agent";
+import { buildOutboundHeaders, buildSessionHeaders } from "../../../common/http/outbound-user-agent";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
 import { composeThinkingFields } from "../thinking/thinking-format-compose";
 import {
@@ -373,6 +373,7 @@ export class OpenAIAdapter implements IProtocolAdapter {
       );
     }
 
+    const sessionHeaders = buildSessionHeaders(params.usageContext?.sessionId);
     let response: any = null;
 
     try {
@@ -380,6 +381,9 @@ export class OpenAIAdapter implements IProtocolAdapter {
       response = await client.chat.completions.create(finalRequestParams, {
         signal: params.abortSignal,
         timeout: requestTimeout,
+        ...(Object.keys(sessionHeaders).length > 0
+          ? { headers: sessionHeaders }
+          : {}),
       });
 
       if (params.stream) {

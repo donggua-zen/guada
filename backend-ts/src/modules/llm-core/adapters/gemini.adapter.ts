@@ -34,7 +34,7 @@ import { mediaKindOfAttachment } from "../utils/model-capabilities.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { StreamBlockTracker } from "../utils/block-lifecycle.util";
 import { ProviderConfig, ConnectionTestResult, RemoteModel } from "../types/provider.types";
-import { buildOutboundHeaders } from "../../../common/http/outbound-user-agent";
+import { buildOutboundHeaders, buildSessionHeaders } from "../../../common/http/outbound-user-agent";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
 import { ModelCapabilityService } from "../model-capability.service";
 import { resolveEffectiveThinkingCompat } from "./openai.adapter";
@@ -165,9 +165,10 @@ export class GeminiAdapter implements IProtocolAdapter {
     const patchedModelConfig = params.thinkingPatch
       ? applyJsonMergePatch(modelConfig, params.thinkingPatch)
       : modelConfig;
+    const sessionHeaders = buildSessionHeaders(params.usageContext?.sessionId);
     const model = genAI.getGenerativeModel(
       patchedModelConfig as any,
-      { customHeaders: buildOutboundHeaders(providerConfig.headers) },
+      { customHeaders: buildOutboundHeaders(providerConfig.headers, sessionHeaders) },
     );
 
     // 历史与当前输入统一走 formatMessages：最后一条消息可能是 tool 结果，

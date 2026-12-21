@@ -20,7 +20,7 @@ import { logPreview } from "../../../common/utils/log-preview.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { insecureFetch } from "../utils/tls.util";
 import { withRequestBodyCompression } from "../utils/compression.util";
-import { buildOutboundHeaders } from "../../../common/http/outbound-user-agent";
+import { buildOutboundHeaders, buildSessionHeaders } from "../../../common/http/outbound-user-agent";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
 import {
   hasReasoningPayload,
@@ -288,6 +288,7 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
       };
     };
 
+    const sessionHeaders = buildSessionHeaders(params.usageContext?.sessionId);
     while (true) {
       let response: any = null;
       try {
@@ -296,6 +297,9 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
         response = await client.responses.create(finalRequestParams, {
           signal: params.abortSignal,
           timeout: requestTimeout,
+          ...(Object.keys(sessionHeaders).length > 0
+            ? { headers: sessionHeaders }
+            : {}),
         });
 
         if (params.stream) {

@@ -1,6 +1,7 @@
 import {
   GUADA_USER_AGENT,
   buildOutboundHeaders,
+  buildSessionHeaders,
   mergeOutboundHeaders,
 } from "./outbound-user-agent";
 
@@ -68,6 +69,25 @@ describe("buildOutboundHeaders", () => {
       "User-Agent": GUADA_USER_AGENT,
     });
     expect(Object.keys(headers)).toHaveLength(4);
+  });
+});
+
+describe("buildSessionHeaders", () => {
+  it("提供 sessionId 时生成 X-Session-Id 头并去掉首尾空白", () => {
+    expect(buildSessionHeaders(" session-abc-123 ")).toEqual({
+      "X-Session-Id": "session-abc-123",
+    });
+  });
+
+  it("空值/未提供时不生成头", () => {
+    expect(buildSessionHeaders(undefined)).toEqual({});
+    expect(buildSessionHeaders(null)).toEqual({});
+    expect(buildSessionHeaders("   ")).toEqual({});
+  });
+
+  it("包含非法字符或超长时不发送", () => {
+    expect(buildSessionHeaders("bad session")).toEqual({});
+    expect(buildSessionHeaders("x".repeat(129))).toEqual({});
   });
 });
 

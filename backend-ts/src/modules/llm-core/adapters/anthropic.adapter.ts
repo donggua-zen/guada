@@ -38,7 +38,7 @@ import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { ProviderConfig, ConnectionTestResult, RemoteModel } from "../types/provider.types";
 import { insecureFetch } from "../utils/tls.util";
 import { withRequestBodyCompression } from "../utils/compression.util";
-import { buildOutboundHeaders } from "../../../common/http/outbound-user-agent";
+import { buildOutboundHeaders, buildSessionHeaders } from "../../../common/http/outbound-user-agent";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
 import { ModelCapabilityService } from "../model-capability.service";
 import { resolveEffectiveThinkingCompat } from "./openai.adapter";
@@ -202,9 +202,11 @@ export class AnthropicAdapter implements IProtocolAdapter {
               )),
         ),
       );
-    const requestHeaders = includesPdf
-      ? { "anthropic-beta": "pdfs-2024-09-25" }
-      : undefined;
+    const requestHeaders: Record<string, string> = {
+      ...(includesPdf ? { "anthropic-beta": "pdfs-2024-09-25" } : {}),
+      ...buildSessionHeaders(params.usageContext?.sessionId),
+    };
+    const hasRequestHeaders = Object.keys(requestHeaders).length > 0;
 
     const providerId = providerConfig.id;
     const compat = resolveEffectiveThinkingCompat(providerConfig);
@@ -342,7 +344,7 @@ export class AnthropicAdapter implements IProtocolAdapter {
               ...finalRequestParams,
               stream: true,
             },
-            { signal: params.abortSignal, ...(requestHeaders ? { headers: requestHeaders } : {}) },
+            { signal: params.abortSignal, ...(hasRequestHeaders ? { headers: requestHeaders } : {}) },
           );
 
           for await (const chunk of this.handleStreamResponse(stream as any)) {
@@ -355,7 +357,7 @@ export class AnthropicAdapter implements IProtocolAdapter {
               ...finalRequestParams,
               stream: false,
             },
-            { signal: params.abortSignal, ...(requestHeaders ? { headers: requestHeaders } : {}) },
+            { signal: params.abortSignal, ...(hasRequestHeaders ? { headers: requestHeaders } : {}) },
           )) as Anthropic.Messages.Message;
 
           for await (const chunk of this.handleNonStreamResponse(message)) {

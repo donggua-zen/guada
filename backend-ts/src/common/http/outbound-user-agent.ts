@@ -72,3 +72,20 @@ export function buildOutboundHeaders(
     custom,
   );
 }
+
+/** 会话标识头：中转站据此做会话亲和与上游 prompt cache 路由。 */
+export const SESSION_ID_HEADER = "X-Session-Id";
+
+/**
+ * 构造会话标识头。值只允许中转站 sanitizeSessionID 接受的字符集（≤128）；
+ * 非法/空值宁可不发，避免中转站丢弃后回退成首条消息指纹。
+ */
+export function buildSessionHeaders(
+  sessionId?: string | null,
+): Record<string, string> {
+  const value = typeof sessionId === "string" ? sessionId.trim() : "";
+  if (!value || value.length > 128 || !/^[A-Za-z0-9._:@+-]+$/.test(value)) {
+    return {};
+  }
+  return { [SESSION_ID_HEADER]: value };
+}
