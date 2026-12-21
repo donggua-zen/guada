@@ -53,56 +53,37 @@ Whether you're a **content creator** writing scripts and chasing trends, a **pro
   <sub>Captured on the macOS desktop client (1024×700 native window)</sub>
 </p>
 
-<table align="center" width="100%">
-  <tr>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/02-chat-conversation.png" width="100%" alt="Chat" />
-      <br />
-      <sub>Chat · agent capabilities and execution</sub>
-    </td>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/05-knowledge-base-detail.png" width="100%" alt="Knowledge base" />
-      <br />
-      <sub>Knowledge base · chunk index and original preview</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/bots-conversation.png" width="100%" alt="Bots" />
-      <br />
-      <sub>Bots · multi-platform conversation workbench</sub>
-    </td>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/10-plugin-market.png" width="100%" alt="Plugin market" />
-      <br />
-      <sub>Plugin market · official and community extensions</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/12-skillhub-market.png" width="100%" alt="SkillHub market" />
-      <br />
-      <sub>SkillHub skill market</sub>
-    </td>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/15-image-workbench.png" width="100%" alt="Image plugin" />
-      <br />
-      <sub>Image plugin · creation workbench</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/17-image-template-market.png" width="100%" alt="Template market" />
-      <br />
-      <sub>Template market · prompt templates</sub>
-    </td>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/18-pet-market.png" width="100%" alt="Pet market" />
-      <br />
-      <sub>Pet market · desktop pets</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="./images/screenshots/02-chat-conversation.png" width="48%" alt="Chat" />
+  <img src="./images/screenshots/05-knowledge-base-detail.png" width="48%" alt="Knowledge base" />
+</p>
+<p align="center">
+  <sub>Chat · agent capabilities and execution&nbsp;&nbsp;｜&nbsp;&nbsp;Knowledge base · chunk index and original preview</sub>
+</p>
+
+<p align="center">
+  <img src="./images/screenshots/bots-conversation.png" width="48%" alt="Bots" />
+  <img src="./images/screenshots/10-plugin-market.png" width="48%" alt="Plugin market" />
+</p>
+<p align="center">
+  <sub>Bots · multi-platform conversation workbench&nbsp;&nbsp;｜&nbsp;&nbsp;Plugin market · official and community extensions</sub>
+</p>
+
+<p align="center">
+  <img src="./images/screenshots/12-skillhub-market.png" width="48%" alt="SkillHub skill market" />
+  <img src="./images/screenshots/15-image-workbench.png" width="48%" alt="Image plugin" />
+</p>
+<p align="center">
+  <sub>SkillHub skill market&nbsp;&nbsp;｜&nbsp;&nbsp;Image plugin · creation workbench</sub>
+</p>
+
+<p align="center">
+  <img src="./images/screenshots/17-image-template-market.png" width="48%" alt="Template market" />
+  <img src="./images/screenshots/18-pet-market.png" width="48%" alt="Pet market" />
+</p>
+<p align="center">
+  <sub>Template market · prompt templates&nbsp;&nbsp;｜&nbsp;&nbsp;Pet market · desktop pets</sub>
+</p>
 
 > More screenshots (chat home, complex task execution, knowledge base list, model providers, default models, bot conversation list, installed plugin / Skills / MCP lists, MCP market, agents, appearance settings, dark theme, etc.) are in [`images/screenshots/`](./images/screenshots).
 
