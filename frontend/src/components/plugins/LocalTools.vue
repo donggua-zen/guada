@@ -4,7 +4,19 @@
     <div class="plugins-view-bar">
       <div class="plugins-view-bar__left">
         <PluginViewSwitch v-model="view" :items="viewItems" />
-        <button v-tooltip="t('plugins.localTools.subtitle')" type="button" class="plugins-view-info" :aria-label="t('plugins.page.info')">
+        <!-- 市场视图没有自身的刷新入口：把说明信息按钮换成刷新（其它视图保留说明按钮） -->
+        <button
+          v-if="view === 'market'"
+          v-tooltip="t('common.refresh')"
+          type="button"
+          class="plugins-view-info"
+          :aria-label="t('common.refresh')"
+          :disabled="marketRefreshing"
+          @click="refreshMarket"
+        >
+          <ArrowClockwise16Regular class="size-4" :class="marketRefreshing ? 'animate-spin' : ''" />
+        </button>
+        <button v-else v-tooltip="t('plugins.localTools.subtitle')" type="button" class="plugins-view-info" :aria-label="t('plugins.page.info')">
             <Info24Regular />
           </button>
       </div>
@@ -160,7 +172,7 @@
 
     <!-- 市场视图：v-show 保留实例，切回来不重新请求、搜索与筛选状态都在 -->
     <div v-show="view === 'market'" class="plugins-view-fade">
-      <PluginMarket v-model:keyword="marketKeyword" :active="view === 'market'" @installed="loadGlobalTools" />
+      <PluginMarket ref="marketRef" v-model:keyword="marketKeyword" :active="view === 'market'" @installed="loadGlobalTools" />
     </div>
 
     <!-- 可升级视图：切入自动检查；v-show 保留实例 -->
@@ -298,6 +310,15 @@ const viewItems = computed<PluginViewSwitchItem[]>(() => [
 
 function handleOpenMarketSite() {
   openInExternalBrowser('https://ai.dingd.cn/plugins')
+}
+
+// ── 市场视图刷新（视图条左侧的刷新按钮）──
+const marketRef = ref<InstanceType<typeof PluginMarket> | null>(null)
+/** 市场正在加载首屏/刷新中（PluginMarket 暴露的 loading） */
+const marketRefreshing = computed(() => Boolean(marketRef.value?.loading))
+function refreshMarket() {
+  if (marketRefreshing.value) return
+  marketRef.value?.refresh()
 }
 
 const globalTools = ref<PluginQueryPlugin[]>([])
