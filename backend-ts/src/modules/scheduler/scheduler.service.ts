@@ -77,6 +77,7 @@ export class SchedulerService {
       enabled: dto.enabled !== false,
       expiresAt: dto.expiresAt || null,
       unattended: dto.unattended ?? false,
+      proactive: dto.proactive ?? false,
       executionCount: 0,
       maxRetries: dto.maxRetries ?? 0,
       retryInterval: dto.retryInterval ?? 60,
@@ -140,6 +141,7 @@ export class SchedulerService {
     if (dto.enabled !== undefined) updates.enabled = dto.enabled;
     if (dto.expiresAt !== undefined) updates.expiresAt = dto.expiresAt;
     if (dto.unattended !== undefined) updates.unattended = dto.unattended;
+    if (dto.proactive !== undefined) updates.proactive = dto.proactive;
     if (dto.maxRetries !== undefined) updates.maxRetries = dto.maxRetries;
     if (dto.retryInterval !== undefined) updates.retryInterval = dto.retryInterval;
 

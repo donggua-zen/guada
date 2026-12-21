@@ -11,6 +11,14 @@ export default {
   modelRequiredDesc: '请在下方输入框选择一个模型，否则无法开始对话。',
   sessionProtected: '个人助理会话不可删除或归档',
 
+  proactive: {
+    title: '主动消息',
+    description: '定时任务或后台工作完成时，由助理判断是否值得打扰；无新信息时保持安静。',
+    enabled: '启用主动消息',
+    desktopNotifications: '在桌面显示系统通知',
+    channelsHint: '选择同步推送的外部渠道（仅已绑定并连接的渠道生效）：',
+  },
+
   channel: {
     title: '通道绑定',
     subtitle: '扫码绑定微信或飞书后，可以直接在 IM 里和助理对话。',

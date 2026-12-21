@@ -51,4 +51,37 @@ describe('AssistantChannelStore', () => {
     });
     expect(await store.verifyBindCode('wechat', code)).toBe(false);
   });
+
+  it('绑定与入站保存 deliveryTarget，解除 owner 时清理', async () => {
+    await store.setOwner('feishu', {
+      id: 'ou-owner',
+      name: '我',
+      conversationId: 'oc_chat_1',
+    });
+    let config = await store.getChannel('feishu');
+    expect(config.deliveryTarget?.conversationId).toBe('oc_chat_1');
+
+    await store.setDeliveryTarget('feishu', 'oc_chat_2');
+    config = await store.getChannel('feishu');
+    expect(config.deliveryTarget?.conversationId).toBe('oc_chat_2');
+
+    await store.clearOwnerAndIssueBindCode('feishu');
+    config = await store.getChannel('feishu');
+    expect(config.deliveryTarget).toBeUndefined();
+  });
+
+  it('读取/更新主动消息设置，默认桌面开启且 IM 关闭', async () => {
+    const initial = await store.getProactiveSettings();
+    expect(initial).toEqual({
+      enabled: true,
+      desktopNotifications: true,
+      channels: { wechat: false, feishu: false },
+    });
+
+    const updated = await store.updateProactiveSettings({
+      channels: { wechat: true },
+    });
+    expect(updated.channels).toEqual({ wechat: true, feishu: false });
+    expect((await store.getProactiveSettings()).channels.wechat).toBe(true);
+  });
 });

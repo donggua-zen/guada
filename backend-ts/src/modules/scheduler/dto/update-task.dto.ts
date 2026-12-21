@@ -71,6 +71,10 @@ export class UpdateTaskDto {
   @IsOptional()
   unattended?: boolean;
 
+  @IsBoolean()
+  @IsOptional()
+  proactive?: boolean;
+
   @IsInt()
   @Min(0)
   @IsOptional()

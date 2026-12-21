@@ -3,6 +3,9 @@ import type {
   AssistantChannelId,
   AssistantChannelView,
   AssistantChannels,
+  AssistantProactiveSettings,
+  AssistantProactiveSettingsPatch,
+  AssistantProactiveStatus,
   AssistantSegmentResult,
   AssistantSnapshot,
   FeishuRegistrationPoll,
@@ -33,6 +36,14 @@ export interface AssistantApi {
   clearAssistantOwner(
     channel: AssistantChannelId,
   ): Promise<{ success: boolean; bindCode: string; channel: AssistantChannelView }>;
+  fetchAssistantProactiveStatus(): Promise<AssistantProactiveStatus>;
+  fetchAssistantProactiveSettings(): Promise<AssistantProactiveSettings>;
+  updateAssistantProactiveSettings(
+    patch: AssistantProactiveSettingsPatch,
+  ): Promise<AssistantProactiveSettings>;
+  markAssistantProactiveRead(
+    messageId?: string | null,
+  ): Promise<{ success: boolean; marked: number }>;
 }
 
 export const assistantApi: AssistantApi = {
@@ -126,5 +137,33 @@ export const assistantApi: AssistantApi = {
     }>(`/assistant/channels/${encodeURIComponent(channel)}/owner`, {
       method: 'DELETE',
     });
+  },
+
+  async fetchAssistantProactiveStatus(this: ApiContext) {
+    return await this._request<AssistantProactiveStatus>('/assistant/proactive/status');
+  },
+
+  async fetchAssistantProactiveSettings(this: ApiContext) {
+    return await this._request<AssistantProactiveSettings>('/assistant/proactive/settings');
+  },
+
+  async updateAssistantProactiveSettings(
+    this: ApiContext,
+    patch: AssistantProactiveSettingsPatch,
+  ) {
+    return await this._request<AssistantProactiveSettings>(
+      '/assistant/proactive/settings',
+      { method: 'PUT', data: patch },
+    );
+  },
+
+  async markAssistantProactiveRead(this: ApiContext, messageId?: string | null) {
+    return await this._request<{ success: boolean; marked: number }>(
+      '/assistant/proactive/read',
+      {
+        method: 'POST',
+        data: messageId ? { messageId } : {},
+      },
+    );
   },
 };

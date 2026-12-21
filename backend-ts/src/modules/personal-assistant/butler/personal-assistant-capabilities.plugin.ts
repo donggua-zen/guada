@@ -22,6 +22,7 @@ import {
   ASSISTANT_MEMORY_TOOL_NAME,
 } from '../personal-assistant.constants';
 import { resolveMcpDir } from '../../mcp-servers/mcp-file.store';
+import { ASSISTANT_PROACTIVE_SILENT_MARKER } from '../proactive/assistant-proactive.prompt';
 import { SessionInsightsService, ButlerError } from './session-insights.service';
 import { SessionOrchestrationService } from './session-orchestration.service';
 import {
@@ -331,6 +332,15 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
 - To create a visible task session, use assistant_dispatch(action="delegate_task"). It returns the target session id (its work address); follow up with work_read / work_send / work_stop.
 - To continue an existing Web session, use assistant_dispatch(action="takeover_session"). The default is to queue until the current turn ends; only use interrupt when the user explicitly asks.
 - Do not take over your own session, sub-agent sessions, side chats, or bot sessions; do not escalate delegated session permissions.`,
+    });
+
+    kit.registerPrompt({
+      frequency: 'REGULAR',
+      description: 'Proactive assistant guidance',
+      content: () => `## Proactive messages
+- Use the scheduler tools to arrange reminders or periodic checks in this assistant conversation when the user asks for them.
+- A background-triggered turn includes <assistant_proactive_trigger>. Follow its protocol: if the user truly needs to know now, reply with only the concise user-facing message; otherwise reply with only ${ASSISTANT_PROACTIVE_SILENT_MARKER}.
+- Never mention the trigger mechanism or send filler/status spam.`,
     });
 
     // MCP 管理能力包：配置本身仍由模型直接编辑 YAML；

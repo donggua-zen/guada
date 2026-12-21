@@ -5,6 +5,7 @@ import { PluginContext } from "../../plugins/types/plugin.types";
 import { SchedulerService } from "../scheduler.service";
 import { PluginApi } from "../../plugins/api/plugin-api";
 import type { UpdateTaskDto } from "../dto/update-task.dto";
+import { ASSISTANT_SESSION_ID } from "../../personal-assistant/personal-assistant.constants";
 import langZh from "./scheduler.lang.zh.json";
 import langEn from "./scheduler.lang.en.json";
 
@@ -83,6 +84,12 @@ export class SchedulerPlugin extends PluginBase {
           .min(1)
           .optional()
           .describe("Retry interval in seconds, default 60"),
+        proactive: z
+          .boolean()
+          .optional()
+          .describe(
+            "Assistant proactive mode: when targeting the personal assistant session, let it decide quietly whether to notify the user (default true for assistant session)",
+          ),
       }),
       execute: async (args, ctx) => {
         const sessionId = ctx?.session.sessionId;
@@ -111,6 +118,8 @@ export class SchedulerPlugin extends PluginBase {
           expiresAt: args.expires_at || null,
           maxRetries: args.max_retries ?? 0,
           retryInterval: args.retry_interval ?? 60,
+          proactive:
+            args.proactive ?? sessionId === ASSISTANT_SESSION_ID,
           enabled: true,
         };
 
@@ -161,6 +170,10 @@ export class SchedulerPlugin extends PluginBase {
           .describe("New expiry ISO timestamp; pass null to cancel expiry"),
         max_retries: z.number().int().min(0).optional().describe("Retries on failure"),
         retry_interval: z.number().int().min(1).optional().describe("Retry interval in seconds"),
+        proactive: z
+          .boolean()
+          .optional()
+          .describe("Enable/disable assistant proactive mode for this task"),
       }),
       execute: async (args) => {
         if (!args.task_id) throw new Error("task_id is required");
@@ -174,6 +187,7 @@ export class SchedulerPlugin extends PluginBase {
         if (args.expires_at !== undefined) dto.expiresAt = args.expires_at;
         if (args.max_retries !== undefined) dto.maxRetries = args.max_retries;
         if (args.retry_interval !== undefined) dto.retryInterval = args.retry_interval;
+        if (args.proactive !== undefined) dto.proactive = args.proactive;
 
         if (args.schedule_type === "cron") {
           if (!args.cron_expression) throw new Error("cron tasks require cron_expression");

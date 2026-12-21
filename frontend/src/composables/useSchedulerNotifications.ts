@@ -55,6 +55,7 @@ export function useSchedulerNotifications() {
         title,
         body,
         sessionId: payload.sessionId ?? null,
+        kind: 'scheduler',
       })
       return
     }
@@ -80,7 +81,8 @@ export function useSchedulerNotifications() {
     })
 
     offClick = getShell()?.onNotificationClick?.((payload) => {
-      openTarget(payload.sessionId ?? null)
+      if (payload?.kind === 'assistant') return
+      openTarget(payload?.sessionId ?? null)
     }) ?? null
   })
 

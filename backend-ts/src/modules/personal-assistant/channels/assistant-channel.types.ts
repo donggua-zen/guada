@@ -7,9 +7,34 @@ export interface AssistantChannelOwner {
   boundAt: string;
 }
 
+export interface AssistantChannelDeliveryTarget {
+  conversationId: string;
+  sourceType: 'private';
+  updatedAt: string;
+}
+
+export interface AssistantProactiveChannelSettings {
+  wechat: boolean;
+  feishu: boolean;
+}
+
+export interface AssistantProactiveSettings {
+  enabled: boolean;
+  desktopNotifications: boolean;
+  channels: AssistantProactiveChannelSettings;
+}
+
+export interface AssistantProactiveSettingsPatch {
+  enabled?: boolean;
+  desktopNotifications?: boolean;
+  channels?: Partial<AssistantProactiveChannelSettings>;
+}
+
 export interface AssistantChannelBaseConfig {
   enabled: boolean;
   owner?: AssistantChannelOwner;
+  /** 最近一次有效 owner 会话的投递目标（主动消息出站使用；飞书必须是 chat_id） */
+  deliveryTarget?: AssistantChannelDeliveryTarget;
   /** 未绑定 owner 时的一次性认领码 */
   bindCode?: string;
   /** 认领码过期时间（Unix ms） */
@@ -35,6 +60,7 @@ export interface AssistantSettings {
   conversationMode: 'segment' | 'new_session';
   wechat: WechatChannelConfig;
   feishu: FeishuChannelConfig;
+  proactive: AssistantProactiveSettings;
 }
 
 export type AssistantChannelRuntimeStatus =

@@ -31,6 +31,7 @@ const TASK_FIELDS = new Set<keyof ScheduledTask>([
   "updatedAt",
   "expiresAt",
   "unattended",
+  "proactive",
   "executionCount",
   "maxRetries",
   "retryInterval",

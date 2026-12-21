@@ -18,6 +18,9 @@ import { AssistantMcpAdminService } from './butler/mcp-admin.service';
 import { AssistantAgentAdminService } from './butler/agent-admin.service';
 import { AssistantMemoryService } from './butler/assistant-memory.service';
 import { PersonalAssistantCapabilitiesPlugin } from './butler/personal-assistant-capabilities.plugin';
+import { AssistantProactiveStore } from './proactive/assistant-proactive.store';
+import { AssistantDeliveryService } from './proactive/assistant-delivery.service';
+import { AssistantProactiveService } from './proactive/assistant-proactive.service';
 
 /**
  * 个人助理模块：固定会话 + 隐藏智能体 + 独立通道。
@@ -54,8 +57,15 @@ import { PersonalAssistantCapabilitiesPlugin } from './butler/personal-assistant
     AssistantAgentAdminService,
     AssistantMemoryService,
     PersonalAssistantCapabilitiesPlugin,
+    AssistantProactiveStore,
+    AssistantDeliveryService,
+    AssistantProactiveService,
   ],
-  exports: [PersonalAssistantService],
+  exports: [
+    PersonalAssistantService,
+    AssistantChannelService,
+    AssistantProactiveService,
+  ],
 })
 export class PersonalAssistantModule implements OnModuleInit {
   private readonly logger = new Logger(PersonalAssistantModule.name);

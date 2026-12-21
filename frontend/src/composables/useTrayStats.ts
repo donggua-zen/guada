@@ -97,8 +97,7 @@ export function useTrayStats() {
         if (
           session?.sessionType === 'bot' ||
           session?.sessionType === 'sub_agent' ||
-          session?.sessionType === 'side_chat' ||
-          session?.sessionType === 'assistant'
+          session?.sessionType === 'side_chat'
         )
           continue
         const state = sessionStore.getSidebarState(sid)
@@ -247,8 +246,7 @@ export function useTrayStats() {
       if (
         sessionType === 'sub_agent' ||
         sessionType === 'bot' ||
-        sessionType === 'side_chat' ||
-        sessionType === 'assistant'
+        sessionType === 'side_chat'
       ) return
       lastOutcome = { kind: status === 'error' ? 'error' : 'success', at: Date.now() }
     })

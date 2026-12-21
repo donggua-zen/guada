@@ -8,21 +8,43 @@ import {
 } from '../personal-assistant.constants';
 import type {
   AssistantChannelId,
+  AssistantProactiveSettings,
+  AssistantProactiveSettingsPatch,
   AssistantSettings,
   FeishuChannelConfig,
   WechatChannelConfig,
 } from './assistant-channel.types';
 
+export const DEFAULT_ASSISTANT_PROACTIVE_SETTINGS: AssistantProactiveSettings = {
+  enabled: true,
+  desktopNotifications: true,
+  channels: { wechat: false, feishu: false },
+};
+
 const DEFAULT_SETTINGS: AssistantSettings = {
   conversationMode: 'segment',
   wechat: { enabled: false },
   feishu: { enabled: false },
+  proactive: DEFAULT_ASSISTANT_PROACTIVE_SETTINGS,
 };
 
 function normalizeChannel<T extends WechatChannelConfig | FeishuChannelConfig>(
   value: unknown,
 ): T {
   return (value && typeof value === 'object' ? value : { enabled: false }) as T;
+}
+
+function normalizeProactiveSettings(value: unknown): AssistantProactiveSettings {
+  const raw = (value && typeof value === 'object' ? value : {}) as any;
+  const channels = (raw.channels && typeof raw.channels === 'object' ? raw.channels : {}) as any;
+  return {
+    enabled: raw.enabled !== false,
+    desktopNotifications: raw.desktopNotifications !== false,
+    channels: {
+      wechat: channels.wechat === true,
+      feishu: channels.feishu === true,
+    },
+  };
 }
 
 /**
@@ -44,7 +66,31 @@ export class AssistantChannelStore {
         raw?.conversationMode === 'new_session' ? 'new_session' : 'segment',
       wechat: { ...DEFAULT_SETTINGS.wechat, ...normalizeChannel(raw?.wechat) },
       feishu: { ...DEFAULT_SETTINGS.feishu, ...normalizeChannel(raw?.feishu) },
+      proactive: normalizeProactiveSettings(raw?.proactive),
     };
+  }
+
+  async getProactiveSettings(): Promise<AssistantProactiveSettings> {
+    return (await this.getSettings()).proactive;
+  }
+
+  async updateProactiveSettings(
+    patch: AssistantProactiveSettingsPatch,
+  ): Promise<AssistantProactiveSettings> {
+    const current = await this.getProactiveSettings();
+    const next: AssistantProactiveSettings = {
+      enabled: patch.enabled ?? current.enabled,
+      desktopNotifications:
+        patch.desktopNotifications ?? current.desktopNotifications,
+      channels: {
+        wechat: patch.channels?.wechat ?? current.channels.wechat,
+        feishu: patch.channels?.feishu ?? current.channels.feishu,
+      },
+    };
+    await this.settings.updateSettings(ASSISTANT_SETTINGS_GROUP, {
+      proactive: next,
+    });
+    return next;
   }
 
   async getChannel<T extends AssistantChannelId>(
@@ -96,18 +142,48 @@ export class AssistantChannelStore {
 
   async setOwner(
     channel: AssistantChannelId,
-    owner: { id: string; name?: string },
+    owner: {
+      id: string;
+      name?: string;
+      conversationId?: string;
+      sourceType?: 'private';
+    },
   ): Promise<void> {
-    await this.updateChannel(channel, {
+    const now = new Date().toISOString();
+    const patch: Partial<WechatChannelConfig & FeishuChannelConfig> = {
       owner: {
         id: owner.id,
         ...(owner.name ? { name: owner.name } : {}),
-        boundAt: new Date().toISOString(),
+        boundAt: now,
       },
       // 绑定成功后清除认领码，避免继续暴露可认领入口
       bindCode: undefined,
       bindCodeExpiresAt: undefined,
       lastError: undefined,
+    };
+    if (owner.conversationId) {
+      patch.deliveryTarget = {
+        conversationId: owner.conversationId,
+        sourceType: owner.sourceType ?? 'private',
+        updatedAt: now,
+      };
+    }
+    await this.updateChannel(channel, patch);
+  }
+
+  /** 记录最近一次有效 owner 会话目标（主动出站）。 */
+  async setDeliveryTarget(
+    channel: AssistantChannelId,
+    conversationId: string,
+    sourceType: 'private' = 'private',
+  ): Promise<void> {
+    if (!conversationId.trim()) return;
+    await this.updateChannel(channel, {
+      deliveryTarget: {
+        conversationId,
+        sourceType,
+        updatedAt: new Date().toISOString(),
+      },
     });
   }
 
@@ -118,6 +194,7 @@ export class AssistantChannelStore {
     const code = this.mintBindCode();
     await this.updateChannel(channel, {
       owner: undefined,
+      deliveryTarget: undefined,
       bindCode: code,
       bindCodeExpiresAt: Date.now() + ASSISTANT_BIND_CODE_TTL_MS,
     });
@@ -166,6 +243,7 @@ export class AssistantChannelStore {
     await this.updateChannel(channel, {
       enabled: false,
       owner: undefined,
+      deliveryTarget: undefined,
       bindCode: undefined,
       bindCodeExpiresAt: undefined,
       lastError: undefined,
@@ -180,6 +258,7 @@ export class AssistantChannelStore {
       appSecretEnc: undefined,
       domain: undefined,
       owner: undefined,
+      deliveryTarget: undefined,
       bindCode: undefined,
       bindCodeExpiresAt: undefined,
       lastError: undefined,

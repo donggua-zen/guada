@@ -1,8 +1,11 @@
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { OnEvent } from "@nestjs/event-emitter";
 import type { Message } from "../../common/types/conversation.types";
+import { EventBusService } from "../../common/events/event-bus.service";
 import type { ISessionContext } from "../chat/session-context";
 import { ChatRunnerService } from "../chat/chat-runner.service";
+import { ASSISTANT_SESSION_ID } from "../personal-assistant/personal-assistant.constants";
+import { ASSISTANT_PROACTIVE_INTERCEPT_HOOK } from "../personal-assistant/proactive/assistant-proactive.types";
 import { WorkRegistryService } from "./work-registry.service";
 import {
   WORK_NOTICE_STORE,
@@ -49,6 +52,8 @@ export class WorkNoticeOutboxService {
     private readonly chatRunner: ChatRunnerService,
     @Inject(WORK_NOTICE_STORE)
     private readonly store: WorkNoticeStore,
+    @Optional()
+    private readonly eventBus?: EventBusService,
   ) {}
 
   async enqueue(input: {
@@ -363,12 +368,45 @@ export class WorkNoticeOutboxService {
     const first = rows[0]!;
 
     try {
-      await this.chatRunner.enqueueMessage({
-        sessionId: ownerSessionId,
-        blocks,
-        source: first.payload.queueSource,
-        metadata: { noticeSources },
-      });
+      let handledByProactive = false;
+      if (ownerSessionId === ASSISTANT_SESSION_ID && this.eventBus) {
+        const text = blocks
+          .filter(
+            (block): block is Extract<typeof block, { type: "text" }> =>
+              block.type === "text" && typeof block.text === "string",
+          )
+          .map((block) => block.text)
+          .join("\n")
+          .trim();
+        if (text) {
+          const intercepted = await this.eventBus.serial<
+            { handled?: boolean } | undefined
+          >(
+            ASSISTANT_PROACTIVE_INTERCEPT_HOOK,
+            {
+              sessionId: ownerSessionId,
+              trigger: {
+                kind: "work",
+                sourceId: first.row.runId,
+                dedupeKey: `work:${ownerSessionId}:${first.row.runId}`,
+                title: first.row.label,
+                content: text,
+              },
+            },
+            () => undefined,
+          );
+          handledByProactive = intercepted?.handled === true;
+        }
+      }
+
+      if (!handledByProactive) {
+        await this.chatRunner.enqueueMessage({
+          sessionId: ownerSessionId,
+          blocks,
+          source: first.payload.queueSource,
+          metadata: { noticeSources },
+        });
+      }
     } catch (error: any) {
       // 保留 contentClaim，等待下一次 flush 重试。
       await this.store.release(

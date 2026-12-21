@@ -38,12 +38,37 @@ export interface AssistantChannels {
   feishu: AssistantChannelView;
 }
 
+export interface AssistantProactiveChannelSettings {
+  wechat: boolean;
+  feishu: boolean;
+}
+
+export interface AssistantProactiveSettings {
+  enabled: boolean;
+  desktopNotifications: boolean;
+  channels: AssistantProactiveChannelSettings;
+}
+
+export interface AssistantProactiveSettingsPatch {
+  enabled?: boolean;
+  desktopNotifications?: boolean;
+  channels?: Partial<AssistantProactiveChannelSettings>;
+}
+
+export interface AssistantProactiveStatus {
+  unreadCount: number;
+  lastReadAt: number | null;
+  lastReadMessageId: string | null;
+  settings: AssistantProactiveSettings;
+}
+
 export interface AssistantSnapshot {
   session: Session;
   agent: Agent;
   workspacePath: string;
   needsModel: boolean;
   channels: AssistantChannels;
+  proactive?: AssistantProactiveStatus;
   sessionId: string;
 }
 

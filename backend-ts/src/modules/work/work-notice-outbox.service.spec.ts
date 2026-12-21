@@ -289,4 +289,43 @@ describe("WorkNoticeOutboxService（单通道）", () => {
     expect((await store.list("s1"))[0]!.status).toBe("cancelled");
     expect(registry.releaseReadDelivery).toHaveBeenCalledWith(claim);
   });
+
+  it("assistant owner enqueue routes through proactive intercept hook", async () => {
+    const eventBus = {
+      serial: jest.fn(async (_event: string, payload: any) => {
+        expect(payload.sessionId).toBe("assistant");
+        expect(payload.trigger).toMatchObject({
+          kind: "work",
+          sourceId: "run-1",
+          content: expect.stringContaining("job-1"),
+        });
+        return { handled: true };
+      }),
+    };
+    const assistantOutbox = new WorkNoticeOutboxService(
+      registry as any,
+      chatRunner as any,
+      store,
+      eventBus as any,
+    );
+    const assistantWork = {
+      ...work("job-1", "run-1"),
+      ownerSessionId: "assistant",
+    };
+    await assistantOutbox.enqueue({
+      work: assistantWork,
+      payload: payload("job-1"),
+    });
+
+    const result = await assistantOutbox.flush("assistant", "enqueue");
+
+    expect(result.delivered).toBe(1);
+    expect(eventBus.serial).toHaveBeenCalledWith(
+      "assistant.proactive.intercept",
+      expect.any(Object),
+      expect.any(Function),
+    );
+    expect(chatRunner.enqueueMessage).not.toHaveBeenCalled();
+    expect((await store.list("assistant"))[0]!.status).toBe("delivered");
+  });
 });

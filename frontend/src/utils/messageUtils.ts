@@ -465,6 +465,18 @@ export function isCoordinatorMessage(
   return message?.source?.kind === "coordinator";
 }
 
+/** 个人助理后台触发的默认安静标记（与后端协议一致） */
+const ASSISTANT_SILENT_MARKER_RE =
+  /^<assistant_proactive\b[^>]*\bdecision\s*=\s*["']silent["'][^>]*\/?>(?:\s*<\/assistant_proactive>)?$/i;
+
+/** 是否仅包含默认安静标记；用于投影层隐藏后台触发的静默回复 */
+export function isProactiveSilentText(text: unknown): boolean {
+  if (typeof text !== "string") return false;
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return ASSISTANT_SILENT_MARKER_RE.test(trimmed);
+}
+
 /**
  * 剥离 <system_reminder> 标签，返回内部内容（P5b/P5c）
  *

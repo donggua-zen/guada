@@ -6,11 +6,15 @@ import {
   Get,
   Param,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import { PersonalAssistantService } from './personal-assistant.service';
 import { AssistantChannelService } from './channels/assistant-channel.service';
 import type { AssistantChannelId } from './channels/assistant-channel.types';
+import type { AssistantProactiveSettingsPatch } from './channels/assistant-channel.types';
+import { AssistantProactiveService } from './proactive/assistant-proactive.service';
+import type { AssistantProactiveTriggerKind } from './proactive/assistant-proactive.types';
 import {
   FeishuManualCredentialsDto,
   FeishuRegisterStartDto,
@@ -28,6 +32,7 @@ export class PersonalAssistantController {
   constructor(
     private readonly assistant: PersonalAssistantService,
     private readonly channels: AssistantChannelService,
+    private readonly proactive: AssistantProactiveService,
   ) {}
 
   /** 固定会话 + 隐藏智能体快照（必要时创建/自愈） */
@@ -39,6 +44,7 @@ export class PersonalAssistantController {
       session: sanitizeAssistantSession(snapshot.session),
       agent: sanitizeAssistantAgent(snapshot.agent),
       channels: await this.channels.getChannels(),
+      proactive: await this.proactive.getStatus(),
       sessionId: snapshot.session?.id ?? 'assistant',
     };
   }
@@ -121,6 +127,70 @@ export class PersonalAssistantController {
     const id = assertChannelId(channel);
     const bindCode = await this.channels.clearOwner(id);
     return { success: true, bindCode, channel: await this.channels.getChannel(id) };
+  }
+
+  // ============ 主动消息 ============
+
+  @Get('proactive/status')
+  async getProactiveStatus() {
+    return this.proactive.getStatus();
+  }
+
+  @Get('proactive/settings')
+  async getProactiveSettings() {
+    return this.proactive.getSettings();
+  }
+
+  @Put('proactive/settings')
+  async updateProactiveSettings(
+    @Body() patch: AssistantProactiveSettingsPatch,
+  ) {
+    return this.proactive.updateSettings(patch ?? {});
+  }
+
+  @Post('proactive/read')
+  async markProactiveRead(@Body() body?: { messageId?: string }) {
+    const result = await this.proactive.markRead(body?.messageId ?? null);
+    return { success: true, ...result };
+  }
+
+  /** 兼容计划接口命名：/assistant/read 与 /assistant/proactive/read 等价 */
+  @Post('read')
+  async markProactiveReadAlias(@Body() body?: { messageId?: string }) {
+    const result = await this.proactive.markRead(body?.messageId ?? null);
+    return { success: true, ...result };
+  }
+
+  @Get('proactive/triggers')
+  async listProactiveTriggers(@Query('limit') limit?: string) {
+    const parsed = Number(limit);
+    return {
+      items: await this.proactive.listTriggers(
+        Number.isFinite(parsed) && parsed > 0 ? parsed : 50,
+      ),
+    };
+  }
+
+  @Post('proactive/trigger')
+  async triggerProactive(
+    @Body()
+    body: {
+      content?: string;
+      prompt?: string;
+      title?: string;
+      channels?: AssistantChannelId[];
+      kind?: AssistantProactiveTriggerKind;
+    },
+  ) {
+    const content = String(body?.content ?? body?.prompt ?? '').trim();
+    if (!content) {
+      throw new BadRequestException('content is required');
+    }
+    return this.proactive.triggerManual({
+      content,
+      title: body?.title,
+      channels: body?.channels,
+    });
   }
 }
 

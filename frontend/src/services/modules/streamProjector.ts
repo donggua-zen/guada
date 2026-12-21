@@ -22,6 +22,7 @@ import { reactive } from "vue";
 import { messageToTurnContent, extFromMediaType } from "@/services/modules/message.api";
 import { clearTokenStats, updateTokenStatsFromSSE } from "@/composables/useSessionTokenStats";
 import { perfStart, perfStartScoped } from "@/utils/perf";
+import { isProactiveSilentText } from "@/utils/messageUtils";
 import type { WireStreamEvent } from "@/types/stream";
 import type { DomainEvent } from "@/types/stream/domain-event.types";
 import type { ContentBlock } from "@/types/stream/content-block.types";
@@ -315,9 +316,11 @@ function ensureBlockInBundle(
  */
 function applyCompleteBlock(content: TurnContent, block: ContentBlock): void {
   if (block.type === "text" && typeof block.text === "string") {
-    content.content = block.text;
+    const silent = isProactiveSilentText(block.text);
+    // 个人助理后台触发的默认安静标记只给主动管线消费，不作为对话正文展示
+    content.content = silent ? "" : block.text;
     // 块级注入标记透传（'system' = 系统注入，渲染层跳过不重建）
-    if (block.origin) content.origin = block.origin;
+    if (!silent && block.origin) content.origin = block.origin;
   } else if (block.type === "kb-ref") {
     // KB 引用块：结构化明细挂载（chips 渲染数据源；正文不渲染序列化文本）
     content.kbRefs = block.kbRefs;

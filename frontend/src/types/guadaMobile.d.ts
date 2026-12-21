@@ -12,9 +12,19 @@ export interface GuadaMobileBridge {
   serverId: string
 
   /** 发一条系统通知；返回是否真的展示了（未授权时为 false） */
-  showNotification: (payload: { title: string; body?: string; sessionId?: string | null }) => Promise<boolean>
-  /** 点击系统通知：回传通知携带的 sessionId；返回取消订阅函数 */
-  onNotificationClick: (callback: (payload: { sessionId?: string | null }) => void) => () => void
+  showNotification: (payload: {
+    title: string
+    body?: string
+    sessionId?: string | null
+    kind?: 'scheduler' | 'assistant'
+    messageId?: string | null
+  }) => Promise<boolean>
+  /** 点击系统通知：回传通知携带的 payload；返回取消订阅函数 */
+  onNotificationClick: (callback: (payload: {
+    sessionId?: string | null
+    kind?: 'scheduler' | 'assistant' | null
+    messageId?: string | null
+  }) => void) => () => void
 
   /** 交给系统应用打开（浏览器 / 邮件 / 拨号），与 electronAPI.openExternal 同形 */
   openExternal: (url: string) => Promise<{ success: boolean; error?: string }>

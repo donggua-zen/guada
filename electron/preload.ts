@@ -14,11 +14,29 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
   getBackendPort: () => ipcRenderer.invoke('get-backend-port'),
   getBackendStatusSync: () => ipcRenderer.sendSync('get-backend-status-sync'),
-  showNotification: (payload: { title: string; body?: string; sessionId?: string | null }) =>
-    ipcRenderer.invoke('show-notification', payload),
-  /** 点击系统通知：主进程回传本次运行的 sessionId，返回取消订阅函数 */
-  onNotificationClick: (callback: (payload: { sessionId?: string | null }) => void) => {
-    const listener = (_event: unknown, payload: { sessionId?: string | null }) => callback(payload)
+  showNotification: (payload: {
+    title: string
+    body?: string
+    sessionId?: string | null
+    kind?: 'scheduler' | 'assistant'
+    messageId?: string | null
+  }) => ipcRenderer.invoke('show-notification', payload),
+  /** 点击系统通知：主进程回传通知 payload（sessionId/kind/messageId），返回取消订阅函数 */
+  onNotificationClick: (
+    callback: (payload: {
+      sessionId?: string | null
+      kind?: 'scheduler' | 'assistant' | null
+      messageId?: string | null
+    }) => void,
+  ) => {
+    const listener = (
+      _event: unknown,
+      payload: {
+        sessionId?: string | null
+        kind?: 'scheduler' | 'assistant' | null
+        messageId?: string | null
+      },
+    ) => callback(payload)
     ipcRenderer.on('notification-clicked', listener)
     return () => ipcRenderer.removeListener('notification-clicked', listener)
   },

@@ -10,6 +10,7 @@ import { PlatformUtilsService } from '../../bot-gateway/services/platform-utils.
 import { PersonalAssistantService } from '../personal-assistant.service';
 import {
   ASSISTANT_CHANNEL_MERGE_WINDOW_MS,
+  ASSISTANT_CHANNEL_TEXT_CHUNK,
   ASSISTANT_SESSION_ID,
 } from '../personal-assistant.constants';
 import { AssistantChannelStore } from './assistant-channel.store';
@@ -47,6 +48,14 @@ interface PendingBatch {
 const BIND_COMMAND_RE = /^(?:绑定|\/bind)\s*(\d{6})$/i;
 const DEDUP_TTL_MS = 10 * 60 * 1000;
 const REPLY_COOLDOWN_MS = 10 * 1000;
+
+export interface AssistantProactiveSendResult {
+  channel: AssistantChannelId;
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  error?: string;
+}
 
 /**
  * 个人助理通道编排：
@@ -255,6 +264,8 @@ export class AssistantChannelService
         await this.store.setOwner(channel, {
           id: message.senderId,
           name: message.senderName,
+          conversationId: message.conversationId,
+          sourceType: 'private',
         });
         await this.sendText(
           channel,
@@ -291,6 +302,11 @@ export class AssistantChannelService
         `[assistant-${channel}] 忽略非 owner 消息: ${message.senderId}`,
       );
       return;
+    }
+
+    // 刷新最近一次有效 owner 会话的主动出站目标（飞书 chat_id 只能从入站消息获得）
+    if (config.deliveryTarget?.conversationId !== message.conversationId) {
+      await this.store.setDeliveryTarget(channel, message.conversationId);
     }
 
     const snapshot = await this.assistant.ensureAssistant().catch(() => null);
@@ -402,11 +418,61 @@ export class AssistantChannelService
     }
   }
 
+  /**
+   * 主动消息出站：只发给已启用、已绑定 owner 且记录过私聊 deliveryTarget 的渠道。
+   * 与入站回复路径独立，不会重复发送；调用方按渠道结果做持久化重试。
+   */
+  async sendProactive(
+    content: string,
+    channels: AssistantChannelId[] = ['wechat', 'feishu'],
+  ): Promise<AssistantProactiveSendResult[]> {
+    const text = String(content ?? '').trim();
+    const results: AssistantProactiveSendResult[] = [];
+    if (!text) return results;
+
+    for (const channel of channels) {
+      const config = await this.store.getChannel(channel);
+      if (!config.enabled) {
+        results.push({ channel, ok: false, skipped: true, reason: 'disabled' });
+        continue;
+      }
+      if (!config.owner) {
+        results.push({ channel, ok: false, skipped: true, reason: 'unbound' });
+        continue;
+      }
+      const target = config.deliveryTarget?.conversationId;
+      if (!target) {
+        results.push({
+          channel,
+          ok: false,
+          skipped: true,
+          reason: 'no-delivery-target',
+        });
+        continue;
+      }
+      const result = await this.sendReplyStrict(channel, target, text);
+      results.push({
+        channel,
+        ok: result.ok,
+        ...(result.ok ? {} : { error: result.error }),
+      });
+    }
+    return results;
+  }
+
   private async sendReply(
     channel: AssistantChannelId,
     conversationId: string,
     content: string,
   ): Promise<void> {
+    await this.sendReplyStrict(channel, conversationId, content);
+  }
+
+  private async sendReplyStrict(
+    channel: AssistantChannelId,
+    conversationId: string,
+    content: string,
+  ): Promise<{ ok: boolean; error?: string }> {
     const chunks = splitText(content);
     for (let i = 0; i < chunks.length; i += 1) {
       try {
@@ -416,15 +482,15 @@ export class AssistantChannelService
           await this.feishu.sendText(conversationId, chunks[i], 'private');
         }
       } catch (err: any) {
-        this.logger.error(
-          `[assistant-${channel}] 回复发送失败: ${err?.message ?? err}`,
-        );
-        return;
+        const detail = err?.message ?? String(err);
+        this.logger.error(`[assistant-${channel}] 回复发送失败: ${detail}`);
+        return { ok: false, error: detail };
       }
       if (i < chunks.length - 1) {
         await delay(350);
       }
     }
+    return { ok: true };
   }
 
   private async sendText(
@@ -468,7 +534,7 @@ export class AssistantChannelService
 }
 
 function splitText(content: string): string[] {
-  const max = 1800;
+  const max = ASSISTANT_CHANNEL_TEXT_CHUNK;
   if (content.length <= max) return [content];
   const chunks: string[] = [];
   let rest = content;

@@ -11,6 +11,14 @@ export default {
   modelRequiredDesc: 'Pick a model in the input box below before chatting.',
   sessionProtected: 'The personal assistant session cannot be deleted or archived',
 
+  proactive: {
+    title: 'Proactive messages',
+    description: 'When a scheduled task or background work completes, the assistant decides whether it is worth notifying you; it stays quiet when nothing new matters.',
+    enabled: 'Enable proactive messages',
+    desktopNotifications: 'Show desktop system notifications',
+    channelsHint: 'Also push to these external channels (only works for bound and connected channels):',
+  },
+
   channel: {
     title: 'Channel binding',
     subtitle: 'Scan a QR code to bind WeChat or Feishu and chat with the assistant from IM.',

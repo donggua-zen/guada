@@ -34,6 +34,10 @@ import {
   SIDEBAR_STATE_CHANGED,
   type SidebarStateChangedEvent,
 } from "./sidebar-state.service";
+import {
+  ASSISTANT_PROACTIVE_MESSAGE_EVENT,
+  type AssistantProactiveMessagePayload,
+} from "../personal-assistant/proactive/assistant-proactive.types";
 /**
  * 会话事件类型
  */
@@ -58,7 +62,8 @@ export type SessionEventType =
   | "queues_snapshot"
   | "bot_status_changed"
   | "bot_changed"
-  | "scheduler_task_finished";
+  | "scheduler_task_finished"
+  | "assistant_proactive_message";
 
 /**
  * 会话事件
@@ -680,6 +685,19 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
       sessionId: event.sessionId || "*",
       timestamp: event.timestamp,
       payload: event,
+    });
+  }
+
+  /**
+   * 个人助理主动消息：广播给全部在线连接（未停留在 /assistant 也能置未读/通知）。
+   */
+  @OnEvent(ASSISTANT_PROACTIVE_MESSAGE_EVENT)
+  handleAssistantProactiveMessage(event: AssistantProactiveMessagePayload) {
+    this.broadcastToAllClients({
+      type: "assistant_proactive_message",
+      sessionId: event.sessionId || "assistant",
+      timestamp: event.createdAt || new Date().toISOString(),
+      payload: event as unknown as Record<string, any>,
     });
   }
 

@@ -840,7 +840,8 @@ const navItems = computed<SidebarNavItem[]>(() => [
   {
     key: 'assistant',
     label: t('ui.sidebar.navAssistant'),
-    icon: Person16Regular
+    icon: Person16Regular,
+    badge: sessionStore.getSidebarFlag(ASSISTANT_SESSION_ID, 'unread') ? 1 : undefined
   },
   {
     key: 'agents',
@@ -1564,6 +1565,8 @@ const handleNavClick = (tab: string) => {
   if (tab === 'chat') {
     router.replace({ name: 'Chat', params: { sessionId: NEW_SESSION_ID } })
   } else if (tab === 'assistant') {
+    sessionStore.setSidebarFlag(ASSISTANT_SESSION_ID, 'unread', false)
+    void apiService.markAssistantProactiveRead().catch(() => {})
     router.replace({ name: 'Assistant' })
   } else if (tab === 'agents') {
     router.replace({ name: 'Agents' })

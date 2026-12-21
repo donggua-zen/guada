@@ -1006,6 +1006,8 @@ async function loadAssistantSnapshot() {
     if (snapshot?.session) {
       sessionStore.setSession(snapshot.session)
     }
+    sessionStore.setSidebarFlag(ASSISTANT_SESSION_ID, 'unread', false)
+    void apiService.markAssistantProactiveRead().catch(() => {})
   } catch (err) {
     console.error('[ChatPage] 加载个人助理失败:', err)
     toast.error(t('assistant.channel.failed', { error: String(err) }))

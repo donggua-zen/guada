@@ -11,7 +11,7 @@
 
 import { computed, ref, type Ref } from "vue";
 import { useRouter, useRoute } from "vue-router";
-import { NEW_SESSION_ID } from "@/constants";
+import { ASSISTANT_SESSION_ID, NEW_SESSION_ID } from "@/constants";
 import { t } from "@/locales";
 import { useSessionStore } from "@/stores/session";
 import { useSessionGroupStore } from "@/stores/sessionGroup";
@@ -47,13 +47,21 @@ export function useSessionEvents() {
 
   function updateCurrentSessionId() {
     const sid = route.params.sessionId;
-    const next = Array.isArray(sid) ? sid[0] : sid;
+    const next =
+      route.name === "Assistant"
+        ? ASSISTANT_SESSION_ID
+        : Array.isArray(sid)
+          ? sid[0]
+          : sid;
 
     // 红点语义 = 一次性通知（阅后即焚）：进入会话即视为已读，不跟踪是否真的处理了
     // （用户可能刻意忽略待答卡，持续亮红点会与真正的未读事件混淆）。
     // 集中在此处理，覆盖侧边栏点击之外的编程式导航（通知跳转等），避免"已进入会话但 unread 残留"。
     if (next) {
       sessionStore.setSidebarFlag(next, "unread", false);
+      if (next === ASSISTANT_SESSION_ID) {
+        void apiService.markAssistantProactiveRead().catch(() => {});
+      }
     }
 
     currentSessionId.value = next;
@@ -209,6 +217,32 @@ export function useSessionEvents() {
     const sid = currentSessionId.value;
     if (!sid) return;
     sessionStore.setSidebarFlag(sid, "unread", false);
+    if (sid === ASSISTANT_SESSION_ID) {
+      void apiService.markAssistantProactiveRead().catch(() => {});
+    }
+  }
+
+  /** 启动/重连时从后端恢复个人助理主动消息未读与已读状态 */
+  async function syncAssistantProactiveUnread(): Promise<void> {
+    try {
+      const status = await apiService.fetchAssistantProactiveStatus();
+      const viewing =
+        route.name === "Assistant" && !windowInactive.value;
+      if (viewing) {
+        sessionStore.setSidebarFlag(ASSISTANT_SESSION_ID, "unread", false);
+        if (status.unreadCount > 0) {
+          void apiService.markAssistantProactiveRead().catch(() => {});
+        }
+      } else {
+        sessionStore.setSidebarFlag(
+          ASSISTANT_SESSION_ID,
+          "unread",
+          status.unreadCount > 0,
+        );
+      }
+    } catch {
+      // 状态恢复失败不阻塞启动/重连
+    }
   }
 
   function handleWindowFocus(): void {
@@ -251,6 +285,7 @@ export function useSessionEvents() {
       typeof document.hasFocus === "function" ? document.hasFocus() : true;
     // 路由变化时更新当前会话 ID
     updateCurrentSessionId();
+    void syncAssistantProactiveUnread();
     const stopRouteWatch = router.afterEach(() => updateCurrentSessionId());
     unsubscribers.push(stopRouteWatch);
 
@@ -329,6 +364,7 @@ export function useSessionEvents() {
       apiService.onConnected?.(() => {
         const firstConnect = !hasConnectedOnce;
         hasConnectedOnce = true;
+        void syncAssistantProactiveUnread();
         void apiService
           .fetchPendingAsks()
           .then((res) => {
@@ -490,6 +526,25 @@ export function useSessionEvents() {
           windowInactive.value
         ) {
           sessionStore.setSidebarFlag(sessionId, "unread", true);
+        }
+      }),
+    );
+
+    // === 个人助理主动消息 ===
+    unsubscribers.push(
+      apiService.onSessionEvent("assistant_proactive_message", (event) => {
+        const payload = event.payload as
+          | { triggerId?: string; message?: string; messageId?: string }
+          | undefined;
+        const viewingAssistant =
+          route.name === "Assistant" && !windowInactive.value;
+        if (viewingAssistant) {
+          sessionStore.setSidebarFlag(ASSISTANT_SESSION_ID, "unread", false);
+          void apiService
+            .markAssistantProactiveRead(payload?.messageId ?? null)
+            .catch(() => {});
+        } else {
+          sessionStore.setSidebarFlag(ASSISTANT_SESSION_ID, "unread", true);
         }
       }),
     );

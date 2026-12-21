@@ -34,7 +34,7 @@ const registeredHandlers = new Map<string, (event: any) => void>();
 // 捕获 (重)建连监听,供测试手动触发补拉
 const connectHandlers: Array<() => void> = [];
 // 可变路由参数 + 捕获 router.afterEach 回调,供测试模拟编程式导航
-const routeParams: { sessionId?: string } = { sessionId: "s1" };
+const routeParams: { sessionId?: string; name?: string } = { sessionId: "s1", name: "Chat" };
 const afterEachHandlers: Array<() => void> = [];
 
 vi.mock("@/services/ApiService", () => ({
@@ -69,6 +69,20 @@ vi.mock("@/services/ApiService", () => ({
       subscriberCount: 0,
       bufferedEventCount: 0,
     })),
+    fetchAssistantProactiveStatus: vi.fn(async () => ({
+      unreadCount: 0,
+      lastReadAt: null,
+      lastReadMessageId: null,
+      settings: {
+        enabled: true,
+        desktopNotifications: true,
+        channels: { wechat: false, feishu: false },
+      },
+    })),
+    markAssistantProactiveRead: vi.fn(async () => ({
+      success: true,
+      marked: 0,
+    })),
     chat: vi.fn(),
   },
 }));
@@ -92,7 +106,10 @@ vi.mock("vue-router", () => ({
     },
     replace: vi.fn(),
   }),
-  useRoute: () => ({ params: routeParams }),
+  useRoute: () => ({
+    get params() { return routeParams; },
+    get name() { return routeParams.name ?? "Chat"; },
+  }),
 }));
 
 import { useSessionEvents } from "./useSessionEvents";
@@ -160,6 +177,7 @@ describe("useSessionEvents 统一订阅器", () => {
     // 复用同一个 EventTarget 会累积监听器并触发 MaxListeners 警告。
     vi.stubGlobal("window", new EventTarget());
     routeParams.sessionId = "s1";
+    routeParams.name = "Chat";
     // 模块级 stale 标记跨测试共享：清掉，避免"已待重拉"跳过 resync 派发
     clearSessionHistoryStale("s1");
     clearSessionHistoryStale("s2");
@@ -184,6 +202,52 @@ describe("useSessionEvents 统一订阅器", () => {
   it("init 注册 stream_status_changed 唯一订阅", () => {
     useSessionEvents().init();
     expect(registeredHandlers.has("stream_status_changed")).toBe(true);
+    expect(registeredHandlers.has("assistant_proactive_message")).toBe(true);
+  });
+
+  it("assistant_proactive_message: 不在助理页时置未读，在助理页时标记已读", async () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+
+    emitSessionEvent("assistant_proactive_message", {
+      type: "assistant_proactive_message",
+      sessionId: "assistant",
+      payload: { triggerId: "apt_1", message: "hello" },
+    });
+    expect(store.getSidebarFlag("assistant", "unread")).toBe(true);
+
+    routeParams.name = "Assistant";
+    routeParams.sessionId = undefined;
+    for (const cb of afterEachHandlers) cb();
+    expect(store.getSidebarFlag("assistant", "unread")).toBe(false);
+    expect(vi.mocked(apiService.markAssistantProactiveRead)).toHaveBeenCalled();
+
+    emitSessionEvent("assistant_proactive_message", {
+      type: "assistant_proactive_message",
+      sessionId: "assistant",
+      payload: { triggerId: "apt_2", message: "world", messageId: "m2" },
+    });
+    expect(store.getSidebarFlag("assistant", "unread")).toBe(false);
+    expect(vi.mocked(apiService.markAssistantProactiveRead)).toHaveBeenLastCalledWith(
+      "m2",
+    );
+  });
+
+  it("启动时从后端恢复助手的未读状态", async () => {
+    vi.mocked(apiService.fetchAssistantProactiveStatus).mockResolvedValue({
+      unreadCount: 2,
+      lastReadAt: null,
+      lastReadMessageId: null,
+      settings: {
+        enabled: true,
+        desktopNotifications: true,
+        channels: { wechat: false, feishu: false },
+      },
+    });
+    useSessionEvents().init();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(useSessionStore().getSidebarFlag("assistant", "unread")).toBe(true);
   });
 
   it("streamBootId 变化(后端重启):清空残留待批状态(旧进程内存等待表已消失)", () => {

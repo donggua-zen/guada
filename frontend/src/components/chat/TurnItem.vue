@@ -211,7 +211,7 @@ import { useElapsedTicker } from '@/composables/useElapsedTicker';
 import { useTabStore } from '@/stores/tab';
 import { useLayoutStore } from '@/stores/layout';
 import { useImageViewerStore } from '@/stores/imageViewer';
-import { isHiddenBlock, isCoordinatorMessage } from '@/utils/messageUtils';
+import { isHiddenBlock, isCoordinatorMessage, isProactiveSilentText } from '@/utils/messageUtils';
 import { isJobNoticeSource, isInTurnJobNoticeBundle } from '@/utils/jobNotice';
 import { previewFile } from '@/utils/workspacePreview';
 import { planWorkFold } from '@/utils/workFold';
@@ -376,7 +376,7 @@ const assistantSpeechText = computed(() => {
     const text = (message.blocks ?? [])
       .filter(isBodyBlock)
       .map((block) => (typeof block.content === 'string' ? block.content : ''))
-      .filter(hasVisibleText)
+      .filter((t) => hasVisibleText(t) && !isProactiveSilentText(t))
       .join('\n\n');
     if (text.trim()) return text;
   }

@@ -36,7 +36,8 @@ export type SessionEventType =
   | "queues_snapshot"
   | "bot_status_changed"
   | "bot_changed"
-  | "scheduler_task_finished";
+  | "scheduler_task_finished"
+  | "assistant_proactive_message";
 
 export interface SessionEvent {
   type: SessionEventType;

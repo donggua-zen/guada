@@ -8,8 +8,24 @@ import {
   isPureSystemReminder,
   visibleBodyText,
   hasBodyText,
+  isProactiveSilentText,
 } from "./messageUtils";
 import type { MessageContent, MessageBundle } from "@/types/message";
+
+describe("isProactiveSilentText", () => {
+  it("识别默认安静标记并容忍空白/闭合标签，普通文本不命中", () => {
+    expect(
+      isProactiveSilentText('  <assistant_proactive decision="silent" /> \n'),
+    ).toBe(true);
+    expect(
+      isProactiveSilentText(
+        '<assistant_proactive decision="silent"></assistant_proactive>',
+      ),
+    ).toBe(true);
+    expect(isProactiveSilentText("Task finished")).toBe(false);
+    expect(isProactiveSilentText("")).toBe(false);
+  });
+});
 
 /**
  * 思考内容预览测试（步骤行/分组标题摘要文字）

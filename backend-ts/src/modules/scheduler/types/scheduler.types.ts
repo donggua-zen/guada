@@ -75,6 +75,11 @@ export interface ScheduledTask {
    */
   unattended?: boolean;
   /**
+   * 主动模式：目标为个人助理固定会话时，触发内容经主动消息管线包装，
+   * 由助理默认安静判断后决定是否通知用户；非 assistant 目标忽略。
+   */
+  proactive?: boolean;
+  /**
    * 已执行次数
    */
   executionCount?: number;

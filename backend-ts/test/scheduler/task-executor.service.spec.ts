@@ -1,4 +1,6 @@
 import { TaskExecutorService } from "../../src/modules/scheduler/task-executor.service";
+import { ASSISTANT_SESSION_ID } from "../../src/modules/personal-assistant/personal-assistant.constants";
+import { ASSISTANT_PROACTIVE_INTERCEPT_HOOK } from "../../src/modules/personal-assistant/proactive/assistant-proactive.types";
 
 /// <reference types="jest" />
 
@@ -22,6 +24,7 @@ async function flushAsync(times = 6): Promise<void> {
 describe("TaskExecutorService (scheduler 不注册 work)", () => {
   let service: TaskExecutorService;
   let chatRunner: any;
+  let eventBus: any;
   let storage: any;
   let logs: any[];
 
@@ -45,10 +48,16 @@ describe("TaskExecutorService (scheduler 不注册 work)", () => {
       getTaskById: jest.fn(async () => makeTask()),
       cleanupOldLogs: jest.fn(async () => undefined),
     };
+    eventBus = {
+      emit: jest.fn(),
+      serial: jest.fn(async (_event: string, _payload: any, fallback: () => any) =>
+        fallback(),
+      ),
+    };
     service = new TaskExecutorService(
       {} as any,
       chatRunner,
-      { emit: jest.fn() } as any,
+      eventBus,
       storage,
       {} as any,
       {} as any,
@@ -84,5 +93,53 @@ describe("TaskExecutorService (scheduler 不注册 work)", () => {
     await flushAsync();
 
     expect(logs[0].status).toBe("failed");
+  });
+
+  it("proactive assistant task routes through intercept hook instead of raw enqueue", async () => {
+    (service as any).prepareSession.mockResolvedValue({
+      sessionId: ASSISTANT_SESSION_ID,
+    });
+    eventBus.serial.mockImplementationOnce(async (_event: string, payload: any) => {
+      payload.callbacks.onComplete("completed");
+      return { handled: true };
+    });
+
+    await service.execute(
+      makeTask({ proactive: true, name: "assistant check" }),
+    );
+    await flushAsync();
+
+    expect(eventBus.serial).toHaveBeenCalledWith(
+      ASSISTANT_PROACTIVE_INTERCEPT_HOOK,
+      expect.objectContaining({
+        sessionId: ASSISTANT_SESSION_ID,
+        trigger: expect.objectContaining({
+          kind: "schedule",
+          sourceId: "task-1",
+          content: "summarize",
+        }),
+      }),
+      expect.any(Function),
+    );
+    expect(chatRunner.enqueueMessage).not.toHaveBeenCalled();
+    expect(logs[0].status).toBe("completed");
+    expect(storage.updateTask).toHaveBeenCalledWith(
+      "task-1",
+      expect.objectContaining({ lastRunAt: expect.any(String) }),
+    );
+  });
+
+  it("proactive task falls back to raw enqueue when hook does not handle", async () => {
+    (service as any).prepareSession.mockResolvedValue({
+      sessionId: ASSISTANT_SESSION_ID,
+    });
+    eventBus.serial.mockImplementationOnce(async (_e: string, _p: any, fb: any) =>
+      fb(),
+    );
+
+    await service.execute(makeTask({ proactive: true }));
+    await flushAsync();
+
+    expect(chatRunner.enqueueMessage).toHaveBeenCalledTimes(1);
   });
 });

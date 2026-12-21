@@ -8,6 +8,8 @@ import { DEFAULT_AGENT_ID } from "../agents/agent-file.mapper";
 import { ProviderFileStore } from '../llm-core/provider-file.store';
 import { ScheduledTask, ScheduledTaskLog } from "./types/scheduler.types";
 import { ID_PREFIXES, mintId } from "../../common/utils/id.util";
+import { ASSISTANT_SESSION_ID } from "../personal-assistant/personal-assistant.constants";
+import { ASSISTANT_PROACTIVE_INTERCEPT_HOOK } from "../personal-assistant/proactive/assistant-proactive.types";
 
 /**
  * 可重试的错误类型
@@ -194,6 +196,49 @@ export class TaskExecutorService {
     await this.storage.updateLog(log.id, { sessionId });
     log.sessionId = sessionId;
 
+    const callbacks = {
+      onEvent: () => {},
+      onComplete: (reason: string) => {
+        const ok = reason === "completed";
+        void this.finishLog(
+          task,
+          log,
+          ok ? "completed" : "failed",
+          ok ? null : `回合结束原因: ${reason}`,
+        );
+      },
+      onError: (err: any) => {
+        void this.finishLog(task, log, "failed", err?.message || "未知错误");
+      },
+    };
+
+    // 个人助理主动模式：交由 proactive 模块包装为隐藏触发回合并做安静判断；
+    // 钩子未接管（如主动消息关闭）时回退原有 scheduler 投递。
+    if (task.proactive === true && sessionId === ASSISTANT_SESSION_ID) {
+      const intercepted = await this.eventBus.serial<{ handled?: boolean } | undefined>(
+        ASSISTANT_PROACTIVE_INTERCEPT_HOOK,
+        {
+          sessionId,
+          trigger: {
+            kind: "schedule",
+            sourceId: task.id,
+            dedupeKey: `scheduler:${task.id}:${log.id}`,
+            title: task.name,
+            content: task.prompt,
+          },
+          callbacks,
+        },
+        () => undefined,
+      );
+      if (intercepted?.handled) {
+        this.logger.log(`任务已交由个人助理主动管线: ${task.name}`);
+        await this.storage.updateTask(task.id, {
+          lastRunAt: new Date().toISOString(),
+        });
+        return;
+      }
+    }
+
     // 投递到 ChatRunnerService 队列（S2：结构化入站消息统一载体，文本即 text 块）
     // 回合的真实终态由 callbacks.onComplete/onError 异步回填（startStream 不阻塞到流结束），
     // 此处不再提前标记 completed，避免"入队即成功"的假象。
@@ -206,21 +251,7 @@ export class TaskExecutorService {
         },
       ],
       source: { kind: "scheduler", schedulerId: task.id },
-      callbacks: {
-        onEvent: () => {},
-        onComplete: (reason: string) => {
-          const ok = reason === "completed";
-          void this.finishLog(
-            task,
-            log,
-            ok ? "completed" : "failed",
-            ok ? null : `回合结束原因: ${reason}`,
-          );
-        },
-        onError: (err: any) => {
-          void this.finishLog(task, log, "failed", err?.message || "未知错误");
-        },
-      },
+      callbacks,
     });
 
     this.logger.log(`任务已投递到消息队列: ${task.name}`);

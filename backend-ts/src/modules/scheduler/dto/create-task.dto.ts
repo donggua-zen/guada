@@ -67,6 +67,10 @@ export class CreateTaskDto {
   @IsOptional()
   unattended?: boolean;
 
+  @IsBoolean()
+  @IsOptional()
+  proactive?: boolean;
+
   @IsInt()
   @Min(0)
   @IsOptional()

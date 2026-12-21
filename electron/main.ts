@@ -2399,7 +2399,13 @@ function setupIpcHandlers() {
     "show-notification",
     (
       _,
-      payload: { title?: string; body?: string; sessionId?: string | null },
+      payload: {
+        title?: string;
+        body?: string;
+        sessionId?: string | null;
+        kind?: "scheduler" | "assistant";
+        messageId?: string | null;
+      },
     ) => {
       const title = payload?.title?.trim();
       if (!title) return false;
@@ -2426,6 +2432,8 @@ function setupIpcHandlers() {
             mainWindow.focus();
             mainWindow.webContents.send("notification-clicked", {
               sessionId: payload?.sessionId ?? null,
+              kind: payload?.kind ?? null,
+              messageId: payload?.messageId ?? null,
             });
           }
         });

@@ -81,6 +81,17 @@ export type QueueSource =
       senderId?: string;
       senderName?: string;
       [key: string]: any;
+    }
+  /**
+   * 个人助理主动触发：唯一 kind 避免不同触发被队列合并；
+   * hidden:true 让触发 prompt 只对模型可见，前端不展示。
+   */
+  | {
+      kind: `assistant_proactive:${string}`;
+      triggerId?: string;
+      triggerKind?: string;
+      hidden?: boolean;
+      [key: string]: any;
     };
 
 /**
@@ -93,6 +104,9 @@ export function toMessageSource(
   source: Record<string, any> | undefined,
 ): import("../../common/types/conversation.types").MessageSource | undefined {
   const kind = source?.kind as string | undefined;
+  if (kind?.startsWith("assistant_proactive:")) {
+    return { kind: "plugin", plugin: "assistant_proactive" };
+  }
   switch (kind) {
     case "sub_agent":
       return {
