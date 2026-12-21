@@ -52,56 +52,37 @@ GuaDa 是一个**本地优先**的开源 AI 工作站——它不只是聊天框
   <sub>以下截图来自 macOS 桌面客户端（1024×700 原生窗口）</sub>
 </p>
 
-<table align="center" width="100%">
-  <tr>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/02-chat-conversation.png" width="100%" alt="对话" />
-      <br />
-      <sub>对话 · 智能体能力与执行过程</sub>
-    </td>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/05-knowledge-base-detail.png" width="100%" alt="知识库" />
-      <br />
-      <sub>知识库 · 文档分块与原文预览</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/bots-conversation.png" width="100%" alt="机器人" />
-      <br />
-      <sub>机器人 · 多平台会话工作台</sub>
-    </td>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/10-plugin-market.png" width="100%" alt="插件市场" />
-      <br />
-      <sub>插件市场 · 官方与社区扩展</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/12-skillhub-market.png" width="100%" alt="SkillHub 技能市场" />
-      <br />
-      <sub>SkillHub 技能市场</sub>
-    </td>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/15-image-workbench.png" width="100%" alt="生图插件" />
-      <br />
-      <sub>生图插件 · 图片创作工作台</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/17-image-template-market.png" width="100%" alt="模板市场" />
-      <br />
-      <sub>生图插件 · 模板市场</sub>
-    </td>
-    <td align="center" width="50%" valign="top">
-      <img src="./images/screenshots/18-pet-market.png" width="100%" alt="宠物市场" />
-      <br />
-      <sub>宠物市场 · 桌宠形象</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="./images/screenshots/02-chat-conversation.png" width="48%" alt="对话" />
+  <img src="./images/screenshots/05-knowledge-base-detail.png" width="48%" alt="知识库" />
+</p>
+<p align="center">
+  <sub>对话 · 智能体能力与执行过程&nbsp;&nbsp;｜&nbsp;&nbsp;知识库 · 文档分块与原文预览</sub>
+</p>
+
+<p align="center">
+  <img src="./images/screenshots/bots-conversation.png" width="48%" alt="机器人" />
+  <img src="./images/screenshots/10-plugin-market.png" width="48%" alt="插件市场" />
+</p>
+<p align="center">
+  <sub>机器人 · 多平台会话工作台&nbsp;&nbsp;｜&nbsp;&nbsp;插件市场 · 官方与社区扩展</sub>
+</p>
+
+<p align="center">
+  <img src="./images/screenshots/12-skillhub-market.png" width="48%" alt="SkillHub 技能市场" />
+  <img src="./images/screenshots/15-image-workbench.png" width="48%" alt="生图插件" />
+</p>
+<p align="center">
+  <sub>SkillHub 技能市场&nbsp;&nbsp;｜&nbsp;&nbsp;生图插件 · 图片创作工作台</sub>
+</p>
+
+<p align="center">
+  <img src="./images/screenshots/17-image-template-market.png" width="48%" alt="生图插件" />
+  <img src="./images/screenshots/18-pet-market.png" width="48%" alt="宠物市场" />
+</p>
+<p align="center">
+  <sub>生图插件 · 模板市场&nbsp;&nbsp;｜&nbsp;&nbsp;宠物市场 · 桌宠形象</sub>
+</p>
 
 > 更多截图（对话首页、复杂任务执行、知识库列表、模型供应商、默认模型、机器人会话列表、插件 / Skills / MCP 已安装列表、MCP 市场、智能体、外观设置、深色主题等）见 [`images/screenshots/`](./images/screenshots)。
 
