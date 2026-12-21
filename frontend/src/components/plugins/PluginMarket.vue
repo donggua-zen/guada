@@ -185,6 +185,15 @@
                     />
                 </div>
 
+                <!-- 第三方插件强制提醒：不带绿盾（未核验）的才显示 -->
+                <GdAlert
+                    v-if="currentPlugin && !currentPlugin.verified"
+                    type="warning"
+                    show-icon
+                    :title="t('plugins.localTools.detail.thirdPartyTitle')"
+                    :description="t('plugins.localTools.detail.thirdPartyDesc')"
+                />
+
                 <div>
                     <div class="text-xs text-gray-500 dark:text-[#8b8d95] mb-1">{{ t('plugins.localTools.descLabel') }}</div>
                     <p class="text-sm text-gray-700 dark:text-[#d0d1d5] leading-relaxed whitespace-pre-wrap">{{ currentPlugin.description }}</p>
@@ -264,6 +273,7 @@ import GdTag from '@/components/ui/GdTag.vue'
 import GdCheckbox from '@/components/ui/GdCheckbox.vue'
 import GdDialog from '@/components/ui/GdDialog.vue'
 import GdSelect from '@/components/ui/GdSelect.vue'
+import GdAlert from '@/components/ui/GdAlert.vue'
 import CardAvatar from '@/components/ui/CardAvatar.vue'
 import PluginListRow from './PluginListRow.vue'
 import PluginInstallDialog from './PluginInstallDialog.vue'

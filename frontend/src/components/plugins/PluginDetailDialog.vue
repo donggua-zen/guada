@@ -33,6 +33,15 @@
     </template>
 
     <div class="space-y-4">
+      <!-- 第三方插件强制提醒：不依赖插件自身描述，由客户端统一给出（官方/已审核插件不显示） -->
+      <GdAlert
+        v-if="showThirdPartyNotice"
+        type="warning"
+        show-icon
+        :title="t('plugins.localTools.detail.thirdPartyTitle')"
+        :description="t('plugins.localTools.detail.thirdPartyDesc')"
+      />
+
       <!-- 描述 -->
       <p v-if="description" class="text-sm text-gray-700 dark:text-[#d0d1d5] leading-relaxed">{{ description }}</p>
 
@@ -595,10 +604,42 @@ async function load(pluginId: string) {
   }
 }
 
+/**
+ * 是否经过官网核验（绿盾）：仅第三方提醒用。
+ * null = 查询中/未知；true = 已核验（官方或已审核）；false = 未核验（第三方）。
+ */
+const marketVerified = ref<boolean | null>(null)
+let verifiedSeq = 0
+const isUserInstalled = computed(() => props.plugin?.source === 'user')
+
+async function lookupVerified(id: string) {
+  const seq = ++verifiedSeq
+  marketVerified.value = null
+  if (!id) return
+  try {
+    const detail = await apiService.fetchMarketDetail(id, getLocale() === 'en-US' ? 'en' : 'zh')
+    if (seq !== verifiedSeq) return
+    marketVerified.value = detail?.verified === true
+  } catch {
+    // 未上架市场（或离线）→ 视为未经核验
+    if (seq !== verifiedSeq) return
+    marketVerified.value = false
+  }
+}
+
+/** 第三方插件（用户自行安装、未通过官网核验）才显示强制提醒 */
+const showThirdPartyNotice = computed(
+  () => isUserInstalled.value && marketVerified.value === false,
+)
+
 watch(
   () => [props.visible, pluginId.value] as const,
   ([visible, id]) => {
-    if (visible && id) void load(id)
+    if (visible && id) {
+      void load(id)
+      if (isUserInstalled.value) void lookupVerified(id)
+      else marketVerified.value = null
+    }
   },
   { immediate: true },
 )

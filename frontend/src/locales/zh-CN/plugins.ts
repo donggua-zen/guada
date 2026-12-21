@@ -347,6 +347,8 @@ export default {
       loadFailed: '贡献信息加载失败，仅展示基础工具列表',
       disabledTag: '已停用',
       disabledHint: '插件已停用，以下贡献暂不生效',
+      thirdPartyTitle: '第三方插件',
+      thirdPartyDesc: '此插件由第三方开发，由 GuaDa 自动化程序收录，未经测试验证；使用前请自行审阅源码，风险自负。',
       agents: '智能体',
       skills: '技能',
       prompts: '提示词',

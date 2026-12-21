@@ -347,6 +347,8 @@ export default {
       loadFailed: 'Failed to load contributions; showing basic tools only',
       disabledTag: 'Disabled',
       disabledHint: 'Plugin is disabled; these contributions are not active',
+      thirdPartyTitle: 'Third-party plugin',
+      thirdPartyDesc: 'This plugin is developed by a third party and indexed automatically by GuaDa. It has not been tested or verified — review the source before use; use at your own risk.',
       agents: 'Agents',
       skills: 'Skills',
       prompts: 'Prompts',
