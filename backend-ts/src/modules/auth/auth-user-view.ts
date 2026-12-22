@@ -1,3 +1,4 @@
+import * as os from "os";
 import { UrlService } from "../../common/services/url.service";
 import type { AuthPrincipal } from "./providers/auth-provider.port";
 
@@ -14,6 +15,10 @@ export interface AuthUserView {
   /** 是否设了本地密码（只有托管密码的 provider 才可能为 true） */
   passwordSet: boolean;
   provider: string;
+  /** 运行后端的机器名（仅供已登录/登录成功的客户端展示，不放进匿名 health） */
+  hostname: string;
+  /** 后端运行平台（process.platform：win32 / darwin / linux …） */
+  platform: string;
 }
 
 export interface UserViewOptions {
@@ -44,5 +49,7 @@ export function toUserView(
     wallpaperUrl: rawWallpaper ? urlService.toResourceAbsoluteUrl(rawWallpaper) : null,
     passwordSet: options.passwordSet,
     provider: principal.provider,
+    hostname: os.hostname(),
+    platform: process.platform,
   };
 }

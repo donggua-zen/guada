@@ -125,13 +125,15 @@ describe("UserService", () => {
   });
 
   describe("getProfile", () => {
-    it("无头像/壁纸时对应字段为 null", () => {
+    it("无头像/壁纸时对应字段为 null，并带主机名/平台供移动端命名", () => {
       accountStore.account = { username: "u" };
 
       expect(service.getProfile(principalOf(accountStore))).toMatchObject({
         username: "u",
         avatarUrl: null,
         wallpaperUrl: null,
+        hostname: os.hostname(),
+        platform: process.platform,
       });
     });
 

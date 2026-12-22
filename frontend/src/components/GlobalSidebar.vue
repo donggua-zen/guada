@@ -6,7 +6,7 @@
       <TitlebarLeftPanel />
     </div>
     <!-- 导航菜单 -->
-    <div class="px-2 py-2 space-y-0.5">
+    <div ref="navMenuRef" class="px-2 py-2 space-y-0.5" @contextmenu.prevent="handleNavContextMenu">
       <div v-for="item in displayedNavItems" :key="item.key" @click="handleNavClick(item.key)"
         class="nav-item flex items-center gap-1.5 px-2 py-1.5 rounded-lg cursor-pointer transition-all duration-200 ease-in-out"
         :class="currentActiveTab === item.key
@@ -21,11 +21,12 @@
         </span>
       </div>
 
-      <!-- 更多：未直接显示的入口收在这里；也承载「自定义侧边栏」入口 -->
+      <!-- 更多：全部入口都直接显示时隐藏；未显示的入口收在这里 -->
       <div
+        v-if="moreNavItems.length > 0"
         ref="moreButtonRef"
         class="nav-item flex items-center gap-1.5 px-2 py-1.5 rounded-lg cursor-pointer transition-all duration-200 ease-in-out"
-        :class="isMoreActive || morePanelVisible
+        :class="isMoreActive || (morePanelVisible && !morePanelPosition)
           ? 'nav-item-active bg-(--gd-color-sidebar-bg-active) text-(--gd-color-sidebar-text-active)'
           : 'text-(--gd-color-text) hover:bg-(--gd-color-sidebar-bg-hover) hover:text-(--gd-color-sidebar-text-hover)'"
         role="button"
@@ -48,6 +49,7 @@
       v-model:show="morePanelVisible"
       v-model:mode="morePanelMode"
       :anchor-el="moreButtonRef"
+      :position="morePanelPosition"
       :items="resolvedSidebarNav.ordered"
       :more-items="moreNavItems"
       :prefs="sidebarNavStore.prefs"
@@ -55,6 +57,14 @@
       @select="handleNavClick"
       @hover-enter="cancelMoreHoverClose"
       @hover-leave="scheduleMoreHoverClose"
+    />
+
+    <ContextMenu
+      :visible="navContextMenu.visible"
+      :x="navContextMenu.x"
+      :y="navContextMenu.y"
+      :items="navContextMenuItems"
+      @close="closeNavContextMenu"
     />
 
     <!-- 分组模式切换：普通分组 / 按工作目录；右侧快捷操作默认隐藏，hover 本行时显示 -->
@@ -422,6 +432,7 @@ import { resolveSidebarNav } from '@/utils/sidebarNav'
 import { useFullscreen } from '../composables/useFullscreen'
 import { Avatar, ScrollContainer } from './ui'
 import GdViewSwitch from './ui/GdViewSwitch.vue'
+import ContextMenu, { type ContextMenuItem } from '@/components/ui/ContextMenu.vue'
 import SessionTitle from './SessionTitle.vue'
 import ThinkingStatus from './chat/ThinkingStatus.vue'
 import DropdownMenu from './ui/DropdownMenu.vue'
@@ -852,13 +863,51 @@ const isMoreActive = computed(() =>
 )
 
 // 「更多」弹层：more = 快捷入口列表；customize = 勾选/拖拽草稿
+const navMenuRef = ref<HTMLElement | null>(null)
 const moreButtonRef = ref<HTMLElement | null>(null)
 const morePanelVisible = ref(false)
 const morePanelMode = ref<'more' | 'customize'>('more')
+/** 通过右键菜单打开自定义面板时直接指定坐标（此时「更多」可能已隐藏） */
+const morePanelPosition = ref<{ left: number; top: number } | null>(null)
 /** 记录本次是 hover 打开的，避免随后点击「更多」把刚展开的菜单又关掉 */
 let moreOpenedByHover = false
 let moreHoverOpenTimer: number | null = null
 let moreHoverCloseTimer: number | null = null
+
+// 导航区右键菜单：全部入口直接显示时「更多」已隐藏，仍可从这里进入自定义
+const navContextMenu = ref({ visible: false, x: 0, y: 0 })
+const closeNavContextMenu = () => {
+  navContextMenu.value = { ...navContextMenu.value, visible: false }
+}
+
+const openSidebarCustomizeFromContextMenu = () => {
+  if (morePanelVisible.value && morePanelMode.value === 'customize') return
+  const top = navContextMenu.value.y
+  const navRect = navMenuRef.value?.getBoundingClientRect()
+  closeMorePanel()
+  morePanelPosition.value = {
+    left: (navRect?.right ?? 285) + 8,
+    top,
+  }
+  morePanelMode.value = 'customize'
+  morePanelVisible.value = true
+}
+
+const navContextMenuItems = computed<ContextMenuItem[]>(() => [
+  {
+    label: t('ui.sidebar.customizeSidebar'),
+    icon: SettingsIcon,
+    onClick: openSidebarCustomizeFromContextMenu,
+  },
+])
+
+const handleNavContextMenu = (event: MouseEvent) => {
+  event.preventDefault()
+  // 自定义面板打开时不打断当前草稿
+  if (morePanelVisible.value && morePanelMode.value === 'customize') return
+  closeMorePanel()
+  navContextMenu.value = { visible: true, x: event.clientX, y: event.clientY }
+}
 
 const cancelMoreHoverOpen = () => {
   if (moreHoverOpenTimer === null) return
@@ -894,6 +943,7 @@ const handleMoreMouseEnter = () => {
   moreHoverOpenTimer = window.setTimeout(() => {
     moreHoverOpenTimer = null
     if (morePanelVisible.value) return
+    morePanelPosition.value = null
     morePanelMode.value = 'more'
     morePanelVisible.value = true
     moreOpenedByHover = true
@@ -909,6 +959,7 @@ const closeMorePanel = () => {
   cancelMoreHoverTimers()
   moreOpenedByHover = false
   morePanelVisible.value = false
+  morePanelPosition.value = null
   morePanelMode.value = 'more'
 }
 
@@ -923,6 +974,7 @@ const toggleMorePanel = () => {
     return
   }
   moreOpenedByHover = false
+  morePanelPosition.value = null
   morePanelMode.value = 'more'
   morePanelVisible.value = true
 }
@@ -931,6 +983,7 @@ watch(morePanelVisible, (visible) => {
   if (!visible) {
     cancelMoreHoverTimers()
     moreOpenedByHover = false
+    morePanelPosition.value = null
   }
 })
 

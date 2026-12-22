@@ -1,3 +1,4 @@
+import * as os from "os";
 import { BadRequestException } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import { AuthService } from "../../src/modules/auth/auth.service";
@@ -126,6 +127,8 @@ describe("AuthService：只有跳转方式的 provider", () => {
       wallpaperUrl: null,
       passwordSet: false,
       provider: "oidc",
+      hostname: os.hostname(),
+      platform: process.platform,
     });
     // 控制器把 accessToken 写进会话 Cookie；这里验证裁决点能从 Cookie 认回同一主体
     const sessionToken = new SessionTokenService(

@@ -2,6 +2,7 @@
   <GdPopover
     :show="show"
     :anchor-el="anchorEl"
+    :position="position ?? null"
     :width="272"
     :max-height="420"
     align="start"
@@ -119,6 +120,8 @@ const props = defineProps<{
   show: boolean
   mode: 'more' | 'customize'
   anchorEl: HTMLElement | null
+  /** 右键菜单等无锚点入口直接指定展开位置（优先于 anchorEl） */
+  position?: { left: number; top: number } | null
   /** 全部可自定义入口（按已保存偏好排好序） */
   items: SidebarNavItem[]
   /** 未直接显示、收进「更多」的入口 */
