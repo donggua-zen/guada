@@ -138,6 +138,23 @@ function getCurrentTurn(sessionId: string): string | undefined {
 }
 
 /**
+ * 本地仍未闭合（进行中）的回合 id：与 streamIncremental.openTurns 同口径（state.isWorking）。
+ *
+ * 增量补拉（catchUpIncrementally / 重连 resync）的批次可能停在回合中段——
+ * 批次内没有 turn/finish，回合仍然开放；此时后续 live 帧（压缩结果卡等）要靠游标
+ * 归属回宿主回合，而进行中的回合不会再有 turn_start 重建游标，所以必须以这份
+ * 「数据现状」把游标补回去，而不是清空。
+ */
+function lastOpenTurnId(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+): string | undefined {
+  return (sessionStore.getTurns(sessionId) ?? [])
+    .filter((t) => t.state?.isWorking === true)
+    .slice(-1)[0]?.id;
+}
+
+/**
  * 按 toolCallId 定位包含该调用的 tool-call 块（跨回合扫描）。
  * 关联键是 provider 发出的 callId（一次调用唯一），不依赖 messageId——工具结果是独立消息。
  * 展示折叠：结果按 callId 挂回调用块，而非按消息 id。
@@ -1962,11 +1979,7 @@ export function applyEventsIncremental(
   try {
     // 游标播种优先级：调用方显式给出 > 本地唯一的未闭合回合（批次从回合中间开始）。
     // 不播种时 `assistant/message` 会因找不到当前回合被丢弃。
-    const startTurnId =
-      opts.startTurnId ??
-      (sessionStore.getTurns(sessionId) ?? []).filter(
-        (t) => t.state?.isWorking === true,
-      ).slice(-1)[0]?.id;
+    const startTurnId = opts.startTurnId ?? lastOpenTurnId(sessionStore, sessionId);
     currentTurnBySession.set(sessionId, startTurnId);
     // 同步进事件数组：load-more 会 re-fold 整个 eventLog，增量批不记账会被"折没"。
     // 按 seq 去重（水位保证本批 seq 均 > 已应用，但并发路径可能已追加过同一条）。
@@ -1989,8 +2002,12 @@ export function applyEventsIncremental(
       applyChunkToStore(sessionStore, sessionId, ev, "replay");
     }
   } finally {
-    // 批次结束不保留游标：后续 live 事件由 turn_start/turn_end 自行维护
-    currentTurnBySession.set(sessionId, undefined);
+    // 批次结束：游标只落到「仍未闭合的回合」。
+    // 批次可能停在回合中段（批内无 turn/finish）→ 回合仍开放，游标必须保留：
+    // 随后的 live 帧（compression_end 等事件卡）靠它归属回宿主回合；而进行中的回合
+    // 不会再收到 turn_start，无条件清空会让卡片退化成排在会话末尾的独立事件回合。
+    // 回合已收尾（turn_end 已复位 isWorking）或没有开放回合时，落回 undefined。
+    currentTurnBySession.set(sessionId, lastOpenTurnId(sessionStore, sessionId));
     span?.end({ events: events.length });
   }
 }

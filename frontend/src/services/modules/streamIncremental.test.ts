@@ -263,6 +263,79 @@ describe("applyEventsIncremental：就地修复现有树", () => {
     expect(turn.messages[0].blocks[0].content).toBe("补回");
   });
 
+  /**
+   * 回归：增量补拉停在回合中段（批内没有 turn/finish）后，游标不得被清空。
+   *
+   * 清空后后续 live 帧（compression_end → 压缩结果卡）找不到宿主回合，会走
+   * `turns.push({kind:'event'})` 变成排在会话末尾的独立事件回合（用户看到的效果：
+   * 胶囊掉到整个回合最下方、"收敛一下… · 132m 3s" 状态行之上）。进行中的回合
+   * 不会再收到 turn_start，游标一丢就只能靠切走再切回（foldEvents）才能纠正。
+   */
+  it("增量补拉停在回合中段：随后的 live 压缩结果卡仍落回宿主回合（不甩成末尾独立回合）", () => {
+    const store = createStore();
+    // 流式中的回合（live turn_start 到达过）
+    applyLiveChunk(store, "s1", { type: "turn_start", turnId: "t1" } as any);
+    // 增量补拉一批回合中段事件（批内无 turn/finish，用 startTurnId 播种）
+    applyEventsIncremental(
+      store,
+      "s1",
+      [assistantMessage("t1", "m1", 5, [{ type: "text", text: "补回" }])],
+      { startTurnId: "t1" },
+    );
+    // 之后 live 来一条压缩结果帧
+    applyLiveChunk(store, "s1", {
+      type: "compression_end",
+      tier: "micro",
+      seq: 9,
+      pruneEvents: 2,
+      thinkingStrippedCount: 3,
+      compacted: false,
+    } as any);
+
+    // 没有新建独立事件回合：树里仍只有那个回合
+    expect(store.state.turns).toHaveLength(1);
+    expect(store.state.turns[0].kind).toBe("turn");
+    // 卡片落在宿主回合内，且排在已有消息之后（原位）
+    const msgs = store.state.turns[0].messages as any[];
+    const cardIndex = msgs.findIndex((m) => m.metadata?.compressResult);
+    expect(cardIndex).toBeGreaterThan(msgs.findIndex((m) => m.messageId === "m1"));
+    expect(msgs[cardIndex].metadata.compressResult).toMatchObject({
+      tier: "micro",
+      pruneEvents: 2,
+      thinkingStrippedCount: 3,
+    });
+  });
+
+  it("增量批次以 turn/finish 收尾：游标清空，随后的 live 帧不再挂进已收尾回合", () => {
+    const store = createStore();
+    applyLiveChunk(store, "s1", { type: "turn_start", turnId: "t1" } as any);
+    applyEventsIncremental(
+      store,
+      "s1",
+      [
+        assistantMessage("t1", "m1", 5, [{ type: "text", text: "补回" }]),
+        turnFinish("t1", 6),
+      ],
+      { startTurnId: "t1" },
+    );
+    expect(store.state.turns[0].state.isWorking).toBe(false);
+
+    applyLiveChunk(store, "s1", {
+      type: "compression_end",
+      tier: "micro",
+      seq: 10,
+      pruneEvents: 1,
+      thinkingStrippedCount: 0,
+      compacted: false,
+    } as any);
+
+    // 已收尾回合不再接卡片（与改前一致）：卡片成为回合外的独立事件回合
+    expect(
+      (store.state.turns[0].messages as any[]).some((m) => m.metadata?.compressResult),
+    ).toBe(false);
+    expect(store.state.turns.some((t: any) => t.kind === "event")).toBe(true);
+  });
+
   it("走 replay 模式：不刷计划缓存、不清待答卡", () => {
     const store = createStore();
     store.state.pendingAsks = {
