@@ -150,7 +150,7 @@
                进程行点击开日志标签；子代理行点击开子代理标签，行尾同一套停止协议
                （subagent job 的 kill 协议与进程完全同构）。
                两类平铺在同一张列表里，不设分组小标题：身份块已经把类型区分得很清楚
-               （终端线条图标 vs 通用 Bot 图标），标题只会多一层视觉噪音。
+               （终端线条图标 vs 子代理专属头像），标题只会多一层视觉噪音。
                排序按「进程在前、子代理在后」，与胶囊里两段的顺序一致。 -->
           <section v-if="backgroundJobCount" class="csb-section">
             <header class="csb-sec-head">
@@ -192,11 +192,12 @@
                 </div>
               </div>
 
-              <!-- 子代理：统一通用图标 + 名称 + 已运行时长 + 停止 -->
+              <!-- 子代理：专属头像（与胶囊子代理段同款，只静态展示身份，不挂运行动画）
+                   + 名称 + 已运行时长 + 停止 -->
               <div v-for="s in subagentJobs" :key="s.id" v-tooltip:bottom="tip(s.label)" class="csb-task"
                 :class="{ 'csb-task--clickable': !!openSubAgent }" @click="handleOpenSubAgent(s)">
-                <span class="csb-task-badge">
-                  <Bot20Regular class="w-3.5 h-3.5" />
+                <span class="csb-task-badge csb-task-badge--subagent">
+                  <SubAgentFace />
                 </span>
                 <div class="csb-task-body">
                   <span class="csb-task-title">{{ s.label }}</span>
@@ -809,6 +810,12 @@ function handleActivateBrowser(windowId: string): void {
   height: 20px;
   flex: 0 0 auto;
   color: var(--gd-color-text-subtle);
+}
+/* 子代理身份块：头像的身份色变量由对话流侧 .subagent-block 下发，面板不在那个子树里，
+   这里补一份与胶囊子代理段相同的取值（跟随主题主色）。
+   面板里的头像只静态表达身份（不传 running → 不眨眼/不左右看），不跟胶囊抢运行态。 */
+.csb-task-badge--subagent {
+  --sa-identity-face: var(--gd-color-primary);
 }
 
 .csb-task-body {
