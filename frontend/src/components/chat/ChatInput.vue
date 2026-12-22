@@ -1679,6 +1679,8 @@ onMounted(() => {
       ),
       editable: !props.readonly,
       editorProps: {
+        // 关闭 Chromium 拼写检查：Electron 默认带 en-US 词典，会在 Openharmony/mipi 等技术词下划红色波浪线
+        attributes: { spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off' },
         handleKeyDown: (_view, event) => {
           // 弹窗打开时拦截键盘事件
           if (commandPickerVisible.value) {
