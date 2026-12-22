@@ -1583,7 +1583,13 @@ const loadCommands = async (trigger: 'slash' | 'mention') => {
   const local = trigger === 'slash' ? localSlashCommandItems() : [];
   try {
     const res = await apiService.fetchCommands(trigger, props.agentId || undefined);
-    commandsCache[trigger] = [...local, ...(res.items || [])];
+    const fetched = res.items || [];
+    commandsCache[trigger] = [
+      ...local,
+      ...(props.assistantMode && trigger === 'slash'
+        ? fetched.filter((item) => item.providerId !== 'skill')
+        : fetched),
+    ];
   } catch (error) {
     console.error('获取命令列表失败:', error);
     // 命令列表接口失败时仍保留本地命令（/compact 不依赖后端注册表）

@@ -9,6 +9,8 @@ import {
   isToolkitAllowedByRoleConfig,
 } from "../../plugins/utils/role-toolkit-filter";
 import { isVisibleToAgent } from "../../plugins/utils/agent-visibility";
+import { ASSISTANT_AGENT_ID } from "../../personal-assistant/personal-assistant.constants";
+import { isAssistantFixedSkillAllowed } from "../../personal-assistant/personal-assistant.fixed-policy";
 import {
   formatSkillLocationHeader,
   truncateSkillInstructions,
@@ -59,9 +61,12 @@ export class SkillPlugin extends PluginBase {
         // 只列当前智能体可用的技能：声明了 visibleTo 的智能体专属技能
         // 在别的智能体（或无 agentId 的上下文）里不出现，与 skill_learn 口径一致。
         const agentId = ctx?.agentId ?? null;
-        const skills = this.orchestrator
+        let skills = this.orchestrator
           .listSkills(true)
           .filter((s) => this.isSkillInScope(s, agentId));
+        if (agentId === ASSISTANT_AGENT_ID) {
+          skills = skills.filter((s) => isAssistantFixedSkillAllowed(s));
+        }
         return skills.map((s) => ({
           name: s.manifest?.name || s.id,
           description: s.manifest?.description || "",
@@ -76,6 +81,9 @@ export class SkillPlugin extends PluginBase {
         // 其技能不再内联）。有 ctx.roleCfg 时生效；缺失则 fail-open。
         const allSkills = this.orchestrator.listSkills(true).filter((s) => {
           if (!this.isSkillInScope(s, ctx?.agentId ?? null)) return false;
+          if (ctx?.agentId === ASSISTANT_AGENT_ID) {
+            return isAssistantFixedSkillAllowed(s);
+          }
           if (!this.orchestrator.isPluginSkillVisible(s)) return false;
           if (!s.toolkitId) return true;
           const provider = String(s.provider || "");
@@ -249,6 +257,31 @@ export class SkillPlugin extends PluginBase {
             return isVisibleToAgent(s.visibleTo, ownerPluginId, agentId);
           });
 
+          // 豆豆：只投放固定内置技能，不受用户 settings.skills 影响
+          if (agentId === ASSISTANT_AGENT_ID) {
+            const skills = scopedSkills.filter((s: any) =>
+              isAssistantFixedSkillAllowed(s),
+            );
+            if (skills.length > 0) {
+              const skillList = skills
+                .map((s) => `- ${s.manifest.name}: ${s.manifest.description}`)
+                .join("\n");
+              sections.push(
+                [
+                  "# Skills",
+                  "",
+                  "You have access to the following skills. Each skill has a name and description.",
+                  "When a user's request matches a skill's description, use the `skill_learn` tool to load the full",
+                  "SKILL.md file from its location to get complete instructions. Do not guess the skill's",
+                  "behavior — always read the file first.",
+                  "",
+                  "<available_skills>",
+                  skillList,
+                  "</available_skills>",
+                ].join("\n"),
+              );
+            }
+          } else {
           // 按智能体级偏好过滤
           const charSkillCfg = context?.session.getSettings?.("skills");
           let skills: any[];
@@ -284,6 +317,7 @@ export class SkillPlugin extends PluginBase {
                 "</available_skills>",
               ].join("\n"),
             );
+          }
           }
         }
 

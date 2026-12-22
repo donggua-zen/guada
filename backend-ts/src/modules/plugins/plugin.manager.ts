@@ -50,6 +50,12 @@ import type { WorkSource } from "../work/work.types";
 import { PluginHttpRegistry } from "./http/plugin-http.registry";
 import { PluginLlmService } from "./llm/plugin-llm.service";
 import { SpeechEngineRegistry } from "../speech/speech-engine.registry";
+import { ASSISTANT_AGENT_ID } from "../personal-assistant/personal-assistant.constants";
+import {
+  buildAssistantFixedRoleConfig,
+  filterAssistantFixedResolvedPlugins,
+  isAssistantFixedPluginAllowed,
+} from "../personal-assistant/personal-assistant.fixed-policy";
 
 // ──
 
@@ -742,25 +748,43 @@ export class PluginManager {
       visibilityAgentId !== undefined
         ? visibilityAgentId
         : (session?.agentId ?? null);
+    const isAssistantFixedAgent = agentId === ASSISTANT_AGENT_ID;
     // 全局层 → 智能体层：两个配置各自独立解析，互不耦合
     const stateMap = await this.resolveGlobalLayer();
-    this.applyRoleLayer(stateMap, roleCfg);
-    this.applyVisibilityLayer(stateMap, agentId);
-    this.applyLockedKitLayer(stateMap, agentId);
-    const kitAvailability = this.buildKitAvailability(stateMap, roleCfg);
+    let effectiveRoleCfg = roleCfg;
+    if (isAssistantFixedAgent) {
+      // 豆豆固定策略：宿主代码白名单压过全局启停/role/visibleTo/essential/self。
+      for (const [id, state] of stateMap) {
+        state.deniedToolkits.clear();
+        state.enabled = isAssistantFixedPluginAllowed(id);
+        state.effective = "default";
+      }
+      effectiveRoleCfg = buildAssistantFixedRoleConfig();
+    } else {
+      this.applyRoleLayer(stateMap, roleCfg);
+      this.applyVisibilityLayer(stateMap, agentId);
+      this.applyLockedKitLayer(stateMap, agentId);
+    }
+    const kitAvailability = this.buildKitAvailability(
+      stateMap,
+      effectiveRoleCfg,
+    );
 
-    const result: ResolvedPluginInfo[] = [];
+    let result: ResolvedPluginInfo[] = [];
     for (const [, state] of stateMap) {
       result.push(
         await this.buildPluginResult(
           state,
           skipHandler,
           session,
-          roleCfg,
+          effectiveRoleCfg,
           kitAvailability,
           agentId,
         ),
       );
+    }
+    if (isAssistantFixedAgent) {
+      result = filterAssistantFixedResolvedPlugins(result);
     }
     return result;
   }

@@ -149,6 +149,12 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
     jest.clearAllMocks();
   });
 
+  it('归入系统插件分类，使用豆豆机图标且用户不可关闭', () => {
+    const { plugin } = setup();
+    expect(plugin.manifest.category).toBe('system');
+    expect(plugin.manifest.icon).toBe('images/plugins/assistant_capabilities.svg');
+  });
+
   it('注册专属 kit：eager + 只对助理智能体可见', async () => {
     const { plugin, api, kitDef } = setup();
     await plugin.onLoad(api);

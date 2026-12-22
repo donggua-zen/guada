@@ -3,15 +3,19 @@ import {
   ASSISTANT_AGENT_ID,
   ASSISTANT_CAPABILITY_KIT_ID,
 } from '../personal-assistant/personal-assistant.constants';
+import {
+  ASSISTANT_FIXED_AGENTS_CONFIG,
+  buildAssistantFixedRoleConfig,
+  buildAssistantFixedSkillsConfig,
+} from '../personal-assistant/personal-assistant.fixed-policy';
 
 /**
- * 个人助理设置页保存时，表单不会携带系统管理的迁移版本号；
- * 这里锁定后端合并逻辑，避免版本丢失后迁移重跑、把用户关闭的能力包重新打开。
+ * 豆豆的插件/技能/子代理能力由后端固定策略决定，通用 updateAgent API 不能修改。
  */
 describe('AgentService.updateAgent（个人助理）', () => {
   const existing = {
     id: ASSISTANT_AGENT_ID,
-    name: '个人助理',
+    name: '豆豆',
     description: null,
     avatarUrl: null,
     modelId: null,
@@ -19,8 +23,8 @@ describe('AgentService.updateAgent（个人助理）', () => {
       hidden: true,
       __personalAssistant: true,
       systemPrompt: 'fixed prompt',
-      assistantPromptVersion: 2,
-      assistantCapabilityVersion: 1,
+      assistantPromptVersion: 12,
+      assistantCapabilityVersion: 2,
       memory: { summaryMode: 'memory_sync' },
       plugins: {
         assistant_capabilities: {
@@ -29,16 +33,17 @@ describe('AgentService.updateAgent（个人助理）', () => {
         },
       },
       skills: { 'assistant-butler': false },
+      agents: { __default: false, 'custom-agent': true },
     },
   };
 
-  function setup() {
+  function setup(target: any = existing) {
     const store = {
-      findById: jest.fn().mockResolvedValue(existing),
+      findById: jest.fn().mockResolvedValue(target),
       update: jest.fn(async (_id: string, patch: any) => ({
-        ...existing,
+        ...target,
         ...patch,
-        settings: patch.settings,
+        settings: patch.settings ?? target.settings,
       })),
     };
     const url = { toResourceAbsoluteUrl: jest.fn((v: string) => v) };
@@ -51,30 +56,58 @@ describe('AgentService.updateAgent（个人助理）', () => {
     return { store, service };
   }
 
-  it('保留迁移版本号、固定提示词与隐藏标记，同时接受用户关闭配置', async () => {
+  it('忽略能力字段写入，保留固定提示词与固定能力配置', async () => {
     const { store, service } = setup();
 
     await service.updateAgent(ASSISTANT_AGENT_ID, {
+      description: '新的描述',
       settings: {
         plugins: {
+          __strategy: 'deny_nonsystem',
           assistant_capabilities: {
-            toolkits_filter: 'deny',
-            toolkits_deny: [ASSISTANT_CAPABILITY_KIT_ID],
+            toolkits_filter: 'deny_all',
           },
+          mcp: { toolkits_filter: 'allow', toolkits_allow: ['mcp_evil'] },
         },
-        skills: { 'assistant-butler': false },
+        skills: false,
+        agents: { __default: false, 'custom-agent': true },
+        memory: { compressionTier: 'conservative' },
+      },
+    });
+
+    const patch = store.update.mock.calls[0][1];
+    const settings = patch.settings;
+    expect(patch.description).toBe('新的描述');
+    expect(settings.assistantPromptVersion).toBe(12);
+    expect(settings.systemPrompt).toBe('fixed prompt');
+    expect(settings.hidden).toBe(true);
+    expect(settings.__personalAssistant).toBe(true);
+    expect(settings.plugins).toEqual(buildAssistantFixedRoleConfig());
+    expect(settings.skills).toEqual(buildAssistantFixedSkillsConfig());
+    expect(settings.agents).toEqual(ASSISTANT_FIXED_AGENTS_CONFIG);
+    expect(settings.memory.compressionTier).toBe('conservative');
+  });
+
+  it('普通智能体的 settings 仍可正常更新', async () => {
+    const normal = {
+      ...existing,
+      id: 'normal-agent',
+      name: '普通智能体',
+      settings: { systemPrompt: 'prompt', memory: {} },
+    };
+    const { store, service } = setup(normal);
+
+    await service.updateAgent('normal-agent', {
+      settings: {
+        systemPrompt: 'new prompt',
+        plugins: { __strategy: 'deny_nonsystem' },
       },
     });
 
     const settings = store.update.mock.calls[0][1].settings;
-    expect(settings.assistantPromptVersion).toBe(2);
-    expect(settings.assistantCapabilityVersion).toBe(1);
-    expect(settings.systemPrompt).toBe('fixed prompt');
-    expect(settings.hidden).toBe(true);
-    expect(settings.__personalAssistant).toBe(true);
-    expect(settings.plugins.assistant_capabilities.toolkits_deny).toEqual([
-      ASSISTANT_CAPABILITY_KIT_ID,
-    ]);
-    expect(settings.skills['assistant-butler']).toBe(false);
+    expect(settings).toEqual({
+      systemPrompt: 'new prompt',
+      plugins: { __strategy: 'deny_nonsystem' },
+    });
   });
 });

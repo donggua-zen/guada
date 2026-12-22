@@ -28,9 +28,8 @@
           <div class="agent-tab-scroll h-full overflow-y-auto px-4 py-4">
             <div class="flex flex-col gap-3">
               <div class="rounded-xl border border-gray-200 dark:border-[#2e3035] bg-white dark:bg-[#232428] overflow-hidden">
-                <!-- 头像设置（个人助理固定豆豆机头像，暂不开放自定义入口） -->
-                <div v-if="props.variant !== 'assistant'"
-                  class="agent-setting-row px-4 py-3.5 flex items-center justify-between gap-4 border-b border-gray-100 dark:border-[#2e3035] w-full">
+                <!-- 头像设置 -->
+                <div class="agent-setting-row px-4 py-3.5 flex items-center justify-between gap-4 border-b border-gray-100 dark:border-[#2e3035] w-full">
                   <div class="flex flex-col gap-1 w-1/2">
                     <span class="text-base text-gray-900 dark:text-[#e8e9ed]">{{ t('agents.setting.avatarTitle') }} <span class="text-xs text-gray-400">{{ t('agents.setting.avatarOptional') }}</span></span>
                     <span class="text-xs text-gray-500 dark:text-[#8b8d95]">{{ t('agents.setting.avatarHint') }}</span>
@@ -49,7 +48,7 @@
                     <span class="text-xs text-gray-500 dark:text-[#8b8d95]">{{ t('agents.setting.titleHint') }}</span>
                   </div>
                   <div class="w-1/2 flex justify-end">
-                    <GdInput v-model="agentForm.name" :placeholder="t('agents.setting.titlePlaceholder')" class="w-full" :disabled="props.variant === 'assistant'" :error="!!errors.name" @blur="validateField('name')" />
+                    <GdInput v-model="agentForm.name" :placeholder="t('agents.setting.titlePlaceholder')" class="w-full" :error="!!errors.name" @blur="validateField('name')" />
                   </div>
                 </div>
                 <!-- 智能体描述 -->
@@ -75,14 +74,14 @@
                     </span>
                   </div>
                   <div class="w-1/2">
-                    <GdInput v-model="agentForm.id" :readonly="!props.isNew || props.variant === 'assistant'"
+                    <GdInput v-model="agentForm.id" :readonly="!props.isNew"
                       :placeholder="t('agents.setting.idPlaceholder')" class="w-full font-mono"  :error="!!errors.id" @blur="validateField('id')" />
                   </div>
                 </div>
               </div>
 
-              <!-- 模型选择：助理跟随输入框当前模型，设置页不暴露这一项 -->
-              <div v-if="props.variant !== 'assistant'" class="mt-3 rounded-xl border border-gray-200 dark:border-[#2e3035] bg-white dark:bg-[#232428] overflow-hidden">
+              <!-- 模型选择 -->
+              <div class="mt-3 rounded-xl border border-gray-200 dark:border-[#2e3035] bg-white dark:bg-[#232428] overflow-hidden">
                 <div class="flex flex-col gap-3">
                   <div class="agent-setting-row px-4 py-3.5 flex items-center justify-between gap-4 w-full">
                     <div class="flex flex-col gap-1 w-1/2">
@@ -495,14 +494,6 @@ const props = defineProps({
       lockedSkillIds: Set<string>
     } | null>,
     default: null
-  },
-  /**
-   * 助理变体：隐藏提示词页、锁定 id/名称。
-   * 个人助理的提示词由后端固定并按下发版本刷新，只能编辑技能/工具/模型等。
-   */
-  variant: {
-    type: String as PropType<'default' | 'assistant'>,
-    default: 'default'
   }
 })
 
@@ -543,9 +534,7 @@ const providers = ref<ModelProvider[]>([]);
 
 // 表单引用
 
-const tabsValue = ref(
-  props.variant === 'assistant' && props.tab === 'prompt' ? 'basic' : props.tab,
-)
+const tabsValue = ref(props.tab)
 
 // 初始表单数据对照（用于检测是否有未保存的变更）
 // 在 loadAllData 全部就绪后记录
@@ -577,9 +566,7 @@ const sidebarGroups = computed(() => [
     label: t('agents.setting.groupBasic'),
     items: [
       { label: t('agents.setting.navBasic'), path: 'basic', icon: Person16Regular },
-      ...(props.variant === 'assistant'
-        ? []
-        : [{ label: t('agents.setting.navPrompt'), path: 'prompt', icon: Chat16Regular }]),
+      { label: t('agents.setting.navPrompt'), path: 'prompt', icon: Chat16Regular },
     ]
   },
   {

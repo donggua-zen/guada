@@ -8,6 +8,7 @@ import { ChatRunnerService } from "../chat/chat-runner.service";
 import { UserInputQueueService } from "../chat/user-input-queue.service";
 import { EventBusService } from "../../common/events/event-bus.service";
 import { normalizeSandboxMode } from "../../common/services/sandbox-policy";
+import { ASSISTANT_AGENT_ID } from "../personal-assistant/personal-assistant.constants";
 import { UrlService } from "../../common/services/url.service";
 import { ISessionContext } from "../chat/session-context";
 import { HOOKS } from "../chat/types/hooks.contract";
@@ -554,6 +555,16 @@ export class SubAgentManager implements OnModuleInit {
   ): Promise<SubAgentResult> {
     const { parentContext } = params;
     const parentSessionId = parentContext.sessionId;
+    // 豆豆固定只能派生 generic 通用子代理，避免借命名智能体绕过固定工具/技能边界。
+    if (
+      parentContext.agentId === ASSISTANT_AGENT_ID &&
+      params.agentId &&
+      params.agentId !== "generic"
+    ) {
+      throw new Error(
+        `Agent "${params.agentId}" is not allowed for the personal assistant; only the generic sub-agent is available.`,
+      );
+    }
 
     // 从父会话上下文提取已合并的工具配置
     // PersistentSessionContext.mergeSettings() 已自动处理
@@ -1126,6 +1137,15 @@ export class SubAgentManager implements OnModuleInit {
   ): Promise<SubAgentResult> {
     const { parentContext } = params;
     const parentSessionId = parentContext.sessionId;
+    if (
+      parentContext.agentId === ASSISTANT_AGENT_ID &&
+      params.agentId &&
+      params.agentId !== "generic"
+    ) {
+      throw new Error(
+        `Agent "${params.agentId}" is not allowed for the personal assistant; only the generic sub-agent is available.`,
+      );
+    }
 
     // 继承策略与 spawn() 一致（PersistentSessionContext.mergeSettings 语义）
     const settings: Record<string, any> = {

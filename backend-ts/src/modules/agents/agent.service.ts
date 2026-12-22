@@ -17,6 +17,7 @@ import {
 } from "./agent-file.mapper";
 import { isPluginAgentId, PLUGIN_AGENT_ID_PREFIX } from "../plugins/registry/plugin-agent.registry";
 import { ASSISTANT_AGENT_ID } from "../personal-assistant/personal-assistant.constants";
+import { applyAssistantCapabilityDefaults } from "../personal-assistant/personal-assistant.capability-defaults";
 
 /**
  * 智能体/智能体服务（文件权威）
@@ -120,27 +121,34 @@ export class AgentService {
 
     const patch: Record<string, any> = {};
     const name = data.name ?? data.title;
-    // 个人助理是产品内置角色：提示词与名称固定，隐藏标记恒真；
-    // 其余设置（模型/技能/工具/MCP/子代理）仍由助理设置页正常编辑。
+    // 个人助理是产品内置角色：名称/提示词/能力全部由系统固定，
+    // API 只允许更新描述与模型等非能力元信息。
     const isAssistantAgent = agentId === ASSISTANT_AGENT_ID;
     if (!isAssistantAgent && name !== undefined) patch.name = this.readName({ name });
     if (data.description !== undefined) patch.description = data.description;
     if (data.modelId !== undefined) patch.modelId = data.modelId;
     if (data.settings !== undefined) {
-      patch.settings = isAssistantAgent
-        ? {
-            ...(existing.settings ?? {}),
-            ...(data.settings ?? {}),
-            systemPrompt: existing.settings?.systemPrompt,
-            // 版本号是迁移游标：设置页表单不携带它们，若在此丢失，
-            // 下一次 ensureAssistant 会重跑能力迁移，把用户手动关闭的能力包重新打开。
-            assistantPromptVersion: existing.settings?.assistantPromptVersion,
-            assistantCapabilityVersion:
-              existing.settings?.assistantCapabilityVersion,
-            hidden: true,
-            __personalAssistant: true,
-          }
-        : data.settings;
+      if (!isAssistantAgent) {
+        patch.settings = data.settings;
+      } else {
+        const incoming =
+          data.settings && typeof data.settings === "object" && !Array.isArray(data.settings)
+            ? data.settings
+            : {};
+        const base = { ...(existing.settings ?? {}) };
+        // 只接受非能力字段（如压缩档位 memory），其余 plugins/skills/agents/systemPrompt 一律忽略。
+        if ("memory" in incoming) base.memory = incoming.memory;
+        if ("assistantName" in incoming) base.assistantName = incoming.assistantName;
+        if ("assistantIdentity" in incoming) base.assistantIdentity = incoming.assistantIdentity;
+        const canonical = applyAssistantCapabilityDefaults(base).settings;
+        patch.settings = {
+          ...canonical,
+          systemPrompt: existing.settings?.systemPrompt,
+          assistantPromptVersion: existing.settings?.assistantPromptVersion,
+          hidden: true,
+          __personalAssistant: true,
+        };
+      }
     }
 
     const updated = await this.agentStore.update(agentId, patch);

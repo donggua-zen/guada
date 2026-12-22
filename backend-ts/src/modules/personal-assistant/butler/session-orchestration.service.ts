@@ -121,12 +121,19 @@ export class SessionOrchestrationService {
       );
     }
 
-    const agentId =
-      String(params.agentId ?? '').trim() || DEFAULT_AGENT_ID;
+    const requestedAgentId = String(params.agentId ?? '').trim();
+    const agentId = requestedAgentId || DEFAULT_AGENT_ID;
     if (agentId === ASSISTANT_AGENT_ID) {
       throw new ButlerError(
         'INVALID_ARGS',
         'The personal assistant agent is reserved for the fixed assistant session and cannot be delegated.',
+      );
+    }
+    // 豆豆固定能力边界：委派只允许内置默认智能体，不能用它拉起用户自定义智能体。
+    if (requestedAgentId && requestedAgentId !== DEFAULT_AGENT_ID) {
+      throw new ButlerError(
+        'INVALID_ARGS',
+        'Personal assistant delegation only supports the built-in default agent.',
       );
     }
     const agent = await this.agentStore.findById(agentId);

@@ -82,6 +82,13 @@ import type { SessionStoreFacade } from './session-store.facade';
 import { mintPlanModeEpoch } from '../../common/utils/plan-mode-epoch.util';
 import { normalizeSandboxMode } from '../../common/services/sandbox-policy';
 import { wrapSystemReminder } from '../../common/utils/system-reminder.util';
+import { ASSISTANT_AGENT_ID } from '../personal-assistant/personal-assistant.constants';
+import { ASSISTANT_SYSTEM_PROMPT } from '../personal-assistant/personal-assistant.prompt';
+import {
+  ASSISTANT_FIXED_AGENTS_CONFIG,
+  buildAssistantFixedRoleConfig,
+  buildAssistantFixedSkillsConfig,
+} from '../personal-assistant/personal-assistant.fixed-policy';
 import {
   pickBaselineUserMessage,
   resolveBindingBaseline,
@@ -1766,6 +1773,7 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
   private buildEffectiveSettings(): EffectiveSettings {
     const sessionSettings = this.session.settings || {};
     const agentSettings = this.session.agent?.settings || {};
+    const isAssistantAgent = this.agentId === ASSISTANT_AGENT_ID;
 
     const agentIsPluginOwned = Boolean(this.session.agent?.pluginId);
     // 子代理会话是父会话能力配置的快照：通用子代理会显式写入 systemPrompt/plugins/skills，
@@ -1774,13 +1782,24 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
     const pick = (sessionVal: any, agentVal: any) =>
       preferSession ? (sessionVal ?? agentVal) : agentVal;
 
-    const mergedTools = pick(sessionSettings.plugins, agentSettings.plugins);
-    const mergedSkills = pick(sessionSettings.skills, agentSettings.skills);
-    const mergedAgents = pick(sessionSettings.agents, agentSettings.agents);
+    // 豆豆：能力由宿主固定策略决定，忽略 session/agent 存储值（含历史脏数据/外部篡改）。
+    const mergedTools = isAssistantAgent
+      ? buildAssistantFixedRoleConfig()
+      : pick(sessionSettings.plugins, agentSettings.plugins);
+    const mergedSkills = isAssistantAgent
+      ? buildAssistantFixedSkillsConfig()
+      : pick(sessionSettings.skills, agentSettings.skills);
+    const mergedAgents = isAssistantAgent
+      ? { ...ASSISTANT_FIXED_AGENTS_CONFIG }
+      : pick(sessionSettings.agents, agentSettings.agents);
 
     let systemPrompt = preferSession
       ? sessionSettings.systemPrompt || agentSettings.systemPrompt || ''
       : agentSettings.systemPrompt || '';
+    // 主助理人格提示词也由代码固定；通用子代理保留自己的 SUB_AGENT_DEFAULT_PROMPT。
+    if (isAssistantAgent && this.sessionType !== 'sub_agent') {
+      systemPrompt = ASSISTANT_SYSTEM_PROMPT;
+    }
 
     const merged: EffectiveSettings = {
       systemPrompt,

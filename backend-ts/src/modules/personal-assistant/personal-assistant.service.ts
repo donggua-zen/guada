@@ -158,6 +158,18 @@ export class PersonalAssistantService {
       if (!session.workspacePath) patch.workspacePath = workspacePath;
       // 固定会话标题跟随产品名称（豆豆 / bean），老数据自愈
       if (session.title !== ASSISTANT_TITLE) patch.title = ASSISTANT_TITLE;
+      // 清理历史遗留的会话级能力字段，避免旧数据与固定策略不一致。
+      if (session.settings && typeof session.settings === 'object') {
+        const nextSettings = { ...session.settings };
+        let cleaned = false;
+        for (const key of ['plugins', 'skills', 'agents', 'systemPrompt']) {
+          if (key in nextSettings) {
+            delete nextSettings[key];
+            cleaned = true;
+          }
+        }
+        if (cleaned) patch.settings = nextSettings;
+      }
       if (Object.keys(patch).length > 0) {
         session = (await this.sessionStore.update(ASSISTANT_SESSION_ID, patch)) ?? session;
       }
@@ -209,7 +221,7 @@ export class PersonalAssistantService {
         `智能体 id「${ASSISTANT_AGENT_ID}」已被占用且不是个人助理，请移除该智能体后重试`,
       );
     }
-    // 能力包默认值只迁移一次；用户显式关闭（deny_nonsystem / deny_all / skills:false）时保持原样。
+    // 豆豆能力由宿主固定策略决定：每次 ensure 将持久化字段归一化为当前固定值。
     const capability = applyAssistantCapabilityDefaults(settings);
     const needsPromptRefresh =
       settings.systemPrompt !== ASSISTANT_SYSTEM_PROMPT ||

@@ -21,6 +21,8 @@ import { TokenizerService } from "../../common/utils/tokenizer.service";
 import { AskDeniedError } from "../../common/types/ask.types";
 import { getRetiredToolMessage } from "./retired-tools";
 import { isToolAllowedByPolicy } from "../../common/types/tool-policy";
+import { ASSISTANT_AGENT_ID } from "../personal-assistant/personal-assistant.constants";
+import { isAssistantFixedToolAllowed } from "../personal-assistant/personal-assistant.fixed-policy";
 
 /**
  * 工具执行器
@@ -278,6 +280,22 @@ export class ToolExecutor {
         }
       }
       throw new Error(`Tool ${fullToolName} is not available or disabled`);
+    }
+
+    // 豆豆固定能力兜底：即使调用方传入未过滤的 resolved 快照，也只允许白名单工具。
+    if (session.agentId === ASSISTANT_AGENT_ID) {
+      const owner = resolved.find(
+        (rp) =>
+          rp.enabledTools.includes(toolEntry) || rp.allTools.includes(toolEntry),
+      );
+      if (!owner || !isAssistantFixedToolAllowed(owner.plugin.id, toolEntry)) {
+        return {
+          toolCallId,
+          name: fullToolName,
+          content: `Tool "${fullToolName}" is not available to bean`,
+          isError: true,
+        };
+      }
     }
 
     // 工具范围锁定（影子轮次等瞬态机制）：仅允许锁定插件的工具

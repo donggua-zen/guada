@@ -12,6 +12,8 @@ import type {
   ToolHandlerDef,
 } from "../plugins/types/plugin.types";
 import { getRetiredToolkitMessage } from "./retired-tools";
+import { ASSISTANT_AGENT_ID } from "../personal-assistant/personal-assistant.constants";
+import { isAssistantFixedKitAllowed } from "../personal-assistant/personal-assistant.fixed-policy";
 
 /** lazy 工具包的技能条目（动态生成，不进入 SkillRegistry） */
 export interface ToolSkillEntry {
@@ -51,6 +53,12 @@ export class ToolkitCatalogService {
       if (!rp.enabled) continue;
       for (const tk of rp.enabledToolKits) {
         if (!tk.enabled || tk.loadMode !== "lazy") continue;
+        if (
+          session.agentId === ASSISTANT_AGENT_ID &&
+          !isAssistantFixedKitAllowed(rp.plugin.id, tk.id)
+        ) {
+          continue;
+        }
         entries.push({
           id: tk.id,
           name: tk.name || tk.id,
@@ -80,6 +88,12 @@ export class ToolkitCatalogService {
           (k.id === name || k.id === lowered || k.name === name),
       );
       if (kitInfo) {
+        if (
+          session.agentId === ASSISTANT_AGENT_ID &&
+          !isAssistantFixedKitAllowed(rp.plugin.id, kitInfo.id)
+        ) {
+          continue;
+        }
         return {
           id: kitInfo.id,
           name: kitInfo.name || kitInfo.id,

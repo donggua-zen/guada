@@ -15,6 +15,8 @@ import { PluginManager } from "../../plugins/plugin.manager";
 import { isVisibleToAgent } from "../../plugins/utils/agent-visibility";
 import { ToolkitCatalogService } from "../../tools/toolkit-catalog.service";
 import { normalizeWorkspaceKey } from "../../../common/utils/workspace-key.util";
+import { ASSISTANT_AGENT_ID } from "../../personal-assistant/personal-assistant.constants";
+import { isAssistantFixedSkillAllowed } from "../../personal-assistant/personal-assistant.fixed-policy";
 
 /**
  * Skill 匹配结果
@@ -72,6 +74,13 @@ export class SkillOrchestrator implements OnModuleInit, OnModuleDestroy {
     workspacePath?: string,
     session?: any,
   ): SkillDefinition[] {
+    // 豆豆：只保留宿主固定白名单内的内置技能，忽略工作区/全局技能及项目覆盖。
+    if (session?.agentId === ASSISTANT_AGENT_ID) {
+      return Array.from(this.registry.getAll().values()).filter((s) =>
+        isAssistantFixedSkillAllowed(s),
+      );
+    }
+
     // 先取全量再统一过滤：启用过滤必须发生在「项目级禁用」之后，
     // 否则被项目关掉的全局技能仍会留在会话清单里（enabled 已改成 false，
     // 但 filterEnabled 那一步早就执行完了）。
@@ -214,6 +223,26 @@ export class SkillOrchestrator implements OnModuleInit, OnModuleDestroy {
    * 或上下文尚未初始化。
    */
   isSkillVisibleInSession(skill: SkillDefinition, session?: any): boolean {
+    if (session?.agentId === ASSISTANT_AGENT_ID) {
+      if (!isAssistantFixedSkillAllowed(skill)) return false;
+      if (!skill.toolkitId) return true;
+      const resolved: any[] =
+        typeof session.getResolvedPlugins === "function"
+          ? session.getResolvedPlugins() || []
+          : [];
+      if (resolved.length === 0) return true;
+      const pluginId = skill.provider?.startsWith("plugin:")
+        ? skill.provider.slice("plugin:".length)
+        : "";
+      if (!pluginId) return true;
+      const rp = resolved.find((p) => p?.plugin?.id === pluginId);
+      if (!rp || !rp.enabled) return false;
+      const kit = (rp.enabledToolKits || []).find(
+        (k: any) => k?.id === skill.toolkitId,
+      );
+      return !!kit && kit.enabled !== false && kit.loadMode !== "none";
+    }
+
     if (!this.isPluginSkillVisible(skill)) return false;
     if (!skill.toolkitId) return true;
     if (!session) return true;
@@ -270,6 +299,9 @@ export class SkillOrchestrator implements OnModuleInit, OnModuleDestroy {
    * @param agentId 目标智能体 id；为空时退化为 `listManageableSkills`
    */
   listSkillsForAgent(agentId: string | null | undefined, filterEnabled = false): SkillDefinition[] {
+    if (agentId === ASSISTANT_AGENT_ID) {
+      return this.listSkills(filterEnabled, undefined, { agentId });
+    }
     const all = this.listSkills(filterEnabled);
     if (!agentId) return this.listManageableSkills(filterEnabled);
     return all.filter((s) => {
@@ -425,19 +457,25 @@ export class SkillOrchestrator implements OnModuleInit, OnModuleDestroy {
     session?: any,
   ): Promise<SkillLearnResult | null> {
     const id = name.toLowerCase();
+    const isAssistantFixed = session?.agentId === ASSISTANT_AGENT_ID;
 
     // 项目优先：同一 id 在项目 `.guada/skills` 里存在时，学习到的必须是项目版本，
     // 否则「清单显示项目技能、读出来却是全局同名版本」。目录不存在时 ensure 返回空，
     // 自然回落到全局注册表。
     let skill: SkillDefinition | undefined;
     const workspacePath: string | undefined = session?.workspacePath;
-    if (workspacePath) {
+    if (!isAssistantFixed && workspacePath) {
       const wsSkills = await this.ensureProjectSkills(workspacePath);
       skill = wsSkills.find((s) => s.id === id);
     }
     if (!skill) skill = this.registry.get(id);
 
     if (skill) {
+      if (isAssistantFixed) {
+        // 豆豆只能读取固定内置技能；忽略全局开关与用户/工作区覆盖。
+        if (!isAssistantFixedSkillAllowed(skill)) return null;
+        return this.loadRealSkill(skill);
+      }
       // 对齐工具：插件关闭（当前会话岗位/智能体配置下未启用）或所属能力包
       // 本会话不可用（智能体禁用/子代理会话等）→ 该技能等同于不存在
       if (!this.isSkillVisibleInSession(skill, session)) return null;

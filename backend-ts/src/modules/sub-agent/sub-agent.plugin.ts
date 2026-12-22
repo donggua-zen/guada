@@ -7,6 +7,7 @@ import { PluginContext, RolePluginConfig } from "../plugins/types/plugin.types";
 import { isToolkitAllowedByRoleConfig } from "../plugins/utils/role-toolkit-filter";
 import { AgentFileStore } from "../agents/agent-file.store";
 import { CommandContext } from "../commands/interfaces/command-provider.interface";
+import { ASSISTANT_AGENT_ID } from "../personal-assistant/personal-assistant.constants";
 import langZh from "./sub-agent.lang.zh.json";
 import langEn from "./sub-agent.lang.en.json";
 
@@ -50,6 +51,9 @@ export class SubAgentPlugin extends PluginBase {
    * 固定白名单模式：仅允许显式 true 的智能体（generic 始终允许）
    */
   private isAgentAllowed(agentId: string, ctx?: PluginContext): boolean {
+    if (ctx?.session?.agentId === ASSISTANT_AGENT_ID) {
+      return !agentId || agentId === "generic";
+    }
     if (!agentId || agentId === "generic") return true;
 
     const charAgentCfg = ctx?.session?.getSettings?.("agents");
@@ -319,6 +323,8 @@ Foreground (default) blocks until done and returns the result. Background mode r
       id: "agent",
       trigger: "mention",
       fetchItems: async (ctx?: CommandContext) => {
+        // 豆豆只允许固定 generic 子代理，不暴露命名智能体 mention。
+        if (ctx?.agentId === ASSISTANT_AGENT_ID) return [];
         const items = (await this.agentStore.listAgents()).slice(0, 200);
 
         // 排除当前会话自身的智能体
@@ -357,9 +363,12 @@ Foreground (default) blocks until done and returns the result. Background mode r
           label: c.name || c.id,
         }));
       },
-      parse: async (attrs) => {
+      parse: async (attrs, ctx) => {
         const agentId = attrs.name || "";
         if (!agentId) return undefined;
+        if (ctx?.agentId === ASSISTANT_AGENT_ID && agentId !== "generic") {
+          return undefined;
+        }
 
         const agent = await this.agentStore.findById(agentId);
         if (!agent) return undefined;

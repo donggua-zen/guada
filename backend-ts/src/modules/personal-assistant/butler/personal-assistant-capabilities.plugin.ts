@@ -273,7 +273,7 @@ function normalizeParams(value: unknown): Record<string, unknown> {
 /**
  * 个人助理「会话管家」专属能力包。
  *
- * - 插件内置、core 级默认启用，但 toolkit 只对 guada-personal-assistant 可见；
+ * - 系统插件（恒启用、不可禁用），toolkit 只对 guada-personal-assistant 可见；
  * - 单一 eager 工具 + kit skill，完整参数/限制按需 skill_learn，常驻上下文只多一行技能；
  * - 所有 action 只读，输出自控上限，exemptFromLargeResult 避免写 tools_output。
  */
@@ -287,7 +287,8 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
     description:
       '个人助理专属能力：会话管家、MCP 管理、智能体管理，以及独立的长期记忆。',
     version: '1.5.0',
-    category: 'core' as const,
+    category: 'system' as const,
+    icon: 'images/plugins/assistant_capabilities.svg',
   };
 
   constructor(

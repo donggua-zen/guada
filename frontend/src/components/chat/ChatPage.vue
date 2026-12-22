@@ -255,7 +255,6 @@
     <AssistantSettingsDialog
       v-if="assistantMode"
       v-model:show="assistantSettingsVisible"
-      @saved="handleAssistantAgentSaved"
     />
     <AssistantChannelDialog
       v-if="assistantMode"
@@ -1016,17 +1015,6 @@ async function loadAssistantSnapshot() {
   } catch (err) {
     console.error('[ChatPage] 加载个人助理失败:', err)
     toast.error(t('assistant.channel.failed', { error: String(err) }))
-  }
-}
-
-/** 助理设置保存后，把新的 agent 视图合并回当前会话（模型/技能立即生效） */
-function handleAssistantAgentSaved(agent: Agent) {
-  if (assistantSnapshot.value) {
-    assistantSnapshot.value = { ...assistantSnapshot.value, agent }
-  }
-  const current = sessionStore.getSession(ASSISTANT_SESSION_ID)
-  if (current) {
-    sessionStore.setSession({ ...current, agent, agentId: agent.id })
   }
 }
 

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 16 16" role="img" aria-label="豆豆机">
+  <title>豆豆机</title>
+  <rect x=".5" y="1.5" width="15" height="13" rx="3" fill="#FFF3DC" stroke="#19171D"/>
+  <rect x="2" y="3" width="12" height="8" rx="1.8" fill="#19171D"/>
+  <path fill="#63FF91" d="M5 4H7V7H5ZM9 4H11V7H9ZM5 8H7V9H9V8H11V9H10V10H6V9H5Z"/>
+  <path fill="#19171D" d="M3 12H7V13H3Z"/>
+  <circle cx="12" cy="12.5" r="1.25" fill="#14BF60"/>
+</svg>

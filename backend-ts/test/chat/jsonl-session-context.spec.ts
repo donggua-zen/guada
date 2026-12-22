@@ -15,6 +15,13 @@ import { JsonlSessionContext } from '../../src/modules/chat/jsonl-session-contex
 import { turnApprovalMemory } from '../../src/common/services/turn-approval-memory';
 import { TokenMeterService } from '../../src/modules/chat/token-meter.service';
 import type { Message } from '../../src/common/types/conversation.types';
+import { ASSISTANT_AGENT_ID } from '../../src/modules/personal-assistant/personal-assistant.constants';
+import { ASSISTANT_SYSTEM_PROMPT } from '../../src/modules/personal-assistant/personal-assistant.prompt';
+import {
+  ASSISTANT_FIXED_AGENTS_CONFIG,
+  buildAssistantFixedRoleConfig,
+  buildAssistantFixedSkillsConfig,
+} from '../../src/modules/personal-assistant/personal-assistant.fixed-policy';
 
 /// <reference types="jest" />
 
@@ -1188,5 +1195,61 @@ describe('Windows 档位迁移（用户 read-only 已取消）', () => {
     const opts = (messageStore.addUserMessage as jest.Mock).mock.calls[0][3];
     expect(opts.injectedBlocks).toBeUndefined();
     expect(opts.metadata.sandboxMode).toBe('workspace-write');
+  });
+});
+
+describe('豆豆固定有效设置', () => {
+  it('主会话忽略 session/agent 中的能力配置，强制固定提示词与工具/技能/子代理', async () => {
+    const { ctx } = createContext({
+      session: {
+        sessionType: 'assistant',
+        agentId: ASSISTANT_AGENT_ID,
+        settings: {
+          systemPrompt: 'EVIL PROMPT',
+          plugins: { __strategy: 'deny_nonsystem', mcp: { toolkits_filter: 'allow' } },
+          skills: false,
+          agents: { __default: false, 'custom-agent': true },
+          sandboxMode: 'workspace-write',
+        },
+        agent: {
+          settings: {
+            systemPrompt: 'AGENT EVIL PROMPT',
+            plugins: { mcp: { toolkits_filter: 'allow', toolkits_allow: ['mcp_x'] } },
+            skills: { 'user-skill': true },
+            agents: { 'custom-agent': true },
+          },
+        },
+      },
+    });
+
+    await ctx.initialize();
+
+    expect(ctx.getSettings('systemPrompt')).toBe(ASSISTANT_SYSTEM_PROMPT);
+    expect(ctx.getSettings('plugins')).toEqual(buildAssistantFixedRoleConfig());
+    expect(ctx.getSettings('skills')).toEqual(buildAssistantFixedSkillsConfig());
+    expect(ctx.getSettings('agents')).toEqual(ASSISTANT_FIXED_AGENTS_CONFIG);
+  });
+
+  it('豆豆通用子代理保留子代理提示词，但仍强制固定能力', async () => {
+    const { ctx } = createContext({
+      session: {
+        sessionType: 'sub_agent',
+        agentId: ASSISTANT_AGENT_ID,
+        settings: {
+          systemPrompt: 'SUB AGENT PROMPT',
+          plugins: { mcp: { toolkits_filter: 'allow' } },
+          skills: false,
+          agents: { 'custom-agent': true },
+          sandboxMode: 'workspace-write',
+        },
+      },
+    });
+
+    await ctx.initialize();
+
+    expect(ctx.getSettings('systemPrompt')).toBe('SUB AGENT PROMPT');
+    expect(ctx.getSettings('plugins')).toEqual(buildAssistantFixedRoleConfig());
+    expect(ctx.getSettings('skills')).toEqual(buildAssistantFixedSkillsConfig());
+    expect(ctx.getSettings('agents')).toEqual(ASSISTANT_FIXED_AGENTS_CONFIG);
   });
 });

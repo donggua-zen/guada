@@ -2,8 +2,7 @@
   <GdDialog
     v-model="visible"
     :close-on-click-modal="false"
-    size="xl"
-    :style="{ height: '72vh', maxWidth: '92vw' }"
+    size="md"
     destroy-on-close
     append-to-body
   >
@@ -14,8 +13,8 @@
       </div>
     </template>
 
-    <div class="h-full min-h-0 overflow-y-auto">
-      <div class="mb-4 rounded-xl border border-(--gd-color-border) p-4">
+    <div class="min-h-0 overflow-y-auto">
+      <div class="rounded-xl border border-(--gd-color-border) p-4">
         <div class="mb-1 text-sm font-medium">{{ t('assistant.proactive.title') }}</div>
         <div class="mb-3 text-xs text-gray-400">{{ t('assistant.proactive.description') }}</div>
         <label class="mb-2 flex items-center gap-2 text-sm">
@@ -40,14 +39,6 @@
           </div>
         </div>
       </div>
-      <AgentSettingPanel
-        ref="panelRef"
-        :data="agent"
-        :is-new="false"
-        :simple="false"
-        variant="assistant"
-        class="min-h-0"
-      />
     </div>
 
     <template #footer>
@@ -64,24 +55,18 @@ import { reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GdDialog from '@/components/ui/GdDialog.vue'
 import GdButton from '@/components/ui/GdButton.vue'
-import AgentSettingPanel from '@/components/agents/AgentSettingPanel.vue'
 import { apiService } from '@/services/ApiService'
 import { toast } from '@/components/ui/toastService'
-import { ASSISTANT_AGENT_ID } from '@/constants'
-import type { Agent } from '@/types/agent'
 import type { AssistantProactiveSettings } from '@/types/assistant'
 
 const props = defineProps<{ show?: boolean }>()
 const emit = defineEmits<{
   'update:show': [show: boolean]
-  saved: [agent: Agent]
 }>()
 
 const { t } = useI18n()
 const visible = ref(false)
-const agent = ref<Partial<Agent>>({})
 const saving = ref(false)
-const panelRef = ref<InstanceType<typeof AgentSettingPanel> | null>(null)
 const proactive = reactive<AssistantProactiveSettings>({
   enabled: true,
   desktopNotifications: true,
@@ -101,21 +86,13 @@ watch(visible, async (value) => {
     emit('update:show', false)
     return
   }
-  agent.value = {}
   try {
-    // 助理专用接口：不返回固定提示词正文
-    const [agentData, proactiveData] = await Promise.all([
-      apiService.fetchAssistantAgent(),
-      apiService.fetchAssistantProactiveSettings().catch(() => null),
-    ])
-    agent.value = agentData
-    if (proactiveData) {
-      proactive.enabled = proactiveData.enabled
-      proactive.desktopNotifications = proactiveData.desktopNotifications
-      proactive.channels = { ...proactiveData.channels }
-    }
+    const proactiveData = await apiService.fetchAssistantProactiveSettings()
+    proactive.enabled = proactiveData.enabled
+    proactive.desktopNotifications = proactiveData.desktopNotifications
+    proactive.channels = { ...proactiveData.channels }
   } catch (err) {
-    console.error('[AssistantSettingsDialog] 加载助理智能体失败:', err)
+    console.error('[AssistantSettingsDialog] 加载豆豆消息设置失败:', err)
     toast.error(t('assistant.channel.failed', { error: String(err) }))
   }
 })
@@ -125,24 +102,8 @@ function close() {
 }
 
 async function save() {
-  if (!panelRef.value) return
-  const valid = await panelRef.value.validate()
-  if (!valid) return
-
   saving.value = true
   try {
-    const data = panelRef.value.getFormData()
-    const { avatarFile, avatarUrl: _avatarUrl, ...agentData } = data
-    let updated = await apiService.updateAgent(ASSISTANT_AGENT_ID, agentData)
-    if (updated && avatarFile) {
-      const uploaded = await apiService.uploadAvatar(updated.id, avatarFile)
-      updated.avatarUrl = uploaded.url
-      panelRef.value.clearAvatarFile()
-    }
-    if (updated) {
-      agent.value = updated
-      emit('saved', updated)
-    }
     await apiService.updateAssistantProactiveSettings({
       enabled: proactive.enabled,
       desktopNotifications: proactive.desktopNotifications,
