@@ -15,6 +15,7 @@ import type {
   Message,
   ContentBlock,
   ReasoningReplayItem,
+  ResponsesMessagePhase,
 } from "../../../common/types/conversation.types";
 import { logPreview } from "../../../common/utils/log-preview.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
@@ -57,6 +58,19 @@ import {
   RemoteModel,
 } from "../types/provider.types";
 import { resolveEffectiveThinkingCompat } from "./openai.adapter";
+
+/** Responses assistant message item 的 phase 只接受协议定义的两个值 */
+function normalizeResponsesMessagePhase(
+  value: unknown,
+): ResponsesMessagePhase | undefined {
+  return value === "commentary" || value === "final_answer" ? value : undefined;
+}
+
+/** 从 Responses output/stream item 读取 message phase（非 message item 忽略） */
+function readResponsesMessagePhase(item: any): ResponsesMessagePhase | undefined {
+  if (!item || item.type !== "message") return undefined;
+  return normalizeResponsesMessagePhase(item.phase);
+}
 
 /**
  * 判断是否为“历史加密推理失效”类 400。
@@ -455,90 +469,90 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
         });
       }
 
-      const baseMessage: any = {
-        type: "message",
-        role: msg.role === "assistant" ? "assistant" : "user",
-      };
+      const isAssistant = msg.role === "assistant";
       // 文本 part 类型按角色区分：OpenAI 原生 Responses 只允许 assistant 用
       // output_text/refusal，用 input_text 会 400（Invalid value: 'input_text'）。
       // 单文本块时 content 会收敛为字符串、不触发该校验；多文本块（例如上游注入的
       // 前导空白块 + 真正文）必然走 parts 数组，因此必须按角色取类型。
-      const textPartType =
-        msg.role === "assistant" ? "output_text" : "input_text";
+      const textPartType = isAssistant ? "output_text" : "input_text";
 
       // 按 ContentBlock 块拆分 content
-      const contentParts: any[] = [];
-      for (const block of msg.content) {
-        if (block.type === "text") {
-          if (block.text) contentParts.push({ type: textPartType, text: block.text });
-        } else if (block.type === "image") {
-          // 统一助手解析字节（本地文件带 LRU 缓存），此处只做协议映射；
-          // 传整个附件对象：attachmentToPart 按 refType 分派物理路径。
-          const part = await attachmentToPart(
-            block.attachment,
-            block.attachment.mediaType,
-          );
-          if (part?.kind === "base64") {
-            contentParts.push({
-              type: "input_image",
-              image_url: `data:${part.mimeType};base64,${part.base64}`,
-              detail: "auto",
-            });
-          } else if (part?.kind === "url") {
-            contentParts.push({
-              type: "input_image",
-              image_url: part.url,
-              detail: "auto",
-            });
-          }
-        } else if (block.type === "file") {
-          // PDF 走 Responses 原生 input_file；audio 走 input_audio（内联 audio_url，
-          // 官方文档支持 wav/mp3/m4a/webm/ogg；远程 URL 回退文本）。
-          // video 理解走 video_read 工具，不走直接 content part，L1 已投影为文本。
-          const attachment = block.attachment;
-          const kind = mediaKindOfAttachment(attachment);
-          if (kind === "pdf" && modelCapabilities?.supportsPdfInput) {
-            const part = await attachmentToPart(attachment, attachment.mediaType);
+      const buildContentParts = async (
+        blocks: ContentBlock[],
+      ): Promise<any[]> => {
+        const contentParts: any[] = [];
+        for (const block of blocks) {
+          if (block.type === "text") {
+            if (block.text) contentParts.push({ type: textPartType, text: block.text });
+          } else if (block.type === "image") {
+            // 统一助手解析字节（本地文件带 LRU 缓存），此处只做协议映射；
+            // 传整个附件对象：attachmentToPart 按 refType 分派物理路径。
+            const part = await attachmentToPart(
+              block.attachment,
+              block.attachment.mediaType,
+            );
             if (part?.kind === "base64") {
               contentParts.push({
-                type: "input_file",
-                filename: attachment.name ?? "document.pdf",
-                file_data: `data:${part.mimeType};base64,${part.base64}`,
+                type: "input_image",
+                image_url: `data:${part.mimeType};base64,${part.base64}`,
+                detail: "auto",
               });
-              continue;
-            }
-          }
-          if (kind === "audio" && modelCapabilities?.supportsAudioInput) {
-            const part = await attachmentToPart(attachment, attachment.mediaType);
-            const audioMime =
-              part?.kind === "base64"
-                ? this.resolveResponsesAudioMime(part.mimeType)
-                : null;
-            if (part?.kind === "base64" && audioMime) {
+            } else if (part?.kind === "url") {
               contentParts.push({
-                type: "input_audio",
-                audio_url: `data:${audioMime};base64,${part.base64}`,
+                type: "input_image",
+                image_url: part.url,
+                detail: "auto",
               });
-              continue;
             }
+          } else if (block.type === "file") {
+            // PDF 走 Responses 原生 input_file；audio 走 input_audio（内联 audio_url，
+            // 官方文档支持 wav/mp3/m4a/webm/ogg；远程 URL 回退文本）。
+            // video 理解走 video_read 工具，不走直接 content part，L1 已投影为文本。
+            const attachment = block.attachment;
+            const kind = mediaKindOfAttachment(attachment);
+            if (kind === "pdf" && modelCapabilities?.supportsPdfInput) {
+              const part = await attachmentToPart(attachment, attachment.mediaType);
+              if (part?.kind === "base64") {
+                contentParts.push({
+                  type: "input_file",
+                  filename: attachment.name ?? "document.pdf",
+                  file_data: `data:${part.mimeType};base64,${part.base64}`,
+                });
+                continue;
+              }
+            }
+            if (kind === "audio" && modelCapabilities?.supportsAudioInput) {
+              const part = await attachmentToPart(attachment, attachment.mediaType);
+              const audioMime =
+                part?.kind === "base64"
+                  ? this.resolveResponsesAudioMime(part.mimeType)
+                  : null;
+              if (part?.kind === "base64" && audioMime) {
+                contentParts.push({
+                  type: "input_audio",
+                  audio_url: `data:${audioMime};base64,${part.base64}`,
+                });
+                continue;
+              }
+            }
+            // 文件引用投影成文本 part，与普通文本同角色处理——assistant 消息里出现
+            // input_text 一样会被原生 Responses 拒绝。
+            contentParts.push({
+              type: textPartType,
+              text: fileBlockToText(attachment),
+            });
           }
-          // 文件引用投影成文本 part，与普通文本同角色处理——assistant 消息里出现
-          // input_text 一样会被原生 Responses 拒绝。
-          contentParts.push({
-            type: textPartType,
-            text: fileBlockToText(attachment),
-          });
         }
-      }
+        return contentParts;
+      };
       // 收敛判断按本角色实际使用的 part 类型：assistant 的文本 part 是 output_text，
       // 仍写死 input_text 会让 assistant 单文本块从字符串退化成单元素数组。
-      if (contentParts.length === 1 && contentParts[0].type === textPartType) {
-        baseMessage.content = contentParts[0].text;
-      } else if (contentParts.length > 0) {
-        baseMessage.content = contentParts;
-      } else {
-        baseMessage.content = "";
-      }
+      const collapseContent = (contentParts: any[]): string | any[] => {
+        if (contentParts.length === 1 && contentParts[0].type === textPartType) {
+          return contentParts[0].text;
+        }
+        return contentParts.length > 0 ? contentParts : "";
+      };
 
       // tool-call 块 → function_call items
       const toolCalls = msg.content.filter(
@@ -546,13 +560,68 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
           b.type === "tool-call",
       );
 
-      // 跳过空内容且无工具调用的消息
-      if (baseMessage.content === "" && toolCalls.length === 0) {
-        continue;
-      }
+      // Responses 的 phase 属于单个 assistant message item；带 phase 的历史文本
+      // 按 phase 分组生成独立 message item，避免把 commentary 和 final_answer
+      // 合并成同一条输入消息。无 phase 的旧数据保持原有单 message item 形态。
+      const hasPhasedText =
+        isAssistant &&
+        msg.content.some(
+          (block) =>
+            block.type === "text" &&
+            block.text.length > 0 &&
+            normalizeResponsesMessagePhase(block.phase) !== undefined,
+        );
 
-      if (baseMessage.content !== "" || toolCalls.length === 0) {
-        items.push(baseMessage);
+      if (hasPhasedText) {
+        type PhaseGroup = {
+          phase?: ResponsesMessagePhase;
+          blocks: ContentBlock[];
+        };
+        const groups: PhaseGroup[] = [];
+        let currentGroup: PhaseGroup | undefined;
+        for (const block of msg.content) {
+          if (block.type === "text") {
+            if (!block.text) continue;
+            const phase = normalizeResponsesMessagePhase(block.phase);
+            if (!currentGroup || currentGroup.phase !== phase) {
+              currentGroup = { phase, blocks: [] };
+              groups.push(currentGroup);
+            }
+            currentGroup.blocks.push(block);
+          } else if (block.type === "image" || block.type === "file") {
+            // 非文本媒体跟随当前分组；没有当前分组时进入无 phase 组。
+            if (!currentGroup) {
+              currentGroup = { blocks: [] };
+              groups.push(currentGroup);
+            }
+            currentGroup.blocks.push(block);
+          }
+        }
+        for (const group of groups) {
+          const content = collapseContent(await buildContentParts(group.blocks));
+          if (content === "") continue;
+          items.push({
+            type: "message",
+            role: "assistant",
+            content,
+            ...(group.phase ? { phase: group.phase } : {}),
+          });
+        }
+      } else {
+        const baseMessage: any = {
+          type: "message",
+          role: isAssistant ? "assistant" : "user",
+        };
+        baseMessage.content = collapseContent(await buildContentParts(msg.content));
+
+        // 跳过空内容且无工具调用的消息
+        if (baseMessage.content === "" && toolCalls.length === 0) {
+          continue;
+        }
+
+        if (baseMessage.content !== "" || toolCalls.length === 0) {
+          items.push(baseMessage);
+        }
       }
 
       for (const tc of toolCalls) {
@@ -861,6 +930,38 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
               },
         );
 
+    /**
+     * Responses assistant message item 的 phase：按 item_id / output_index 记录。
+     * phase 属于 message item，不属于 output_text.delta；added 是主来源，
+     * done/completed 用于回填只在这些事件里给 phase 的兼容上游。
+     */
+    const messagePhaseByItemId = new Map<string, ResponsesMessagePhase>();
+    const messagePhaseByOutputIndex = new Map<number, ResponsesMessagePhase>();
+    const captureMessagePhase = (item: any, outputIndex?: number): void => {
+      const phase = readResponsesMessagePhase(item);
+      if (!phase) return;
+      const itemId =
+        typeof item?.id === "string" && item.id ? item.id : undefined;
+      if (itemId) messagePhaseByItemId.set(itemId, phase);
+      if (typeof outputIndex === "number") {
+        messagePhaseByOutputIndex.set(outputIndex, phase);
+      }
+      tracker.setTextPhase(itemId, phase);
+    };
+    const resolveMessagePhase = (
+      itemId?: unknown,
+      outputIndex?: unknown,
+    ): ResponsesMessagePhase | undefined => {
+      if (typeof itemId === "string") {
+        const phase = messagePhaseByItemId.get(itemId);
+        if (phase) return phase;
+      }
+      if (typeof outputIndex === "number") {
+        return messagePhaseByOutputIndex.get(outputIndex);
+      }
+      return undefined;
+    };
+
     // 每工具一条 lane。并发 function_call 不能共用一个“当前工具”指针：
     // output_index 是 Responses 流里 added/done/delta 都稳定携带的关联键
     //（@ai-sdk/openai 亦以 output_index 建 ongoingToolCalls 表）；item.id/call_id 作别名。
@@ -1147,7 +1248,13 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
           // item_id 区分上游的多个 message item：GPT6 会先发一个只含空格的
           // message（占位/前导），随后才是 reasoning 与真正文。按 item_id 分道
           // 后，空格块不会占住正文块（见 block-lifecycle.util 的说明）。
-          for (const c of tracker.textDelta(event.delta, event.item_id)) yield c;
+          for (const c of tracker.textDelta(
+            event.delta,
+            event.item_id,
+            resolveMessagePhase(event.item_id, event.output_index),
+          )) {
+            yield c;
+          }
           continue;
 
         case "response.output_text.done":
@@ -1170,6 +1277,7 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
         }
 
         case "response.output_item.added":
+          captureMessagePhase(event.item, event.output_index);
           captureReasoningItem(event.item);
           for (const c of handleAdded(event.item, event.output_index)) yield c;
           continue;
@@ -1191,6 +1299,10 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
           continue;
 
         case "response.output_item.done":
+          if (event.item?.type === "message") {
+            captureMessagePhase(event.item, event.output_index);
+            continue;
+          }
           if (event.item?.type === "reasoning") {
             captureReasoningItem(event.item);
             continue;
@@ -1212,9 +1324,13 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
         case "response.incomplete": {
           sawTerminal = true;
           // completed 的 output[] 通常是加密 reasoning 的唯一完整来源
-          for (const item of event.response?.output ?? []) {
+          (Array.isArray(event.response?.output)
+            ? event.response.output
+            : []
+          ).forEach((item: any, outputIndex: number) => {
+            captureMessagePhase(item, outputIndex);
             captureReasoningItem(item);
-          }
+          });
           for (const c of handleOutputArray(event.response?.output)) yield c;
           const incompleteReason = event.response?.incomplete_details?.reason;
           // 输出上限的统一语义是 length；model_context_window_exceeded 属于
@@ -1238,6 +1354,12 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
 
         case "response.failed": {
           sawTerminal = true;
+          (Array.isArray(event.response?.output)
+            ? event.response.output
+            : []
+          ).forEach((item: any, outputIndex: number) => {
+            captureMessagePhase(item, outputIndex);
+          });
           for (const c of handleOutputArray(event.response?.output)) yield c;
           // OpenAI Responses 把错误放在 response.error 下；部分兼容网关也放
           // 顶层 error。两处都读，避免再次出现 "Response failed: undefined"。
@@ -1450,11 +1572,16 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     for (const output of outputs) {
       if (output.type === "message") {
         const content = output.content?.[0];
+        const phase = readResponsesMessagePhase(output);
         if (content?.type === "output_text") {
           yield {
             type: "block_end",
             index: index++,
-            block: { type: "text", text: content.text },
+            block: {
+              type: "text",
+              text: content.text,
+              ...(phase ? { phase } : {}),
+            },
           };
         }
       } else if (output.type === "function_call") {

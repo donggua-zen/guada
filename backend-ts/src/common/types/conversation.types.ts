@@ -81,6 +81,9 @@ export interface BlockTiming {
   finishedAt?: number;
 }
 
+/** OpenAI Responses assistant message item 的 phase */
+export type ResponsesMessagePhase = 'commentary' | 'final_answer';
+
 /** 纯文本块 */
 export interface TextBlock {
   type: 'text';
@@ -89,6 +92,9 @@ export interface TextBlock {
   /** 块级注入标记（请求视图保留文本、wire 不携带；前端不渲染不重建）：
    *  'system' = 系统注入文案（如 sandbox 模式切换提示，<system_reminder> 包裹） */
   origin?: 'system';
+  /** OpenAI Responses assistant message item 的 phase（回放元数据，UI 忽略）：
+   *  'commentary' = 中间过程更新；'final_answer' = 最终回答。缺省时不回传。 */
+  phase?: ResponsesMessagePhase;
 }
 
 /** KB 引用块（结构化引用，随用户消息落库）：LLM 侧由 L1 管线投影为清单文本

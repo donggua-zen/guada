@@ -136,6 +136,31 @@ describe("user/message 结构化 source 落盘", () => {
     expect(node.source).toEqual({ kind: "user" });
   });
 
+  it("assistant/message TextBlock.phase 随事件落盘并经 replayer 原样保留", async () => {
+    const sid = "src-assistant-phase";
+    const backend = await freshBackend(sid);
+    const store = new JsonlMessageService(backend);
+    const assistant = {
+      ...assistantMsg("a_phase"),
+      content: [
+        { type: "text", text: "过程更新", phase: "commentary" },
+        { type: "text", text: "最终回答", phase: "final_answer" },
+        { type: "text", text: "无 phase" },
+      ],
+    };
+
+    await store.beginTurn(sid);
+    await store.appendMessages(sid, [assistant]);
+
+    const events = await store.getAllEvents(sid);
+    const ev = events.find((e) => e.type === "assistant/message")!;
+    expect((ev.data as any).content).toEqual(assistant.content);
+
+    const state = replay(events);
+    const node = state.messages.find((m) => m.id === "a_phase")!;
+    expect(node.content).toEqual(assistant.content);
+  });
+
   it("tool/result 与 assistant/message 分支 shape 不变（未被 source 改动波及）", async () => {
     const sid = "src-other-branches";
     const backend = await freshBackend(sid);

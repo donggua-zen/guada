@@ -20,7 +20,10 @@
  * 注意：参数修复不在本层做——BlockAssembler 是唯一的组装/修复权威。
  */
 
-import type { ContentBlock } from "../../../common/types/conversation.types";
+import type {
+  ContentBlock,
+  ResponsesMessagePhase,
+} from "../../../common/types/conversation.types";
 import type { StreamChunk } from "../../../common/types/stream-chunk.types";
 
 /** 通道中间态 */
@@ -32,6 +35,10 @@ interface OpenLane {
    */
   index?: number;
   text?: string;
+  /** 文本通道对应的上游 message item id（用于按 item 回填 phase） */
+  itemId?: string;
+  /** OpenAI Responses message item 的 phase（随文本块闭合写入 block_end） */
+  phase?: ResponsesMessagePhase;
   toolCallId?: string;
   name?: string;
   arguments?: string;
@@ -94,7 +101,11 @@ export class StreamBlockTracker {
         chunks.push({
           type: "block_end",
           index: lane.index,
-          block: { type: "text", text: lane.text },
+          block: {
+            type: "text",
+            text: lane.text,
+            ...(lane.phase ? { phase: lane.phase } : {}),
+          },
         });
       } else if (lane.type === "reasoning" && lane.text) {
         chunks.push({
@@ -115,8 +126,15 @@ export class StreamBlockTracker {
    *
    * 纯空白内容也照常开块、原样保留（开块时不看空白），
    * 避免模型真的只输出空白时内容被丢弃。
+   *
+   * phase 来自 OpenAI Responses message item；只在协议适配器解析到时传入，
+   * 随该文本通道的 block_end 原样带出。
    */
-  textDelta(text: string, itemId?: string): StreamChunk[] {
+  textDelta(
+    text: string,
+    itemId?: string,
+    phase?: ResponsesMessagePhase,
+  ): StreamChunk[] {
     if (!text) return [];
     const baseKey = `text:${itemId ?? ""}`;
     let lane = this.lanes.get(baseKey);
@@ -141,9 +159,13 @@ export class StreamBlockTracker {
       lane = undefined;
     }
     if (!lane) {
-      lane = { type: "text" };
+      lane = {
+        type: "text",
+        ...(itemId !== undefined ? { itemId } : {}),
+      };
       this.lanes.set(baseKey, lane);
     }
+    if (phase) lane.phase = phase;
     const chunks: StreamChunk[] = [];
     if (lane.text === undefined) lane.text = "";
     lane.text += text;
@@ -155,6 +177,22 @@ export class StreamBlockTracker {
     }
     chunks.push({ type: "text_delta", index: lane.index, text });
     return chunks;
+  }
+
+  /**
+   * 为尚未闭合的文本通道补写 OpenAI Responses message phase。
+   * 用于 `output_item.done` / `response.completed` 才携带 phase 的兼容上游；
+   * 已闭合通道无法再修改 block_end，保持缺省。
+   */
+  setTextPhase(
+    itemId: string | undefined,
+    phase: ResponsesMessagePhase | undefined,
+  ): void {
+    if (!phase) return;
+    for (const lane of this.lanes.values()) {
+      if (lane.closed || lane.type !== "text" || lane.index === undefined) continue;
+      if (lane.itemId === itemId) lane.phase = phase;
+    }
   }
 
   /** 思考增量：必要时先产出 block_start，再产出 reasoning_delta */
@@ -274,7 +312,11 @@ export class StreamBlockTracker {
         index: lane.index,
         block:
           lane.type === "text"
-            ? { type: "text", text: lane.text }
+            ? {
+                type: "text",
+                text: lane.text,
+                ...(lane.phase ? { phase: lane.phase } : {}),
+              }
             : { type: "reasoning", summary: lane.text },
       });
     }
