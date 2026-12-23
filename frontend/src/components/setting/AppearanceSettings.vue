@@ -179,7 +179,7 @@
             <div class="flex flex-col gap-1 min-w-0">
               <span class="text-base text-gray-900 dark:text-[#e8e9ed]">侧边栏透明度</span>
               <span class="text-xs text-gray-500 dark:text-[#8b8d95]">
-                调节侧边栏背景的不透明度
+                调节侧边栏背景的不透明度；壁纸启用时会按明暗自动调整侧栏文字与底色
               </span>
             </div>
             <div class="flex items-center gap-3 shrink-0 w-48">

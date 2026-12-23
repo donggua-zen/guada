@@ -807,6 +807,23 @@ html.platform-mac .content-card {
   ) !important;
 }
 
+/* 壁纸自动配色：由 layout store 根据壁纸平均色/明暗与侧栏透明度计算。
+   只在 wallpaper-tint-active 时覆盖，避免变量未写入时形成自引用。 */
+html.wallpaper-tint-active .sidebar-transparent-bg {
+  --gd-color-sidebar-bg: var(--wallpaper-sidebar-bg);
+  --gd-color-titlebar-bg: var(--wallpaper-sidebar-bg);
+  --gd-color-sidebar-bg-active: var(--wallpaper-sidebar-bg-active);
+  --gd-color-sidebar-bg-hover: var(--wallpaper-sidebar-bg-hover);
+  --gd-color-sidebar-text: var(--wallpaper-sidebar-text);
+  --gd-color-sidebar-text-active: var(--wallpaper-sidebar-text);
+  --gd-color-sidebar-text-hover: var(--wallpaper-sidebar-text);
+  --gd-color-text: var(--wallpaper-sidebar-text);
+  --gd-color-text-gray: var(--wallpaper-sidebar-text-muted);
+  --gd-color-text-strong: var(--wallpaper-sidebar-text);
+  --gd-color-text-subtle: var(--wallpaper-sidebar-text-muted);
+  --gd-color-text-subtlest: var(--wallpaper-sidebar-text-muted);
+}
+
 /* 标题栏背景使用独立变量（默认同侧栏色；主题可单独定制，
    如 famicom 的红色顶条）。特异度高于 .sidebar-transparent-bg */
 .custom-titlebar.sidebar-transparent-bg {

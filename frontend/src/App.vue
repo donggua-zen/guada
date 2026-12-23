@@ -22,7 +22,7 @@
 </template>
 
 <script setup>
-import { ref, provide, onMounted, onUnmounted, watch, computed } from 'vue'
+import { ref, provide, onMounted, onUnmounted, watch, computed, nextTick } from 'vue'
 import { useRouter, RouterView } from 'vue-router'
 import { useTitle } from './composables/useTitle'
 import { useTheme } from './composables/useTheme'
@@ -38,6 +38,7 @@ import GdDialogHost from './components/ui/GdDialogHost.vue'
 import GdToastHost from './components/ui/GdToastHost.vue'
 import GdImageViewerHost from './components/ui/GdImageViewerHost.vue'
 import ContextMenuManager from './utils/ContextMenuManager'
+import { themeOwnsBackground } from './services/theme-runtime'
 
 const router = useRouter()
 const title = useTitle()
@@ -147,6 +148,19 @@ watch(
             }, 700)
         }
     }
+)
+
+// 主题切换/主题预设变化后，重新计算壁纸侧栏文字色与 tint
+watch(
+    () => [
+        theme.isDark.value,
+        theme.activeThemePreset.value,
+        themeOwnsBackground.value,
+    ],
+    () => {
+        nextTick(() => layoutStore.refreshWallpaperTint())
+    },
+    { immediate: true }
 )
 
 // 全局右键菜单状态

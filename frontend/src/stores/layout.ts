@@ -16,6 +16,15 @@ import {
 import type { AppearanceGroupSettings, BootSettingsGroups } from '@/types/service'
 import { useSessionStore } from '@/stores/session'
 import { useSidebarNavStore } from '@/stores/sidebarNav'
+import { themeOwnsBackground } from '@/services/theme-runtime'
+import {
+  clearWallpaperTintCss,
+  computeWallpaperTint,
+  resolveCssColor,
+  sampleImageAverage,
+  setWallpaperTintCss,
+  type Rgb,
+} from '@/utils/wallpaperTint'
 
 /** 启动期同批读取的设置分组（GET /settings?groups=...），见 useLayoutStore 的 loadBootSettings */
 const BOOT_SETTINGS_GROUPS = ['browser', 'appearance', 'pet', 'lab']
@@ -146,6 +155,52 @@ export const useLayoutStore = defineStore('layout', () => {
   const wallpaperUrl = useStorage<string | null>('wallpaperUrl', null)
   const sidebarOpacity = useStorage<number>('sidebarOpacity', 100)
   const contentOpacity = useStorage<number>('contentOpacity', 100)
+
+  // 壁纸平均色缓存（用于侧栏自动配色）；加载新壁纸或失败时重置
+  let wallpaperAverage: Rgb | null = null
+  let loadedWallpaperUrl: string | null = null
+  let wallpaperLoadSeq = 0
+
+  const hasRootClass = (root: HTMLElement, name: string): boolean => {
+    const classList = root?.classList as unknown as
+      | { contains?: (token: string) => boolean }
+      | undefined
+    return typeof classList?.contains === 'function'
+      ? classList.contains(name)
+      : false
+  }
+
+  /**
+   * 根据壁纸平均色 + 主题遮罩 + 侧栏透明度，自动调整侧栏文字/底色。
+   * 无壁纸、壁纸加载失败或富主题接管背景时自动退回主题默认值。
+   */
+  const applyWallpaperTint = (): void => {
+    const root = document.documentElement
+    const visible =
+      !!wallpaperUrl.value &&
+      hasRootClass(root, 'wallpaper-loaded') &&
+      !themeOwnsBackground.value
+    if (!wallpaperAverage || !visible) {
+      clearWallpaperTintCss(root)
+      return
+    }
+    const isDark = hasRootClass(root, 'dark')
+    const fallback: Rgb = isDark
+      ? { r: 43, g: 43, b: 43 }
+      : { r: 246, g: 246, b: 246 }
+    const sidebarSurface = resolveCssColor('--gd-color-sidebar-bg', fallback)
+    const result = computeWallpaperTint({
+      average: wallpaperAverage,
+      sidebarSurface,
+      sidebarOpacity: (sidebarOpacity.value ?? 100) / 100,
+      isDarkTheme: isDark,
+    })
+    setWallpaperTintCss(root, result)
+  }
+
+  const refreshWallpaperTint = (): void => {
+    applyWallpaperTint()
+  }
 
   // 桌面宠物设置（独立设置项，后端 `pet` 分组为单一真相；这里做启动期缓存）
   const petEnabled = useStorage<boolean>('petEnabled', false)
@@ -399,6 +454,19 @@ export const useLayoutStore = defineStore('layout', () => {
 
     // 设置壁纸
     if (wallpaperUrl.value) {
+      // 解析为完整 URL 用于加载（适配动态端口）
+      const fullUrl = resolveWallpaperUrl(wallpaperUrl.value)
+      // 透明度可能只是数值变化：先同步变量；URL 未变且已加载时无需重新预加载/取色
+      root.style.setProperty('--sidebar-opacity', String(sidebarOpacity.value / 100))
+      root.style.setProperty('--content-opacity', String(contentOpacity.value / 100))
+      if (
+        loadedWallpaperUrl === fullUrl &&
+        hasRootClass(root, 'wallpaper-loaded')
+      ) {
+        applyWallpaperTint()
+        return
+      }
+
       // 如果正在加载中，避免重复触发
       if (isLoadingWallpaper) {
         return
@@ -407,38 +475,47 @@ export const useLayoutStore = defineStore('layout', () => {
       // 先移除 loaded 类，隐藏壁纸
       root.classList.remove('wallpaper-loaded')
       isLoadingWallpaper = true
-
-      // 解析为完整 URL 用于加载（适配动态端口）
-      const fullUrl = resolveWallpaperUrl(wallpaperUrl.value)
+      const loadSeq = ++wallpaperLoadSeq
 
       // 预加载壁纸图片
       const img = new Image()
       img.onload = () => {
+        if (loadSeq !== wallpaperLoadSeq) return
         // 图片加载完成后，添加 loaded 类显示壁纸
         console.log('[壁纸加载] 完成，添加 wallpaper-loaded 类')
         root.classList.add('wallpaper-loaded')
         isLoadingWallpaper = false
+        loadedWallpaperUrl = fullUrl
+        wallpaperAverage = sampleImageAverage(img)
+        applyWallpaperTint()
       }
       img.onerror = () => {
+        if (loadSeq !== wallpaperLoadSeq) return
         // 加载失败也显示，避免一直隐藏
         console.log('[壁纸加载] 失败，添加 wallpaper-loaded 类')
         root.classList.add('wallpaper-loaded')
         isLoadingWallpaper = false
+        loadedWallpaperUrl = null
+        wallpaperAverage = null
+        clearWallpaperTintCss(root)
       }
       img.src = fullUrl || ''
       console.log('[壁纸加载] 开始加载:', fullUrl)
 
       root.style.setProperty('--wallpaper-image', `url(${fullUrl})`)
-      // 有壁纸时才应用透明度
-      root.style.setProperty('--sidebar-opacity', String(sidebarOpacity.value / 100))
-      root.style.setProperty('--content-opacity', String(contentOpacity.value / 100))
+      // 若平均色已缓存（仅透明度变化时），立即刷新侧栏配色
+      applyWallpaperTint()
     } else {
       // 无壁纸时清除所有效果
+      wallpaperLoadSeq += 1
+      wallpaperAverage = null
+      loadedWallpaperUrl = null
       isLoadingWallpaper = false
       root.classList.remove('wallpaper-loaded')
       root.style.removeProperty('--wallpaper-image')
       root.style.removeProperty('--sidebar-opacity')
       root.style.removeProperty('--content-opacity')
+      clearWallpaperTintCss(root)
     }
   }
 
@@ -591,6 +668,11 @@ export const useLayoutStore = defineStore('layout', () => {
     },
   )
 
+  // 富主题接管背景时立即退回主题默认配色，卸载后自动恢复壁纸 tint
+  watch(themeOwnsBackground, () => {
+    applyWallpaperTint()
+  })
+
   return {
     sidebarVisible,
     sidebarEffectiveVisible,
@@ -638,6 +720,7 @@ export const useLayoutStore = defineStore('layout', () => {
     setSidebarOpacity,
     setContentOpacity,
     applyWallpaperSettings,
+    refreshWallpaperTint,
     appearanceSettings,
     loadAppearanceSettings,
     updateAppearanceSettingsCache,
