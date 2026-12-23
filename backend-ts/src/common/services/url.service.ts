@@ -91,13 +91,32 @@ export class UrlService {
       return resourcePath;
     }
 
-    // 如果已经是绝对 URL，直接返回
-    if (resourcePath.startsWith("http://") || resourcePath.startsWith("https://")) {
+    // 外部地址与浏览器内资源不参与存储路径转换。
+    if (/^(?:https?:\/\/|data:|blob:)/i.test(resourcePath)) {
       return resourcePath;
     }
 
     // 规范化：去除开头的 /
     const normalizedPath = resourcePath.startsWith("/") ? resourcePath.substring(1) : resourcePath;
+
+    // 响应投影可能再次接收到已经公开的 URL，不能把 /api/v1/plugins/...
+    // 或自定义 /media/agents/... 误判为 uploads 旧数据。仅识别已知公开前缀，
+    // 未知旧存储路径仍维持下方上传资源兜底语义。
+    const publicPath = `/${normalizedPath}`;
+    const publicPrefixes = [
+      "/api/v1/plugins",
+      this.staticPrefix,
+      this.uploadPrefix,
+      this.agentsPrefix,
+    ];
+    if (publicPrefixes.some((prefix) => {
+      const normalizedPrefix = prefix.replace(/\/+$/, "");
+      return normalizedPrefix && (
+        publicPath === normalizedPrefix || publicPath.startsWith(`${normalizedPrefix}/`)
+      );
+    })) {
+      return this.baseUrl ? `${this.baseUrl}${publicPath}` : publicPath;
+    }
 
     // 根据前缀判断类型
     if (normalizedPath.startsWith("static/")) {

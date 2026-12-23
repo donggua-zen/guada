@@ -1013,6 +1013,10 @@ export class PluginsController {
     // 统一回 404，避免 500 噪音。
     // dotfiles: "allow" —— Express send 默认 ignore 点开头段，会拒绝位于点目录
     //（如用户插件目录 .guada-dev）下的插件资产，必须放行。
+    // API 前缀默认 no-store，但这里返回的是公开静态资源而非 JSON API。
+    // 未带内容版本的地址必须重新验证，保留 ETag / Last-Modified 以复用图片内容；
+    // 不能用 immutable，否则插件更新或头像替换后仍会长期显示旧图。
+    res.setHeader("Cache-Control", "public, no-cache");
     return res
       .type(this.assetContentType(assetPath))
       .sendFile(filePath, { dotfiles: "allow" }, (err) => {

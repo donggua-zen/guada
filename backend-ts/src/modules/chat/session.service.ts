@@ -198,7 +198,7 @@ export class SessionService {
     };
   }
 
-  /** 单会话视图：meta + children + agent（原 SessionRepository.findById） */
+  /** 单会话内部读取：保留原始资源标识，供分支/辅助对话继承，响应出口再投影 URL。 */
   private async hydrateSession(id: string): Promise<any | null> {
     const meta = await this.sessionStore.get(id);
     if (!meta) return null;
@@ -229,6 +229,31 @@ export class SessionService {
     return { ...session, settings: { ...settings, sandboxMode: normalized } };
   }
 
+  /**
+   * 仅在展示出口转换头像：复制会话与 agent，不污染 store 缓存或 clone 的写入值。
+   * 裸 meta 没有 agent 时保留字段缺省，避免客户端合并响应时清掉已有 agent。
+   */
+  private toSessionView(session: any): any {
+    if (!session) return session;
+    return {
+      ...session,
+      avatarUrl: session.avatarUrl
+        ? this.urlService.toResourceAbsoluteUrl(session.avatarUrl)
+        : null,
+      ...(session.agent
+        ? {
+            agent: {
+              ...session.agent,
+              avatarUrl: session.agent.avatarUrl
+                ? this.urlService.toResourceAbsoluteUrl(session.agent.avatarUrl)
+                : null,
+            },
+          }
+        : {}),
+    };
+  }
+
+  /** 批量读取只用于展示，统一生成响应视图，不再由各列表重复转换 URL。 */
   private async hydrateMany(sessions: any[]): Promise<any[]> {
     const ids = Array.from(
       new Set(
@@ -241,10 +266,12 @@ export class SessionService {
     );
     const map = await this.agentStore.findManyByIds(ids);
     return sessions.map((s) =>
-      this.normalizeSessionSettings({
-        ...s,
-        agent: s.agentId ? (map.get(s.agentId) ?? null) : null,
-      }),
+      this.toSessionView(
+        this.normalizeSessionSettings({
+          ...s,
+          agent: s.agentId ? (map.get(s.agentId) ?? null) : null,
+        }),
+      ),
     );
   }
 
@@ -275,18 +302,10 @@ export class SessionService {
       pinned: false,
     });
 
-    // 转换所有 session 的 URL（使用 agent 的 avatarUrl），并注入流式状态
+    // 头像已由批量视图统一转换，此处只注入流式状态。
     const transformedItems = items.map((item) => ({
       ...item,
       isStreaming: this.streamManager.hasActiveStream(item.id),
-      // agent: item.agent
-      //   ? {
-      //       ...item.agent,
-      //       avatarUrl: item.agent.avatarUrl
-      //         ? this.urlService.toResourceAbsoluteUrl(item.agent.avatarUrl)
-      //         : null,
-      //     }
-      //   : null,
     }));
     return createPaginatedResponse(transformedItems, total, { skip, limit });
   }
@@ -572,7 +591,7 @@ export class SessionService {
     }
 
     const updated = await this.sessionStore.update(sessionId, updateData);
-    return { success: true, session: updated };
+    return { success: true, session: this.toSessionView(updated) };
   }
 
   /**
@@ -646,40 +665,20 @@ export class SessionService {
       // 它有自己的右侧标签与可写面板。只排除 side_chat，保留既有其他子会话类型。
       (child) => child.sessionType !== "side_chat",
     );
-    // 子代理面板也需要 agent 名称/头像；children 目前是原始行，必须补 hydrate，
-    // 否则前端只能回退到模型名。头像同时转绝对地址，避免子会话头像 404。
+    // 子代理面板也需要 agent 名称/头像；批量视图已转换 URL，此处不再重复处理。
     const subSessions = (await this.hydrateMany(children)).map((child) => ({
       ...child,
-      avatarUrl: child.avatarUrl
-        ? this.urlService.toResourceAbsoluteUrl(child.avatarUrl)
-        : null,
-      agent: child.agent
-        ? {
-            ...child.agent,
-            avatarUrl: child.agent.avatarUrl
-              ? this.urlService.toResourceAbsoluteUrl(child.agent.avatarUrl)
-              : null,
-          }
-        : null,
       isStreaming: this.streamManager.hasActiveStream(child.id),
     }));
 
     return {
-      ...session,
+      ...this.toSessionView(session),
+      // 兼容既有 children 字段：保留全部成员（含 side_chat），只投影原始行的头像。
+      children: (session.children || []).map((child) => this.toSessionView(child)),
       // 顶层必须注入:前端 SSE 重连后的状态校准(useSessionEvents.resyncStreamingSessions)
       // 以"单会话详情是否仍返回 isStreaming"判断回合是否已结束——漏掉会导致切后台回来
       // 后界面永久卡在 running(列表端点均注入,此处保持契约一致)。
       isStreaming: this.streamManager.hasActiveStream(sessionId),
-      agent: session.agent
-        ? {
-            ...session.agent,
-            avatarUrl: session.agent.avatarUrl
-              ? this.urlService.toResourceAbsoluteUrl(
-                  session.agent.avatarUrl,
-                )
-              : null,
-          }
-        : null,
       subSessions,
     };
   }
@@ -857,12 +856,9 @@ export class SessionService {
       );
     }
 
-    // 转换 URL 后返回（avatarUrl 是上传文件）
+    // 只投影响应 URL，存储中的头像仍保留原始资源标识。
     return {
-      ...session,
-      avatarUrl: session.avatarUrl
-        ? this.urlService.toResourceAbsoluteUrl(session.avatarUrl)
-        : null,
+      ...this.toSessionView(session),
       // 本次顺带注册的目录分组（未注册目录为 null）：前端据此增量补齐侧栏分组，
       // 否则首个使用新目录的会话会先落进「通用」桶。
       projectGroup: projectGroup ? this.toProjectGroupView(projectGroup) : null,
@@ -1001,10 +997,7 @@ export class SessionService {
 
     // 转换 URL 后返回（对齐 createSession 的返回形状）
     return {
-      ...created,
-      avatarUrl: created.avatarUrl
-        ? this.urlService.toResourceAbsoluteUrl(created.avatarUrl)
-        : null,
+      ...this.toSessionView(created),
       projectGroup: projectGroup ? this.toProjectGroupView(projectGroup) : null,
     };
   }
@@ -1127,10 +1120,7 @@ export class SessionService {
     );
 
     return {
-      ...created,
-      avatarUrl: created.avatarUrl
-        ? this.urlService.toResourceAbsoluteUrl(created.avatarUrl)
-        : null,
+      ...this.toSessionView(created),
       projectGroup: projectGroup ? this.toProjectGroupView(projectGroup) : null,
     };
   }
@@ -1336,7 +1326,7 @@ export class SessionService {
 
     // 返回与 GET /sessions/:id 同形的完整会话：PUT 响应会被客户端直接写回
     // store 作为权威快照，裸 meta 缺少 agent/subSessions，会丢展示字段。
-    return (await this.getSessionById(sessionId)) ?? updatedSession;
+    return (await this.getSessionById(sessionId)) ?? this.toSessionView(updatedSession);
   }
 
   /**
@@ -2066,7 +2056,7 @@ ${diffText}
         .map((id) => rowMap.get(id))
         .filter(Boolean)
         .map((item: any) => ({
-          ...item,
+          ...this.toSessionView(item),
           isStreaming: this.streamManager.hasActiveStream(item.id),
           matchType: "content" as const,
           matchSnippet: matches.get(item.id),

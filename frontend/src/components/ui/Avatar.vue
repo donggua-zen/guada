@@ -1,7 +1,7 @@
 <template>
     <div>
-        <img v-if="src" :src="avatarSrc" alt="Avatar" class="avatar-image w-full h-full"
-            :class="{ 'rounded-full': props.round, 'rounded-lg': !props.round }" />
+        <img v-if="avatarSrc && failedSrc !== avatarSrc" :key="avatarSrc" :src="avatarSrc" alt="Avatar" class="avatar-image w-full h-full"
+            :class="{ 'rounded-full': props.round, 'rounded-lg': !props.round }" @error="onImageError" />
         <div v-else class="avatar-placeholder" :class="{
             'rounded-full': props.round,
             'rounded-lg': !props.round, 'avatar-user': props.type === 'user'
@@ -16,7 +16,7 @@
     </div>
 </template>
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Person20Regular } from '@vicons/fluent'
 import { OpenAI } from '@/components/icons'
 
@@ -29,16 +29,20 @@ const props = defineProps<{
     name?: string | null;  // 用于生成首字头像的名称
 }>();
 
-// 添加时间戳避免缓存 - 类型化
-const avatarSrc = computed((): string => {
-    if (!props.src) return ''
-    // 如果已经是 blob URL 或者是 base64，直接返回
-    if (props.src.startsWith('blob:') || props.src.startsWith('data:')) {
-        return props.src
-    }
+// URL 由资源接口统一提供；这里不追加时间戳，允许浏览器复用缓存。
+const avatarSrc = computed((): string => props.src || '');
+const failedSrc = ref<string | null>(null);
 
-    return props.src
-});
+// 每个地址只尝试一次；换地址时恢复图片加载，不因旧地址失败永久停在占位图。
+watch(avatarSrc, () => { failedSrc.value = null; }, { flush: 'sync' });
+
+function onImageError(event: Event): void {
+    // 图片按地址设 key，且校验当前地址：迟到的旧图片 error 不能隐藏新头像。
+    const image = event.target;
+    if (image instanceof HTMLImageElement && image.getAttribute('src') === avatarSrc.value) {
+        failedSrc.value = avatarSrc.value;
+    }
+}
 
 // 获取名称的第一个字符 - 类型化
 const firstChar = computed((): string => {

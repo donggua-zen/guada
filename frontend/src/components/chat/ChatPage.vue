@@ -297,6 +297,7 @@ import { writeTextToClipboard } from '@/utils/clipboard';
 import { previewFile } from '@/utils/workspacePreview';
 import { beginSessionOpenTrace, traceSessionOpen, perfStart } from '@/utils/perf';
 import { getApiErrorStatus } from '@/utils/errorMessage';
+import { createSessionDetailBootstrap } from '@/utils/sessionDetailBootstrap';
 import { buildSlotProps } from '@/utils/pluginSlotProps';
 import type { Session, CreateSessionRequest, InputMessageState } from '@/types/session';
 import type { Agent } from '@/types/agent';
@@ -780,6 +781,10 @@ let removeParentVisibility: (() => void) | null = null;
 let sessionFetchGeneration = 0;
 /** 最近一次成功拉取详情的会话 ID（store 里可能已有侧栏列表项，不能据此跳过详情请求） */
 let lastFetchedSessionId: string | null = null;
+/** 允许迟到 ready 在首份详情尚未落入 store 时，也能补偿当前路由的在途读取。 */
+let lastRequestedDetailSessionId: string | null = null;
+let parentDisposed = false;
+const detailBootstrap = createSessionDetailBootstrap(apiService.getSidebarStateKey());
 
 /**
  * 根据会话 ID 从 API 获取会话详情
@@ -845,7 +850,17 @@ const fetchSession = async (
   sessionId: string,
   options: { silent?: boolean } = {},
 ) => {
+  if (parentDisposed || routeSessionId.value !== sessionId) return;
   const generation = ++sessionFetchGeneration;
+  // 只等尚未发出的首次读取；超时发出 HTTP 后，迟到 ready 仍会另发补偿请求。
+  await detailBootstrap.waitUntilReadyOrGrace();
+  if (
+    parentDisposed ||
+    generation !== sessionFetchGeneration ||
+    routeSessionId.value !== sessionId
+  ) return;
+  if (!detailBootstrap.markRequestStarted()) return;
+  lastRequestedDetailSessionId = sessionId;
   // 请求发出时的回合代数快照：响应落地时据此判断"期间是否又开了新回合"，
   // 避免把已过期的 not-running 写成终态。
   const epochsAtRequest = new Map<string, number>();
@@ -855,13 +870,21 @@ const fetchSession = async (
   try {
     const session = await apiService.fetchSession(sessionId);
     // 期间路由已再次变化 → 丢弃，避免旧会话覆盖新会话
-    if (generation !== sessionFetchGeneration || routeSessionId.value !== sessionId) return;
+    if (
+      parentDisposed ||
+      generation !== sessionFetchGeneration ||
+      routeSessionId.value !== sessionId
+    ) return;
 
     applySessionSnapshot(session);
     lastFetchedSessionId = sessionId;
   } catch (error) {
     // 路由已切走时不要用旧会话的失败把用户重定向到新建页
-    if (generation !== sessionFetchGeneration || routeSessionId.value !== sessionId) return;
+    if (
+      parentDisposed ||
+      generation !== sessionFetchGeneration ||
+      routeSessionId.value !== sessionId
+    ) return;
     console.error('获取会话详情失败:', error);
     const status = getApiErrorStatus(error);
     if (!options.silent) toast.error(t('common.error.loadFailed'));
@@ -976,6 +999,7 @@ async function handleSelectOpenWith(mode: OpenWithMode) {
 
 
 const updateSelectedSession = async (sessionId: string) => {
+  if (parentDisposed || routeSessionId.value !== sessionId) return;
   if (sessionId == null || sessionId === NEW_SESSION_ID) {
     lastFetchedSessionId = null;
     sessionStore.activeSessionId = NEW_SESSION_ID;
@@ -1233,13 +1257,22 @@ const refreshCurrentParent = () => {
   // 后台重连（onConnected）时不要发详情请求：移动端后台请求可能被系统挂起/中止，
   // 失败后 old 代码会 goChatRoute(null)，回前台就看到一次路由导航 + NProgress。
   // 回到前台后由 visibility 路径统一刷新。
-  if (document.hidden) return;
-  const id = mainSession.value?.id;
+  if (document.hidden || parentDisposed) return;
+  // 首份详情仍在途、侧栏也没写入 store 时，仍须补偿已发出的 pre-ready HTTP。
+  // 尚未开始详情读取的路由不兜底，保留个人助理先 ensure 再取详情的顺序。
+  const id = mainSession.value?.id ?? (
+    routeSessionId.value === lastRequestedDetailSessionId
+      ? lastRequestedDetailSessionId
+      : null
+  );
   // 回前台/重连的刷新失败只记录，不弹 toast、不跳路由：此时网络可能尚未恢复，
   // 下一次 onConnected/visibility 会再试；路由导航会误触发 NProgress。
   if (id) void fetchSession(id, { silent: true });
 };
-unsubscribeParentConnected = apiService.onConnected?.(refreshCurrentParent) ?? null;
+const onParentConnected = () => {
+  if (detailBootstrap.onReady()) refreshCurrentParent();
+};
+unsubscribeParentConnected = apiService.onConnected?.(onParentConnected) ?? null;
 const onParentVisibility = () => {
   if (!document.hidden) refreshCurrentParent();
 };
@@ -1264,6 +1297,9 @@ watch(() => layoutStore.workspaceVisible, (visible) => {
 
 // 组件卸载时取消监听
 onUnmounted(() => {
+  parentDisposed = true;
+  ++sessionFetchGeneration;
+  detailBootstrap.dispose();
   if (unsubscribeSubAgentCreate) {
     unsubscribeSubAgentCreate();
     unsubscribeSubAgentCreate = null;

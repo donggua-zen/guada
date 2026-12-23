@@ -101,6 +101,78 @@ describe("SidebarStateSync", () => {
     h.sync.stop();
   });
 
+  it("null 基线后首次 ready：没有 HTTP stamp 证明已覆盖，仍需补账一次", async () => {
+    const h = createHarness();
+    h.setKey(null);
+    h.sync.start();
+    h.sync.markApplied(null);
+
+    h.push("boot-1:1", {
+      reason: "ready",
+      reconnected: false,
+      changed: true,
+    });
+    await vi.advanceTimersByTimeAsync(399);
+    expect(h.refresh).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.refresh).toHaveBeenCalledTimes(1);
+    h.sync.stop();
+  });
+
+  it("首屏从 null 发起、ready 在响应应用前到达：markApplied 仍使用开始时基线补账", async () => {
+    const h = createHarness();
+    h.setKey(null);
+    h.sync.start();
+    h.push("boot-1:1", {
+      reason: "ready",
+      reconnected: false,
+      changed: true,
+    });
+    // 首屏尚未应用时推送不单独刷新；随后不能把当前 key 误认成 HTTP 的快照版本。
+    await vi.advanceTimersByTimeAsync(400);
+    expect(h.refresh).not.toHaveBeenCalled();
+    h.sync.markApplied(null);
+
+    await vi.advanceTimersByTimeAsync(400);
+    expect(h.refresh).toHaveBeenCalledTimes(1);
+    h.sync.stop();
+  });
+
+  it("null 基线的首次 ready 和紧随的新修订号防抖合并，应用后相同 key 不重复刷新", async () => {
+    const h = createHarness();
+    h.setKey(null);
+    h.sync.start();
+    h.sync.markApplied(null);
+    h.push("boot-1:1", {
+      reason: "ready",
+      reconnected: false,
+      changed: true,
+    });
+    h.push("boot-1:2");
+
+    await vi.advanceTimersByTimeAsync(400);
+    expect(h.refresh).toHaveBeenCalledTimes(1);
+    h.push("boot-1:2");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(h.refresh).toHaveBeenCalledTimes(1);
+    h.sync.stop();
+  });
+
+  it("已应用相同 key 的首次 ready 不刷新，不把所有首次 ready 都当成强制补账", async () => {
+    const h = createHarness();
+    h.sync.start();
+    h.sync.markApplied("boot-1:1");
+    h.push("boot-1:1", {
+      reason: "ready",
+      reconnected: false,
+      changed: false,
+    });
+
+    await vi.advanceTimersByTimeAsync(400);
+    expect(h.refresh).not.toHaveBeenCalled();
+    h.sync.stop();
+  });
+
   it("重连时即使修订号相同也强制刷新一次", async () => {
     const h = createHarness();
     h.sync.start();

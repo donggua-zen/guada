@@ -1,117 +1,129 @@
 <template>
-  <!-- 起始页：无任何标签 或 点击 + 时显示，不占用标签栏。
-       各入口（文件 / 终端 / 新建浏览器 / Git 审阅 / 工作流 / 计划）由父组件处理实际跳转。 -->
+  <!-- 无活动标签或点击 + 时显示；所有入口仍由父组件处理实际跳转。 -->
   <div class="workspace-start-page">
-    <div class="start-content">
-      <div class="start-list">
-        <button class="start-item" @click="emit('open-file')">
-          <span class="start-item-icon">
-            <Folder16Regular class="w-4.5 h-4.5"  />
+    <section class="start-content" :aria-labelledby="`${pageId}-title`">
+      <h2 :id="`${pageId}-title`" class="start-heading">{{ t('common.open') }}</h2>
+      <ul class="start-list">
+        <li v-for="item in items" :key="item.id" class="start-item" :data-action="item.id" @click="item.open">
+          <span class="start-item-icon" aria-hidden="true">
+            <component :is="item.icon" class="start-icon" :class="item.iconClass" />
           </span>
           <span class="start-item-text">
-            <span class="start-item-title">{{ t('chat.workspace.newFile') }}</span>
-            <span class="start-item-desc">{{ t('chat.workspace.startPageFileDesc') }}</span>
+            <span class="start-item-title">{{ t(item.title) }}</span>
+            <span :id="`${pageId}-${item.id}-desc`" class="start-item-desc" :title="t(item.description)">
+              {{ t(item.description) }}
+            </span>
           </span>
-        </button>
-        <button class="start-item" @click="emit('open-terminal')">
-          <span class="start-item-icon">
-            <WindowConsole20Regular class="w-4.5 h-4.5"  />
-          </span>
-          <span class="start-item-text">
-            <span class="start-item-title">{{ t('chat.workspace.terminal') }}</span>
-            <span class="start-item-desc">{{ t('chat.workspace.startPageTerminalDesc') }}</span>
-          </span>
-        </button>
-        <button class="start-item" @click="emit('open-browser')">
-          <span class="start-item-icon">
-            <Globe16Regular class="w-4.5 h-4.5"  />
-          </span>
-          <span class="start-item-text">
-            <span class="start-item-title">{{ t('chat.workspace.newBrowser') }}</span>
-            <span class="start-item-desc">{{ t('chat.workspace.startPageBrowserDesc') }}</span>
-          </span>
-        </button>
-        <button class="start-item" @click="emit('open-git')">
-          <span class="start-item-icon">
-            <Branch20Regular class="w-4.5 h-4.5"  />
-          </span>
-          <span class="start-item-text">
-            <span class="start-item-title">{{ t('chat.workspace.gitTab') }}</span>
-            <span class="start-item-desc">{{ t('chat.workspace.startPageGitDesc') }}</span>
-          </span>
-        </button>
-        <!-- 子代理：面板常驻入口（无论有无子代理都可进入，面板内列出活跃 + 已结束回放） -->
-        <button class="start-item" @click="emit('open-subagents')">
-          <span class="start-item-icon">
-            <Bot20Regular class="w-4.5 h-4.5"  />
-          </span>
-          <span class="start-item-text">
-            <span class="start-item-title">{{ t('chat.workspace.subagents') }}</span>
-            <span class="start-item-desc">{{ t('chat.workspace.startPageSubagentDesc') }}</span>
-          </span>
-        </button>
-        <!-- 辅助对话：从当前会话派生一个继承上下文、可独立多轮的子会话 -->
-        <button class="start-item" @click="emit('open-side-chat')">
-          <span class="start-item-icon">
-            <ChatMultiple20Regular class="w-4.5 h-4.5"  />
-          </span>
-          <span class="start-item-text">
-            <span class="start-item-title">{{ t('chat.workspace.sideChat') }}</span>
-            <span class="start-item-desc">{{ t('chat.workspace.startPageSideChatDesc') }}</span>
-          </span>
-        </button>
-        <!-- 工作流：面板常驻入口（无论有无运行都可进入，面板内列出历史 run） -->
-        <button class="start-item" @click="emit('open-workflow')">
-          <span class="start-item-icon">
-            <Flowchart20Regular class="w-4.5 h-4.5"  />
-          </span>
-          <span class="start-item-text">
-            <span class="start-item-title">{{ t('chat.workspace.workflowTab') }}</span>
-            <span class="start-item-desc">{{ t('chat.workspace.startPageWorkflowDesc') }}</span>
-          </span>
-        </button>
-        <!-- 计划：面板常驻入口（无论有无计划都可进入，面板内列出历史计划） -->
-        <button class="start-item" @click="emit('open-plan')">
-          <span class="start-item-icon">
-            <Notepad20Regular class="w-4.5 h-4.5"  />
-          </span>
-          <span class="start-item-text">
-            <span class="start-item-title">{{ t('chat.workspace.planTab') }}</span>
-            <span class="start-item-desc">{{ t('chat.workspace.startPagePlanDesc') }}</span>
-          </span>
-        </button>
-        <!-- 调用轨迹：面板常驻入口（该会话 JSONL 日志的调用级投影） -->
-        <button class="start-item" @click="emit('open-trajectory')">
-          <span class="start-item-icon">
-            <DataUsage20Regular class="w-4.5 h-4.5"  />
-          </span>
-          <span class="start-item-text">
-            <span class="start-item-title">{{ t('chat.workspace.trajectoryTab') }}</span>
-            <span class="start-item-desc">{{ t('chat.workspace.startPageTrajectoryDesc') }}</span>
-          </span>
-        </button>
-      </div>
-    </div>
+          <!-- 按钮是唯一键盘焦点；阻止冒泡，避免整行点击重复创建标签或辅助会话。 -->
+          <GdButton class="start-item-open" size="tiny" round-full
+            :aria-label="`${t('common.open')} ${t(item.title)}`"
+            :aria-describedby="`${pageId}-${item.id}-desc`" @click.stop="item.open">
+            {{ t('common.open') }}
+          </GdButton>
+        </li>
+      </ul>
+    </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { useI18n } from "vue-i18n";
-import { Folder16Regular, WindowConsole20Regular, Globe16Regular, Branch20Regular, Bot20Regular, Flowchart20Regular, Notepad20Regular, DataUsage20Regular, ChatMultiple20Regular } from "@vicons/fluent";
+import { useId } from 'vue';
+import { useI18n } from 'vue-i18n';
+import {
+  Folder24Regular,
+  WindowConsole20Regular,
+  Globe24Regular,
+  Branch24Regular,
+  Bot24Regular,
+  Flowchart24Regular,
+  Notepad24Regular,
+  DataUsage24Regular,
+  ChatMultiple24Regular,
+} from '@vicons/fluent';
+import GdButton from '@/components/ui/GdButton.vue';
 
 const { t } = useI18n();
+const pageId = useId();
 
 const emit = defineEmits<{
-  "open-file": [];
-  "open-terminal": [];
-  "open-browser": [];
-  "open-git": [];
-  "open-subagents": [];
-  "open-workflow": [];
-  "open-plan": [];
-  "open-trajectory": [];
-  "open-side-chat": [];
+  'open-file': [];
+  'open-terminal': [];
+  'open-browser': [];
+  'open-git': [];
+  'open-subagents': [];
+  'open-workflow': [];
+  'open-plan': [];
+  'open-trajectory': [];
+  'open-side-chat': [];
 }>();
+
+// 顺序与原页面一致；列表入口不因当前没有记录而隐藏。
+const items = [
+  {
+    id: 'file',
+    title: 'chat.workspace.newFile',
+    description: 'chat.workspace.startPageFileDesc',
+    icon: Folder24Regular,
+    open: () => emit('open-file'),
+  },
+  {
+    id: 'terminal',
+    title: 'chat.workspace.terminal',
+    description: 'chat.workspace.startPageTerminalDesc',
+    icon: WindowConsole20Regular,
+    iconClass: 'start-icon-console',
+    open: () => emit('open-terminal'),
+  },
+  {
+    id: 'browser',
+    title: 'chat.workspace.newBrowser',
+    description: 'chat.workspace.startPageBrowserDesc',
+    icon: Globe24Regular,
+    open: () => emit('open-browser'),
+  },
+  {
+    id: 'git',
+    title: 'chat.workspace.gitTab',
+    description: 'chat.workspace.startPageGitDesc',
+    icon: Branch24Regular,
+    open: () => emit('open-git'),
+  },
+  {
+    id: 'subagents',
+    title: 'chat.workspace.subagents',
+    description: 'chat.workspace.startPageSubagentDesc',
+    icon: Bot24Regular,
+    open: () => emit('open-subagents'),
+  },
+  {
+    id: 'side-chat',
+    title: 'chat.workspace.sideChat',
+    description: 'chat.workspace.startPageSideChatDesc',
+    icon: ChatMultiple24Regular,
+    open: () => emit('open-side-chat'),
+  },
+  {
+    id: 'workflow',
+    title: 'chat.workspace.workflowTab',
+    description: 'chat.workspace.startPageWorkflowDesc',
+    icon: Flowchart24Regular,
+    open: () => emit('open-workflow'),
+  },
+  {
+    id: 'plan',
+    title: 'chat.workspace.planTab',
+    description: 'chat.workspace.startPagePlanDesc',
+    icon: Notepad24Regular,
+    open: () => emit('open-plan'),
+  },
+  {
+    id: 'trajectory',
+    title: 'chat.workspace.trajectoryTab',
+    description: 'chat.workspace.startPageTrajectoryDesc',
+    icon: DataUsage24Regular,
+    open: () => emit('open-trajectory'),
+  },
+];
 </script>
 
 <style scoped>
@@ -119,50 +131,54 @@ const emit = defineEmits<{
   display: flex;
   width: 100%;
   height: 100%;
-  padding: 16px;
+  min-width: 0;
+  padding: 32px 16px;
   box-sizing: border-box;
-  /* 换行后行数变多时允许纵向滚动，而不是被裁切 */
   overflow: auto;
 }
 
 .start-content {
-  /* margin:auto 在 flex 容器内双向居中；内容超出容器时 auto 归零，
-     从左上开始并可滚动，避免 align-items:center 造成顶部内容被裁切 */
-  margin: auto;
-  display: flex;
-  flex-direction: column;
   width: 100%;
-  max-width: 340px;
+  max-width: 800px;
+  min-width: 0;
+  margin: 0 auto auto;
+}
+
+.start-heading {
+  margin: 0 8px 16px;
+  color: var(--gd-color-text);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
 }
 
 .start-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  /* 随工作区面板本身的宽度换列，不依赖整个窗口宽度；最多两列。 */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 8px 32px;
   width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-/* 卡片：左侧图标块 + 右侧「标题 / 描述」两行。
-   配色统一取 surface 系列变量（--gd-color-surface / -border / -hover / --gd-size-surface-radius）。 */
 .start-item {
   display: flex;
-  flex-direction: row;
   align-items: center;
-  gap: 10px;
-  min-height: 56px;
-  padding: 8px 12px;
-  text-align: left;
-  border: 1px solid var(--gd-color-surface-border);
+  gap: 12px;
+  min-width: 0;
+  min-height: 72px;
+  padding: 8px;
   border-radius: var(--gd-size-surface-radius);
-  background: var(--gd-color-surface);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   color: var(--gd-color-text);
   cursor: pointer;
   transition: background-color 0.15s ease;
 }
 
-.start-item:hover {
-  background: var(--gd-color-surface-hover);
+.start-item:hover,
+.start-item:focus-within {
+  background: var(--gd-color-surface-subtle);
 }
 
 .start-item-icon {
@@ -170,41 +186,57 @@ const emit = defineEmits<{
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  background: var(--gd-color-surface-hover);
+  width: 48px;
+  height: 48px;
+  border-radius: var(--gd-size-surface-radius);
+  background: var(--gd-color-surface-subtle-hover);
   color: var(--gd-color-text-gray);
-  transition: color 0.15s ease;
 }
 
-.start-item:hover .start-item-icon {
-  color: var(--gd-color-text);
+.start-icon {
+  width: 24px;
+  height: 24px;
+}
+
+/* Fluent 的控制台图标仅提供 20px 版本，按原生尺寸渲染。 */
+.start-icon-console {
+  width: 20px;
+  height: 20px;
 }
 
 .start-item-text {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 2px;
-  /* min-width:0 让描述可以正常截断，而不是把卡片撑宽 */
   min-width: 0;
 }
 
 .start-item-title {
-  font-size: 13px;
-  font-weight: 500;
   color: var(--gd-color-text);
-  /* 13 × 1.3 = 16.9 → 取整 */
-  line-height: 17px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  overflow-wrap: anywhere;
 }
 
 .start-item-desc {
-  font-size: 12px;
-  color: var(--gd-color-text-gray);
-  /* 12 × 1.3 = 15.6 → 取整 */
-  line-height: 16px;
-  white-space: nowrap;
+  display: -webkit-box;
   overflow: hidden;
-  text-overflow: ellipsis;
+  color: var(--gd-color-text-gray);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.start-item-open {
+  flex-shrink: 0;
+}
+
+.start-item-open:focus-visible {
+  outline: 2px solid var(--gd-color-primary);
+  outline-offset: 3px;
 }
 </style>
