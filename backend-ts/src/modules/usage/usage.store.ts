@@ -131,7 +131,7 @@ export class UsageStore implements UsagePort, OnModuleDestroy {
       input.finishReason ?? null,
       inputTokens,
       outputTokens,
-      0,
+      nonNegativeInt(usage?.reasoningTokens),
       nonNegativeInt(usage?.cachedTokens?.read),
       nonNegativeInt(usage?.cachedTokens?.written),
       nonNegativeInt(usage?.cachedTokens?.missed),

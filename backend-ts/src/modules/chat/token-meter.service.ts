@@ -18,11 +18,15 @@
 import { Injectable } from '@nestjs/common';
 import { TokenizerService } from '../../common/utils/tokenizer.service';
 import { kbRefsToText } from '../../common/utils/kb-ref.util';
-import { readReplayPayloadTexts } from '../llm-core/thinking/reasoning-relay';
+import {
+  readReplayReasoningItems,
+  reasoningSummaryText,
+} from '../llm-core/thinking/reasoning-relay';
 import type {
   Message,
   Turn,
   ContentBlock,
+  ReasoningReplayItem,
 } from '../../common/types/conversation.types';
 
 @Injectable()
@@ -87,23 +91,110 @@ export class TokenMeterService {
     return this.tokenizer.countTextTokens(modelName, text, useCache);
   }
 
-  /** 单消息估算（逐块累计；assistant 另计思考回放载荷） */
+  /**
+   * 单消息估算：
+   * - 普通消息：逐 ContentBlock 累计（含 reasoning 摘要块）；
+   * - 带 reasoning 回放条目（OpenAI Responses 的 reasoningItems）的消息：
+   *   reasoning 摘要块属于同一 reasoning item，不单独计数；reasoning 成本按 provider usage 代理
+   *   （reasoningTokens → completionTokens − 可见非推理输出 → 仅可见摘要），
+   *   **绝不对 encrypted_content 的 base64 密文做 tiktoken 计数**——密文没有本地明文，
+   *   provider 的内容计费也不是按 base64 字符分词的。
+   */
   private async estimateMessage(
     modelName: string,
     msg: Message,
   ): Promise<number> {
-    let total = 0;
+    const replayItems =
+      msg.role === 'assistant' ? readReplayReasoningItems(msg) : [];
+    const hasReplayReasoning = replayItems.length > 0;
+
+    let visibleNonReasoning = 0;
     if (Array.isArray(msg.content)) {
       for (const block of msg.content) {
-        total += await this.countBlock(modelName, block);
+        if (hasReplayReasoning && block.type === 'reasoning') continue;
+        visibleNonReasoning += await this.countBlock(modelName, block);
       }
     }
-    // OpenAI Responses 的思考回放载荷挂在 metadata 上（不是 content 块），请求组装器
-    // 会原样发出：不计的话本地估算与上游报告的占用差出整段密文，压缩会认为没有东西可压。
-    // 载荷不可变、每次全量重建快照都会重算 → 走分词缓存（按文本哈希做键，不存在改写后失效）
-    if (msg.role === 'assistant') {
-      for (const text of readReplayPayloadTexts(msg)) {
-        total += await this.tokenizer.countTextTokens(modelName, text, true);
+    if (!hasReplayReasoning) return visibleNonReasoning;
+
+    return (
+      visibleNonReasoning +
+      (await this.estimateReplayReasoningTokens(
+        modelName,
+        msg,
+        replayItems,
+        visibleNonReasoning,
+      ))
+    );
+  }
+
+  /**
+   * 估算 reasoning 回放条目的输入成本（provider 按原始思考内容计费，本地无明文）：
+   * 1. provider 返回的 usage.reasoningTokens（原始 reasoning token 数）；
+   * 2. usage.completionTokens − 可见非推理输出（completion 包含隐藏 reasoning + 可见输出）；
+   * 3. 无 usage 的旧数据：只计可见摘要文本（reasoning 块 / reasoningItems.summary），绝不数密文。
+   */
+  private async estimateReplayReasoningTokens(
+    modelName: string,
+    msg: Message,
+    replayItems: ReasoningReplayItem[],
+    visibleNonReasoning: number,
+  ): Promise<number> {
+    const usage = msg.metadata?.usage;
+    const reasoningTokens = usage?.reasoningTokens;
+    if (
+      typeof reasoningTokens === 'number' &&
+      Number.isFinite(reasoningTokens) &&
+      reasoningTokens >= 0
+    ) {
+      return reasoningTokens;
+    }
+    const completionTokens = usage?.completionTokens;
+    if (
+      typeof completionTokens === 'number' &&
+      Number.isFinite(completionTokens) &&
+      completionTokens >= 0
+    ) {
+      return Math.max(0, completionTokens - visibleNonReasoning);
+    }
+    return this.estimateReplaySummaryTokens(modelName, msg, replayItems);
+  }
+
+  /** 无 usage 回退：只计可见 reasoning 摘要文本（不含 encrypted_content） */
+  private async estimateReplaySummaryTokens(
+    modelName: string,
+    msg: Message,
+    replayItems: ReasoningReplayItem[],
+  ): Promise<number> {
+    const contentSummaries = (msg.content ?? [])
+      .filter(
+        (block): block is Extract<ContentBlock, { type: 'reasoning' }> =>
+          block.type === 'reasoning',
+      )
+      .map((block) => block.summary)
+      .filter((text) => typeof text === 'string' && text.length > 0);
+    if (contentSummaries.length > 0) {
+      let total = 0;
+      for (const text of contentSummaries) {
+        total += await this.tokenizer.countTextTokens(modelName, text, false);
+      }
+      return total;
+    }
+
+    let total = 0;
+    for (const item of replayItems) {
+      const full = item.item;
+      const texts: string[] = [];
+      if (full && typeof full === 'object') {
+        const summary = reasoningSummaryText(full.summary);
+        const content = reasoningSummaryText(full.content);
+        if (summary) texts.push(summary);
+        if (content) texts.push(content);
+      } else if (typeof item.summary === 'string' && item.summary) {
+        texts.push(item.summary);
+      }
+      for (const text of texts) {
+        total += await this.tokenizer.countTextTokens(modelName, text, false);
       }
     }
     return total;

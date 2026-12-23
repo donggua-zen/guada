@@ -139,6 +139,33 @@ function estimateTokensFor(messages: Message[]): number {
   return total;
 }
 
+
+/** 构造统一 TokenMeasurement 夹具（仅消息 surface；无 envelope/锚点） */
+function makeMeasurement(
+  messages: Message[],
+  opts: { totalTokens?: number; envelopeTokens?: number } = {},
+) {
+  const nodeTokens = messages.map((m) => estimateTokensFor([m]));
+  const surfaceTokens = nodeTokens.reduce((a, b) => a + b, 0);
+  const envelopeTokens = opts.envelopeTokens ?? 0;
+  const totalTokens = opts.totalTokens ?? surfaceTokens + envelopeTokens;
+  return {
+    revision: 1,
+    headerHash: 'test-header',
+    reason: 'estimated-no-anchor' as const,
+    baseline: { kind: 'estimated' as const, tokens: totalTokens },
+    surfaceDeltaTokens: 0,
+    totalTokens,
+    surfaceTokens: surfaceTokens + envelopeTokens,
+    envelopeTokens: { systemPrompt: 0, tools: envelopeTokens },
+    nodes: messages.map((m, index) => ({
+      index,
+      messageId: m.id,
+      tokens: nodeTokens[index]!,
+    })),
+  };
+}
+
 /** 构建引擎（注入 mock tokenMeter；引擎全数据输入，不读 store） */
 function createEngine() {
   const tokenMeter = {
@@ -183,18 +210,18 @@ describe('CompressionEngine', () => {
       expect(result.shadowedCount).toBe(0);
     });
 
-    it('requestTokens 全量口径：历史低于阈值但完整请求超阈值时仍触发压缩', async () => {
+    it('measurement.totalTokens 全量口径：历史低于阈值但完整请求超阈值时仍触发压缩', async () => {
       const { ds, compacted } = createDataSource();
       const engine = createEngine();
       const provider = { generate: jest.fn(async () => ({ summary: 's' })) };
       // 40 条消息 ≈ 100 tokens；window=200，纯历史 100/200=0.5 < 0.8（无 requestTokens 会跳过）
-      // requestTokens=170 → envelopeDelta=70 → 全量 170/200=0.85 >= 0.8 → 触发压缩
+      // measurement.totalTokens=170（含非消息 surface 包络）→ 170/200=0.85 >= 0.8 → 触发压缩
       const history = makeMessages(40);
       const historyTokens = estimateTokensFor(history);
       expect(historyTokens / 200).toBeLessThan(0.8);
       const result = await engine.execute('s1', {
         messages: history,
-        requestTokens: 170,
+        measurement: makeMeasurement(history, { totalTokens: 170 }),
         contextWindow: 200,
         summaryProvider: provider as any,
         dataSource: ds as any,
@@ -299,10 +326,10 @@ describe('CompressionEngine', () => {
     it('无 summaryProvider 且非 DISABLED 时给出 skipReason=no-summary-provider', async () => {
       const { ds } = createDataSource();
       const engine = createEngine();
-      // 触发（requestTokens 抬高全量口径），但无 provider → 只能裁剪
+      // 触发（measurement.totalTokens 抬高全量口径），但无 provider → 只能裁剪
       const result = await engine.execute('s1', {
         messages,
-        requestTokens: 100000,
+        measurement: makeMeasurement(messages, { totalTokens: 100000 }),
         contextWindow: 100000,
         summaryMode: SummaryMode.FAST,
         dataSource: ds as any,
@@ -316,7 +343,7 @@ describe('CompressionEngine', () => {
     // 事故回归（等比缩小）：上游报告 900K，本地估算只有约 100 —— 差额是估算器看不到的内容。
     // 保留预算被 maxRetain 压到 47.5K，仍大于整段历史 → 旧口径边界 0 → 空跑。
     const incident = {
-      requestTokens: 900_000,
+      totalTokens: 900_000,
       contextWindow: 979_000,
       triggerRatio: 0.9,
       retainRatio: 0.4,
@@ -332,6 +359,7 @@ describe('CompressionEngine', () => {
         ...incident,
         trigger: 'overflow',
         messages: history,
+        measurement: makeMeasurement(history, { totalTokens: incident.totalTokens }),
         dataSource: ds as any,
       });
       expect(result.compacted).toBe(true);
@@ -348,6 +376,7 @@ describe('CompressionEngine', () => {
         ...incident,
         trigger: 'manual',
         messages: history,
+        measurement: makeMeasurement(history, { totalTokens: incident.totalTokens }),
         dataSource: ds as any,
       });
       expect(result.compacted).toBe(true);
@@ -362,7 +391,7 @@ describe('CompressionEngine', () => {
       const { ds } = createDataSource();
       const result = await createEngine().execute('s1', {
         messages: history,
-        requestTokens: 150,
+        measurement: makeMeasurement(history, { totalTokens: 150 }),
         contextWindow: 1_000_000,
         retainRatio: 0.4,
         force: true,
@@ -381,7 +410,7 @@ describe('CompressionEngine', () => {
       const { ds } = createDataSource();
       const result = await createEngine().execute('s1', {
         messages: history,
-        requestTokens: incident.requestTokens,
+        measurement: makeMeasurement(history, { totalTokens: incident.totalTokens }),
         contextWindow: incident.contextWindow,
         triggerRatio: incident.triggerRatio,
         retainRatio: incident.retainRatio,
@@ -393,13 +422,12 @@ describe('CompressionEngine', () => {
       expect(result.skipReason).toBe('retain-budget-exceeds-history');
     });
 
-    it('估算计入回放载荷后，同一份视图在自动路径上就能找到可压区间', async () => {
-      // 文本极小、每条 assistant 带 45K 字符回放密文：上游报告 920,982
-      const engine = new CompressionEngine(
-        new TokenMeterService({
-          countTextTokens: async (_model: string, text: string) => text.length,
-        } as any),
-      );
+    it('reasoning 回放按 provider reasoningTokens 估算后，同一份视图在自动路径上能找到可压区间', async () => {
+      // 文本极小、每条 assistant 用 usage.reasoningTokens 记录原始思考成本（不数密文）
+      const tokenMeter = new TokenMeterService({
+        countTextTokens: async (_model: string, text: string) => text.length,
+      } as any);
+      const engine = new CompressionEngine(tokenMeter);
       const history: Message[] = [];
       for (let i = 0; i < 20; i++) {
         history.push({ ...makeMessages(1)[0], id: `u${i}` });
@@ -409,6 +437,12 @@ describe('CompressionEngine', () => {
           kind: 'model',
           source: { kind: 'model', provider: 'test', model: 'm' },
           metadata: {
+            usage: {
+              promptTokens: 0,
+              completionTokens: 40_002,
+              totalTokens: 40_002,
+              reasoningTokens: 40_000,
+            },
             reasoningItems: [
               { item: { type: 'reasoning', encrypted_content: 'X'.repeat(45_000) } },
             ],
@@ -416,9 +450,28 @@ describe('CompressionEngine', () => {
           content: [{ type: 'text', text: 'ok' }],
         });
       }
+      const nodeTokens = await Promise.all(
+        history.map((m) => tokenMeter.estimateMessages('s1', 'gpt-4o', [m])),
+      );
+      const surfaceTokens = nodeTokens.reduce((a, b) => a + b, 0);
+      const measurement = {
+        revision: 1,
+        headerHash: 'test-header',
+        reason: 'estimated-no-anchor' as const,
+        baseline: { kind: 'estimated' as const, tokens: 920_982 },
+        surfaceDeltaTokens: 0,
+        totalTokens: 920_982,
+        surfaceTokens,
+        envelopeTokens: { systemPrompt: 0, tools: 0 },
+        nodes: history.map((m, index) => ({
+          index,
+          messageId: m.id,
+          tokens: nodeTokens[index]!,
+        })),
+      };
       const base = {
         messages: history,
-        requestTokens: 920_982,
+        measurement,
         contextWindow: 979_000,
         triggerRatio: 0.9,
         retainRatio: 0.4,
@@ -1398,6 +1451,66 @@ describe('CompressionEngine — 摘要输入硬预算与超窗恢复阶梯', () 
     ).toBe(true);
     // 未发生按轮丢弃：记账条数 = 摘要输入条数
     expect(compacted[0].shadowedCount).toBe(genInput.shadowed.length);
+  });
+
+  it('serialized 摘要预算：原始视图超预算时仍保留 20% ratioBudget，不推到 maxRetain', async () => {
+    const messages = makeRounds(20, 8000);
+    const total = estimateTokensFor(messages);
+    const budget = Math.floor(total / 2);
+    const provider = { generate: jest.fn(async () => ({ summary: 'S' })) };
+    const { ds, compacted } = createDataSource();
+    const engine = createEngine();
+
+    const result = await engine.execute('s1', {
+      messages,
+      contextWindow: 1_000_000,
+      force: true,
+      retainRatio: 0.2,
+      summaryInputBudgetTokens: budget,
+      summaryInputFormat: 'serialized',
+      summaryProvider: provider,
+      dataSource: ds as any,
+    });
+
+    expect(result.compacted).toBe(true);
+    expect(result.degraded).toBeUndefined();
+    const shadowedCount = compacted[0].shadowedCount;
+    const retainedTokens = estimateTokensFor(messages.slice(shadowedCount));
+    const ratioBudget = Math.floor(Math.min(1_000_000, total) * 0.2);
+    // 旧口径 minRetain≈total-budget 会把保留量推到 maxRetain（约 50% 总量）；
+    // serialized 下应按 ratioBudget 保留（允许消息粒度误差）。
+    expect(retainedTokens).toBeGreaterThan(ratioBudget - 3000);
+    expect(retainedTokens).toBeLessThanOrEqual(ratioBudget + 3000);
+    expect(retainedTokens).toBeLessThan(Math.floor(total * 0.35));
+  });
+
+  it('serialized 遮蔽区仍超预算 → 收窄边界/降级后摘要输入不超过预算', async () => {
+    const messages = makeRichRounds(10, 8000);
+    const provider = { generate: jest.fn(async () => ({ summary: 'S' })) };
+    const { ds } = createDataSource();
+    const engine = createEngine();
+    const budget = 4_000;
+
+    const result = await engine.execute('s1', {
+      messages,
+      contextWindow: 1_000_000,
+      force: true,
+      retainRatio: 0.2,
+      summaryInputBudgetTokens: budget,
+      summaryInputFormat: 'serialized',
+      summaryProvider: provider,
+      dataSource: ds as any,
+    });
+
+    expect(result.compacted).toBe(true);
+    const genInput = (provider.generate as jest.Mock).mock.calls[0][0];
+    const { serializeSummaryMessages } = require(
+      '../../src/modules/chat/compaction/summary-serializer',
+    );
+    const serializedTokens = Math.ceil(
+      serializeSummaryMessages(genInput.shadowed).length / 4,
+    );
+    expect(serializedTokens + 600).toBeLessThanOrEqual(budget);
   });
 
   it('预算不可行 → 极致剥离工具结果/思考/图片后成功（不再直接抛错）', async () => {

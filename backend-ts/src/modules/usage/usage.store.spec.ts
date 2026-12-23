@@ -254,6 +254,31 @@ describe("UsageStore", () => {
     expect(rows.totals.usageMissingCount).toBe(1);
     expect(rows.totals.totalTokens).toBe(0);
   });
+
+  it("记录 usage.reasoningTokens 并汇总到 reasoningTokens 列", async () => {
+    const now = Date.UTC(2026, 9, 18, 12, 0, 0);
+    record(store, {
+      sessionId: "s1",
+      modelId: "m1",
+      startedAt: now - 1000,
+      promptTokens: 100,
+      completionTokens: 50,
+      totalTokens: 150,
+      reasoningTokens: 30,
+    });
+    record(store, {
+      sessionId: "s1",
+      modelId: "m1",
+      startedAt: now,
+      promptTokens: 200,
+      completionTokens: 80,
+      totalTokens: 280,
+      reasoningTokens: 20,
+    });
+    const rows = await store.query({ range: "7d", tzOffsetMinutes: 0, now });
+    expect(rows.totals.reasoningTokens).toBe(50);
+    expect(rows.models[0]).toMatchObject({ modelId: "m1", totalTokens: 430 });
+  });
 });
 
 function record(
@@ -269,6 +294,7 @@ function record(
     promptTokens?: number;
     completionTokens?: number;
     totalTokens?: number;
+    reasoningTokens?: number;
     cachedRead?: number;
     usageMissing?: boolean;
   },
@@ -292,6 +318,9 @@ function record(
             promptTokens: input.promptTokens ?? 0,
             completionTokens: input.completionTokens ?? 0,
             totalTokens: input.totalTokens ?? 0,
+            ...(input.reasoningTokens === undefined
+              ? {}
+              : { reasoningTokens: input.reasoningTokens }),
             cachedTokens:
               input.cachedRead == null ? undefined : { read: input.cachedRead },
           },

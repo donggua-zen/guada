@@ -6,7 +6,7 @@
  * 覆盖：
  * - 保留最近 N 轮，只裁更早轮次的 tool-result.images；用户上传 image 块不动
  * - 只写一条 tool_image/prune（keepFromSeq 分界，无 messageIds 列表）
- * - recordContextAnchor 的 savings 按 1500/张
+ * - context_stats.beforeTokens 记录裁剪前占用（展示用；不再写锚点/savings）
  * - 裁剪后 context_stats.request 反映下次请求的媒体投影
  * - keepTurns >= 总轮数时 no-op
  */
@@ -185,7 +185,6 @@ function createHarness(opts: { userImage?: boolean } = {}) {
       pruned = true;
       return 11;
     }),
-    recordContextAnchor: jest.fn(async () => {}),
     appendContextStats: jest.fn(async () => {}),
     publishStream: jest.fn(async () => {}),
   };
@@ -194,7 +193,7 @@ function createHarness(opts: { userImage?: boolean } = {}) {
 }
 
 describe('ToolImagePruneService', () => {
-  it('保留最近 1 轮：只裁 t1/t2 的工具截图，一条事件 + anchor + context_stats', async () => {
+  it('保留最近 1 轮：只裁 t1/t2 的工具截图，一条事件 + context_stats（含 beforeTokens）', async () => {
     const { service, context, getEvent } = createHarness();
     const result = await service.prune(context as any, 1);
 
@@ -214,16 +213,11 @@ describe('ToolImagePruneService', () => {
       prunedTokens: 3 * 1500,
     });
     expect(context.appendToolImagePrune).toHaveBeenCalledTimes(1);
-    expect(context.recordContextAnchor).toHaveBeenCalledWith({
-      beforeTokens: 10000,
-      savings: [
-        { index: 2, tokens: 1500 },
-        { index: 5, tokens: 3000 },
-      ],
-    });
 
-    // context_stats.request 来自裁剪后的视图：只保留 r3 的 1 张
+    // context_stats.request 来自裁剪后的视图：只保留 r3 的 1 张；并带 beforeTokens 供历史卡展示
     const statsCall = (context.appendContextStats as jest.Mock).mock.calls[0];
+    expect(statsCall[1].beforeTokens).toBe(10000);
+    expect(statsCall[1].usedTokens).toBe(5500);
     expect(statsCall[0]).toBe('t3');
     expect(statsCall[1].request).toMatchObject({
       mediaBytes: 1368,
@@ -254,12 +248,11 @@ describe('ToolImagePruneService', () => {
     expect(stats.request.retainedImages).toBe(2); // user.jpg + r3 keep.jpg
   });
 
-  it('keepTurns >= 总轮数：no-op（不写事件、不写 anchor、不广播）', async () => {
+  it('keepTurns >= 总轮数：no-op（不写事件、不写统计、不广播）', async () => {
     const { service, context } = createHarness();
     const result = await service.prune(context as any, 99);
     expect(result).toEqual({ keptTurns: 3, prunedImages: 0, prunedBytes: 0 });
     expect(context.appendToolImagePrune).not.toHaveBeenCalled();
-    expect(context.recordContextAnchor).not.toHaveBeenCalled();
     expect(context.appendContextStats).not.toHaveBeenCalled();
     expect(context.publishStream).not.toHaveBeenCalled();
   });

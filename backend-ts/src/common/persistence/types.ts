@@ -17,6 +17,7 @@ import type {
   TokenUsage,
 } from '../types/conversation.types';
 import type { RequestMetrics } from '../types/request-metrics.types';
+import type { TokenAnchor } from '../types/token-measurement.types';
 
 // ─── 事件类型 ───
 
@@ -145,9 +146,8 @@ export interface ContextStatsData {
   /** 本次请求的媒体负载（图片 base64 字节/预算/张数；旧锚点缺省） */
   request?: RequestMetrics;
   /**
-   * 可选：与 usedTokens 配套的启发式总量。
-   * 仅“裁剪后修正占用”的锚点 stats 携带；普通每次请求的 stats 不带，
-   * replayer 只有看到该字段才把事件当作 OccupancyAnchor。
+   * 旧版裁剪锚点字段（仅旧日志兼容与历史识别；v1.9 统一 TokenMeasurement 后不再写入、
+   * 不再参与计量）。
    */
   heuristicTokens?: number;
   /** 可选：裁剪前实测占用（压缩历史 before/after 对比） */
@@ -810,21 +810,6 @@ export interface MessageNode extends Message {
   turnFinishReason?: string;
 }
 
-/**
- * 视图占用锚点：`getTokenCount` 的权威基准来源（按事件顺序"后者覆盖"）。
- *
- * - `usage`：最后一条带 provider usage 的 assistant 消息（真实请求实测值）。
- * - `compaction`：compaction/end 携带的压缩后占用纠正值（usedTokens）+ 与之配套的启发式总量
- *   （heuristicTokens）。压缩会改写锚点之前的内容，provider 增量口径下裁剪收益被抵消，
- *   必须以纠正值为基准，否则压缩后占用不降。
- *
- * 顺序由回放保证：新回合的 assistant usage 事件晚于 compaction/end 时自然接管为 usage 锚点。
- * 旧数据（无 heuristicTokens 的 compaction/end）不设锚点 → 回退 usage 口径。
- */
-export type OccupancyAnchor =
-  | { kind: 'usage' }
-  | { kind: 'compaction'; usedTokens: number; heuristicTokens: number };
-
 /** 回放状态：纯扁平消息 surface（LLM 折叠态——零 turn 结构） */
 export interface ReplayState {
   /** 全部消息节点（seq 序），替代三层 turns */
@@ -843,8 +828,12 @@ export interface ReplayState {
    * 此字段仅用于诊断检测（不改变折叠行为）。
    */
   openCompactionSeq?: number | null;
-  /** 最新视图占用锚点（见 OccupancyAnchor）；缺省 = 无锚点（回退纯启发式） */
-  occupancyAnchor?: OccupancyAnchor | null;
+  /**
+   * 最新成功请求的 token 计量锚点（TokenAnchor）；缺省/null = 无锚点（回退完整估算）。
+   * 随 ReplayState 进 snapshot.json；旧快照无该字段 → null。
+   * 锚点独立于消息 surface 存活（锚点消息被压缩/裁剪遮蔽后仍可用于 signed delta）。
+   */
+  tokenAnchor?: TokenAnchor | null;
   /**
    * 会话目标当前快照（唯一事实源是 goal/change 事件，不是 _meta.db）。
    * 随 ReplayState 一起进 snapshot.json；旧快照无该字段 → null（等价「无目标」）。

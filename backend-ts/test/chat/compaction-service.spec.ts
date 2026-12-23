@@ -25,7 +25,25 @@ function makeMsg(id: string): Message {
   };
 }
 
+function makeMeasurement(totalTokens: number) {
+  return {
+    revision: 1,
+    headerHash: 'test-header',
+    reason: 'estimated-no-anchor' as const,
+    baseline: { kind: 'estimated' as const, tokens: totalTokens },
+    surfaceDeltaTokens: 0,
+    totalTokens,
+    surfaceTokens: totalTokens,
+    envelopeTokens: { systemPrompt: 10, tools: 0 },
+    nodes: [
+      { index: 0, messageId: 'm0', tokens: 10 },
+      { index: 1, messageId: 'm1', tokens: 20 },
+    ],
+  };
+}
+
 function createDataSource(overrides: Partial<CompactionDataSource> = {}): CompactionDataSource {
+  const getTokenCount = overrides.getTokenCount ?? jest.fn(async () => 100);
   return {
     sessionId: 's1',
     getCompressionConfig: jest.fn(() => ({
@@ -37,7 +55,10 @@ function createDataSource(overrides: Partial<CompactionDataSource> = {}): Compac
     getHistory: jest.fn(async () => [makeMsg('m0'), makeMsg('m1')]),
     getPerMessageTokens: jest.fn(async () => [10, 20]),
     getModelConfig: jest.fn(() => ({ modelName: 'gpt-4o' } as any)),
-    getTokenCount: jest.fn(async () => 100),
+    getTokenMeasurement:
+      overrides.getTokenMeasurement ??
+      jest.fn(async () => makeMeasurement(await getTokenCount())),
+    getTokenCount,
     getEffectiveContextWindow: jest.fn(() => 1000),
     getContextStats: jest.fn(async () => ({
       usedTokens: 100,
@@ -277,17 +298,17 @@ describe('CompactionService', () => {
       );
     });
 
-    it('服务层不再写占用锚点（一级微压缩自结算；二级锚点由 appendCompact 的 compaction/end 承载）', async () => {
+    it('服务层不再写占用锚点（一级微压缩自结算；统一 measurement 通过 surface delta 结算）', async () => {
       const { service, engine } = createService();
       engine.execute.mockResolvedValueOnce({
         compacted: false,
         shadowedCount: 0,
         skipReason: 'no-summary-provider',
       } as any);
-      const recordContextAnchor = jest.fn(async () => {});
-      const ds = createDataSource({ recordContextAnchor });
+      const recordPostPruneStats = jest.fn(async () => {});
+      const ds = createDataSource({ recordPostPruneStats });
       const result = await service.compress(ds, { force: true });
-      expect(recordContextAnchor).not.toHaveBeenCalled();
+      expect(recordPostPruneStats).not.toHaveBeenCalled();
       expect(result.compacted).toBe(false);
       expect(result.contextStats).toEqual({
         usedTokens: 100,

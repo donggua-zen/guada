@@ -19,7 +19,6 @@ import {
 } from './replayer';
 import {
   BaseEvent,
-  OccupancyAnchor,
   ReplayState,
   GoalChangeData,
   GoalFoldState,
@@ -40,6 +39,7 @@ import {
   StepStartData,
   StepEndData,
 } from './types';
+import type { TokenAnchor } from '../types/token-measurement.types';
 import { MESSAGE_EVENT_LOG, PendingEvent } from './event-log.port';
 import type { MessageEventLog } from './event-log.port';
 import { generateOrderedMessageId } from '../utils/ordered-id.util';
@@ -244,6 +244,7 @@ export class JsonlMessageService implements IMessageStore {
     }
     snapshotState.goal ??= null;
     snapshotState.goalFailure ??= null;
+    snapshotState.tokenAnchor ??= null;
     // 快照 + 跨卷增量（首条 session/rotate 由 replayer no-op 忽略）
     const tail = await this.backend.readEvents(
       sessionId,
@@ -506,12 +507,12 @@ export class JsonlMessageService implements IMessageStore {
   }
 
   /**
-   * 当前折叠视图的最新占用锚点（provider usage / 压缩纠正值）。
-   * 与 loadContext 共用同一回放态缓存；旧快照无该字段 → null（调用方回退 usage 口径）。
+   * 最新成功请求的 token 计量锚点事实（TokenAnchor）。
+   * 与 loadContext 共用同一回放态缓存；旧快照无该字段 → null（调用方回退完整估算）。
    */
-  async getOccupancyAnchor(sessionId: string): Promise<OccupancyAnchor | null> {
+  async getTokenAnchor(sessionId: string): Promise<TokenAnchor | null> {
     const state = await this.getState(sessionId);
-    return state.occupancyAnchor ?? null;
+    return state.tokenAnchor ?? null;
   }
 
   /**
@@ -1685,10 +1686,8 @@ export class JsonlMessageService implements IMessageStore {
     /** 摘要输入降级统计（剥离/丢弃过内容时写入 compaction/summary） */
     degraded?: CompactionDegradationData;
     usage?: import('../types/stream-chunk.types').StreamUsage;
-    /** 压缩后完整请求 token（会话层结算；compaction/end 携带，前端上下文占用锚点） */
+    /** 压缩后完整请求 token（会话层结算；compaction/end 携带，展示/压缩历史用） */
     usedTokens?: number;
-    /** 与 usedTokens 配套的启发式总量（占用锚点增量口径基准；缺省则不作锚点） */
-    heuristicTokens?: number;
     /** 有效上下文窗口（压缩有效窗口；与 usedTokens 配套） */
     effectiveContextWindow?: number;
     /** 输入 + 输出共享总窗口（与 usedTokens 配套；旧数据缺省） */
@@ -1715,10 +1714,8 @@ export class JsonlMessageService implements IMessageStore {
     /** 摘要输入降级统计（剥离/丢弃过内容时写入 compaction/summary） */
     degraded?: CompactionDegradationData;
     usage?: import('../types/stream-chunk.types').StreamUsage;
-    /** 压缩后完整请求 token（会话层结算；compaction/end 携带，前端上下文占用锚点） */
+    /** 压缩后完整请求 token（会话层结算；compaction/end 携带，展示/压缩历史用） */
     usedTokens?: number;
-    /** 与 usedTokens 配套的启发式总量（占用锚点增量口径基准；缺省则不作锚点） */
-    heuristicTokens?: number;
     /** 有效上下文窗口（压缩有效窗口；与 usedTokens 配套） */
     effectiveContextWindow?: number;
     /** 输入 + 输出共享总窗口（与 usedTokens 配套；旧数据缺省） */
@@ -1758,9 +1755,6 @@ export class JsonlMessageService implements IMessageStore {
         data: {
           sourceCommandId: data.mode,
           ...data.usedTokens === undefined ? {} : { usedTokens: data.usedTokens },
-          ...data.heuristicTokens === undefined
-            ? {}
-            : { heuristicTokens: data.heuristicTokens },
           ...data.effectiveContextWindow === undefined
             ? {}
             : { effectiveContextWindow: data.effectiveContextWindow },
@@ -1785,68 +1779,6 @@ export class JsonlMessageService implements IMessageStore {
       endSeq: finalized[finalized.length - 1].seq,
       summaryNode,
     };
-  }
-
-  /** 纯裁剪（无括号）压缩路径的上下文占用锚点：写一条独立 compaction/end（无 start/summary）。
-   *  replayer 对无 start 的 end 无害（仅清 openCompactionSeq）；前端忽略 compaction/end。
-   *  @returns 写入后版本号 */
-  async recordContextAnchor(
-    sessionId: string,
-    data: {
-      usedTokens: number;
-      /** 与 usedTokens 配套的启发式总量（占用锚点增量口径基准；缺省则不作锚点） */
-      heuristicTokens?: number;
-      effectiveContextWindow: number;
-      /** 输入 + 输出共享总窗口（旧数据缺省） */
-      totalContextWindow?: number;
-      /** 压缩决策扣掉的输出预留（0..21K；旧数据缺省） */
-      outputReserveTokens?: number;
-      messageCount?: number;
-      breakdown?: TokenBreakdown;
-      beforeTokens?: number;
-    },
-  ): Promise<number> {
-    return this.runExclusive(sessionId, () => this.recordContextAnchorInternal(sessionId, data));
-  }
-
-  private async recordContextAnchorInternal(
-    sessionId: string,
-    data: {
-      usedTokens: number;
-      /** 与 usedTokens 配套的启发式总量（占用锚点增量口径基准；缺省则不作锚点） */
-      heuristicTokens?: number;
-      effectiveContextWindow: number;
-      /** 输入 + 输出共享总窗口（旧数据缺省） */
-      totalContextWindow?: number;
-      /** 压缩决策扣掉的输出预留（0..21K；旧数据缺省） */
-      outputReserveTokens?: number;
-      messageCount?: number;
-      breakdown?: TokenBreakdown;
-      beforeTokens?: number;
-    },
-  ): Promise<number> {
-    await this.ensureReplayReady(sessionId);
-    const finalized = await this.append(sessionId, {
-      type: 'compaction/end',
-      time: Date.now(),
-      data: {
-        usedTokens: data.usedTokens,
-        ...data.heuristicTokens === undefined
-          ? {}
-          : { heuristicTokens: data.heuristicTokens },
-        effectiveContextWindow: data.effectiveContextWindow,
-        ...data.totalContextWindow === undefined
-          ? {}
-          : { totalContextWindow: data.totalContextWindow },
-        ...data.outputReserveTokens === undefined
-          ? {}
-          : { outputReserveTokens: data.outputReserveTokens },
-        ...data.messageCount === undefined ? {} : { messageCount: data.messageCount },
-        ...data.breakdown === undefined ? {} : { breakdown: data.breakdown },
-        ...data.beforeTokens === undefined ? {} : { beforeTokens: data.beforeTokens },
-      },
-    });
-    return finalized.seq;
   }
 
   /**

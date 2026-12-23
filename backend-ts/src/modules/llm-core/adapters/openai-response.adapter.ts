@@ -51,7 +51,7 @@ import {
 import { getRetryAfterFromError } from "../utils/retry.util";
 import { createAbortError } from "../utils/abort-error.util";
 import { normalizeTransportError } from "../utils/retry-on-error.util";
-import { extractCachedTokens } from "../utils/usage.util";
+import { extractCachedTokens, extractReasoningTokens } from "../utils/usage.util";
 import {
   ProviderConfig,
   ConnectionTestResult,
@@ -1346,6 +1346,7 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
               promptTokens: event.response.usage.input_tokens,
               completionTokens: event.response.usage.output_tokens,
               totalTokens: event.response.usage.total_tokens,
+              reasoningTokens: extractReasoningTokens(event.response.usage),
               cachedTokens: extractOpenAICachedTokens(event.response.usage),
             };
           }
@@ -1620,6 +1621,7 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
           promptTokens: response.usage.input_tokens,
           completionTokens: response.usage.output_tokens,
           totalTokens: response.usage.total_tokens,
+          reasoningTokens: extractReasoningTokens(response.usage),
           cachedTokens: extractOpenAICachedTokens(response.usage),
         },
       };

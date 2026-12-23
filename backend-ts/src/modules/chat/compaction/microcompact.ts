@@ -53,7 +53,7 @@ export interface MicrocompactMessage extends Message {
 }
 
 export interface MicrocompactPlanEntry {
-  /** 视图消息 index（CompressionSaving.index 同口径） */
+  /** 视图消息 index（与 TokenMeasurement.nodes[].index 同口径） */
   index: number;
   messageId: string;
   strategy: typeof PRUNE_STRATEGY_HEAD_TAIL;

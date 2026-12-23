@@ -90,7 +90,7 @@ function createHarness(overrides: any = {}) {
     appendPrune: jest.fn(async () => {}),
     appendThinkingPrune: jest.fn(async () => 43),
     appendCompactionError: jest.fn(async () => 42),
-    recordContextAnchor: jest.fn(async () => {}),
+    recordPostPruneStats: jest.fn(async () => {}),
     getContextStats: jest.fn(async () => ({
       usedTokens: 50000,
       effectiveContextWindow: 100000,
@@ -185,11 +185,11 @@ describe('MicrocompactService', () => {
     expect(outcome.requiredTokenSavings).toBe(18000);
     expect(ds.appendPrune).not.toHaveBeenCalled();
     expect(ds.appendThinkingPrune).not.toHaveBeenCalled();
-    expect(ds.recordContextAnchor).not.toHaveBeenCalled();
+    expect(ds.recordPostPruneStats).not.toHaveBeenCalled();
     expect(published).toHaveLength(0);
   });
 
-  it('生效：start → appendPrune（工具裁剪）→ appendThinkingPrune（单条分界）→ 锚点 → end', async () => {
+  it('生效：start → appendPrune（工具裁剪）→ appendThinkingPrune（单条分界）→ 展示统计 → end', async () => {
     const { service, ds, published } = createHarness();
     const outcome = await service.maybeMicrocompact(ds as any);
 
@@ -215,13 +215,9 @@ describe('MicrocompactService', () => {
       prunedTokens: 100,
     });
 
-    // 锚点：beforeTokens = 触发时占用；savings 按视图 index 归属（工具 index 1 + 思考 index 2）
-    expect(ds.recordContextAnchor).toHaveBeenCalledWith({
+    // 纯裁剪展示统计：beforeTokens = 触发时占用；不再写锚点/savings（measurement 靠 surface delta）
+    expect(ds.recordPostPruneStats).toHaveBeenCalledWith({
       beforeTokens: 90000,
-      savings: [
-        { index: 1, tokens: expect.any(Number) },
-        { index: 2, tokens: 100 },
-      ],
     });
 
     // 事件：与 LLM 压缩一致（start + end），带 tier 与计数
@@ -307,7 +303,7 @@ describe('MicrocompactService', () => {
     expect(outcome.projectedAfterTokens).toBeGreaterThanOrEqual(90000);
     expect(harness.ds.appendPrune).not.toHaveBeenCalled();
     expect(harness.ds.appendThinkingPrune).not.toHaveBeenCalled();
-    expect(harness.ds.recordContextAnchor).not.toHaveBeenCalled();
+    expect(harness.ds.recordPostPruneStats).not.toHaveBeenCalled();
     expect(harness.published).toHaveLength(0);
   });
 

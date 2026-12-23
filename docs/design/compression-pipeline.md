@@ -531,7 +531,7 @@ LLMService.completions                    ← 唯一 seam（路由/序列化/流
 | 位置 | 变更 |
 |---|---|
 | `compaction/microcompact.ts` | 删除 `THINKING_PROTECT_MS`/时间窗；新增 turn run/round/异常链/分界计划 |
-| `compaction/microcompact.service.ts` | 写 `appendThinkingPrune` 一条分界事件；锚点 savings 合并两类 |
+| `compaction/microcompact.service.ts` | 写 `appendThinkingPrune` 一条分界事件；展示统计 `beforeTokens`（v1.9 起不再写锚点 savings） |
 | `common/persistence/{types,replayer}.ts` | `thinking/prune` 事件、`MessageNode.turnFinishReason` 折叠 |
 | `common/persistence/{message-store.interface,jsonl-message.service}.ts` | `thinking/prune` / `appendThinkingPrune` 写入 |
 | `chat/jsonl-session-context.ts`、`chat/compaction/types.ts` | 数据源写入契约 |
@@ -539,5 +539,174 @@ LLMService.completions                    ← 唯一 seam（路由/序列化/流
 | `frontend/.../domain-event.types.ts`、`streamProjector.ts` | 事件类型 + 展示链路忽略 |
 
 测试：`microcompact.spec.ts`（保留规则/异常链/正文回退/整轮分界/幂等）、
-`microcompact-service.spec.ts`（单条分界写入/锚点/失败 fail-open）、
+`microcompact-service.spec.ts`（单条分界写入/展示统计/失败 fail-open）、
 `replayer-prune.spec.ts`（分界应用/展示链路/结束原因节点）、前端 `streamProjector.test.ts`。
+
+## 13. v1.8：思考回放 token 计量与压缩预算口径
+
+动机：实测会话（3.3 倍误差）暴露了一条账目失真链：
+
+- 上游 `promptTokens = 887,912`，本地 `viewTokens = 2,912,560`。本地拆解：非加密内容
+  `674,973`；`metadata.reasoningItems.encrypted_content` 用 tiktoken 数 base64 密文
+  `2,111,101`（3.12M 字符）——本地把密文当普通文本分词，远高于 provider 对原始
+  reasoning 的计费口径。
+- 摘要预算 `948,000` 下 `minRetain = 2,912,560 + 600 − 948,000 = 1,965,160` >
+  `maxRetain = 947,400`（不可行）；20% 的 `195,800` 被夹到 `maxRetain`，实际保留
+  216 条消息 / 本地 `950,617`。
+- `compaction/end.usedTokens = 0`：用本地 shadowed 减 provider 锚点 `preTotal` 被
+  clamp 到 0；0 值压缩锚点无效后又回退到压缩前的 usage 锚点（`887,064 + 848`），
+  日志显示 `post used=887912`；后续同回合上游 usage 波动到 `59,404`，UI 显示 6.07%。
+
+### 13.1 provider reasoning token 映射
+
+`StreamUsage` / `TokenUsage` 都带 `reasoningTokens?`。adapter 映射：
+
+| 协议 | 字段 |
+|---|---|
+| OpenAI Responses | `usage.output_tokens_details.reasoning_tokens` |
+| OpenAI Chat | `usage.completion_tokens_details.reasoning_tokens` |
+| Anthropic | `usage.output_tokens_details.thinking_tokens` |
+| Gemini | `usageMetadata.thoughtsTokenCount` |
+
+`usage.store` 的 `model_usage.reasoning_tokens` 写入 `usage.reasoningTokens ?? 0`；
+`usage.reasoningTokens` 随 assistant 消息 `metadata.usage` 持久化，供后续回放估算读取。
+
+### 13.2 TokenMeter：不再对 `encrypted_content` 做 tiktoken
+
+带 `metadata.reasoningItems` 的 assistant 消息，reasoning 摘要块不单独计（属于同一
+reasoning item），reasoning 输入成本按以下优先级估算：
+
+1. `usage.reasoningTokens`（provider 报告的原始 reasoning token 数）；
+2. `usage.completionTokens − 可见非推理输出（text/tool-call/image/file 等）`
+   （completion 含隐藏 reasoning + 可见输出；实测保留尾部残差 26,318 vs 上游缺口约 2 万）；
+3. 无 usage 的旧数据：只计可见 reasoning 摘要文本（reasoning content 块，或
+   `reasoningItems.summary`），**绝不读 `encrypted_content`**；无摘要记 0。
+
+非 assistant / 非 reasoning 回放消息保持原有逐块计数。
+
+### 13.3 压缩预算与压缩后锚点
+
+- `total = max(historyTokens, requestTokens)` 保留（修复后本地与 provider 同量级；
+  低估计由 `envelopeDelta` 补到 provider）。**（此条已被 §14 统一 measurement 方案取代）**
+- serialized 摘要模式（专用压缩模型/无稳定前缀）：
+  - `staticTokens` 只含指令估算（不含 `envelopeDelta`，摘要请求不带主请求 system/tools）；
+  - `computeRetainBudget(..., format)`：serialized 时 `minRetain = 0`（原始 total 不是
+    摘要请求体），`maxRetain = budget − staticTokens`；`enforceSummaryInputBudget`
+    用 `serializeSummaryMessages` + 分词估算遮蔽区体积（二分找最大可装入边界），保留尾
+    仍用 raw perMessageTokens 受 `maxRetain` 约束；
+  - raw 模式保持原行为。
+- `computePostCompactStats`：
+  - 一次 `getSnapshot()` 贯穿结算（perMessageTokens/prefixTokens/view 同 revision）；
+  - `historyAfter = max(0, historyNow − shadowedTokens + summaryTokens)`；
+  - `localAfter = preludeTokens + historyAfter`；
+  - `usedTokens = localAfter`、`heuristicTokens = localAfter`、`beforeTokens = preTotal`，
+    不再拿本地 shadowedTokens 减 provider 锚点（避免 0 值）；下一次 assistant 的 provider
+    usage 会递补为真值锚点。
+- `computeTokenAccounting`：当压缩锚点存在但无效（`usedTokens <= 0 && heuristicTokens > 0`）
+  时，不再回退 `findUsageAnchor`（那些 usage 消息都发生在压缩前，对应旧前缀），直接走
+  `heuristic`；压缩后若已有新 usage，replayer 已把 `occupancyAnchor` 覆盖为 `usage`。
+
+### 13.4 测试
+
+- `token-meter-replay-payload.spec.ts`：reasoningTokens 优先、completionTokens 残差、
+  无 usage 只计摘要、不重复计 reasoning 块、非 assistant 不变。
+- `jsonl-session-context.spec.ts`：post-compact stats 为正且一致、无效压缩锚点不回退
+  旧 usage、reasoning 回放按 usage 估算。
+- `compression-engine.spec.ts`：serialized 预算保留 ratioBudget、不推到 maxRetain；
+  序列化超预算时收窄/降级；原有 raw/强制/降级用例保持通过。
+- adapter：Responses/Chat/Anthropic/Gemini reasoning token 字段映射测试。
+- `usage.store.spec.ts`：reasoningTokens 写入与汇总。
+
+
+## 14. v1.9：统一 token 计量（TokenMeasurement）
+
+背景：§13.3 的 `historyTokens`（仅对话消息，不含 system/tools）与 `requestTokens`
+（`getTokenCount()` 混合 usage/compaction/启发式）是两套不同范围的口径，再用
+`max(historyTokens, requestTokens)` 拼接；本地偏差会压过 provider 真值。压缩改写又依赖
+`OccupancyAnchor(kind:'compaction')`、`context/stats.heuristicTokens`、
+`recordContextAnchor`、`cancelledSavings` 等显式纠正，口径持续分叉。
+
+统一为单一测量模型（surface + 锚点 baseline + signed delta）：
+
+### 14.1 TokenMeasurement
+
+`common/types/token-measurement.types.ts`：
+
+- `nodes[]`：与可见视图同序的逐消息 `{ index, messageId, tokens }`（与
+  `snapshot.perMessageTokens` 同值，供压缩选保留边界）；
+- `envelopeTokens = { systemPrompt, tools }`（完整请求前缀，修复旧 heuristic 漏 tools）；
+- `surfaceTokens = systemPrompt + tools + Σ nodes.tokens`（当前完整请求 surface 的本地定价）；
+- `baseline = { kind: 'usage' | 'estimated', tokens, usage? }`；
+- `surfaceDeltaTokens`：当前 `surfaceTokens` 相对锚点 `surfaceTokens` 的有符号差值；
+- `totalTokens = max(0, baseline.tokens + surfaceDeltaTokens)`（唯一占用/阈值/预算口径）；
+- `reason`：`usage | anchor-usage-below-heuristic | estimated-no-anchor | estimated-header-mismatch`
+  （诊断用）。
+
+计算规则（`JsonlSessionContext.getTokenMeasurement()`，O(1) 基于快照前缀和）：
+
+```
+if tokenAnchor && tokenAnchor.headerHash === snapshot.headerHash:
+  estimatedAnchorTokens = tokenAnchor.surfaceTokens
+  usageTotal = providerUsageTotal(tokenAnchor.usage)
+  baseline = usageTotal >= estimatedAnchorTokens
+    ? { kind: 'usage', tokens: usageTotal, usage }
+    : { kind: 'estimated', tokens: estimatedAnchorTokens }
+  surfaceDeltaTokens = surfaceTokens - estimatedAnchorTokens
+else:
+  baseline = { kind: 'estimated', tokens: surfaceTokens }
+  surfaceDeltaTokens = 0
+totalTokens = max(0, baseline.tokens + surfaceDeltaTokens)
+```
+
+- 只有 provider usage 总量不低于同锚点完整启发式价格时才作为 usage 基准；否则整条链退回
+  estimated 锚点 + signed delta（signed 负 delta 用本地计价，基准不能小于完整本地锚点）。
+- header 不一致（模型/供应商/协议/思考档位/采样参数/system/tools/能力/workspace 变化）
+  或无锚点 → 直接 estimated 全量 surface，delta=0；模型切换无需单独特判。
+- `providerUsageTotal`（`common/utils/usage-total.util.ts`）优先 provider `totalTokens`
+  且不小于 `promptTokens + completionTokens`；Gemini adapter 归一
+  `totalTokens = max(totalTokenCount, prompt + candidates + thoughts)`，避免 thoughts 漏计。
+
+### 14.2 锚点事实持久化（TokenAnchor）
+
+- assistant 消息持久化时（`appendMessages` → `prepareTokenAnchorMessages`），若带可信
+  provider usage，附加 `metadata.tokenAnchor = { version:1, headerHash, surfaceTokens }`：
+  `surfaceTokens` = 该响应落库后的完整 surface 本地定价（system + tools + 既有视图 +
+  同批前置消息 + assistant 自身 L1 变换后估算）。
+- `replayer` 折叠 assistant/message 时把 `{ messageId, headerHash, surfaceTokens, usage }`
+  写入 `ReplayState.tokenAnchor`（latest wins）；带 usage 但缺 `tokenAnchor`（旧日志/导入）
+  清空锚点；`assistant/segment` 清空；`compaction/end` / `context/stats` 的
+  `usedTokens/heuristicTokens` 不再改变锚点（仅展示/历史兼容）。
+- 锚点独立于消息 surface 存活：压缩/裁剪遮蔽锚点消息后仍以 signed delta 结算；下一次
+  成功 assistant 响应写入新锚点。旧会话无锚点 → estimated，无需迁移。
+
+### 14.3 压缩链路
+
+- `CompactionDataSource.getTokenMeasurement()` 为统一输入；`CompactionService` 取一次
+  measurement，阈值/诊断/引擎共用；删除 `requestTokens` 参数。
+- `CompressionEngine` 删除内部 `historyTokens = estimateMessages` 与
+  `envelopeDelta = max(0, requestTokens - historyTokens)`：`total = measurement.totalTokens`，
+  `envelopeTokens = measurement.envelopeTokens.systemPrompt + tools` 替换 `staticTokens`
+  中的 `envelopeDelta`；`computeRetainBudget` / `ratioBudget` / `minRetain` / `maxRetain`
+  公式与摘要降级阶梯不变，边界使用 `measurement.nodes` 的 per-message tokens。
+- `appendCompact` 的 `compaction/end` 展示值由统一 measurement 模拟：
+  `beforeTokens = measurement.totalTokens`；
+  `usedTokens = max(0, beforeTokens − shadowedTokens + summaryTokens)`；
+  `breakdown.history = max(0, viewTokens − shadowedTokens + summaryTokens)`；
+  不再写 `heuristicTokens`，不再作为锚点。
+- 微压缩/工具截图裁剪不再写锚点或 `cancelledSavings`；prune 事件缩小视图 surface，
+  measurement 的 signed delta 自然下降。保留展示用 `context/stats`（带 `beforeTokens`）；
+  `session-replay.service` 的 `pruned_only` 判定改为识别 `beforeTokens`（兼容旧
+  `heuristicTokens`）。
+
+### 14.4 测试
+
+- `jsonl-session-context.spec.ts`：无锚点完整 surface（含 system/tools）、usage 锚点
+  正常/低于启发式锚点/header 失配、旧日志估计、appendMessages 附加 tokenAnchor 并
+  即时接管、appendCompact 展示值、recordPostPruneStats 无 heuristicTokens。
+- `token-request-header.spec.ts`：稳定序列化与 header 字段变化失配。
+- `replayer.spec.ts`：TokenAnchor 折叠/旧日志清空/旧 compaction 与 stats 不改锚点。
+- `compression-engine.spec.ts` / `compaction-service.spec.ts`：measurement 输入、保留预算、
+  serialized/raw、摘要降级全量回归。
+- `microcompact-service.spec.ts` / `tool-image-prune.service.spec.ts` / `session-replay.service.spec.ts`：
+  裁剪后展示统计与新 pruned_only 判定。
+- `openai-stream-usage.spec.ts`：`providerUsageTotal` 及 Gemini thoughts 归一。

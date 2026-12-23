@@ -13,6 +13,25 @@ export interface CachedTokens {
   missed?: number;
 }
 
+/**
+ * 提取 provider 返回的 reasoning token 数（有限且 >= 0 才算有效）。
+ * 各协议字段：
+ * - Chat Completions: usage.completion_tokens_details.reasoning_tokens
+ * - Responses: usage.output_tokens_details.reasoning_tokens
+ * - Anthropic: usage.output_tokens_details.thinking_tokens
+ */
+export function extractReasoningTokens(rawUsage: any): number | undefined {
+  if (!rawUsage || typeof rawUsage !== 'object') return undefined;
+  const value =
+    rawUsage.output_tokens_details?.reasoning_tokens ??
+    rawUsage.output_tokens_details?.thinking_tokens ??
+    rawUsage.completion_tokens_details?.reasoning_tokens ??
+    rawUsage.thoughtsTokenCount;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
 /** 从任意 OpenAI 风格 usage 对象提取缓存命中/未命中 token。 */
 export function extractCachedTokens(rawUsage: any): CachedTokens | undefined {
   if (!rawUsage || typeof rawUsage !== 'object') return undefined;
@@ -42,3 +61,5 @@ export function extractCachedTokens(rawUsage: any): CachedTokens | undefined {
     ? cachedTokens
     : undefined;
 }
+
+export { providerUsageTotal } from '../../../common/utils/usage-total.util';

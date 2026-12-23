@@ -226,10 +226,22 @@ export type DomainEvent =
       seq: number;
       data: {
         sourceCommandId?: string;
-        /** 压缩后完整请求 token（compacted 路径由 appendCompact 括号闭携带；prune-only 路径为独立锚点） */
+        /** 压缩后完整请求 token（展示/压缩历史用；不再作为计量锚点） */
         usedTokens?: number;
         /** 有效上下文窗口（与 usedTokens 配套） */
         effectiveContextWindow?: number;
+        totalContextWindow?: number;
+        outputReserveTokens?: number;
+        /** 压缩前占用（历史 before/after 对比） */
+        beforeTokens?: number;
+        messageCount?: number;
+        breakdown?: {
+          systemPrompt: number;
+          history: number;
+          tools: number;
+        };
+        /** 旧版压缩锚点字段（仅旧日志兼容，不再参与计量） */
+        heuristicTokens?: number;
       };
     }
   | { type: "ask/asked"; seq: number; data: Record<string, unknown> }
@@ -254,7 +266,7 @@ export type DomainEvent =
         };
         /** 本次请求携带的媒体负载（旧数据缺省） */
         request?: RequestMetrics;
-        /** 可选：与 usedTokens 配套的启发式总量（裁剪后占用锚点） */
+        /** 旧版裁剪锚点字段（仅旧日志兼容；新计量不再使用） */
         heuristicTokens?: number;
         /** 可选：裁剪前占用（压缩历史 before） */
         beforeTokens?: number;

@@ -265,7 +265,8 @@ export class SessionReplayService {
     for (const e of events) {
       // 占用锚点：小轮次 context/stats（异常终止也有）——Token 收敛后是唯一的
       // 占用快照载体（turn/finish 不再携带 token 字段）。
-      // 带 heuristicTokens 的 anchor-stats 是"裁剪后修正占用"的锚点，同时产出一条 pruned_only 历史。
+      // 带 beforeTokens 的 stats 是纯裁剪（微压缩/工具截图裁剪）后的展示统计，产出 pruned_only 历史；
+      // 旧日志兼容：带 heuristicTokens 的 anchor-stats 同样视为裁剪统计。
       if (e.type === "context/stats") {
         const d = e.data as {
           usedTokens?: number;
@@ -276,7 +277,8 @@ export class SessionReplayService {
         if (typeof d.usedTokens === "number") lastAnchorTokens = d.usedTokens;
         if (
           typeof d.usedTokens === "number" &&
-          typeof d.heuristicTokens === "number"
+          (typeof d.beforeTokens === "number" ||
+            typeof d.heuristicTokens === "number")
         ) {
           items.push({
             id: `prune_${e.seq}`,

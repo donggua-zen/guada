@@ -135,7 +135,8 @@ export class CompactionService {
         contextStats: await ds.getContextStats(),
       };
     }
-    const currentTokens = await ds.getTokenCount();
+    const measurement = await ds.getTokenMeasurement();
+    const currentTokens = measurement.totalTokens;
     this.throwIfCancelled(opts.abortSignal);
     const window = ds.getEffectiveContextWindow();
     // 触发 = 验收线（thresholdRatio；force 绕过）
@@ -159,7 +160,7 @@ export class CompactionService {
 
     // 压缩账目诊断（只读，一行）：三方口径 + 保留预算。超限类问题靠这行定位
     // （视图口径 vs 展示口径 vs 前缀规模；锚点命中/被拒）。
-    await this.logCompactAccountDiagnostics(ds, {
+    this.logCompactAccountDiagnostics(measurement, {
       currentTokens,
       window,
       triggerRatio: config.compressionTriggerRatio ?? 0.8,
@@ -192,11 +193,8 @@ export class CompactionService {
       abortSignal: opts.abortSignal,
       // 引擎唯一数据源：请求消息列表（与主请求逐字节一致，含 reasoning 策略处理后）
       messages: await ds.getHistory(),
-      // S3：逐消息 token（快照同序），预算循环 O(1) 取值，免逐条估算
-      perMessageTokens: await ds.getPerMessageTokens(),
-      // 全量请求 token（prelude + 视图，provider 锚点）：引擎据此把"history-only"测量
-      // 补足为完整请求占用（measure = envelope + surface，避免门控少算系统提示/工具）
-      requestTokens: currentTokens,
+      // 统一 measurement：totalTokens 判阈值/预算，nodes 选边界，envelopeTokens 供 raw 摘要前缀
+      measurement,
       contextWindow: window,
       triggerRatio: config.compressionTriggerRatio ?? 0.8,
       retainRatio: config.compressionRetainRatio ?? 0.2,
@@ -215,7 +213,7 @@ export class CompactionService {
       modelName: ds.getModelConfig().modelName,
       summaryProvider: summaryRuntime?.provider,
       summaryMode,
-      // 压缩写经数据源窄接口（v1.4：引擎不再直插持久化，会话在写时增量播种快照）
+      // 压缩写经数据源窄接口（v1.4：引擎不再直插持久化；写入推进 store revision，读时重建快照）
       dataSource: ds,
       // 确认需要二级压缩后（引擎确认调用）：发 compaction.before 事件（parallel 等待订阅者
       // 完成——记忆同步是 LLM 轮次，须先于摘要；fail-open，失败不阻断压缩）
@@ -235,7 +233,7 @@ export class CompactionService {
       `[compaction] done: compacted=${result.compacted}, shadowed=${result.shadowedCount}`,
     );
 
-    // 压缩后 surface：快照已由写路径增量播种，直接读（O(1)）
+    // 压缩后 surface：写入推进了 store revision，getHistory 触发快照按新 revision 重建
     const refreshed = await ds.getHistory();
 
     // 压缩后占用（两路径统一）：供 live 广播压缩事件，前端即时更新环形指示器
@@ -267,43 +265,35 @@ export class CompactionService {
   // ─── 摘要 Provider 工厂 ───
 
   /**
-   * 压缩账目诊断（只读，一行日志）：把三方口径对齐——
-   * - viewTokens：视图逐消息之和（压缩边界与保留预算的实际单位）
-   * - total：getTokenCount()（环形指示器/usedTokens 口径，可能走锚点公式）
-   * - prelude：系统+工具+插件前缀（摘要请求的前缀部分）
-   * 以及命中的锚点 / 被模型不匹配拒掉的锚点（静默退化为纯启发式的元凶）。
+   * 压缩账目诊断（只读，一行日志）：输出统一 measurement 口径——
+   * surfaceTokens（system+tools+messages）、envelopeTokens、baseline（usage/estimated）、
+   * surfaceDeltaTokens、totalTokens、headerHash 与锚点事实。
    */
-  private async logCompactAccountDiagnostics(
-    ds: CompactionDataSource,
+  private logCompactAccountDiagnostics(
+    measurement: import('../../../common/types/token-measurement.types').TokenMeasurement,
     input: {
       currentTokens: number;
       window: number;
       triggerRatio: number;
       retainRatio: number;
     },
-  ): Promise<void> {
-    if (typeof ds.getTokenDiagnostics !== 'function') return;
-    try {
-      const diag = await ds.getTokenDiagnostics();
-      const retainTokensEst = Math.floor(
-        Math.min(input.window, Math.max(diag.viewTokens, diag.total)) *
-          input.retainRatio,
-      );
-      this.logger.log(
-        `[compact.diag.account] path=${diag.path} total=${diag.total} viewTokens=${diag.viewTokens}` +
-          ` viewMsgs=${diag.viewMessageCount} prelude=${diag.preludeTokens} prefixSumLast=${diag.prefixSumLast}` +
-          ` window=${input.window} triggerRatio=${input.triggerRatio} retainRatio=${input.retainRatio}` +
-          ` retainTokensEst=${retainTokensEst} currentTokens=${input.currentTokens}` +
-          (diag.anchor
-            ? ` anchor=${diag.anchor.model}@${diag.anchor.messageIndex}:${diag.anchor.promptTokens}`
-            : '') +
-          (diag.rejectedAnchor
-            ? ` rejectedAnchor=${diag.rejectedAnchor.model}@${diag.rejectedAnchor.messageIndex}:${diag.rejectedAnchor.promptTokens}`
-            : ''),
-      );
-    } catch (e) {
-      this.logger.warn(`[compact.diag.account] failed: ${e}`);
-    }
+  ): void {
+    const retainTokensEst = Math.floor(
+      Math.min(input.window, measurement.totalTokens) * input.retainRatio,
+    );
+    this.logger.log(
+      `[compact.diag.account] reason=${measurement.reason}` +
+        ` baseline=${measurement.baseline.kind}:${measurement.baseline.tokens}` +
+        ` surfaceTokens=${measurement.surfaceTokens}` +
+        ` envelope=${measurement.envelopeTokens.systemPrompt}+${measurement.envelopeTokens.tools}` +
+        ` surfaceDelta=${measurement.surfaceDeltaTokens} total=${measurement.totalTokens}` +
+        ` header=${measurement.headerHash.slice(0, 12)} msgs=${measurement.nodes.length}` +
+        ` window=${input.window} triggerRatio=${input.triggerRatio} retainRatio=${input.retainRatio}` +
+        ` retainTokensEst=${retainTokensEst} currentTokens=${input.currentTokens}` +
+        (measurement.anchor
+          ? ` anchor=${measurement.anchor.messageId}:${measurement.anchor.surfaceTokens}/${measurement.anchor.usageTotal}`
+          : ''),
+    );
   }
 
   /** 用户中止检查：压缩各阶段边界快速退出（与引擎内检查点同语义） */

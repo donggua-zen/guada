@@ -182,8 +182,25 @@ describe('审批与 metadata 补丁事件', () => {
   });
 });
 
-describe('replayer 折叠 - 视图占用锚点（OccupancyAnchor）', () => {
-  function assistantWithUsage(id: string, seq: number, promptTokens?: number) {
+describe('replayer 折叠 - token 计量锚点（TokenAnchor）', () => {
+  function assistantWithUsage(
+    id: string,
+    seq: number,
+    promptTokens?: number,
+    anchor?: { headerHash: string; surfaceTokens: number } | null,
+  ) {
+    const metadata: Record<string, unknown> = {};
+    if (promptTokens !== undefined) {
+      metadata.modelName = 'test-model';
+      metadata.usage = {
+        promptTokens,
+        completionTokens: 10,
+        totalTokens: promptTokens + 10,
+      };
+    }
+    if (anchor) {
+      metadata.tokenAnchor = { version: 1, ...anchor };
+    }
     return {
       type: 'assistant/message' as const,
       seq,
@@ -191,10 +208,7 @@ describe('replayer 折叠 - 视图占用锚点（OccupancyAnchor）', () => {
       data: {
         messageId: id,
         content: [{ type: 'text', contentId: `${id}_c`, text: 'a' }],
-        metadata:
-          promptTokens === undefined
-            ? {}
-            : { modelName: 'test-model', usage: { promptTokens } },
+        metadata,
       },
     };
   }
@@ -202,63 +216,87 @@ describe('replayer 折叠 - 视图占用锚点（OccupancyAnchor）', () => {
     return { type: 'compaction/end' as const, seq, time: seq, data };
   }
 
-  it('带 provider usage 的助手消息 → usage 锚点；无 usage 的消息不设锚点', () => {
+  it('带 provider usage + tokenAnchor 的助手消息 → 记录锚点事实；无 usage 不设锚点', () => {
     const withoutUsage = foldEvents([
       turnStart('t1', 1),
       assistantWithUsage('a1', 2),
     ]);
-    expect(withoutUsage.occupancyAnchor).toBeNull();
+    expect(withoutUsage.tokenAnchor).toBeNull();
 
     const withUsage = foldEvents([
       turnStart('t1', 1),
-      assistantWithUsage('a1', 2, 1000),
+      assistantWithUsage('a1', 2, 1000, {
+        headerHash: 'h1',
+        surfaceTokens: 450,
+      }),
     ]);
-    expect(withUsage.occupancyAnchor).toEqual({ kind: 'usage' });
+    expect(withUsage.tokenAnchor).toEqual({
+      messageId: 'a1',
+      headerHash: 'h1',
+      surfaceTokens: 450,
+      usage: { promptTokens: 1000, completionTokens: 10, totalTokens: 1010 },
+    });
   });
 
-  it('全零 promptTokens 的助手消息不设 usage 锚点（上游未填 usage 的防御）', () => {
+  it('带 usage 但缺少 tokenAnchor metadata（旧日志）→ 清空锚点，避免陈旧锚点继续生效', () => {
     const state = foldEvents([
       turnStart('t1', 1),
-      assistantWithUsage('a1', 2, 0),
+      assistantWithUsage('a1', 2, 1000, {
+        headerHash: 'h1',
+        surfaceTokens: 450,
+      }),
+      turnStart('t2', 3),
+      assistantWithUsage('a2', 4, 700),
     ]);
-    expect(state.occupancyAnchor).toBeNull();
+    expect(state.tokenAnchor).toBeNull();
   });
 
-  it('compaction/end 携带 usedTokens+heuristicTokens → 压缩锚点覆盖此前的 usage 锚点', () => {
+  it('全零 promptTokens 的助手消息不设锚点', () => {
     const state = foldEvents([
       turnStart('t1', 1),
-      assistantWithUsage('a1', 2, 1000),
+      assistantWithUsage('a1', 2, 0, { headerHash: 'h1', surfaceTokens: 450 }),
+    ]);
+    expect(state.tokenAnchor).toBeNull();
+  });
+
+  it('旧 compaction/end 与 context/stats 字段不再改变计量锚点（仅展示/历史）', () => {
+    const anchor = { headerHash: 'h1', surfaceTokens: 450 };
+    const state = foldEvents([
+      turnStart('t1', 1),
+      assistantWithUsage('a1', 2, 1000, anchor),
       compactionEnd(3, {
         usedTokens: 500,
         heuristicTokens: 300,
         effectiveContextWindow: 8000,
       }),
+      {
+        type: 'context/stats' as const,
+        seq: 4,
+        time: 4,
+        data: {
+          turnId: 't1',
+          usedTokens: 500,
+          heuristicTokens: 300,
+          effectiveContextWindow: 8000,
+        },
+      },
     ]);
-    expect(state.occupancyAnchor).toEqual({
-      kind: 'compaction',
-      usedTokens: 500,
-      heuristicTokens: 300,
+    expect(state.tokenAnchor).toEqual({
+      messageId: 'a1',
+      headerHash: 'h1',
+      surfaceTokens: 450,
+      usage: { promptTokens: 1000, completionTokens: 10, totalTokens: 1010 },
     });
   });
 
-  it('旧格式 compaction/end（无 heuristicTokens）不设锚点 → 回退 usage 口径', () => {
-    const state = foldEvents([
-      turnStart('t1', 1),
-      assistantWithUsage('a1', 2, 1000),
-      // 历史数据/纯审计 end：无配套启发式总量，用错口径会让占用偏离真实值
-      compactionEnd(3, { usedTokens: 500, effectiveContextWindow: 8000 }),
-    ]);
-    expect(state.occupancyAnchor).toEqual({ kind: 'usage' });
-  });
-
-  it('compaction/error 只推进游标，不改消息视图与占用锚点', () => {
+  it('compaction/error 只推进游标，不改消息视图与 token 锚点', () => {
     const before = foldEvents([
       turnStart('t1', 1),
-      assistantWithUsage('a1', 2, 1000),
+      assistantWithUsage('a1', 2, 1000, { headerHash: 'h1', surfaceTokens: 450 }),
     ]);
     const after = foldEvents([
       turnStart('t1', 1),
-      assistantWithUsage('a1', 2, 1000),
+      assistantWithUsage('a1', 2, 1000, { headerHash: 'h1', surfaceTokens: 450 }),
       ev({
         type: 'compaction/error',
         seq: 3,
@@ -271,60 +309,34 @@ describe('replayer 折叠 - 视图占用锚点（OccupancyAnchor）', () => {
       }),
     ]);
     expect(after.messages).toEqual(before.messages);
-    expect(after.occupancyAnchor).toEqual(before.occupancyAnchor);
+    expect(after.tokenAnchor).toEqual(before.tokenAnchor);
     expect(after.lastProcessedSeq).toBe(3);
   });
 
-  it('context/stats 带 heuristicTokens（anchor-stats）→ 设置占用锚点', () => {
+  it('新回合带 tokenAnchor 的 assistant 接管锚点；压缩/裁剪遮蔽消息不丢锚点', () => {
     const state = foldEvents([
       turnStart('t1', 1),
-      assistantWithUsage('a1', 2, 1000),
-      {
-        type: 'context/stats' as const,
-        seq: 3,
-        time: 3,
-        data: {
-          turnId: 't1',
-          usedTokens: 500,
-          heuristicTokens: 300,
-          effectiveContextWindow: 8000,
-        },
-      },
-    ]);
-    expect(state.occupancyAnchor).toEqual({
-      kind: 'compaction',
-      usedTokens: 500,
-      heuristicTokens: 300,
-    });
-  });
-
-  it('普通 context/stats（无 heuristicTokens）不覆盖 usage 锚点', () => {
-    const state = foldEvents([
-      turnStart('t1', 1),
-      assistantWithUsage('a1', 2, 1000),
-      {
-        type: 'context/stats' as const,
-        seq: 3,
-        time: 3,
-        data: {
-          turnId: 't1',
-          usedTokens: 500,
-          effectiveContextWindow: 8000,
-        },
-      },
-    ]);
-    expect(state.occupancyAnchor).toEqual({ kind: 'usage' });
-  });
-
-  it('压缩锚点之后的新回合 usage 消息接管锚点（顺序由回放保证）', () => {
-    const state = foldEvents([
-      turnStart('t1', 1),
-      assistantWithUsage('a1', 2, 1000),
+      assistantWithUsage('a1', 2, 1000, { headerHash: 'h1', surfaceTokens: 450 }),
       compactionEnd(3, { usedTokens: 500, heuristicTokens: 300 }),
-      turnStart('t2', 4),
-      assistantWithUsage('a2', 5, 700),
+      {
+        type: 'message/prune' as const,
+        seq: 4,
+        time: 4,
+        data: {
+          messageId: 'a1',
+          newContent: [{ type: 'text', contentId: 'a1_c', text: 'p' }],
+          strategy: 'head_tail_prune',
+        },
+      },
+      turnStart('t2', 5),
+      assistantWithUsage('a2', 6, 700, { headerHash: 'h2', surfaceTokens: 600 }),
     ]);
-    expect(state.occupancyAnchor).toEqual({ kind: 'usage' });
+    expect(state.tokenAnchor).toEqual({
+      messageId: 'a2',
+      headerHash: 'h2',
+      surfaceTokens: 600,
+      usage: { promptTokens: 700, completionTokens: 10, totalTokens: 710 },
+    });
   });
 });
 

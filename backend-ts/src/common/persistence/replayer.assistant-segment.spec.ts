@@ -16,7 +16,12 @@ describe('replayer assistant/segment', () => {
       { id: 'm-old', role: 'user', content: [], kind: 'model' } as any,
     ];
     state.currentTurnId = 'turn-old';
-    state.occupancyAnchor = { kind: 'usage' };
+    state.tokenAnchor = {
+      messageId: 'm-old',
+      headerHash: 'h',
+      surfaceTokens: 1,
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+    };
     state.openCompactionSeq = 7;
     state.goal = { goalId: 'g1', phase: 'active' } as any;
     state.goalFailure = 'stale';
@@ -31,7 +36,7 @@ describe('replayer assistant/segment', () => {
 
     expect(state.messages).toEqual([]);
     expect(state.currentTurnId).toBeNull();
-    expect(state.occupancyAnchor).toBeNull();
+    expect(state.tokenAnchor).toBeNull();
     expect(state.openCompactionSeq).toBeNull();
     expect(state.goal).toBeNull();
     expect(state.goalFailure).toBeNull();

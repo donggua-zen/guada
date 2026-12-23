@@ -37,6 +37,7 @@ import { mediaKindOfAttachment } from "../utils/model-capabilities.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { ProviderConfig, ConnectionTestResult, RemoteModel } from "../types/provider.types";
 import { insecureFetch } from "../utils/tls.util";
+import { extractReasoningTokens } from "../utils/usage.util";
 import { withRequestBodyCompression } from "../utils/compression.util";
 import { buildOutboundHeaders, buildSessionHeaders } from "../../../common/http/outbound-user-agent";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
@@ -568,6 +569,7 @@ export class AnthropicAdapter implements IProtocolAdapter {
             promptTokens,
             completionTokens,
             totalTokens: promptTokens + completionTokens,
+            reasoningTokens: extractReasoningTokens(usage),
             cachedTokens,
           };
           // usage 固定先于 finish
@@ -686,6 +688,7 @@ export class AnthropicAdapter implements IProtocolAdapter {
           promptTokens,
           completionTokens,
           totalTokens: promptTokens + completionTokens,
+          reasoningTokens: extractReasoningTokens(usage),
           cachedTokens:
             usage.cache_creation_input_tokens || usage.cache_read_input_tokens
               ? { read: usage.cache_read_input_tokens, written: usage.cache_creation_input_tokens }

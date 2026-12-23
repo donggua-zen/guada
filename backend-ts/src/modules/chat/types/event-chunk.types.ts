@@ -36,6 +36,8 @@ export interface ContextStatsPayload {
   breakdown?: TokenBreakdown;
   /** 本次请求实际携带的媒体负载（图片 base64 字节/预算/张数；旧锚点缺省） */
   request?: RequestMetrics;
+  /** 裁剪前占用（仅纯裁剪统计事件携带，供压缩历史 before/after 展示；非锚点） */
+  beforeTokens?: number;
 }
 
 /** 单次模型请求（小轮次）结束后的上下文占用快照。

@@ -22,8 +22,18 @@ import {
 } from '../../common/persistence/message-store.interface';
 import {
   hasProviderPromptUsage,
-  isUsablePromptTokens,
+  isTokenAnchorMeta,
 } from '../../common/persistence/usage-metadata.util';
+import type {
+  TokenAnchor,
+  TokenAnchorMeta,
+  TokenMeasurement,
+  TokenMeasurementBaseline,
+  TokenMeasurementReason,
+  TokenSurfaceNode,
+} from '../../common/types/token-measurement.types';
+import { providerUsageTotal } from '../../common/utils/usage-total.util';
+import { hashCanonicalRequestHeader } from './token-request-header.util';
 import type { Message, FileRef, ContentBlock } from '../../common/types/conversation.types';
 import { TokenBreakdown, TurnFinish } from './interfaces';
 import { AUTO_DURABLE_FRAMES, persistAutoDurableFrame } from './stream-durability';
@@ -42,16 +52,12 @@ import {
   CompactionConfig,
   CompactionDataSource,
   CompactWrite,
-  CompressionSaving,
-  ContextAnchorWrite,
   PruneWrite,
-  TokenDiagnostics,
 } from './compaction/types';
 import type {
   CompactionErrorData,
   CompactionResultData,
   Envelope,
-  OccupancyAnchor,
   StepEndData,
   StepStartData,
   ThinkingPruneData,
@@ -166,19 +172,18 @@ export interface ContextSnapshot {
   transformKey: string;
   /** 变换后的可见消息（不含 prelude）——唯一数据源，与 store 折叠态同序 */
   view: readonly Message[];
-  /** prelude 的启发式 token（prelude 不变则复用） */
+  /** system prompt 的启发式 token（prelude 不变则复用） */
   preludeTokens: number;
+  /** 工具定义 token（与 preludeTokens 合成完整请求 envelope） */
+  toolsTokens: number;
+  /** 当前请求 header 的规范指纹（token 锚点可比性判据） */
+  headerHash: string;
   /** 逐消息 token，与 view 同序 */
   perMessageTokens: readonly number[];
   /** perMessageTokens 前缀和：prefixTokens[i] = view[0..i] 的 token 累计（不含 prelude） */
   prefixTokens: readonly number[];
-  /**
-   * 视图占用锚点（回放态派生，见 OccupancyAnchor）：
-   * usage = 以最后一条带 provider usage 的助手消息为基准；
-   * compaction = 以压缩纠正值（usedTokens + 配套启发式总量）为基准——压缩改写了锚点之前的
-   * 内容，provider 增量口径会把裁剪收益抵消掉，必须以纠正值为基准。
-   */
-  occupancyAnchor: OccupancyAnchor | null;
+  /** 最新成功请求的 token 锚点（回放态派生；独立于消息 surface 存活） */
+  tokenAnchor: TokenAnchor | null;
 }
 
 export class JsonlSessionContext implements ISessionContext, CompactionDataSource {
@@ -459,20 +464,58 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
       this.currentModelName(),
       view,
     );
+    const preludeTokens = await this.getPreludeTokens();
     return this.assembleSnapshot(
       revision,
       key,
       view,
       perMsg.map((x) => x.tokens),
-      await this.getPreludeTokens(),
-      await this.readOccupancyAnchor(),
+      preludeTokens,
+      this.preludeTokenStats.tools,
+      await this.computeCurrentHeaderHash(),
+      await this.readTokenAnchor(),
     );
   }
 
-  /** 读取回放态的最新占用锚点（store 未实现该能力时视为无锚点 → 回退 usage 口径） */
-  private async readOccupancyAnchor(): Promise<OccupancyAnchor | null> {
-    if (!this.messageStore.getOccupancyAnchor) return null;
-    return (await this.messageStore.getOccupancyAnchor(this.sessionId)) ?? null;
+  /** 读取回放态的最新 token 锚点（store 未实现该能力时视为无锚点 → 完整估算） */
+  private async readTokenAnchor(): Promise<TokenAnchor | null> {
+    if (!this.messageStore.getTokenAnchor) return null;
+    return (await this.messageStore.getTokenAnchor(this.sessionId)) ?? null;
+  }
+
+  /**
+   * 当前请求 header 规范指纹：覆盖 provider/protocol/model/thinking/采样参数/
+   * system/tools/workspace/模型能力与回放策略；任一变化都使旧 usage 锚点失效。
+   */
+  private async computeCurrentHeaderHash(): Promise<string> {
+    const caps = resolveEffectiveInputCapabilities(this.modelConfig);
+    const cfg = this.modelConfig.config ?? ({} as ModelConfig['config']);
+    return hashCanonicalRequestHeader({
+      providerId: this.modelConfig.provider?.id,
+      providerProtocol: this.modelConfig.provider?.protocol,
+      modelName: this.modelConfig.modelName,
+      thinkingEffort: this.thinkingEffortValue,
+      temperature: cfg.temperature,
+      topP: cfg.topP,
+      frequencyPenalty: cfg.frequencyPenalty,
+      maxTokens: cfg.maxOutputTokens,
+      systemText: this.systemText,
+      tools: this.getTools().map((t) => ({
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters,
+      })),
+      workspaceDir: this._workspacePath,
+      capabilities: {
+        supportsImageInput: caps.supportsImageInput,
+        supportsVideoInput: caps.supportsVideoInput,
+        supportsAudioInput: caps.supportsAudioInput,
+        supportsPdfInput: caps.supportsPdfInput,
+        reasoningCapable: (this.modelConfig.thinkingEfforts?.length ?? 0) > 0,
+        replayReasoningHistory:
+          this.modelConfig.replayReasoningHistory !== false,
+      },
+    });
   }
 
   /** 组装快照（前缀和由视图派生；request 是 getMessages 时刻的派生表达式，不在此存储） */
@@ -482,7 +525,9 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
     view: Message[],
     perMessageTokens: number[],
     preludeTokens: number,
-    occupancyAnchor: OccupancyAnchor | null,
+    toolsTokens: number,
+    headerHash: string,
+    tokenAnchor: TokenAnchor | null,
   ): ContextSnapshot {
     const prefixTokens: number[] = [];
     let acc = 0;
@@ -495,9 +540,11 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
       transformKey: key,
       view,
       preludeTokens,
+      toolsTokens,
+      headerHash,
       perMessageTokens,
       prefixTokens,
-      occupancyAnchor,
+      tokenAnchor,
     };
   }
 
@@ -533,16 +580,33 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
       addedView,
     );
     const addedTokens = perMsg.map((x) => x.tokens);
-    // 增量追加的助手消息带 provider usage → 它比此前的压缩锚点更新，接管为 usage 锚点。
-    // 全零 usage 不算（上游没填/聚合层置零），否则占用会被钉成 0。
-    const hasUsage = addedView.some(
-      (m) => m.role === 'assistant' && hasProviderPromptUsage(m.metadata),
-    );
+    // 增量追加的助手消息带可信 usage + tokenAnchor metadata → 更新缓存锚点；
+    // 带 usage 但缺锚点事实（旧日志/异常）→ 清空锚点，避免陈旧锚点继续生效。
+    let nextAnchor = this.snapshot.tokenAnchor;
+    for (const m of addedView) {
+      if (m.role !== 'assistant' || !hasProviderPromptUsage(m.metadata)) continue;
+      const meta = m.metadata as {
+        usage?: import('../../common/types/stream-chunk.types').StreamUsage;
+        tokenAnchor?: unknown;
+      };
+      if (isTokenAnchorMeta(meta.tokenAnchor) && providerUsageTotal(meta.usage) > 0) {
+        nextAnchor = {
+          messageId: m.id,
+          headerHash: meta.tokenAnchor.headerHash,
+          surfaceTokens: meta.tokenAnchor.surfaceTokens,
+          usage: meta.usage!,
+        };
+      } else {
+        nextAnchor = null;
+      }
+    }
     this.snapshot = {
       revision,
       transformKey: this.snapshot.transformKey,
       view: [...this.snapshot.view, ...addedView],
       preludeTokens: this.snapshot.preludeTokens,
+      toolsTokens: this.snapshot.toolsTokens,
+      headerHash: this.snapshot.headerHash,
       perMessageTokens: [
         ...this.snapshot.perMessageTokens,
         ...addedTokens,
@@ -551,9 +615,7 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
         this.snapshot.prefixTokens,
         addedTokens,
       ),
-      occupancyAnchor: hasUsage
-        ? { kind: 'usage' }
-        : this.snapshot.occupancyAnchor,
+      tokenAnchor: nextAnchor,
     };
   }
 
@@ -770,13 +832,75 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
     // 原样写入（含 reasoning 内容）：思考内容属于数据，必须原样保存——
     // 若写侧按当前模式剥离/补占位，切换思考模式会永久丢失或污染真实思考内容。
     // 模式过滤只发生在读取侧（快照变换）。
+    const prepared = await this.prepareTokenAnchorMessages(messages);
     const { added, revision } = await this.messageStore.appendMessages(
       this.sessionId,
-      messages,
+      prepared,
     );
     // 增量更新快照（fold 后权威节点 + 写入时确定的版本号，O(k)）；
     // 无快照时由下次 getSnapshot 全量重建
     await this.appendToSnapshot(added, revision);
+  }
+
+  /**
+   * 为带可信 provider usage 的 assistant 消息补充 tokenAnchor metadata：
+   * - headerHash：当前请求 header 规范指纹；
+   * - surfaceTokens：该 assistant 响应落库后的完整 surface 本地定价
+   *   （system + tools + 既有视图 + 本批 assistant 之前消息 + assistant 自身）。
+   * 这样锚点事实随 assistant/message 事件进入日志，replayer 折叠为 ReplayState.tokenAnchor，
+   * 即使锚点消息之后被压缩/裁剪遮蔽，锚点仍可用于 signed delta。
+   */
+  private async prepareTokenAnchorMessages(
+    messages: Message[],
+  ): Promise<Message[]> {
+    const hasAssistantUsage = messages.some(
+      (msg) => msg.role === 'assistant' && hasProviderPromptUsage(msg.metadata),
+    );
+    if (!hasAssistantUsage) return messages;
+    const snap = await this.getSnapshot();
+    let runningSurface =
+      snap.preludeTokens +
+      snap.toolsTokens +
+      (snap.prefixTokens.length > 0
+        ? snap.prefixTokens[snap.prefixTokens.length - 1]
+        : 0);
+    const ctx = this.buildTransformCtx();
+    const out: Message[] = [];
+    for (const msg of messages) {
+      const meta = (msg.metadata ?? {}) as {
+        usage?: import('../../common/types/stream-chunk.types').StreamUsage;
+        tokenAnchor?: unknown;
+      };
+      const isAssistantWithUsage =
+        msg.role === 'assistant' && hasProviderPromptUsage(msg.metadata);
+      const transformed = this.transformPipeline.run([msg], ctx);
+      const tokens = await this.tokenMeter.estimateMessages(
+        this.sessionId,
+        this.currentModelName(),
+        transformed,
+      );
+      if (
+        isAssistantWithUsage &&
+        providerUsageTotal(meta.usage) > 0 &&
+        !isTokenAnchorMeta(meta.tokenAnchor)
+      ) {
+        const tokenAnchor: TokenAnchorMeta = {
+          version: 1,
+          headerHash: snap.headerHash,
+          surfaceTokens: runningSurface + tokens,
+        };
+        out.push({
+          ...msg,
+          metadata: { ...(msg.metadata ?? {}), tokenAnchor },
+        });
+      } else {
+        out.push(msg);
+      }
+      // 同批消息按顺序累计 surface（同批工具结果等应计入 assistant 之前的 surface；
+      // 锚点 metadata 已在上面按“当时 runningSurface + 自身 tokens”快照）。
+      runningSurface += tokens;
+    }
+    return out;
   }
 
   /**
@@ -1072,6 +1196,9 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
         ? {}
         : { breakdown: stats.breakdown }),
       ...(stats.request === undefined ? {} : { request: stats.request }),
+      ...(stats.beforeTokens === undefined
+        ? {}
+        : { beforeTokens: stats.beforeTokens }),
     });
   }
 
@@ -1278,13 +1405,12 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
    * 二级遮蔽写入：落库。
    * 遮蔽范围删除与摘要置头语义唯一在 replayer 折叠时应用（不就地 splice 快照视图）。
    * 写入后 store revision 推进 → 快照 revision 滞后 → 下次 getSnapshot 全量重建。
+   * compaction/end 上的 usedTokens/beforeTokens 仅用于 UI/历史展示，不再作为计量锚点
+   * （统一 TokenMeasurement 用 signed surface delta 处理改写）。
    */
   async appendCompact(
     data: CompactWrite,
   ): Promise<{ summaryMessageId: string; endSeq: number }> {
-    // 压缩后占用锚点（写前模拟）：当前全量 − 本次节省 + 摘要 token → compaction/end 携带。
-    // 时序：此刻快照已含尾部 prune、未遮蔽 → getTokenCount 即"压缩前占用"；
-    // 摘要节点与 replayer 生成的同构，token 估算同口径。
     const contextStats = await this.computePostCompactStats(data);
     const out = await this.messageStore.appendCompact(this.sessionId, {
       ...data,
@@ -1293,12 +1419,11 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
     return out;
   }
 
-  /** 压缩后完整请求 token 模拟结算（写前计算，供 compaction/end 锚点） */
+  /** 压缩后展示值模拟（写前计算，供 compaction/end / 历史卡；不作为锚点） */
   private async computePostCompactStats(
     data: CompactWrite,
   ): Promise<{
     usedTokens?: number;
-    heuristicTokens?: number;
     effectiveContextWindow?: number;
     totalContextWindow?: number;
     outputReserveTokens?: number;
@@ -1310,21 +1435,19 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
     const totalContextWindow = this.getTotalContextWindow();
     const outputReserveTokens = this.getOutputReserveTokens();
     const shadowedCount = data.shadowedCount;
-    if (!this.snapshot || shadowedCount <= 0) {
-      // 快照不可得（冷路径）或无遮蔽：不提供锚点（调用方省略字段）
+    if (shadowedCount <= 0) {
       return {
         effectiveContextWindow,
         totalContextWindow,
         outputReserveTokens,
       };
     }
-    const perMessageTokens = this.snapshot.perMessageTokens;
+    const measurement = await this.getTokenMeasurement();
+    const snap = await this.getSnapshot();
     let shadowedTokens = 0;
-    for (let i = 0; i < shadowedCount && i < perMessageTokens.length; i++) {
-      shadowedTokens += perMessageTokens[i];
+    for (let i = 0; i < shadowedCount && i < measurement.nodes.length; i++) {
+      shadowedTokens += measurement.nodes[i]?.tokens ?? 0;
     }
-    // 压缩前实测占用（尾部 prune 已写入、遮蔽尚未写入）
-    const preTotal = await this.getTokenCount();
     // 摘要文本节点（与 replayer eventMessageFromData 生成的摘要节点同构）
     const summaryTokens = data.summary
       ? await this.tokenMeter.estimateMessages(
@@ -1347,103 +1470,55 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
           ],
         )
       : 0;
-    const snap = await this.getSnapshot();
-    // 保留尾裁剪中"被 provider 增量口径抵消"的收益需显式扣减（锚点之前的条目）
-    const cancelled = this.cancelledSavings(
-      snap.view,
-      snap.occupancyAnchor,
-      data.savings,
-      shadowedCount,
-    );
-    // 遮蔽区整体移除 + 摘要置头（此刻尚未写入 → 不受增量口径影响，直接扣减）
-    const shadowedSaving = shadowedTokens - summaryTokens;
-    const usedTokens = Math.max(0, preTotal - cancelled - shadowedSaving);
-    // 与 usedTokens 配套的启发式总量 = 压缩后视图（摘要节点替换遮蔽前缀）的启发式总量，
-    // 供后续 getTokenCount 以"锚点 + 增量"继续推进
-    const historyNow =
+    const viewTokens =
       snap.prefixTokens.length > 0
         ? snap.prefixTokens[snap.prefixTokens.length - 1]
         : 0;
-    const historyAfter = Math.max(0, historyNow - shadowedTokens + summaryTokens);
+    const beforeTokens = measurement.totalTokens;
+    // baseline/header/anchor 未变，surface 替换为摘要节点后 total 变化量即
+    // (-shadowedTokens + summaryTokens)，用于压缩后展示值预估。
+    const usedTokens = Math.max(
+      0,
+      beforeTokens - shadowedTokens + summaryTokens,
+    );
+    const historyAfter = Math.max(
+      0,
+      viewTokens - shadowedTokens + summaryTokens,
+    );
     const breakdown = await this.getTokenBreakdown();
     return {
       usedTokens,
-      heuristicTokens: snap.preludeTokens + historyAfter,
       effectiveContextWindow,
       totalContextWindow,
       outputReserveTokens,
-      // 细分与消息数按压缩后视图结算（避免 usedTokens 已降、细分/条数仍是压缩前）
       messageCount: Math.max(0, snap.view.length - shadowedCount + 1),
       breakdown: { ...breakdown, history: historyAfter },
-      beforeTokens: preTotal,
+      beforeTokens,
     };
   }
 
   /**
-   * 本批节省中已被 provider 增量口径"抵消"的 token 量（需从锚点口径总量显式扣减）。
-   *
-   * 仅 usage 锚点会抵消：其增量基准是"锚点消息处的视图前缀和"，锚点之前的裁剪会等额降低
-   * `heuristicNow` 与 `heuristicAtAnchor` → 总量恒定不变。compaction 锚点与无锚点路径的基准
-   * 都是当前视图的历史总量，裁剪已自然吸收，不重复扣减（anchor 缺省视为 usage 口径）。
-   * @param minIndex 只统计 >= 该 index 的条目（压缩路径传 shadowedCount：遮蔽区由 shadowedSaving 结算）
+   * 纯裁剪（微压缩/工具截图裁剪）后的展示用 context/stats：
+   * 不带 heuristicTokens（不再作为计量锚点），仅记录 beforeTokens/usedTokens 供历史卡展示。
+   * 裁剪后 measurement 已通过 surface 缩小自然降低 total。
    */
-  private cancelledSavings(
-    view: readonly Message[],
-    anchor: OccupancyAnchor | null,
-    savings: readonly CompressionSaving[] | undefined,
-    minIndex = 0,
-  ): number {
-    if (!savings?.length || anchor?.kind === 'compaction') return 0;
-    const anchorIndex = this.findUsageAnchor(view)?.index ?? -1;
-    if (anchorIndex < 0) return 0;
-    let sum = 0;
-    for (const s of savings) {
-      if (s.index >= minIndex && s.index <= anchorIndex) sum += s.tokens;
-    }
-    return sum;
-  }
-
-  /** 纯裁剪（无括号）压缩路径的占用锚点：写一条带 heuristicTokens 的 context/stats。
-   *  compacted 路径的锚点已由 appendCompact 的 compaction/end 承载，无需此调用。
-   *  @param opts.beforeTokens 压缩前实测占用（压缩历史 before/after 对比）；
-   *         opts.savings 本次裁剪节省（锚点之前者被显式扣减，否则 provider 锚点会抵消裁剪收益） */
-  async recordContextAnchor(opts?: ContextAnchorWrite): Promise<void> {
+  async recordPostPruneStats(opts?: { beforeTokens?: number }): Promise<void> {
+    const stats = await this.getContextStats();
     const snap = await this.getSnapshot();
-    // 裁剪已写入 → 当前总量已含"锚点之后的"收益，只需补扣被抵消的部分
-    const currentTotal = await this.getTokenCount();
-    const cancelled = this.cancelledSavings(
-      snap.view,
-      snap.occupancyAnchor,
-      opts?.savings,
-    );
-    const usedTokens = Math.max(0, currentTotal - cancelled);
-    const historyTokens =
-      snap.prefixTokens.length > 0
-        ? snap.prefixTokens[snap.prefixTokens.length - 1]
-        : 0;
-    const heuristicTokens = snap.preludeTokens + historyTokens;
     const revision = await this.messageStore.appendContextStats(this.sessionId, {
       turnId: this.currentTurnId ?? 'maintenance',
-      usedTokens,
-      heuristicTokens,
+      usedTokens: stats.usedTokens,
       effectiveContextWindow: this.getEffectiveContextWindow(),
       totalContextWindow: this.getTotalContextWindow(),
       outputReserveTokens: this.getOutputReserveTokens(),
       messageCount: snap.view.length,
-      breakdown: await this.getTokenBreakdown(),
+      breakdown: stats.breakdown,
       ...(opts?.beforeTokens === undefined
         ? {}
         : { beforeTokens: opts.beforeTokens }),
     });
-    // 不改变消息视图，仅版本号前进 → 续期快照 revision；并把新锚点写进缓存快照，
-    // 避免紧随其后的 getContextStats()/getTokenCount() 又读回被抵消的旧值
+    // 不改变消息视图，仅版本号前进 → 续期快照 revision，避免下一次读数全量重建
     this.refreshSnapshotRevision(revision);
-    if (this.snapshot) {
-      this.snapshot = {
-        ...this.snapshot,
-        occupancyAnchor: { kind: 'compaction', usedTokens, heuristicTokens },
-      };
-    }
   }
 
   private async ensureConversationStateLoaded(): Promise<void> {
@@ -1468,96 +1543,93 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
   }
 
   /**
-   * 当前完整请求 token（全量：prelude + 可见视图），provider 真值锚点 + 启发式增量。
+   * 统一 token 计量（单一测量模型：surface + 锚点 baseline + signed delta）。
    *
-   * O(1)：基于快照的前缀和（preludeTokens + prefixTokens 末项）与锚点前缀和，
-   * 不再逐次遍历视图。
-   *
-   * 锚点优先级：压缩纠正锚点（compaction/end 的 usedTokens + heuristicTokens）> provider usage
-   * 锚点。压缩会改写锚点**之前**的内容，usage 增量口径下两个启发式项同额下降 → 裁剪收益被
-   * 抵消（压缩后占用不降）；故压缩后必须以纠正值为基准，待新回合写入新的 usage 锚点再切回。
+   * 一次测量基于当前快照 revision：
+   * - surfaceTokens = systemPrompt + tools + 消息节点（完整请求 surface 的本地定价）；
+   * - 锚点 header 与当前请求 header 一致时：
+   *   · provider usage 总量 >= 同锚点完整启发式价格 → baseline = usage；
+   *   · 否则 baseline = estimated 锚点价格（signed 负 delta 以本地计价，基准不能小于本地锚点）；
+   *   · surfaceDeltaTokens = 当前 surfaceTokens − 锚点 surfaceTokens（有符号，裁剪/压缩自然为负）；
+   * - header 不一致/无锚点：baseline = estimated 当前完整 surface，delta = 0；
+   * - totalTokens = max(0, baseline.tokens + surfaceDeltaTokens)。
    */
-  async getTokenCount(): Promise<number> {
-    return (await this.computeTokenAccounting()).total;
-  }
-
-  /** token 账目诊断（压缩排查）：返回总数、命中路径与三方口径的中间量（只读，无额外估算开销） */
-  async getTokenDiagnostics(): Promise<TokenDiagnostics> {
-    return this.computeTokenAccounting();
-  }
-
-  /**
-   * token 账目计算（getTokenCount 与诊断共用）：
-   * 视图口径（viewTokens/perMessageTokens）与展示口径（total）在此对齐，
-   * `path`/`anchor`/`rejectedAnchor` 暴露锚点命中与静默降级。
-   */
-  private async computeTokenAccounting(): Promise<TokenDiagnostics> {
-    const model = this.currentModelName();
+  async getTokenMeasurement(): Promise<TokenMeasurement> {
     const snap = await this.getSnapshot();
     const viewTokens =
       snap.prefixTokens.length > 0
         ? snap.prefixTokens[snap.prefixTokens.length - 1]
         : 0;
-    const heuristicNow = snap.preludeTokens + viewTokens;
-    const common = {
-      preludeTokens: snap.preludeTokens,
-      viewTokens,
-      viewMessageCount: snap.view.length,
-      prefixSumLast: viewTokens,
+    const envelopeTokens = {
+      systemPrompt: snap.preludeTokens,
+      tools: snap.toolsTokens,
     };
+    const surfaceTokens =
+      envelopeTokens.systemPrompt + envelopeTokens.tools + viewTokens;
+    const nodes: TokenSurfaceNode[] = snap.view.map((msg, index) => {
+      const turnId =
+        (msg as unknown as { turnId?: string | null }).turnId ?? null;
+      return {
+        index,
+        messageId: msg.id,
+        ...(turnId === null ? {} : { turnId }),
+        tokens: snap.perMessageTokens[index] ?? 0,
+      };
+    });
 
-    const compactionAnchor = snap.occupancyAnchor;
-    if (compactionAnchor?.kind === 'compaction') {
-      // 0 值压缩锚点视为无效（历史 bug 落库：占用被 0 usage 锚点带塌后再写成 context/stats）：
-      // 真实空会话不会出现「启发式量 > 0 却 0 prompt token」。降级走后续 usage/heuristic，
-      // 否则 total = 0 + (heuristicNow - 锚点启发式) 会把占用再钉死一次。
-      const anchorUsable =
-        compactionAnchor.usedTokens > 0 || compactionAnchor.heuristicTokens <= 0;
-      if (anchorUsable) {
-        return {
-          ...common,
-          total: Math.max(
-            0,
-            compactionAnchor.usedTokens +
-              (heuristicNow - compactionAnchor.heuristicTokens),
-          ),
-          path: 'compaction_anchor',
+    const anchor = snap.tokenAnchor;
+    let baseline: TokenMeasurementBaseline;
+    let reason: TokenMeasurementReason;
+    let surfaceDeltaTokens = 0;
+    let anchorInfo: TokenMeasurement['anchor'];
+
+    if (anchor && anchor.headerHash === snap.headerHash) {
+      const estimatedAnchorTokens = anchor.surfaceTokens;
+      const usageTotal = providerUsageTotal(anchor.usage);
+      if (usageTotal >= estimatedAnchorTokens) {
+        baseline = { kind: 'usage', tokens: usageTotal, usage: anchor.usage };
+        reason = 'usage';
+      } else {
+        baseline = { kind: 'estimated', tokens: estimatedAnchorTokens };
+        reason = 'anchor-usage-below-heuristic';
+      }
+      surfaceDeltaTokens = surfaceTokens - estimatedAnchorTokens;
+      anchorInfo = {
+        messageId: anchor.messageId,
+        headerHash: anchor.headerHash,
+        surfaceTokens: anchor.surfaceTokens,
+        usageTotal,
+      };
+    } else {
+      baseline = { kind: 'estimated', tokens: surfaceTokens };
+      reason = anchor ? 'estimated-header-mismatch' : 'estimated-no-anchor';
+      if (anchor) {
+        anchorInfo = {
+          messageId: anchor.messageId,
+          headerHash: anchor.headerHash,
+          surfaceTokens: anchor.surfaceTokens,
+          usageTotal: providerUsageTotal(anchor.usage),
         };
       }
     }
 
-    const anchor = this.findUsageAnchor(snap.view);
-    if (anchor && anchor.model === model) {
-      const heuristicAtAnchor =
-        snap.preludeTokens + (snap.prefixTokens[anchor.index] ?? 0);
-      return {
-        ...common,
-        total: Math.max(
-          0,
-          anchor.promptTokens + (heuristicNow - heuristicAtAnchor),
-        ),
-        path: 'usage_anchor',
-        anchor: {
-          model: anchor.model,
-          promptTokens: anchor.promptTokens,
-          messageIndex: anchor.index,
-        },
-      };
-    }
     return {
-      ...common,
-      total: heuristicNow,
-      path: 'heuristic',
-      ...(anchor
-        ? {
-            rejectedAnchor: {
-              model: anchor.model,
-              promptTokens: anchor.promptTokens,
-              messageIndex: anchor.index,
-            },
-          }
-        : {}),
+      revision: snap.revision,
+      headerHash: snap.headerHash,
+      reason,
+      baseline,
+      surfaceDeltaTokens,
+      totalTokens: Math.max(0, baseline.tokens + surfaceDeltaTokens),
+      surfaceTokens,
+      envelopeTokens,
+      nodes,
+      ...(anchorInfo ? { anchor: anchorInfo } : {}),
     };
+  }
+
+  /** 兼容取数：当前完整请求占用（统一 measurement.totalTokens）。 */
+  async getTokenCount(): Promise<number> {
+    return (await this.getTokenMeasurement()).totalTokens;
   }
 
   async getTokenBreakdown(): Promise<TokenBreakdown> {
@@ -1569,9 +1641,9 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
         ? snap.prefixTokens[snap.prefixTokens.length - 1]
         : 0;
     return {
-      systemPrompt: this.preludeTokenStats.systemPrompt,
+      systemPrompt: snap.preludeTokens,
       history: historyTokens,
-      tools: this.preludeTokenStats.tools,
+      tools: snap.toolsTokens,
     };
   }
 
@@ -1584,41 +1656,23 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
     messageCount: number;
     breakdown: TokenBreakdown;
   }> {
-    const [usedTokens, breakdown] = await Promise.all([
-      this.getTokenCount(),
-      this.getTokenBreakdown(),
-    ]);
+    const measurement = await this.getTokenMeasurement();
     const snap = await this.getSnapshot();
     return {
-      usedTokens,
+      usedTokens: measurement.totalTokens,
       effectiveContextWindow: this.getEffectiveContextWindow(),
       totalContextWindow: this.getTotalContextWindow(),
       outputReserveTokens: this.getOutputReserveTokens(),
       messageCount: snap.view.length,
-      breakdown,
+      breakdown: {
+        systemPrompt: measurement.envelopeTokens.systemPrompt,
+        history:
+          snap.prefixTokens.length > 0
+            ? snap.prefixTokens[snap.prefixTokens.length - 1]
+            : 0,
+        tools: measurement.envelopeTokens.tools,
+      },
     };
-  }
-
-  /** 视图中最后一条带 provider usage 的 assistant 消息（返回其 promptTokens / 归属模型 / 索引） */
-  private findUsageAnchor(
-    view: readonly Message[],
-  ): { promptTokens: number; model: string; index: number } | undefined {
-    for (let i = view.length - 1; i >= 0; i--) {
-      const msg = view[i];
-      if (msg.role !== 'assistant') continue;
-      const meta = (msg.metadata || {}) as any;
-      const promptTokens = meta?.usage?.promptTokens;
-      // 全零 usage 不是可信真值（上游未填/聚合层置零），继续向前找。
-      if (isUsablePromptTokens(promptTokens)) {
-        return {
-          promptTokens,
-          // 锚点归属模型：usage 内 modelName 优先，其次消息级 metadata.modelName，最后当前模型
-          model: meta?.usage?.modelName ?? meta?.modelName ?? this.currentModelName(),
-          index: i,
-        };
-      }
-    }
-    return undefined;
   }
 
   // ═══ 内部工具 ═══

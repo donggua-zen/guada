@@ -33,6 +33,7 @@ import {
 import { mediaKindOfAttachment } from "../utils/model-capabilities.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { StreamBlockTracker } from "../utils/block-lifecycle.util";
+import { extractReasoningTokens } from "../utils/usage.util";
 import { ProviderConfig, ConnectionTestResult, RemoteModel } from "../types/provider.types";
 import { buildOutboundHeaders, buildSessionHeaders } from "../../../common/http/outbound-user-agent";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
@@ -331,12 +332,21 @@ export class GeminiAdapter implements IProtocolAdapter {
     const usageMetadata =
       (result as any)?.response?.usageMetadata || (result as any)?.usageMetadata;
     if (usageMetadata) {
+      const promptTokens = usageMetadata.promptTokenCount ?? 0;
+      const completionTokens = usageMetadata.candidatesTokenCount ?? 0;
+      const reasoningTokens = extractReasoningTokens(usageMetadata);
       yield {
         type: "usage",
         usage: {
-          promptTokens: usageMetadata.promptTokenCount ?? 0,
-          completionTokens: usageMetadata.candidatesTokenCount ?? 0,
-          totalTokens: usageMetadata.totalTokenCount ?? 0,
+          promptTokens,
+          completionTokens,
+          // 归一总输入+输出：Gemini totalTokenCount 可能不含 thoughtsTokenCount，
+          // 锚点比较需纳入 provider 对原始思考的计费口径
+          totalTokens: Math.max(
+            usageMetadata.totalTokenCount ?? 0,
+            promptTokens + completionTokens + (reasoningTokens ?? 0),
+          ),
+          reasoningTokens,
           cachedTokens: usageMetadata.cachedContentTokenCount
             ? { read: usageMetadata.cachedContentTokenCount }
             : undefined,

@@ -26,7 +26,6 @@ import {
   MessagePruneData,
   ThinkingPruneData,
   ToolImagePruneData,
-  ContextStatsData,
   CompactionSummaryData,
   GoalChangeData,
   GoalSnapshot,
@@ -42,7 +41,11 @@ import type {
   FileRef,
 } from '../types/conversation.types';
 import { normalizeMediaType, isVisionImageMediaType } from '../utils/media-type.util';
-import { hasProviderPromptUsage } from './usage-metadata.util';
+import {
+  hasProviderPromptUsage,
+  isTokenAnchorMeta,
+} from './usage-metadata.util';
+import { providerUsageTotal } from '../utils/usage-total.util';
 
 /**
  * 创建初始回放状态（纯扁平消息 surface——LLM 折叠态，零 turn 结构）。
@@ -54,7 +57,7 @@ export function createInitialState(): ReplayState {
     envelope: null,
     lastProcessedSeq: -1,
     openCompactionSeq: null,
-    occupancyAnchor: null,
+    tokenAnchor: null,
     goal: null,
     goalFailure: null,
   };
@@ -262,7 +265,7 @@ export function foldEvent(
       state.messages = [];
       state.currentTurnId = null;
       state.openCompactionSeq = null;
-      state.occupancyAnchor = null;
+      state.tokenAnchor = null;
       state.goal = null;
       state.goalFailure = null;
       break;
@@ -345,10 +348,25 @@ export function foldEvent(
         seq: event.seq,
         turnId: state.currentTurnId,
       });
-      // 占用锚点：带 provider prompt usage 的助手消息即真值基准（后写者覆盖，
-      // 新回合自然接管此前的压缩锚点；见 OccupancyAnchor）
+      // token 计量锚点：最新成功的 assistant 调用事实（后写者覆盖）。
+      // 必须同时带可信 provider prompt usage 与 tokenAnchor metadata（headerHash + surfaceTokens）；
+      // 旧日志/导入消息缺少锚点事实时清空锚点，避免拿更旧锚点继续做 provider 基准。
       if (hasPromptUsage(data.metadata)) {
-        state.occupancyAnchor = { kind: 'usage' };
+        const meta = data.metadata as {
+          usage?: import('../types/stream-chunk.types').StreamUsage;
+          tokenAnchor?: unknown;
+        };
+        const anchorMeta = meta.tokenAnchor;
+        if (isTokenAnchorMeta(anchorMeta) && providerUsageTotal(meta.usage) > 0) {
+          state.tokenAnchor = {
+            messageId: data.messageId,
+            headerHash: anchorMeta.headerHash,
+            surfaceTokens: anchorMeta.surfaceTokens,
+            usage: meta.usage!,
+          };
+        } else {
+          state.tokenAnchor = null;
+        }
       }
       break;
     }
@@ -533,24 +551,11 @@ export function foldEvent(
     }
 
     case 'compaction/end':
-      // 闭括号：清除未闭合 seq（正常批量写入下 start→end 配对）
+      // 闭括号：清除未闭合 seq（正常批量写入下 start→end 配对）。
+      // usedTokens/heuristicTokens 仅为旧版展示/历史字段，不再作为计量锚点
+      // （统一 TokenMeasurement 通过 signed surface delta 处理压缩改写）。
       if (opts?.ignoreCompaction) break;
       state.openCompactionSeq = null;
-      // 占用锚点：压缩纠正值（usedTokens + 配套启发式总量）取代被抵消的 provider 增量。
-      // 旧事件无 heuristicTokens → 不设锚点（回退 usage 口径），避免用错口径的基准。
-      {
-        const data = (event.data as unknown) as {
-          usedTokens?: unknown;
-          heuristicTokens?: unknown;
-        };
-        if (isNonNegativeNumber(data?.usedTokens) && isNonNegativeNumber(data?.heuristicTokens)) {
-          state.occupancyAnchor = {
-            kind: 'compaction',
-            usedTokens: data.usedTokens,
-            heuristicTokens: data.heuristicTokens,
-          };
-        }
-      }
       break;
 
     case 'compaction/error':
@@ -593,22 +598,9 @@ export function foldEvent(
     case 'command/done':
       break;
 
-    // ─── 小轮次上下文占用锚点：普通 stats 只供前端冷启动扫描；
-    //     带 heuristicTokens 的锚点 stats 才参与 OccupancyAnchor（裁剪后修正占用）───
-    case 'context/stats': {
-      const data = (event.data as unknown) as ContextStatsData;
-      if (
-        isNonNegativeNumber(data?.usedTokens) &&
-        isNonNegativeNumber(data?.heuristicTokens)
-      ) {
-        state.occupancyAnchor = {
-          kind: 'compaction',
-          usedTokens: data.usedTokens,
-          heuristicTokens: data.heuristicTokens,
-        };
-      }
+    // context/stats：仅展示/历史统计，不改变回放态与 token 计量锚点。
+    case 'context/stats':
       break;
-    }
 
     default:
       break;
@@ -635,16 +627,9 @@ export function foldEvents(
 
 // ─── 消息事件 → 三层 Message（按三事件分派）───
 
-/**
- * 消息元数据是否携带 provider prompt usage（占用真值锚点判据，与
- * JsonlSessionContext.findUsageAnchor 同式：有限且 > 0 的 promptTokens）。
- */
+/** 消息元数据是否携带 provider prompt usage（锚点前提：有限且 > 0 的 promptTokens）。 */
 function hasPromptUsage(metadata: unknown): boolean {
   return hasProviderPromptUsage(metadata);
-}
-
-function isNonNegativeNumber(v: unknown): v is number {
-  return typeof v === 'number' && Number.isFinite(v) && v >= 0;
 }
 
 /**

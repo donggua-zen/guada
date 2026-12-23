@@ -9,13 +9,13 @@
  *   任一不满足都不写库/不发事件，由协调器直接转二级压缩，避免小裁剪破坏前缀缓存后又做摘要。
  * - 事件与 LLM 压缩一致（compression_start/end），携带 tier='micro' 供前端区分。
  * - 写入：工具结果裁剪逐条 message/prune；思考剥离写一条 thinking/prune 分界事件
- *   （throughMessageId + 前缀整段剥离，避免逐消息事件膨胀）。随后 recordContextAnchor
- *   结算占用（否则 provider 增量口径会抵消裁剪收益，占用不降）。
+ *   （throughMessageId + 前缀整段剥离，避免逐消息事件膨胀）。裁剪后 measurement 的
+ *   surface 缩小使 signed delta 自然下降；写一条展示用 context/stats（非锚点）。
  * - 失败 fail-open：微压缩异常不阻断回合；已发 start 时补 compression_error。
  */
 import { Injectable, Logger } from '@nestjs/common';
 import { TokenMeterService } from '../token-meter.service';
-import type { CompactionDataSource, CompressionSaving } from './types';
+import type { CompactionDataSource } from './types';
 import type { ISessionContext } from '../session-context';
 import type {
   CompressionEndEvent,
@@ -169,15 +169,8 @@ export class MicrocompactService {
           prunedTokens: plan.thinkingStrip.prunedTokens,
         });
       }
-      const savings: CompressionSaving[] = [
-        ...plan.entries
-          .filter((entry) => entry.prunedTokens > 0)
-          .map((entry) => ({ index: entry.index, tokens: entry.prunedTokens })),
-        ...(plan.thinkingStrip?.savings.filter((entry) => entry.tokens > 0) ?? []),
-      ];
-      // 占用锚点：与 compaction.service 的纯裁剪路径同范式
-      // （锚点之前的节省需显式扣减，否则 provider 增量口径抵消裁剪收益）
-      await ds.recordContextAnchor?.({ beforeTokens, savings });
+      // 纯裁剪统计（仅历史展示；统一 measurement 通过 surface 缩小自然降低占用）
+      await ds.recordPostPruneStats?.({ beforeTokens });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`[micro] failed (fail-open): ${message}`);

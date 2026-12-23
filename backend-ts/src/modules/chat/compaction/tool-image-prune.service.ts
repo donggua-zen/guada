@@ -14,10 +14,7 @@ import type {
 import { toRequestMetrics } from '../../../common/types/request-metrics.types';
 import type { ISessionContext } from '../session-context';
 import { SessionLlmRequestBuilder } from '../session-llm-request.builder';
-import type {
-  CompactionDataSource,
-  CompressionSaving,
-} from './types';
+import type { CompactionDataSource } from './types';
 
 /** 与 token-meter 的图片口径一致 */
 const TOKENS_PER_IMAGE = 1500;
@@ -66,7 +63,6 @@ export class ToolImagePruneService {
     }
 
     const keepFromSeq = firstKept.seq;
-    const savings: CompressionSaving[] = [];
     let imageCount = 0;
     let prunedBytes = 0;
 
@@ -83,7 +79,6 @@ export class ToolImagePruneService {
       }
       if (count === 0) continue;
       imageCount += count;
-      savings.push({ index: i, tokens: count * TOKENS_PER_IMAGE });
     }
 
     if (imageCount === 0) {
@@ -103,7 +98,6 @@ export class ToolImagePruneService {
       throw new Error('tool image prune is not supported by this session store');
     }
     const seq = await ds.appendToolImagePrune(event);
-    await ds.recordContextAnchor?.({ beforeTokens, savings });
 
     // 裁剪已落库；用裁剪后的视图重新算一次“下次请求”的媒体投影，
     // 再落/广播 context_stats，让 MemoPanel 立即显示新的媒体字节与张数。
@@ -111,6 +105,7 @@ export class ToolImagePruneService {
     const contextStats = {
       ...(await context.getContextStats()),
       ...(await this.estimateRequestMetrics(context, ds)),
+      beforeTokens,
     };
     await context.appendContextStats(turnId, contextStats);
     await context.publishStream({ type: 'context_stats', turnId, contextStats });

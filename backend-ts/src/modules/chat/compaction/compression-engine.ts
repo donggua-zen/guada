@@ -25,6 +25,7 @@ import type {
   Message,
 } from '../../../common/types/conversation.types';
 import type { CompactionDataSource } from './types';
+import type { TokenMeasurement } from '../../../common/types/token-measurement.types';
 import { CompactionCancelledError } from './compaction-cancelled.error';
 import { toolPairingBalancedBefore } from './tool-pairing';
 import { serializeSummaryMessages } from './summary-serializer';
@@ -91,9 +92,19 @@ interface RetainBudgetState {
 function computeRetainBudget(input: {
   contextWindow: number;
   total: number;
-  envelopeDelta: number;
+  envelopeTokens: number;
   retainRatio: number;
   budget: number | undefined;
+  /**
+   * 摘要输入格式：
+   * - raw：摘要请求 = 主请求前缀（system/tools）+ 原样遮蔽消息 + 指令；
+   * - serialized：摘要请求 = 单条序列化文本 + 指令（不带主请求前缀，体积远小于 raw）。
+   * serialized 下不能用原始 total 推导 minRetain（否则会把保留量推到 maxRetain），
+   * 预算主要由 ratioBudget 决定，遮蔽区是否装得下由 enforceSummaryInputBudget 的序列化估算把关。
+   */
+  format?: 'raw' | 'serialized';
+  /** 本次摘要请求的固定开销（envelope/指令等，已按 format 折算）；缺省退回 envelopeTokens + 指令估算 */
+  staticTokens?: number;
 }): RetainBudgetState {
   const ratioBudget = Math.floor(
     Math.min(input.contextWindow, input.total) * input.retainRatio,
@@ -107,14 +118,14 @@ function computeRetainBudget(input: {
       feasible: true,
     };
   }
-  const minRetain = Math.max(
-    0,
-    input.total + SUMMARY_INSTRUCTION_TOKENS_EST - input.budget,
-  );
-  const maxRetain = Math.max(
-    0,
-    input.budget - input.envelopeDelta - SUMMARY_INSTRUCTION_TOKENS_EST,
-  );
+  const serialized = input.format === 'serialized';
+  const staticTokens =
+    input.staticTokens ??
+    (serialized ? 0 : input.envelopeTokens) + SUMMARY_INSTRUCTION_TOKENS_EST;
+  const minRetain = serialized
+    ? 0
+    : Math.max(0, input.total + staticTokens - input.budget);
+  const maxRetain = Math.max(0, input.budget - staticTokens);
   return {
     retainTokens: Math.min(Math.max(ratioBudget, minRetain), maxRetain),
     ratioBudget,
@@ -359,11 +370,11 @@ export interface CompressionOptions {
    */
   trigger?: 'auto' | 'manual' | 'overflow';
   /**
-   * 当前完整请求 token（prelude + 视图，provider 锚点，由调用方经 ds.getTokenCount() 传入）。
-   * 引擎据此把"history-only"测量补足为完整请求占用（measure = envelope + surface，
-   * 避免门控少算 system/tools/userPrompt）；缺省退化为纯历史口径（envelopeDelta=0）。
+   * 统一 token 测量（来自 ds.getTokenMeasurement()）：totalTokens 用于触发/保留预算，
+   * nodes 用于保留边界，envelopeTokens（system+tools）用于 raw 摘要前缀固定开销。
+   * 缺省时退化为仅消息的本地 estimated（兼容独立引擎调用/单测）。
    */
-  requestTokens?: number;
+  measurement?: TokenMeasurement;
   /** 对话模型名（token 估算用；估算只影响保留决策，与摘要模型无关） */
   modelName?: string;
   /**
@@ -504,22 +515,31 @@ export class CompressionEngine {
     const modelName = options.modelName || 'gpt-4o';
     this.throwIfCancelled(options);
 
-    // ① 触发判断（原文测量；force=手动/溢出恢复路径，跳过阈值）
-    const historyTokens = await this.tokenMeter.estimateMessages(
-      sessionId,
-      modelName,
-      messages,
-    );
+    // ① 触发判断（统一 measurement；force=手动/溢出恢复路径，跳过阈值）。
+    //    独立调用未提供 measurement 时退化为仅消息的本地 estimated（无 envelope）。
+    const measurement = options.measurement;
+    const perMessageTokens: readonly number[] | undefined = measurement
+      ? measurement.nodes.map((node) => node.tokens)
+      : options.perMessageTokens;
+    const envelopeTokens = measurement
+      ? measurement.envelopeTokens.systemPrompt + measurement.envelopeTokens.tools
+      : 0;
+    let total: number;
+    if (measurement) {
+      total = measurement.totalTokens;
+    } else {
+      const localTokens = await this.tokenMeter.estimateMessages(
+        sessionId,
+        modelName,
+        messages,
+      );
+      total = localTokens;
+    }
     this.throwIfCancelled(options);
-    const envelopeDelta =
-      options.requestTokens === undefined
-        ? 0
-        : Math.max(0, options.requestTokens - historyTokens);
     const thresholdTokens = resolveCompactionThresholdTokens(
       options.contextWindow,
       triggerRatio,
     );
-    const total = historyTokens + envelopeDelta;
     if (!options.force && total < thresholdTokens) {
       return {
         compacted: false,
@@ -544,13 +564,27 @@ export class CompressionEngine {
     //    超窗会话（实际远大于有效窗口）靠 minRetain 抬高保留量，确保"前缀+遮蔽区+指令"装得下；
     //    maxRetain 反向约束保留尾，避免压完的主请求再次超窗。
     const retainRatio = options.retainRatio ?? 0.2;
+    const summaryInputFormat = options.summaryInputFormat ?? 'raw';
     let effectiveBudget = options.summaryInputBudgetTokens;
+    // 附加指令（/compact <instructions>）也要占摘要输入预算：按实际文本估算，
+    // 否则长指令会把请求顶出预算（provider 侧拒绝后又要多走一轮收紧/截断）。
+    const instructionTokens = options.instructions
+      ? await this.tokenMeter.estimateTextTokens(modelName, options.instructions)
+      : 0;
+    // serialized 摘要请求不带主请求 system/tools（见 llm-summary.provider 序列化分支），
+    // 固定开销只含指令；raw 模式则含主请求前缀（measurement.envelopeTokens）。
+    const staticTokens =
+      (summaryInputFormat === 'serialized' ? 0 : envelopeTokens) +
+      SUMMARY_INSTRUCTION_TOKENS_EST +
+      instructionTokens;
     let budgetState = computeRetainBudget({
       contextWindow: options.contextWindow,
       total,
-      envelopeDelta,
+      envelopeTokens,
       retainRatio,
       budget: effectiveBudget,
+      format: summaryInputFormat,
+      staticTokens,
     });
     /**
      * 保留预算归零：computeBoundary 只留最近 MIN_RETAINED_MESSAGES 条并回退到工具配对
@@ -566,13 +600,6 @@ export class CompressionEngine {
     if (overflowConfirmed) budgetState = cutToTail('upstream context overflow');
     // 预算驱动的边界（可重试）：先按 retainTokens 回退，再按"遮蔽区装得下"精确校正
     // （computeBoundary 可能在"下一条装不下"处停下，使遮蔽区超预算最多一条消息）。
-    // 附加指令（/compact <instructions>）也要占摘要输入预算：按实际文本估算，
-    // 否则长指令会把请求顶出预算（provider 侧拒绝后又要多走一轮收紧/截断）。
-    const instructionTokens = options.instructions
-      ? await this.tokenMeter.estimateTextTokens(modelName, options.instructions)
-      : 0;
-    const staticTokens =
-      envelopeDelta + SUMMARY_INSTRUCTION_TOKENS_EST + instructionTokens;
     const resolveBudgetedBoundary = async (
       budget: number | undefined,
       state: RetainBudgetState,
@@ -582,17 +609,19 @@ export class CompressionEngine {
         options,
         modelName,
         state.retainTokens,
+        perMessageTokens,
       );
       if (budget === undefined) return { boundary: raw, feasible: true };
       const enforced = await this.enforceSummaryInputBudget({
         sessionId,
         modelName,
         messages,
-        perMessageTokens: options.perMessageTokens,
+        perMessageTokens,
         boundary: raw,
         budget,
         staticTokens,
         maxRetain: state.maxRetain,
+        format: summaryInputFormat,
       });
       if (enforced === null) return { boundary: raw, feasible: false };
       return { boundary: enforced, feasible: true };
@@ -679,9 +708,11 @@ export class CompressionEngine {
     // retainedTokens≈retainTokens ⇒ 预算正常生效；feasible=false ⇒ 降级路径（剥离/丢弃）。
     this.logCompactBoundaryDiagnostics({
       messages,
-      perMessageTokens: options.perMessageTokens,
-      historyTokens,
-      envelopeDelta,
+      perMessageTokens,
+      surfaceTokens: measurement?.surfaceTokens ?? total,
+      envelopeTokens,
+      baselineKind: measurement?.baseline.kind ?? 'estimated',
+      surfaceDeltaTokens: measurement?.surfaceDeltaTokens ?? 0,
       total,
       retainTokens: budgetState.retainTokens,
       boundary,
@@ -827,9 +858,11 @@ export class CompressionEngine {
             const nextState = computeRetainBudget({
               contextWindow: options.contextWindow,
               total,
-              envelopeDelta,
+              envelopeTokens,
               retainRatio,
               budget: tightened,
+              format: summaryInputFormat,
+              staticTokens,
             });
             const nextBoundaryResult = await resolveBudgetedBoundary(
               tightened,
@@ -962,8 +995,10 @@ export class CompressionEngine {
   private logCompactBoundaryDiagnostics(input: {
     messages: readonly Message[];
     perMessageTokens?: readonly number[];
-    historyTokens: number;
-    envelopeDelta: number;
+    surfaceTokens: number;
+    envelopeTokens: number;
+    baselineKind: string;
+    surfaceDeltaTokens: number;
     total: number;
     retainTokens: number;
     boundary: number;
@@ -1011,7 +1046,8 @@ export class CompressionEngine {
           ` feasible=${input.feasible}`;
     this.logger.log(
       `[compact.diag.boundary] msgs=${messages.length} ${detail}` +
-        ` historyTokens=${input.historyTokens} envelopeDelta=${input.envelopeDelta} total=${input.total}` +
+        ` surfaceTokens=${input.surfaceTokens} envelopeTokens=${input.envelopeTokens}` +
+        ` baseline=${input.baselineKind} surfaceDelta=${input.surfaceDeltaTokens} total=${input.total}` +
         ` retainTokens=${input.retainTokens} boundary=${boundary}` +
         ` shadowedMsgs=${boundary} retainedMsgs=${messages.length - boundary}${budgetDetail}` +
         ` summaryInputFormat=${input.summaryInputFormat ?? 'raw'}` +
@@ -1067,6 +1103,7 @@ export class CompressionEngine {
     budget: number;
     staticTokens: number;
     maxRetain: number;
+    format?: 'raw' | 'serialized';
   }): Promise<number | null> {
     const tokens = input.perMessageTokens;
     const messageTokensAt = async (index: number): Promise<number> =>
@@ -1087,6 +1124,46 @@ export class CompressionEngine {
         input.messages.slice(from, to),
       );
     };
+
+    if (input.format === 'serialized') {
+      // 序列化摘要请求：遮蔽区体积按 serializeSummaryMessages + 分词估算（与真实请求一致），
+      // 保留尾仍用 raw perMessageTokens 受 maxRetain 约束。raw total 不适用于摘要请求体，
+      // 因此这里不把 minRetain 抬高到 maxRetain，只按预算收窄遮蔽区。
+      const cache = new Map<number, number>();
+      const serializedShadowedTokens = async (b: number): Promise<number> => {
+        const cached = cache.get(b);
+        if (cached !== undefined) return cached;
+        const n = await this.tokenMeter.estimateTextTokens(
+          input.modelName,
+          serializeSummaryMessages(input.messages.slice(0, b)),
+        );
+        cache.set(b, n);
+        return n;
+      };
+      const fits = async (b: number): Promise<boolean> =>
+        (await serializedShadowedTokens(b)) + input.staticTokens <= input.budget;
+      const retainedOk = async (b: number): Promise<boolean> =>
+        (await sliceTokens(b, input.messages.length)) <= input.maxRetain;
+
+      if (!(await fits(0))) return null;
+      // 序列化 token 随 boundary 单调不减：二分找最大可装入边界
+      let lo = 0;
+      let hi = input.boundary;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (await fits(mid)) lo = mid;
+        else hi = mid - 1;
+      }
+      let boundary = lo;
+      if (!(await retainedOk(boundary))) return null;
+      const balanced = toolPairingBalancedBefore(input.messages, boundary);
+      if (balanced !== boundary) {
+        boundary = balanced;
+        if (!(await fits(boundary))) return null;
+        if (!(await retainedOk(boundary))) return null;
+      }
+      return boundary;
+    }
 
     let boundary = input.boundary;
     let shadowedTokens = await sliceTokens(0, boundary);
@@ -1181,9 +1258,9 @@ export class CompressionEngine {
     options: CompressionOptions,
     modelName: string,
     retainTokens: number,
+    tokens?: readonly number[],
   ): Promise<number> {
     const { messages } = options;
-    const tokens = options.perMessageTokens;
     let acc = 0;
     let boundary = messages.length;
     for (let i = messages.length - 1; i >= 0; i--) {

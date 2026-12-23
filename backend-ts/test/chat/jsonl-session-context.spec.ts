@@ -97,6 +97,7 @@ function createContext(overrides: any = {}) {
     appendCompact: jest.fn(async () => {}),
     appendContextStats: jest.fn(async () => 1),
     getLastProcessedSeq: jest.fn(async () => 0),
+    getTokenAnchor: jest.fn(async () => null),
     ...(overrides.messageStore || {}),
   };
   // 确定性 token 估算：每消息按 metadata._t 累加（0 缺省）
@@ -656,110 +657,139 @@ describe('JsonlSessionContext 读取层直通', () => {
     expect(noReasoning.content.some((b) => b.type === 'reasoning')).toBe(false);
   });
 
-  it('getTokenCount 用 provider 锚点 + 启发式增量（全量口径）', async () => {
-    const { ctx, messageStore } = createContext();
-    await ctx.initialize();
-
-    // 锚点消息：usage.promptTokens=1000（provider 真值），归属模型与当前一致
-    const anchor = makeMsg('a1', 'assistant', {
-      metadata: { _t: 200, usage: { promptTokens: 1000 }, modelName: 'test-model' },
-    });
-    messageStore.loadContext.mockResolvedValue([
-      makeMsg('u1', 'user', { metadata: { _t: 100 } }),
-      anchor,
-      makeMsg('u2', 'user', { metadata: { _t: 100 } }),
-    ]);
-    // heuristicNow = prelude(0) + (100+200+100) = 400
-    // heuristicAtAnchor = prelude(0) + (100+200) = 300
-    // getTokenCount = 1000 + (400 - 300) = 1100
-    expect(await ctx.getTokenCount()).toBe(1100);
-  });
-
-  it('无 provider 锚点时 getTokenCount 退化为纯启发式（当前视图全量）', async () => {
-    const { ctx, messageStore } = createContext();
-    await ctx.initialize();
-
-    messageStore.loadContext.mockResolvedValue([
-      makeMsg('u1', 'user', { metadata: { _t: 100 } }),
-      makeMsg('u2', 'user', { metadata: { _t: 100 } }),
-    ]);
-    // 无 usage 锚点 → heuristicNow = prelude(0) + 200 = 200
-    expect(await ctx.getTokenCount()).toBe(200);
-  });
-});
-
-describe('JsonlSessionContext 上下文占用锚点', () => {
-  it('finalizeTurn 透传回合事实（Token 收敛：不再注入 usedTokens/effectiveContextWindow）', async () => {
-    const { ctx, messageStore } = createContext();
-    await ctx.initialize();
-    await ctx.finalizeTurn('t1', 100, {
-      finishReason: 'stop',
-    });
-    const passed = (messageStore.finalizeTurn as jest.Mock).mock.calls[0][3];
-    expect(passed).toEqual({ finishReason: 'stop' });
-    expect(passed.usedTokens).toBeUndefined();
-    expect(passed.effectiveContextWindow).toBeUndefined();
-  });
-
-  it('appendCompact：快照就绪时写前模拟压缩后占用并透传 store（compaction/end 锚点）', async () => {
-    const { ctx, messageStore } = createContext();
-    messageStore.appendCompact.mockResolvedValue({
-      summaryMessageId: 'c1',
-      endSeq: 1,
-      summaryNode: null,
-    });
-    await ctx.initialize();
-    await ctx.getHistory(); // 触发快照构建
-    await ctx.appendCompact({
-      shadowedEndId: 'm1',
-      shadowedCount: 1,
-      summary: '检查点',
-      summaryMessageId: 'c1',
-      mode: 'memory_sync',
-    } as any);
-    const passed = (messageStore.appendCompact as jest.Mock).mock.calls[0][1];
-    expect(passed).toMatchObject({ effectiveContextWindow: 6000 });
-    expect(typeof passed.usedTokens).toBe('number');
-  });
-
-  it('recordContextAnchor：写 context/stats 锚点（带 heuristicTokens）', async () => {
-    const { ctx, messageStore } = createContext();
-    messageStore.appendContextStats = jest.fn(async () => 5);
-    await ctx.initialize();
-    await ctx.recordContextAnchor();
-    const [sid, data] = (messageStore.appendContextStats as jest.Mock).mock.calls[0];
-    expect(sid).toBe('s1');
-    expect(data.turnId).toBe('maintenance');
-    expect(typeof data.usedTokens).toBe('number');
-    expect(typeof data.heuristicTokens).toBe('number');
-    expect(data.effectiveContextWindow).toBe(6000);
-  });
-
-  it('压缩锚点优先：compaction/end 的纠正值取代被抵消的 provider 增量', async () => {
-    // 回归：裁剪/遮蔽改写了锚点**之前**的内容，usage 增量口径下两个启发式项同额下降 →
-    // 压缩后占用恒定不变（实测会话真实裁掉 ~83K token 后 usedTokens 仍是 413162）。
+  it('无锚点时 measurement 返回完整 surface 估算（system + tools + 消息）', async () => {
     const { ctx, messageStore } = createContext({
-      messageStore: {
-        getOccupancyAnchor: jest.fn(async () => ({
-          kind: 'compaction',
-          usedTokens: 500,
-          heuristicTokens: 300,
-        })),
+      tokenMeter: {
+        estimateTextTokens: jest.fn(async (_model: string, text: string) => text.length),
       },
     });
     await ctx.initialize();
     messageStore.loadContext.mockResolvedValue([
       makeMsg('u1', 'user', { metadata: { _t: 100 } }),
-      makeMsg('a1', 'assistant', {
-        metadata: { _t: 200, usage: { promptTokens: 1000 }, modelName: 'test-model' },
-      }),
       makeMsg('u2', 'user', { metadata: { _t: 100 } }),
     ]);
-    // heuristicNow = 400；压缩锚点 = 500 + (400 - 300) = 600（若走 usage 锚点会是 1100）
-    expect(await ctx.getTokenCount()).toBe(600);
+    await ctx.getHistory(); // 触发 systemText 构建（'sys' = 3 tokens）
+    await ctx.getTokenMeasurement();
+    const m = await ctx.getTokenMeasurement();
+    expect(m.reason).toBe('estimated-no-anchor');
+    expect(m.baseline).toEqual({ kind: 'estimated', tokens: 203 });
+    expect(m.surfaceTokens).toBe(203);
+    expect(m.envelopeTokens).toEqual({ systemPrompt: 3, tools: 0 });
+    expect(m.surfaceDeltaTokens).toBe(0);
+    expect(m.totalTokens).toBe(203);
+    expect(m.nodes.map((n) => n.tokens)).toEqual([100, 100]);
+    expect(await ctx.getTokenCount()).toBe(203);
+  });
+});
+
+describe('JsonlSessionContext 统一 TokenMeasurement', () => {
+  function anchorContext(initial: { anchor?: any; withSystem?: boolean } = {}) {
+    let revision = 0;
+    let anchor: any = initial.anchor ?? null;
+    const extraMeter = initial.withSystem
+      ? { estimateTextTokens: jest.fn(async (_model: string, text: string) => text.length) }
+      : {};
+    const created = createContext({
+      messageStore: {
+        getTokenAnchor: jest.fn(async () => anchor),
+        getLastProcessedSeq: jest.fn(async () => revision),
+      },
+      tokenMeter: extraMeter,
+    });
+    return {
+      ...created,
+      setAnchor(next: any) {
+        anchor = next;
+        revision += 1;
+      },
+      bump() {
+        revision += 1;
+      },
+    };
+  }
+
+  it('header 匹配且 usage >= 完整启发式锚点：baseline=usage，delta 随 surface 有符号变化', async () => {
+    const { ctx, messageStore, setAnchor, bump } = anchorContext();
+    await ctx.initialize();
+    messageStore.loadContext.mockResolvedValue([
+      makeMsg('u1', 'user', { metadata: { _t: 100 } }),
+      makeMsg('a1', 'assistant', { metadata: { _t: 200 } }),
+      makeMsg('u2', 'user', { metadata: { _t: 100 } }),
+    ]);
+    const initial = await ctx.getTokenMeasurement();
+    expect(initial.headerHash).toBeTruthy();
+    // 锚点：响应后完整 surface=300；provider 输入+输出=1050（usage >= 启发式锚点）
+    setAnchor({
+      messageId: 'a1',
+      headerHash: initial.headerHash,
+      surfaceTokens: 300,
+      usage: { promptTokens: 1000, completionTokens: 50, totalTokens: 1050 },
+    });
+    const m = await ctx.getTokenMeasurement();
+    expect(m.reason).toBe('usage');
+    expect(m.baseline).toEqual({
+      kind: 'usage',
+      tokens: 1050,
+      usage: { promptTokens: 1000, completionTokens: 50, totalTokens: 1050 },
+    });
+    // 当前 surface=400，锚点 surface=300 → delta=+100
+    expect(m.surfaceDeltaTokens).toBe(100);
+    expect(m.totalTokens).toBe(1150);
+
+    // 删去一条 100 token 消息（surface 变 300）→ delta=0，total=1050
+    messageStore.loadContext.mockResolvedValue([
+      makeMsg('u1', 'user', { metadata: { _t: 100 } }),
+      makeMsg('a1', 'assistant', { metadata: { _t: 200 } }),
+    ]);
+    bump();
+    const shrunk = await ctx.getTokenMeasurement();
+    expect(shrunk.surfaceTokens).toBe(300);
+    expect(shrunk.surfaceDeltaTokens).toBe(0);
+    expect(shrunk.totalTokens).toBe(1050);
   });
 
-  it('全零 usage 的助手消息不算占用锚点（退化为纯启发式）', async () => {
+  it('header 匹配但 usage 小于完整启发式锚点：退回 estimated 锚点 + delta（保守）', async () => {
+    const { ctx, messageStore, setAnchor } = anchorContext();
+    await ctx.initialize();
+    messageStore.loadContext.mockResolvedValue([
+      makeMsg('u1', 'user', { metadata: { _t: 100 } }),
+    ]);
+    const initial = await ctx.getTokenMeasurement();
+    setAnchor({
+      messageId: 'a1',
+      headerHash: initial.headerHash,
+      surfaceTokens: 2000,
+      usage: { promptTokens: 500, completionTokens: 50, totalTokens: 550 },
+    });
+    const m = await ctx.getTokenMeasurement();
+    expect(m.reason).toBe('anchor-usage-below-heuristic');
+    expect(m.baseline).toEqual({ kind: 'estimated', tokens: 2000 });
+    expect(m.surfaceDeltaTokens).toBe(100 - 2000);
+    // estimatedAnchor + delta = 当前完整 surface（不拿较小 provider 值扣穿）
+    expect(m.totalTokens).toBe(100);
+  });
+
+  it('header 不一致（模型/参数/提示词等变化）：estimated 当前表面，delta=0', async () => {
+    const { ctx, messageStore, setAnchor } = anchorContext();
+    await ctx.initialize();
+    messageStore.loadContext.mockResolvedValue([
+      makeMsg('u1', 'user', { metadata: { _t: 100 } }),
+    ]);
+    await ctx.getTokenMeasurement();
+    setAnchor({
+      messageId: 'a1',
+      headerHash: 'old-header',
+      surfaceTokens: 500,
+      usage: { promptTokens: 1000, completionTokens: 50, totalTokens: 1050 },
+    });
+    const m = await ctx.getTokenMeasurement();
+    expect(m.reason).toBe('estimated-header-mismatch');
+    expect(m.baseline).toEqual({ kind: 'estimated', tokens: 100 });
+    expect(m.surfaceDeltaTokens).toBe(0);
+    expect(m.totalTokens).toBe(100);
+  });
+
+  it('全零 usage/无 tokenAnchor：无锚点 → estimated（不再用旧 usage 扫视图）', async () => {
     const { ctx, messageStore } = createContext();
     await ctx.initialize();
     messageStore.loadContext.mockResolvedValue([
@@ -769,89 +799,135 @@ describe('JsonlSessionContext 上下文占用锚点', () => {
       }),
       makeMsg('u2', 'user', { metadata: { _t: 100 } }),
     ]);
-    // 0 只可能是上游没填/聚合层置零 → 不做锚点，heuristicNow = 400
-    expect(await ctx.getTokenCount()).toBe(400);
-    expect((await ctx.getTokenDiagnostics()).path).toBe('heuristic');
+    const m = await ctx.getTokenMeasurement();
+    expect(m.reason).toBe('estimated-no-anchor');
+    expect(m.baseline.kind).toBe('estimated');
+    expect(m.totalTokens).toBe(400);
   });
 
-  it('0 值压缩锚点视为无效（历史 bug 落库的 usedTokens=0 不再钉死占用）', async () => {
+  it('e62cc9ca 比例回归：header 匹配时以 provider usage 为基准，本地 surface 不放大 total', async () => {
+    const { ctx, messageStore, setAnchor } = anchorContext();
+    await ctx.initialize();
+    messageStore.loadContext.mockResolvedValue([
+      makeMsg('u-big', 'user', { metadata: { _t: 800_000 } }),
+    ]);
+    const initial = await ctx.getTokenMeasurement();
+    setAnchor({
+      messageId: 'a1',
+      headerHash: initial.headerHash,
+      surfaceTokens: 800_000,
+      usage: {
+        promptTokens: 887_912,
+        completionTokens: 0,
+        totalTokens: 887_912,
+      },
+    });
+    const m = await ctx.getTokenMeasurement();
+    expect(m.reason).toBe('usage');
+    expect(m.baseline).toEqual({
+      kind: 'usage',
+      tokens: 887_912,
+      usage: { promptTokens: 887_912, completionTokens: 0, totalTokens: 887_912 },
+    });
+    expect(m.surfaceTokens).toBe(800_000);
+    expect(m.surfaceDeltaTokens).toBe(0);
+    expect(m.totalTokens).toBe(887_912);
+  });
+
+  it('appendMessages 为带 usage 的 assistant 附加 tokenAnchor，并即时接管锚点', async () => {
+    let revision = 0;
+    let anchor: any = null;
     const { ctx, messageStore } = createContext({
       messageStore: {
-        getOccupancyAnchor: jest.fn(async () => ({
-          kind: 'compaction',
-          usedTokens: 0,
-          heuristicTokens: 300,
-        })),
+        getTokenAnchor: jest.fn(async () => anchor),
+        getLastProcessedSeq: jest.fn(async () => revision),
       },
     });
     await ctx.initialize();
     messageStore.loadContext.mockResolvedValue([
       makeMsg('u1', 'user', { metadata: { _t: 100 } }),
-      makeMsg('u2', 'user', { metadata: { _t: 100 } }),
     ]);
-    // 坏锚点会算出 0 + (200-300) → max(0) = 0；有效化后走纯启发式 200
-    expect(await ctx.getTokenCount()).toBe(200);
-    expect((await ctx.getTokenDiagnostics()).path).toBe('heuristic');
+    const before = await ctx.getTokenMeasurement();
+    const assistant = makeMsg('a1', 'assistant', {
+      metadata: {
+        _t: 50,
+        usage: { promptTokens: 500, completionTokens: 20, totalTokens: 520 },
+      },
+    });
+    messageStore.appendMessages.mockImplementation(async (_sid: string, msgs: Message[]) => {
+      const added = msgs as any[];
+      if (added[0]?.metadata?.tokenAnchor) {
+        anchor = {
+          messageId: added[0].id,
+          headerHash: added[0].metadata.tokenAnchor.headerHash,
+          surfaceTokens: added[0].metadata.tokenAnchor.surfaceTokens,
+          usage: added[0].metadata.usage,
+        };
+      }
+      return { added, revision: ++revision };
+    });
+    await ctx.appendMessages([assistant]);
+    const passed = (messageStore.appendMessages as jest.Mock).mock.calls[0][1][0];
+    expect(passed.metadata.tokenAnchor).toMatchObject({
+      version: 1,
+      headerHash: before.headerHash,
+      // 既有 view 100 + assistant 自身 50 = 150
+      surfaceTokens: 150,
+    });
+    const m = await ctx.getTokenMeasurement();
+    expect(m.reason).toBe('usage');
+    expect(m.baseline.kind).toBe('usage');
+    expect(m.baseline.tokens).toBe(520);
+    expect(m.surfaceDeltaTokens).toBe(0);
+    expect(m.totalTokens).toBe(520);
   });
 
-  it('recordContextAnchor：扣减被 provider 锚点抵消的裁剪节省（锚点之后的节省不重复扣）', async () => {
+  it('appendCompact：展示用压缩后统计基于统一 measurement，不再写 heuristicTokens', async () => {
+    const { ctx, messageStore } = createContext();
+    messageStore.appendCompact.mockResolvedValue({
+      summaryMessageId: 'c1',
+      endSeq: 1,
+      summaryNode: null,
+    });
+    messageStore.loadContext.mockResolvedValue([
+      makeMsg('u1', 'user', { metadata: { _t: 100 } }),
+      makeMsg('a1', 'assistant', { metadata: { _t: 200 } }),
+      makeMsg('u2', 'user', { metadata: { _t: 100 } }),
+    ]);
+    await ctx.initialize();
+    await ctx.getHistory(); // 快照 400
+    await ctx.appendCompact({
+      shadowedEndId: 'm1',
+      shadowedCount: 1,
+      summary: '检查点',
+      summaryMessageId: 'c1',
+      mode: 'memory_sync',
+    } as any);
+    const passed = (messageStore.appendCompact as jest.Mock).mock.calls[0][1];
+    // 遮蔽 1 条（100）→ before 400 − 100 + summary(0) = 300
+    expect(passed.usedTokens).toBe(300);
+    expect(passed.beforeTokens).toBe(400);
+    expect(passed.heuristicTokens).toBeUndefined();
+    expect(passed.messageCount).toBe(3);
+    expect(passed.breakdown.history).toBe(300);
+    expect(passed).toMatchObject({ effectiveContextWindow: 6000 });
+  });
+
+  it('recordPostPruneStats：只写展示统计（beforeTokens/usedTokens），不带 heuristicTokens 锚点', async () => {
     const { ctx, messageStore } = createContext();
     messageStore.appendContextStats = jest.fn(async () => 5);
     await ctx.initialize();
-    messageStore.loadContext.mockResolvedValue([
-      makeMsg('u1', 'user', { metadata: { _t: 100 } }),
-      makeMsg('a1', 'assistant', {
-        metadata: { _t: 200, usage: { promptTokens: 1000 }, modelName: 'test-model' },
-      }),
-      makeMsg('u2', 'user', { metadata: { _t: 100 } }),
-    ]);
-    // 当前口径 = 1000 + (400-300) = 1100；锚点 index=1 → 仅 index<=1 的节省被抵消
-    await ctx.recordContextAnchor({
-      beforeTokens: 1100,
-      savings: [
-        { index: 0, tokens: 50 }, // 锚点之前 → 显式扣减
-        { index: 2, tokens: 70 }, // 锚点之后 → 增量已吸收，不再扣
-      ],
-    });
-    const data = (messageStore.appendContextStats as jest.Mock).mock.calls[0][1];
-    expect(data.usedTokens).toBe(1050);
-    expect(data.heuristicTokens).toBe(400); // prelude(0) + 视图前缀和(400)
-    expect(data.beforeTokens).toBe(1100);
+    await ctx.recordPostPruneStats({ beforeTokens: 999 });
+    const [sid, data] = (messageStore.appendContextStats as jest.Mock).mock.calls[0];
+    expect(sid).toBe('s1');
+    expect(data.turnId).toBe('maintenance');
+    expect(typeof data.usedTokens).toBe('number');
+    expect(data.beforeTokens).toBe(999);
+    expect(data.heuristicTokens).toBeUndefined();
+    expect(data.effectiveContextWindow).toBe(6000);
   });
 
-  it('新回合写入 usage 锚点后，压缩锚点自动让位（回到 provider 增量口径）', async () => {
-    const getOccupancyAnchor = jest.fn(async () => ({
-      kind: 'compaction',
-      usedTokens: 500,
-      heuristicTokens: 300,
-    }));
-    // 版本号随写入推进（revision 契约）：快照命中增量路径，锚点在 appendToSnapshot 内切换
-    let seq = 0;
-    const { ctx, messageStore } = createContext({
-      messageStore: {
-        getOccupancyAnchor,
-        getLastProcessedSeq: jest.fn(async () => seq),
-      },
-    });
-    await ctx.initialize();
-    messageStore.loadContext.mockResolvedValue([
-      makeMsg('u1', 'user', { metadata: { _t: 100 } }),
-    ]);
-    await ctx.getHistory(); // 建快照（当前为压缩锚点：500 + (100-300) = 300）
-    expect(await ctx.getTokenCount()).toBe(300);
-
-    // 增量追加带 usage 的助手消息 → 锚点切回 usage（该请求实测 promptTokens=700）
-    const added = makeMsg('a2', 'assistant', {
-      metadata: { _t: 50, usage: { promptTokens: 700 }, modelName: 'test-model' },
-    });
-    seq = 2;
-    messageStore.appendMessages.mockResolvedValue({ added: [added], revision: 2 });
-    await ctx.appendMessages([added]);
-    // heuristicNow = 150，锚点即该消息本身 → heuristicAtAnchor = 150 → 700
-    expect(await ctx.getTokenCount()).toBe(700);
-  });
-
-  it('回放载荷计入逐消息估算：perMessageTokens 与纯启发式口径的 getTokenCount 都含 encrypted_content', async () => {
+  it('reasoning 回放按 provider usage 估算：不把 encrypted_content 密文计入 perMessageTokens', async () => {
     const session = makeSession();
     // 模型可思考且消息身份一致 → reasoning 策略保留 metadata.reasoningItems
     // （快照视图即请求组装器实际发出的内容）
@@ -873,6 +949,7 @@ describe('JsonlSessionContext 上下文占用锚点', () => {
       makeMsg('u1', 'user'),
       makeMsg('a1', 'assistant', {
         metadata: {
+          usage: { promptTokens: 0, completionTokens: 43, totalTokens: 43, reasoningTokens: 30 },
           reasoningItems: [
             { item: { type: 'reasoning', encrypted_content: 'E'.repeat(1000) } },
           ],
@@ -882,9 +959,11 @@ describe('JsonlSessionContext 上下文占用锚点', () => {
     await ctx.getHistory(); // 建快照
 
     const per = await ctx.getPerMessageTokens();
-    expect(per[1] - per[0]).toBe(1000);
-    // 无 usage 锚点 → 纯启发式口径：视图文本 2 + 密文 1000（另加 prelude）
-    expect(await ctx.getTokenCount()).toBeGreaterThan(1000);
+    // 消息文本各 1 字符；assistant 额外计 reasoningTokens=30，密文 1000 字符不计
+    expect(per[0]).toBe(1);
+    expect(per[1]).toBe(1 + 30);
+    // promptTokens=0 不构成 usage 锚点 → 纯启发式：文本 + reasoningTokens，远小于密文 1000
+    expect(await ctx.getTokenCount()).toBeLessThan(1000);
   });
 });
 

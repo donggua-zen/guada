@@ -57,7 +57,7 @@ import {
 } from "../utils/upstream-errors";
 import { getRetryAfterFromError } from "../utils/retry.util";
 import { normalizeTransportError } from "../utils/retry-on-error.util";
-import { extractCachedTokens } from "../utils/usage.util";
+import { extractCachedTokens, extractReasoningTokens } from "../utils/usage.util";
 import { resolveBackfillReasoningContent } from "../thinking/reasoning-relay";
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -670,6 +670,7 @@ export class OpenAIAdapter implements IProtocolAdapter {
       promptTokens: raw.prompt_tokens,
       completionTokens: raw.completion_tokens,
       totalTokens: raw.total_tokens,
+      reasoningTokens: extractReasoningTokens(raw),
       cachedTokens: extractOpenAICachedTokens(raw),
     };
   }

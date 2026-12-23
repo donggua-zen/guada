@@ -21,6 +21,11 @@ export interface StreamUsage {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  /**
+   * 推理 token 数（provider 报告的 reasoning/thinking 输出计数）。
+   * 用于回放时估算原始思考的输入成本；不是把 encrypted_content 的密文字符当文本数。
+   */
+  reasoningTokens?: number;
   cachedTokens?: {
     /** 从缓存读取的 token 数（缓存命中） */
     read?: number;

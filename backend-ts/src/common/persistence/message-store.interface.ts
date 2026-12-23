@@ -16,7 +16,8 @@ import type {
   FileRef,
   TokenUsage,
 } from '../types/conversation.types';
-import type { BaseEvent, ContextStatsData, ImportCompactionPoint, OccupancyAnchor, SessionMeta, ThinkingPruneData, ToolImagePruneData } from './types';
+import type { BaseEvent, ContextStatsData, ImportCompactionPoint, SessionMeta, ThinkingPruneData, ToolImagePruneData } from './types';
+import type { TokenAnchor } from '../types/token-measurement.types';
 
 // ============================================================================
 // 参数类型定义
@@ -67,10 +68,10 @@ export interface IMessageStore {
   /** 该会话最后一条已落盘事件的 seq（广播/增量同步去重游标） */
   getLastProcessedSeq(sessionId: string): Promise<number>;
   /**
-   * 当前折叠视图的最新占用锚点（provider usage / 压缩纠正值；见 OccupancyAnchor）。
-   * 可选实现：未实现时调用方回退 provider usage 锚点口径。
+   * 最新成功请求的 token 计量锚点事实（TokenAnchor）。
+   * 可选实现：未实现时调用方回退完整本地估算（estimated）。
    */
-  getOccupancyAnchor?(sessionId: string): Promise<OccupancyAnchor | null>;
+  getTokenAnchor?(sessionId: string): Promise<TokenAnchor | null>;
 
   /**
    * 会话目标折叠态（唯一事实源是 goal/change 事件，不是 _meta.db）。
@@ -214,10 +215,8 @@ export interface IMessageStore {
       degraded?: import('./types').CompactionDegradationData;
       /** 摘要调用 usage（流式累积，含调用 envelope） */
       usage?: import('../types/stream-chunk.types').StreamUsage;
-      /** 压缩后完整请求 token（compaction/end 携带，前端上下文占用锚点） */
+      /** 压缩后完整请求 token（compaction/end 携带，展示/压缩历史用） */
       usedTokens?: number;
-      /** 与 usedTokens 配套的启发式总量（占用锚点增量口径基准；缺省则不作锚点） */
-      heuristicTokens?: number;
       /** 有效上下文窗口（压缩有效窗口；与 usedTokens 配套） */
       effectiveContextWindow?: number;
       /** 输入 + 输出共享总窗口（与 usedTokens 配套；旧数据缺省） */
@@ -236,26 +235,6 @@ export interface IMessageStore {
     endSeq: number;
     summaryNode: Message | null;
   }>;
-  /** 纯裁剪（无括号）压缩路径的上下文占用锚点：写一条独立 compaction/end（无 start/summary）。
-   *  replayer 对无 start 的 end 无害（仅清 openCompactionSeq）；前端忽略 compaction/end。
-   *  @returns 写入后版本号 */
-  recordContextAnchor(
-    sessionId: string,
-    data: {
-      usedTokens: number;
-      /** 与 usedTokens 配套的启发式总量（占用锚点增量口径基准；缺省则不作锚点） */
-      heuristicTokens?: number;
-      effectiveContextWindow: number;
-      /** 输入 + 输出共享总窗口（旧数据缺省） */
-      totalContextWindow?: number;
-      /** 压缩决策扣掉的输出预留（0..21K；旧数据缺省） */
-      outputReserveTokens?: number;
-      messageCount?: number;
-      breakdown?: TokenBreakdown;
-      beforeTokens?: number;
-    },
-  ): Promise<number>;
-
   /**
    * 小轮次上下文占用锚点：写一条 context/stats（不改消息视图）。
    * 每次 LLM 请求落库后写入，供冷启动/流式中意外退出后恢复环形指示器。

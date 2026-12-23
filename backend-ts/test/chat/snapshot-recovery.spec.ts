@@ -394,3 +394,61 @@ describe("importTurns 上下文占用锚点（重建路径）", () => {
     expect((state.messages[2].content[0] as any).text).toBe("a2");
   });
 });
+
+describe("快照持久化 tokenAnchor", () => {
+  const sid = "snapshot-token-anchor";
+
+  it("assistant metadata.tokenAnchor 折叠进 ReplayState，并经 snapshot.json 冷恢复", async () => {
+    const backend = new JsonlBackend();
+    if (await backend.hasSession(sid)) await backend.deleteSession(sid);
+    await backend.createSession(sid, { title: "t" });
+
+    const s1 = new JsonlMessageService(new JsonlBackend());
+    const { turnId } = await s1.beginTurn(sid);
+    const usage = { promptTokens: 100, completionTokens: 20, totalTokens: 120 };
+    await s1.appendMessages(sid, [
+      {
+        id: "u-anchor",
+        role: "user",
+        kind: "user",
+        source: { kind: "user" },
+        metadata: {},
+        content: [{ type: "text", text: "q" }],
+      },
+      {
+        id: "a-anchor",
+        role: "assistant",
+        kind: "model",
+        source: { kind: "model", provider: "p", model: "m" },
+        metadata: {
+          modelName: "m",
+          usage,
+          tokenAnchor: { version: 1, headerHash: "hdr-1", surfaceTokens: 90 },
+        },
+        content: [{ type: "text", text: "a" }],
+      },
+    ]);
+    await s1.finalizeTurn(sid, turnId, 10, { finishReason: "stop" });
+
+    const expected = {
+      messageId: "a-anchor",
+      headerHash: "hdr-1",
+      surfaceTokens: 90,
+      usage,
+    };
+    expect(await s1.getTokenAnchor(sid)).toEqual(expected);
+
+    // 冷加载：从 snapshot.json 恢复（无新事件）
+    const s2 = new JsonlMessageService(new JsonlBackend());
+    expect(await s2.getTokenAnchor(sid)).toEqual(expected);
+
+    // 旧格式/缺 tokenAnchor 的快照字段缺省为 null（不报错、不参与计量）
+    const fresh = new JsonlMessageService(new JsonlBackend());
+    const sid2 = "snapshot-token-anchor-legacy";
+    if (await new JsonlBackend().hasSession(sid2)) {
+      await new JsonlBackend().deleteSession(sid2);
+    }
+    await new JsonlBackend().createSession(sid2, { title: "t" });
+    expect(await fresh.getTokenAnchor(sid2)).toBeNull();
+  });
+});
