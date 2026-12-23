@@ -49,6 +49,26 @@ async function click(content: string, renderMode: 'component' | 'html', sessionI
   }
 }
 
+describe.each(['Web', 'Electron'])('裸 URL 中文边界（%s）', platform => {
+  it.each([true, false])('默认组件渲染：streaming=%s 时正文不进入链接', streaming => {
+    if (platform === 'Electron') vi.stubGlobal('electronAPI', {})
+    const url = 'http://127.0.0.1:8905/'
+    const content = `挑选平台已经重启（${url}），正在使用新数据。`
+    const wrapper = mount(MarkdownContent, {
+      props: { content, sessionId: 's1', streaming },
+      global: { plugins: [i18n] },
+    })
+    try {
+      const anchor = wrapper.get('a')
+      expect(anchor.text()).toBe(url)
+      expect(anchor.attributes(platform === 'Electron' ? 'data-url' : 'href')).toBe(url)
+      expect(wrapper.text()).toBe(content)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+})
+
 describe.each(['component', 'html'] as const)('聊天文件链接（%s）', mode => {
   it.each(['Electron', 'Web'])('%s：点击中文 MP4 打开工作区视频预览，不走外链', async platform => {
     if (platform === 'Electron') vi.stubGlobal('electronAPI', {})

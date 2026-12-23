@@ -17,6 +17,7 @@ import { cjkFriendlyStrong } from './cjkFriendlyStrong'
 import { mathCompatibility } from './mathCompatibility'
 import { recoverLocalImages } from './localImageSyntax'
 import { windowsPathDestinations } from './windowsPathDestinations'
+import { cjkFriendlyAutolinks } from './autolinkBoundaries'
 
 /** GFM 删除线要求 `~~`；单个 `~` 保持字面量（如区间 `10~20`）。 */
 const gfmOptions = { singleTilde: false }
@@ -27,9 +28,11 @@ const gfmOptions = { singleTilde: false }
  * @returns mdast 根节点。
  */
 export function parseGfm(text: string): Root {
+  const gfmSyntax = gfm(gfmOptions)
+  const autolinks = cjkFriendlyAutolinks(text, gfmSyntax)
   return recoverLocalImages(fromMarkdown(text, {
-    extensions: [gfm(gfmOptions), cjkFriendlyStrong()],
-    mdastExtensions: [gfmFromMarkdown(), windowsPathDestinations()],
+    extensions: [gfmSyntax, autolinks.syntax, cjkFriendlyStrong()],
+    mdastExtensions: [autolinks.mdast, gfmFromMarkdown(), windowsPathDestinations()],
   }), text)
 }
 
@@ -39,8 +42,10 @@ export function parseGfm(text: string): Root {
  * @returns mdast 根节点。
  */
 export function parseGfmWithMath(text: string): Root {
+  const gfmSyntax = gfm(gfmOptions)
+  const autolinks = cjkFriendlyAutolinks(text, gfmSyntax)
   return recoverLocalImages(fromMarkdown(text, {
-    extensions: [gfm(gfmOptions), cjkFriendlyStrong(), mathCompatibility(), math()],
-    mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown(), windowsPathDestinations()],
+    extensions: [gfmSyntax, autolinks.syntax, cjkFriendlyStrong(), mathCompatibility(), math()],
+    mdastExtensions: [autolinks.mdast, gfmFromMarkdown(), mathFromMarkdown(), windowsPathDestinations()],
   }), text)
 }
