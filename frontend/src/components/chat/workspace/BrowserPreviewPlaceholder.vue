@@ -56,6 +56,16 @@
           @keydown.enter="navigateToUrl"
         />
         <span v-if="store.isLoading" class="loading-spinner"></span>
+        <button
+          type="button"
+          class="address-external-btn"
+          v-tooltip="t('chat.workspace.openInExternalBrowser')"
+          :aria-label="t('chat.workspace.openInExternalBrowser')"
+          :disabled="!externalBrowserTarget"
+          @click="openExternally"
+        >
+          <ArrowUpRight16Regular width="13" height="13" />
+        </button>
       </div>
 
       <!-- 渲染视口选择（仅当前网页，DevTools 风格） -->
@@ -157,6 +167,7 @@
 <script setup lang="ts">
 import CheckIcon from '@/assets/icons/ui/check.svg?component'
 import {
+  ArrowUpRight16Regular,
   ChevronLeft12Regular,
   ChevronRight12Regular,
 } from '@vicons/fluent'
@@ -167,6 +178,11 @@ import { isResizeActivityActive, RESIZE_ACTIVITY_TAIL_MS } from '@/composables/u
 import {
   VIEWPORT_PRESETS, VIEWPORT_MIN, VIEWPORT_MAX, isValidViewportSize,
 } from '@/utils/browserViewport'
+import {
+  openExternalBrowserTarget,
+  resolveExternalBrowserTarget,
+} from '@/utils/browserUtils'
+import { toast } from '@/components/ui/toastService'
 import GdInputNumber from '@/components/ui/GdInputNumber.vue';
 
 const { t } = useI18n()
@@ -348,6 +364,20 @@ async function navigateToUrl(): Promise<void> {
   addressBarRef.value?.blur()
 }
 
+/** 当前页面可交给外部打开的目标；about: 等内部页面不可用 */
+const externalBrowserTarget = computed(() =>
+  resolveExternalBrowserTarget(store.activeWebview?.url || ''),
+)
+
+async function openExternally(): Promise<void> {
+  const target = externalBrowserTarget.value
+  if (!target) return
+  const result = await openExternalBrowserTarget(target)
+  if (!result.success) {
+    toast.error(result.error || t('chat.workspace.openFailed'))
+  }
+}
+
 // ── 监听活跃 webview URL 变化，同步地址栏 ──
 
 watch(
@@ -507,7 +537,7 @@ onUnmounted(() => {
   background: var(--gd-color-bg-primary, #ffffff);
   border: 1px solid var(--gd-color-border, #c0d0d0);
   border-radius: 14px;
-  padding: 0 10px;
+  padding: 0 4px 0 10px;
   height: 26px;
   transition: border-color 0.2s;
 }
@@ -541,6 +571,46 @@ onUnmounted(() => {
 
 .address-input::placeholder {
   opacity: 0.5;
+}
+
+/* 在外部浏览器中打开 */
+.address-external-btn {
+  width: 22px;
+  height: 22px;
+  margin-right: -4px;
+  padding: 0;
+  border: none;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--gd-color-text-secondary, #555);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.15s, color 0.15s;
+}
+
+.address-external-btn:hover:not(:disabled) {
+  background: var(--gd-color-hover-bg, #e0e0e0);
+  color: var(--gd-color-primary, #4a90d9);
+}
+
+.address-external-btn:active:not(:disabled) {
+  background: var(--gd-color-border, #d0d0d0);
+}
+
+.address-external-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.dark .address-external-btn {
+  color: #aaa;
+}
+
+.dark .address-external-btn:hover:not(:disabled) {
+  background: var(--gd-color-hover-bg, #3e4147);
 }
 
 /* 加载旋转动画 */

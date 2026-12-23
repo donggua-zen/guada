@@ -451,6 +451,7 @@
     stop: 'Stop',
     refresh: 'Refresh',
     inputUrlPlaceholder: 'Enter URL or search',
+    openInExternalBrowser: 'Open in external browser',
     unmute: 'Unmute',
     mute: 'Mute',
     viewportSize: 'Render viewport (current page only)',

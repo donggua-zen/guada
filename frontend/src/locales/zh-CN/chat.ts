@@ -451,6 +451,7 @@ export default {
     stop: '停止',
     refresh: '刷新',
     inputUrlPlaceholder: '输入网址或搜索',
+    openInExternalBrowser: '在外部浏览器中打开',
     unmute: '取消静音',
     mute: '静音',
     viewportSize: '渲染视口（仅当前网页生效）',
