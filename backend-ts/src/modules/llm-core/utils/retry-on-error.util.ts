@@ -82,6 +82,28 @@ const NETWORK_MESSAGE_RE =
 // ==================== Shared utilities ====================
 
 /**
+ * undici 流中断裸 TypeError：`TypeError: terminated` 在部分断开路径没有
+ * cause/cause.code（只剩 undici 栈），仅按错误码会漏判成普通业务错误。
+ * 这里兜底识别「TypeError + message=terminated + undici/openai 流栈或有 socket cause」。
+ */
+export function isUndiciTerminatedError(error: any): boolean {
+  if (!error || typeof error !== "object") return false;
+  if (error.name !== "TypeError") return false;
+  const message = typeof error.message === "string" ? error.message.trim() : "";
+  if (message !== "terminated") return false;
+  const cause = error.cause;
+  if (cause && typeof cause === "object") {
+    if (cause.code === "UND_ERR_SOCKET" || cause.name === "SocketError") {
+      return true;
+    }
+  }
+  const stack = typeof error.stack === "string" ? error.stack : "";
+  return /undici|node:internal\/deps\/undici|openai[\\/]core[\\/]streaming/.test(
+    stack,
+  );
+}
+
+/**
  * 归一化传输层裸错误（adapter 兜底入口）。
  *
  * 流中断时 undici 抛裸 TypeError（如 "terminated"，cause.code=UND_ERR_SOCKET），
@@ -110,6 +132,12 @@ export function normalizeTransportError(error: any): any {
     );
   }
   if (typeof code === "string" && NETWORK_ERROR_CODES.has(code)) {
+    return new UpstreamNetworkError(
+      `LLM API 连接中断: ${error.cause?.message || error.message}`,
+      error,
+    );
+  }
+  if (isUndiciTerminatedError(error)) {
     return new UpstreamNetworkError(
       `LLM API 连接中断: ${error.cause?.message || error.message}`,
       error,

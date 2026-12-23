@@ -20,7 +20,7 @@ import {
   UpstreamStreamTruncatedError,
   UpstreamTimeoutError,
 } from "../llm-core/utils/upstream-errors";
-import { isUserAbort } from "../llm-core/utils/retry-on-error.util";
+import { isUserAbort, isUndiciTerminatedError } from "../llm-core/utils/retry-on-error.util";
 import { createContinuationMessage } from "./output-token-continuation";
 
 /** 每回合流恢复预算 */
@@ -185,6 +185,7 @@ export function isRetryableStreamRecoveryFailure(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   if (isUserAbort(error)) return false;
   if (isMalformedStreamJSONError(error)) return true;
+  if (isUndiciTerminatedError(error)) return true;
 
   // 结构化错误优先：adapter 已经给出可重试结论，不再用 message 猜。
   if (error instanceof UpstreamResponseFailedError) {
@@ -299,6 +300,7 @@ export type StreamRecoveryFailureKind =
 export function classifyStreamRecoveryFailure(
   error: unknown,
 ): StreamRecoveryFailureKind {
+  if (isUndiciTerminatedError(error)) return "provider_network_error";
   if (error instanceof UpstreamResponseFailedError) {
     return "provider_response_failed";
   }

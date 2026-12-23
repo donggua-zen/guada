@@ -30,6 +30,27 @@ describe('normalizeTransportError（传输层裸错误归一化）', () => {
     expect(normalized.message).toBe('LLM API 连接中断: socket hang up');
   });
 
+  it('无 cause/code 的 undici 裸 TypeError("terminated")（仅有 undici 栈）→ UpstreamNetworkError', () => {
+    const raw = new TypeError('terminated');
+    raw.stack = [
+      'TypeError: terminated',
+      '    at Fetch.onAborted (node_modules/undici/lib/web/fetch/index.js:2046:49)',
+    ].join('\n');
+
+    const normalized = normalizeTransportError(raw);
+
+    expect(normalized).toBeInstanceOf(UpstreamNetworkError);
+    expect(normalized.message).toBe('LLM API 连接中断: terminated');
+    expect(classifyError(normalized)).toBe('network_error');
+  });
+
+  it('非网络栈的 TypeError("terminated") 原样返回，不误判', () => {
+    const raw = new TypeError('terminated');
+    raw.stack = 'TypeError: terminated\n    at someBusinessFn (src/foo.ts:1:1)';
+
+    expect(normalizeTransportError(raw)).toBe(raw);
+  });
+
   it('cause.code=UND_ERR_CONNECT_TIMEOUT → UpstreamTimeoutError', () => {
     const raw = new TypeError('terminated');
     (raw as any).cause = { code: 'UND_ERR_CONNECT_TIMEOUT', message: 'Connect Timeout Error' };

@@ -267,6 +267,29 @@ describe('stream-recovery', () => {
       expect(isRetryableStreamRecoveryFailure(toolArgs)).toBe(false);
     });
 
+    it('undici 裸 terminated（无 cause/code）视为网络中断，可重试', () => {
+      // 2026-12-23 复现：中转站部署旧槽位进程退出，SSE 连接被断开，
+      // undici 抛 TypeError('terminated') 且部分路径无 cause/code。
+      const terminated = new TypeError('terminated');
+      terminated.stack = [
+        'TypeError: terminated',
+        '    at Fetch.onAborted (node_modules/undici/lib/web/fetch/index.js:2046:49)',
+      ].join('\n');
+      expect(isRetryableStreamRecoveryFailure(terminated)).toBe(true);
+      expect(classifyStreamRecoveryFailure(terminated)).toBe(
+        'provider_network_error',
+      );
+    });
+
+    it('非网络栈的 TypeError terminated 不误判', () => {
+      const business = new TypeError('terminated');
+      business.stack = [
+        'TypeError: terminated',
+        '    at someBusinessFn (src/modules/example.ts:1:1)',
+      ].join('\n');
+      expect(isRetryableStreamRecoveryFailure(business)).toBe(false);
+    });
+
     it('分类用于 telemetry', () => {
       expect(
         classifyStreamRecoveryFailure(new UpstreamTimeoutError('timeout')),
