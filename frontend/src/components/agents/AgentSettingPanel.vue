@@ -135,7 +135,7 @@
               <div class="flex-1 flex flex-col min-h-0">
                 <div class="flex items-center w-full justify-between" style="flex-shrink: 0;">
                   <span>{{ t('agents.setting.systemPromptLabel') }}</span>
-                  <span v-if="isPluginLocked" class="text-xs text-purple-600 dark:text-purple-300">
+                  <span v-if="isPromptLocked" class="text-xs text-purple-600 dark:text-purple-300">
                     {{ t('agents.setting.pluginPromptLocked') }}
                   </span>
                 </div>
@@ -146,9 +146,9 @@
                      height:100% 会因父级 height:auto 回落成 auto。
                      插件锁定时用 readonly 而非 pointer-events-none：后者连滚动条一起禁用，
                      长提示词无法翻阅；readonly 仍可滚动/选中复制，只是不可编辑 -->
-                <div class="flex-1 min-h-40 flex flex-col" :class="{ 'opacity-60': isPluginLocked }">
+                <div class="flex-1 min-h-40 flex flex-col" :class="{ 'opacity-60': isPromptLocked }">
                   <GdInput v-model="agentForm.systemPrompt" type="textarea" class="flex-1 min-h-0"
-                    :readonly="isPluginLocked"
+                    :readonly="isPromptLocked"
                     :placeholder="t('agents.setting.systemPromptPlaceholder')" resize="none" />
                 </div>
 
@@ -483,8 +483,8 @@ const props = defineProps({
   /**
    * v4.1：插件智能体锁定面（AgentModal 传入；null = 普通智能体）。
    * lockedKitKeys：`${pluginId}::${kitId}` 集合——对应卡片开关禁用且恒 ON；
-   * lockedSkillIds：锁定技能 id 集合——同理；提示词 textarea 一并禁用。
-   * 锁定项由后端常开豁免兜底，UI 状态仅展示。
+   * lockedSkillIds：锁定技能 id 集合——同理。
+   * 提示词锁定由 promptLocked 单独控制，便于系统插件智能体只锁提示词。
    */
   pluginLock: {
     // 显式允许 null（普通智能体）——运行时声明 type:Object 会被 vue-tsc
@@ -494,14 +494,21 @@ const props = defineProps({
       lockedSkillIds: Set<string>
     } | null>,
     default: null
+  },
+  /** 提示词是否只读（系统插件智能体只锁提示词、不锁能力） */
+  promptLocked: {
+    type: Boolean,
+    default: false
   }
 })
 
 // Emits
 const emit = defineEmits(['update:data', 'update:tab', 'saved'])
 
-// v4.1：插件智能体锁定面（props 声明之后初始化，避免依赖编译期提升）
-const isPluginLocked = computed(() => Boolean(props.pluginLock))
+// v4.1：提示词锁与能力锁分开（props 声明之后初始化，避免依赖编译期提升）
+const isPromptLocked = computed(
+  () => props.promptLocked || Boolean(props.pluginLock)
+)
 const lockedKitKeys = computed(
   () => new Set<string>(props.pluginLock?.lockedKitKeys ?? []),
 )

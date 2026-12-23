@@ -948,15 +948,17 @@ export type RpcHandler = (
  * 插件注册的智能体定义（api.registerAgent）。
  *
  * 智能体不落盘（虚拟视图，读取层由 AgentFileStore 合并），生命周期跟随插件：
- * 插件加载即出现、卸载/禁用即消失。宿主归一化 id 为 `plugin-<pluginId>-<id>`，
- * 保留前缀 `plugin-` 对用户创建的智能体不可用。
+ * 插件加载即出现、卸载/禁用即消失。普通插件归一化 id 为 `plugin-<pluginId>-<id>`；
+ * 受信内置系统插件（builtin + category=system）直接使用 `id`（如默认助手
+ * `assistant-agent`），是否固定由宿主判定，不在本类型中声明。
  *
- * 能力默认收口为白名单：只带本插件声明的工具包与技能（可通过 toolkits/skills
- * 调整），其他智能体不受本插件任何能力影响；配合能力侧 visibleTo:"self"
- * 声明实现「专属智能体 + 专属能力」的开箱即用隔离。
+ * 普通插件智能体能力默认收口为白名单：只带本插件声明的工具包与技能（可通过
+ * toolkits/skills 调整），其他智能体不受本插件任何能力影响；配合能力侧
+ * visibleTo:"self" 声明实现「专属智能体 + 专属能力」的开箱即用隔离。
+ * 系统插件智能体（默认助手）只锁定提示词，名称/模型/能力/头像仍可自由配置。
  */
 export interface PluginAgentDef {
-  /** 插件内唯一 ID（ASCII slug）；实际 id 归一化为 plugin-<pluginId>-<id> */
+  /** 插件内唯一 ID（ASCII slug）；普通插件实际 id 为 plugin-<pluginId>-<id>，系统插件直接使用本 id */
   id: string;
   /** 显示名 */
   name: string;

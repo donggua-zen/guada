@@ -6,7 +6,13 @@ import {
   AgentFileStore,
   resolveBundledAgentsDir,
 } from "./agent-file.store";
-import { isAvatarFileName, isValidAgentId } from "./agent-file.mapper";
+import {
+  DEFAULT_AGENT_ID,
+  isAvatarFileName,
+  isValidAgentId,
+} from "./agent-file.mapper";
+import { migrateLegacyDefaultAssistant } from "./default-assistant.migration";
+import { PluginAgentRegistry } from "../plugins/registry/plugin-agent.registry";
 
 /**
  * 默认助手补种
@@ -26,6 +32,11 @@ export class AgentSeedService implements OnModuleInit {
 
   async onModuleInit(): Promise<void> {
     await this.store.initialize();
+    try {
+      await migrateLegacyDefaultAssistant(this.store, this.logger);
+    } catch (err) {
+      this.logger.error(`迁移旧默认助手失败: ${String(err)}`);
+    }
     await this.seedBundledDefaults();
   }
 
@@ -49,6 +60,11 @@ export class AgentSeedService implements OnModuleInit {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
       const id = entry.name;
       if (!isValidAgentId(id)) continue;
+      // 默认助手已改由内置系统插件按 bundled 模板注册为固定 id 虚拟智能体，
+      // 不再复制到用户目录（避免旧磁盘目录与虚拟视图重复/复活旧提示词）。
+      if (id === DEFAULT_AGENT_ID || PluginAgentRegistry.hasAny(id)) {
+        continue;
+      }
       const bundledAgentDir = path.join(bundledDir, id);
       const userAgentDir = path.join(this.store.getDirectory(), id);
       if (existing.has(id.toLowerCase())) {

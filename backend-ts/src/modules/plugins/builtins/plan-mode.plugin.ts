@@ -130,27 +130,13 @@ export class PlanModePlugin extends PluginBase {
 
     kit.registerTool({
       name: SUBMIT_PLAN_TOOL_NAME,
-      description: `Use this tool when you have finished writing an implementation plan and are ready for user approval before starting to code. It works in any session mode — present the complete plan via this tool instead of asking "Is this plan okay?" in plain text.
+      description: `Submit a complete implementation plan for user approval before starting implementation. Use this tool in any session mode instead of asking "Is this plan okay?" in plain text.
 
-## How This Tool Works
-- You should have already explored the codebase and finalized the plan you want the user to review.
-- This tool takes the plan content as its required \`plan\` parameter.
-- Pass the complete plan in the \`plan\` field; the user will review that content before approving implementation.
-- The user will see the contents of the \`plan\` parameter when they review it.
-
-## When to Use This Tool
-Use this tool for complex tasks that benefit from an approved implementation plan. For pure research tasks — gathering information, searching files, reading files, or generally understanding the codebase — do NOT use this tool. For simple tasks, just proceed with the implementation directly.
-
-## Before Using This Tool
-Ensure your plan is complete and unambiguous:
-- If you have unresolved questions about requirements or approach, use the ask_user tool before finalizing your plan.
-- Once your plan is finalized, use THIS tool to request approval.
-
-**Important:** Do NOT use ask_user to ask "Is this plan okay?" or "Should I proceed?" — that is exactly what THIS tool does. submit_plan inherently requests user approval of your plan. ask_user is only for clarifying requirements or choosing between approaches.
-
-## What Happens Next
-- Approved → the plan is saved to a file, and you may start implementing. If plan mode is active, plan mode ends automatically upon approval.
-- Rejected → the turn ends. If the user left feedback, it arrives as their message; otherwise wait for them to explain.`,
+- Put the complete, decision-complete plan in the required \`plan\` field; the user reviews that content before approving.
+- Explore the codebase and resolve open requirements first; if a question remains, use ask_user (when available) instead of guessing. Do not use ask_user to ask for plan approval.
+- Do not use this tool for pure research or simple tasks that do not need an implementation plan.
+- On approval, the plan is saved and you may begin implementing; if plan mode is active, it ends automatically.
+- On rejection, the turn ends. If the user provides feedback, it arrives as their next message; otherwise wait for the user to explain.`,
       inputSchema: z.object({
         plan: z
           .string()

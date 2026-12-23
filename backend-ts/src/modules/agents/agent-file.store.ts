@@ -15,17 +15,18 @@ import {
 } from "./agent-file.mapper";
 import {
   PluginAgentRegistry,
-  isPluginAgentId,
   PLUGIN_AGENT_ID_PREFIX,
 } from "../plugins/registry/plugin-agent.registry";
 import {
-  composePluginAgentSettings,
   composePluginAgentAvatarUrl,
   mergePluginAgentOverrides,
   normalizeKitRefs,
   PluginAgentOverride,
 } from "../plugins/registry/plugin-agent-settings";
 import { SettingsStorage } from "../../common/utils/settings-storage.util";
+import { resolveAgentsDir, resolveBundledAgentsDir } from "./agent-paths.util";
+
+export { resolveAgentsDir, resolveBundledAgentsDir };
 
 /** 用户覆盖层持久化 group（SettingsStorage，<dir>/agent-overrides.json） */
 const AGENT_OVERRIDES_GROUP = "agent-overrides";
@@ -48,23 +49,10 @@ const AGENT_OVERRIDES_GROUP = "agent-overrides";
 export const AGENT_FILE = "AGENT.md";
 export const TRASH_DIR = ".trash";
 export const TOMBSTONE_FILE = ".tombstones.json";
-
-/** 用户可写根目录 */
-export function resolveAgentsDir(): string {
-  return (
-    process.env.AGENTS_DATA_DIR ||
-    (process.env.USERDATA_DIR
-      ? path.join(process.env.USERDATA_DIR, "agents")
-      : path.join(process.cwd(), "data", "agents"))
-  );
-}
-
-/** 随包发布的只读默认助手模板根（补种来源） */
-export function resolveBundledAgentsDir(): string {
-  return (
-    process.env.BUNDLED_AGENTS_DIR || path.join(process.cwd(), "bundled-agents")
-  );
-}
+/** 虚拟智能体头像目录；非合法 agent id，loadAll 显式跳过 */
+export const VIRTUAL_AVATAR_DIR = "__virtual_avatars";
+/** 虚拟智能体视图的稳定时间基准（进程内不变，避免每次读取生成新日期） */
+const VIRTUAL_AGENT_TIMESTAMP = new Date();
 
 /** 对外的智能体视图（字段名沿用既有 API，title 已更名为 name） */
 export interface AgentDefinition {
@@ -88,10 +76,17 @@ export interface AgentDefinition {
   /**
    * v4.1：插件绑定的工具包（`${pluginId}:${kitId}`，含跨插件引用）。
    * 这些包对用户锁定"永远打开"：UI 开关禁用，后端裁决层豁免一切裁剪。
+   * 系统插件智能体（默认助手）不锁定工具包，此数组为空。
    */
   lockedToolkits?: string[];
   /** v4.1：插件绑定的技能 id（同样锁定常开） */
   lockedSkills?: string[];
+  /** 提示词是否由插件固定（所有插件智能体为 true） */
+  pluginPromptLocked?: boolean;
+  /** 插件是否锁定工具包/技能/子代理（普通插件智能体 true，默认助手 false） */
+  pluginCapabilitiesLocked?: boolean;
+  /** 是否允许用户上传头像覆盖插件默认头像 */
+  pluginAvatarEditable?: boolean;
 }
 
 export interface AgentCreateInput {
@@ -149,54 +144,72 @@ export class AgentFileStore {
   private async doInitialize(): Promise<void> {
     await fsp.mkdir(this.usersDir, { recursive: true });
     await this.loadAll();
-    // v4.1：加载插件智能体的用户覆盖层（失败视为无覆盖，fail-soft）
+    await this.loadOverrides();
+    this.logger.log(
+      `Agent file store ready at ${this.usersDir} (${this.cache.size} agent(s), ${this.overrides.size} override(s))`,
+    );
+  }
+
+  /** 外部写入（补种/迁移/覆盖层变更）后强制重载 */
+  async reload(): Promise<void> {
+    await this.initialize();
+    await this.loadAll();
+    await this.loadOverrides();
+  }
+
+  /** v4.1：加载插件智能体的用户覆盖层（失败视为无覆盖，fail-soft） */
+  private async loadOverrides(): Promise<void> {
+    const next = new Map<string, PluginAgentOverride>();
     try {
       const raw = await this.settingsStorage.getSettings(AGENT_OVERRIDES_GROUP);
       if (raw && typeof raw === "object") {
         for (const [id, value] of Object.entries(raw)) {
           if (value && typeof value === "object") {
-            this.overrides.set(id, value as PluginAgentOverride);
+            next.set(id, value as PluginAgentOverride);
           }
         }
       }
     } catch (err: any) {
       this.logger.warn(`加载智能体覆盖层失败（视为无覆盖）: ${err?.message ?? err}`);
     }
-    this.logger.log(
-      `Agent file store ready at ${this.usersDir} (${this.cache.size} agent(s), ${this.overrides.size} override(s))`,
-    );
-  }
-
-  /** 外部写入（补种/迁移）后强制重载 */
-  async reload(): Promise<void> {
-    await this.initialize();
-    await this.loadAll();
+    this.overrides = next;
   }
 
   // ============ 读取 API ============
 
   /**
-   * 列表排序：`DEFAULT_AGENT_ID` 恒排第一；其余按文件创建时间升序
-   * （缺失回退 mtime），同刻回退 id 字典序。
+   * 列表排序：`DEFAULT_AGENT_ID` 恒排第一；其余磁盘智能体按创建时间升序，
+   * 虚拟插件智能体排在磁盘智能体之后（按注册顺序稳定排列）。
    *
-   * v4：合并插件注册的虚拟智能体（磁盘智能体之后），跟随插件全局启停。
+   * v4：合并插件注册的虚拟智能体；同 id 的旧磁盘目录让位于虚拟声明。
    */
   async listAgents(options?: { includeHidden?: boolean }): Promise<AgentDefinition[]> {
     await this.initialize();
     const diskAgents = Array.from(this.cache.values())
       // 磁盘侧的 internal 智能体（如个人助理）永不进入列表：
       // 它们只由所属功能按固定 id 读取，不能被新建会话/子代理选中。
-      .filter((c) => c.settings?.hidden !== true)
-      .sort((a, b) => {
-        if (a.id === DEFAULT_AGENT_ID) return b.id === DEFAULT_AGENT_ID ? 0 : -1;
-        if (b.id === DEFAULT_AGENT_ID) return 1;
-        return (
-          a.createdAt.getTime() - b.createdAt.getTime() ||
-          a.id.localeCompare(b.id)
-        );
-      })
+      // v4：已由插件注册同 id 的旧磁盘目录也隐藏，避免与虚拟视图重复/旧 prompt 复活。
+      .filter(
+        (c) =>
+          c.settings?.hidden !== true &&
+          !PluginAgentRegistry.hasAny(c.id),
+      )
       .map((c) => this.toView(c));
-    return [...diskAgents, ...this.listVirtualAgents(options)];
+    const merged = new Map<string, AgentDefinition>();
+    for (const agent of diskAgents) merged.set(agent.id, agent);
+    for (const agent of this.listVirtualAgents(options)) merged.set(agent.id, agent);
+    return Array.from(merged.values()).sort((a, b) => {
+      if (a.id === DEFAULT_AGENT_ID) return b.id === DEFAULT_AGENT_ID ? 0 : -1;
+      if (b.id === DEFAULT_AGENT_ID) return 1;
+      const aVirtual = a.pluginId != null;
+      const bVirtual = b.pluginId != null;
+      if (aVirtual !== bVirtual) return aVirtual ? 1 : -1;
+      if (aVirtual) return 0; // 保持注册/Map 插入顺序
+      return (
+        a.createdAt.getTime() - b.createdAt.getTime() ||
+        a.id.localeCompare(b.id)
+      );
+    });
   }
 
   /**
@@ -218,44 +231,81 @@ export class AgentFileStore {
   private virtualToView(
     reg: import("../plugins/registry/plugin-agent.registry").PluginAgentRegistration,
   ): AgentDefinition {
-    const now = new Date();
+    // 虚拟智能体生命周期跟随插件，不依赖创建时间排序；使用稳定时间戳避免
+    // 每次读取都产生不同 createdAt/updatedAt。
+    const stableTime = VIRTUAL_AGENT_TIMESTAMP;
+    const override = this.overrides.get(reg.agentId);
     // v4.1：合成声明 + 用户 override + 锁定重申（唯一合并收口，列表/findById 共用）
-    const merged = mergePluginAgentOverrides(reg, this.overrides.get(reg.agentId));
+    const merged = mergePluginAgentOverrides(reg, override);
+    const avatarUrl =
+      override?.avatarUrl || composePluginAgentAvatarUrl(reg) || null;
     return {
       id: reg.agentId,
       name: merged.name,
       description: merged.description,
-      avatarUrl: composePluginAgentAvatarUrl(reg),
+      avatarUrl,
       modelId: merged.modelId,
       settings: merged.settings,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: stableTime,
+      updatedAt: stableTime,
       bundled: false,
       pluginId: reg.pluginId,
-      lockedToolkits: normalizeKitRefs(reg).map(
-        (r) => `${r.pluginId}:${r.kitId}`,
-      ),
-      lockedSkills: (reg.def.skills ?? []).map((s) => String(s).toLowerCase()),
+      lockedToolkits: reg.system
+        ? []
+        : normalizeKitRefs(reg).map((r) => `${r.pluginId}:${r.kitId}`),
+      lockedSkills: reg.system
+        ? []
+        : (reg.def.skills ?? []).map((s) => String(s).toLowerCase()),
+      pluginPromptLocked: true,
+      pluginCapabilitiesLocked: !reg.system,
+      pluginAvatarEditable: reg.system,
     };
+  }
+
+  /** 读取当前用户覆盖层（迁移/测试用，返回副本避免外部修改内存态） */
+  getOverride(agentId: string): PluginAgentOverride | undefined {
+    const cur = this.overrides.get(agentId);
+    return cur ? { ...cur, settings: cur.settings ? { ...cur.settings } : cur.settings } : undefined;
   }
 
   /**
    * v4.1：更新插件智能体的用户覆盖层（内存 + 落盘）。
    *
-   * 只接受字段白名单（name/description/modelId/settings 剔除锁定键），
-   * 由 AgentService.updateAgent 分流调用；全量替换该 agentId 的 override。
+   * 只接受字段白名单（name/description/modelId/avatarUrl/settings 剔除锁定键），
+   * 由 AgentService.updateAgent 分流调用；字段级合并，不传的字段保持原值。
    * 智能体当前不可见（插件禁用/卸载）时仍允许写入——重装后自动恢复。
    */
   async updateOverride(
     agentId: string,
     patch: PluginAgentOverride,
   ): Promise<void> {
-    const next: PluginAgentOverride = {
-      name: patch.name,
-      description: patch.description,
-      modelId: patch.modelId,
-      settings: patch.settings,
-    };
+    const previous = this.overrides.get(agentId);
+    const next: PluginAgentOverride = { ...(previous ?? {}) };
+
+    if (patch.name !== undefined) next.name = patch.name;
+    if (patch.description !== undefined) next.description = patch.description;
+    if (patch.modelId !== undefined) next.modelId = patch.modelId;
+    if (patch.avatarUrl !== undefined) next.avatarUrl = patch.avatarUrl;
+    if (patch.settings !== undefined) {
+      const incoming =
+        patch.settings && typeof patch.settings === "object"
+          ? patch.settings
+          : {};
+      const sanitized: Record<string, any> = {};
+      for (const [k, v] of Object.entries(incoming)) {
+        if (k === "systemPrompt" || k === "__pluginAgent") continue;
+        sanitized[k] = v;
+      }
+      const previousSettings: Record<string, any> = {};
+      if (previous?.settings && typeof previous.settings === "object") {
+        for (const [k, v] of Object.entries(previous.settings)) {
+          if (k === "systemPrompt" || k === "__pluginAgent") continue;
+          previousSettings[k] = v;
+        }
+      }
+      next.settings = { ...previousSettings, ...sanitized };
+    }
+
     this.overrides.set(agentId, next);
     try {
       await this.settingsStorage.updateSettings(AGENT_OVERRIDES_GROUP, {
@@ -263,25 +313,24 @@ export class AgentFileStore {
       });
     } catch (err: any) {
       // 落盘失败：回滚内存，保持视图与存储一致
-      this.overrides.delete(agentId);
+      if (previous) this.overrides.set(agentId, previous);
+      else this.overrides.delete(agentId);
       throw new Error(`保存智能体配置失败: ${err?.message ?? err}`);
     }
   }
 
   /**
-   * 按 id 查找。缓存优先；未命中则直接拼 `<usersDir>/<id>/AGENT.md` 读取
-   * （目录名即 id，无需索引）。
-   *
-   * v4：`plugin-` 前缀的 id 先查插件智能体注册表（虚拟视图），不落盘。
+   * 按 id 查找。虚拟插件智能体优先（固定 id 也不依赖前缀）；
+   * 未命中则读磁盘缓存或 `<usersDir>/<id>/AGENT.md`。
    */
   async findById(id: string): Promise<AgentDefinition | undefined> {
     if (!id || !isValidAgentId(id)) return undefined;
-    // 虚拟插件智能体优先（id 形态 plugin-<pluginId>-<defId>，磁盘不可能同名——
-    // 保留前缀对用户创建智能体不可用）
-    if (isPluginAgentId(id)) {
-      const reg = PluginAgentRegistry.findVisibleById(id);
-      return reg ? this.virtualToView(reg) : undefined;
-    }
+    await this.initialize();
+    // 虚拟插件智能体优先；固定 id 也走注册表，不落盘。
+    const reg = PluginAgentRegistry.findVisibleById(id);
+    if (reg) return this.virtualToView(reg);
+    // 已注册但插件暂不可见（禁用）→ 不回落旧磁盘同名目录，避免旧 prompt 复活
+    if (PluginAgentRegistry.hasAny(id)) return undefined;
     const cached = this.cache.get(id);
     if (cached) return this.toView(cached);
     const def = await this.readFromDisk(id);
@@ -296,13 +345,13 @@ export class AgentFileStore {
     const out = new Map<string, AgentDefinition>();
     for (const id of ids) {
       if (!id || out.has(id)) continue;
-      // 与 findById 保持一致：插件虚拟智能体不在磁盘 cache 中，必须走注册表。
-      // 否则子代理 subSessions hydrate 时 plugin-* 会解析为 null，刷新后角色名丢失。
-      if (isPluginAgentId(id)) {
-        const reg = PluginAgentRegistry.findVisibleById(id);
-        if (reg) out.set(id, this.virtualToView(reg));
+      // 与 findById 保持一致：虚拟插件智能体优先（含固定 id / 系统插件）。
+      const reg = PluginAgentRegistry.findVisibleById(id);
+      if (reg) {
+        out.set(id, this.virtualToView(reg));
         continue;
       }
+      if (PluginAgentRegistry.hasAny(id)) continue;
       const cached = this.cache.get(id);
       if (cached) {
         out.set(id, this.toView(cached));
@@ -361,6 +410,12 @@ export class AgentFileStore {
           `非法智能体 id「${explicit}」：只允许小写字母、数字与连字符，且以字母或数字开头（^[a-z0-9][a-z0-9-]*$）`,
         );
       }
+      if (explicit === DEFAULT_AGENT_ID) {
+        throw new Error(`内置默认智能体 id「${explicit}」为系统保留，不能使用`);
+      }
+      if (PluginAgentRegistry.hasAny(explicit)) {
+        throw new Error(`智能体 id「${explicit}」已被插件注册智能体占用`);
+      }
       return explicit;
     }
     return mintId(AGENT_ID_PREFIX);
@@ -371,6 +426,9 @@ export class AgentFileStore {
     id: string,
     patch: AgentUpdateInput,
   ): Promise<AgentDefinition | undefined> {
+    if (PluginAgentRegistry.hasAny(id)) {
+      throw new Error(`插件注册的虚拟智能体「${id}」不可通过文件更新`);
+    }
     const existing = await this.findById(id);
     if (!existing) return undefined;
     const dirPath = path.join(this.usersDir, id);
@@ -401,6 +459,9 @@ export class AgentFileStore {
       // 防御性拦截：正常流已在 HTTP 边界（AgentService.deleteAgent）抛 400
       throw new Error(`内置默认智能体「${id}」不可删除`);
     }
+    if (PluginAgentRegistry.hasAny(id)) {
+      throw new Error(`插件注册的智能体「${id}」不可删除`);
+    }
     const existing = await this.findById(id);
     if (!existing) return false;
     const dirPath = path.join(this.usersDir, id);
@@ -423,6 +484,9 @@ export class AgentFileStore {
   /**
    * 保存头像到目录内（约定 `avatar.<ext>`），返回存储路径。
    * 覆盖前清除目录内其它 avatar.*，保证单头像、无孤儿。
+   *
+   * 虚拟系统智能体（默认助手）可上传头像：写入专用虚拟头像目录并记录到
+   * override；普通插件智能体仍返回 null（由 AgentService 先行拒绝）。
    */
   async saveAvatar(
     id: string,
@@ -430,6 +494,11 @@ export class AgentFileStore {
     ext: string,
   ): Promise<string | null> {
     if (!isValidAgentId(id)) return null;
+    const reg = PluginAgentRegistry.findAnyById(id);
+    if (reg) {
+      if (!reg.system) return null;
+      return this.saveVirtualAvatar(id, data, ext);
+    }
     const dirPath = path.join(this.usersDir, id);
     try {
       await fsp.access(dirPath);
@@ -445,6 +514,26 @@ export class AgentFileStore {
     await this.atomicWrite(path.join(dirPath, fileName), data);
     await this.loadAll();
     return `agents/${id}/${fileName}`;
+  }
+
+  /** 虚拟智能体头像：不创建同名 AGENT.md 目录，路径存 override.avatarUrl */
+  private async saveVirtualAvatar(
+    id: string,
+    data: Buffer,
+    ext: string,
+  ): Promise<string> {
+    const dirPath = path.join(this.usersDir, VIRTUAL_AVATAR_DIR, id);
+    await fsp.mkdir(dirPath, { recursive: true });
+    const fileName = `avatar.${ext.replace(/[^a-z0-9]/gi, "").toLowerCase()}`;
+    for (const f of await fsp.readdir(dirPath)) {
+      if (isAvatarFileName(f) && f !== fileName) {
+        await fsp.unlink(path.join(dirPath, f)).catch(() => undefined);
+      }
+    }
+    await this.atomicWrite(path.join(dirPath, fileName), data);
+    const storagePath = `agents/${VIRTUAL_AVATAR_DIR}/${id}/${fileName}`;
+    await this.updateOverride(id, { avatarUrl: storagePath });
+    return storagePath;
   }
 
   // ============ 墓碑 ============
@@ -487,6 +576,7 @@ export class AgentFileStore {
 
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      if (entry.name === VIRTUAL_AVATAR_DIR) continue;
       const id = entry.name;
       const dirPath = path.join(this.usersDir, id);
       const mdPath = path.join(dirPath, AGENT_FILE);
@@ -600,8 +690,13 @@ export class AgentFileStore {
     if (candidate.toLowerCase().startsWith(PLUGIN_AGENT_ID_PREFIX)) {
       candidate = `user-${candidate}`;
     }
+    if (candidate === DEFAULT_AGENT_ID) {
+      candidate = `user-${candidate}`;
+    }
+    const isTaken = (id: string) =>
+      taken.has(id.toLowerCase()) || PluginAgentRegistry.hasAny(id);
     let n = 2;
-    while (taken.has(candidate.toLowerCase())) {
+    while (isTaken(candidate)) {
       const suffix = `-${n++}`;
       candidate = `${base.slice(0, AGENT_ID_MAX_LENGTH - suffix.length)}${suffix}`;
     }

@@ -246,12 +246,30 @@ describe("PluginContextImpl Phase 1 services", () => {
     const agents = PluginAgentRegistry.getByPlugin("p1");
     expect(agents).toHaveLength(1);
     expect(agents[0].defId).toBe("helper");
+    expect(agents[0].agentId).toBe("plugin-p1-helper");
     expect(agents[0].def.toolkits).toEqual(["kitA"]);
     expect(() =>
       ctx.agents.register({ id: "helper", name: "Helper 2" }),
     ).toThrow(/already registered/);
     dispose();
     expect(PluginAgentRegistry.getByPlugin("p1")).toHaveLength(0);
+  });
+
+  it("system plugin context registers fixed agent id without plugin- prefix", () => {
+    const { ctx } = makeContext({ isSystemPlugin: true });
+    const dispose = ctx.agents.register({
+      id: "assistant-agent",
+      name: "默认助手",
+    });
+    const agents = PluginAgentRegistry.getByPlugin("p1");
+    expect(agents).toHaveLength(1);
+    expect(agents[0].agentId).toBe("assistant-agent");
+    expect(agents[0].system).toBe(true);
+    expect(PluginAgentRegistry.findVisibleById("assistant-agent")).toBe(
+      agents[0],
+    );
+    dispose();
+    expect(PluginAgentRegistry.findAnyById("assistant-agent")).toBeUndefined();
   });
 
   it("registers themes, UI pages, attachments, and workspace providers", () => {

@@ -286,6 +286,8 @@ export interface PluginContextOptions {
   };
   /** 当前插件是否启用（用于 provider/speech 等带 active 位的注册表）。 */
   isPluginEnabled?: () => boolean;
+  /** 宿主判定：受信内置系统插件（固定 id / 自由能力，不由插件自报）。 */
+  isSystemPlugin?: boolean;
 }
 
 export class PluginContextImpl implements PluginContext {
@@ -772,7 +774,9 @@ export class PluginContextImpl implements PluginContext {
           validated,
           Array.from(registeredKitIds),
         );
-        PluginAgentRegistry.commit(options.pluginId, def.id, resolved);
+        PluginAgentRegistry.commit(options.pluginId, def.id, resolved, {
+          system: options.isSystemPlugin === true,
+        });
         return track(`agent:${def.id}`, () => {
           PluginAgentRegistry.remove(options.pluginId, def.id);
         });

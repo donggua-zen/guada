@@ -711,6 +711,11 @@ export class PluginsController {
    */
   @Post("reload/:pluginId")
   async reloadPlugin(@Param("pluginId") pluginId: string) {
+    if (this.pluginManager.hasSystemAgentPlugin(pluginId)) {
+      throw new BadRequestException(
+        "Cannot reload built-in system agent plugin",
+      );
+    }
     const source = this.pluginManager.getPluginSource(pluginId);
     if (source === "dev" || source === "user") {
       await this.externalLoader.reloadExternalPlugin(pluginId);

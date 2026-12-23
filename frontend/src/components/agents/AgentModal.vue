@@ -4,7 +4,7 @@
         <template #header>
             <div class="dialog-header">
                 <span class="dialog-title">{{ modalTitle }}</span>
-                <span v-if="isPluginAgent" class="ml-2 inline-flex items-center px-2 py-0.5 text-xs rounded-full border border-purple-300 dark:border-purple-700 bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-300">
+                <span v-if="showPluginBadge" class="ml-2 inline-flex items-center px-2 py-0.5 text-xs rounded-full border border-purple-300 dark:border-purple-700 bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-300">
                     {{ t('agents.modal.pluginBadge') }}
                 </span>
             </div>
@@ -12,7 +12,7 @@
 
         <div class="dialog-content">
             <AgentSettingPanel ref="settingPanelRef" :data="currentAgent" :is-new="!props.agentId" :simple="false"
-                :plugin-lock="pluginLock" class="flex-1" />
+                :prompt-locked="promptLocked" :plugin-lock="pluginLock" class="flex-1" />
         </div>
 
         <template #footer>
@@ -32,6 +32,12 @@ import { apiService } from '../../services/ApiService'
 import { toast } from '@/components/ui/toastService';
 import GdDialog from '@/components/ui/GdDialog.vue'
 import type { Agent } from '@/types/agent'
+import {
+    isAvatarEditable,
+    isPluginCapabilitiesLocked,
+    isPromptLocked,
+    showPluginBadge as shouldShowPluginBadge,
+} from '@/utils/agentPolicy'
 
 const { t } = useI18n()
 
@@ -55,13 +61,21 @@ const currentAgent = ref<Partial<Agent>>({})
 const settingPanelRef = ref<InstanceType<typeof AgentSettingPanel> | null>(null)
 const panelHasChanges = ref(true)
 
-// v4.1：插件注册的智能体 → 部分可编辑（提示词/绑定能力锁定，其余开放）
-const isPluginAgent = computed(() => Boolean(currentAgent.value?.pluginId))
+// v4.1：插件注册的智能体 → 提示词锁定；能力/头像按后端策略区分
+// （普通插件智能体能力锁定，默认助手等系统插件智能体其余配置自由）
+const pluginCapabilitiesLocked = computed(() =>
+    isPluginCapabilitiesLocked(currentAgent.value),
+)
+const showPluginBadge = computed(() =>
+    shouldShowPluginBadge(currentAgent.value),
+)
+const promptLocked = computed(() => isPromptLocked(currentAgent.value))
+const avatarEditable = computed(() => isAvatarEditable(currentAgent.value))
 
 // 锁定面：插件绑定的工具包 key（`${pluginId}::${kitId}`，与面板 visibleKitCards 的 key 同构）
 // 与技能 id，传给 AgentSettingPanel 禁用对应开关
 const pluginLock = computed(() => {
-    if (!isPluginAgent.value) return null
+    if (!pluginCapabilitiesLocked.value) return null
     const lockedKitKeys = new Set<string>()
     for (const ref of currentAgent.value?.lockedToolkits ?? []) {
         const sep = String(ref).indexOf(':')
@@ -74,7 +88,7 @@ const pluginLock = computed(() => {
     return { lockedKitKeys, lockedSkillIds }
 })
 const modalTitle = computed(() => {
-    if (isPluginAgent.value) return t('agents.modal.pluginViewTitle')
+    if (pluginCapabilitiesLocked.value) return t('agents.modal.pluginViewTitle')
     return currentAgent.value?.id ? t('agents.modal.editTitle') : t('agents.modal.createTitle')
 })
 
@@ -135,8 +149,8 @@ const handleSave = async (): Promise<void> => {
             agent = response;
         }
 
-        if (agent && avatarFile && !isPluginAgent.value) {
-            // 插件智能体头像由插件提供（后端对上传返回 400），跳过上传
+        if (agent && avatarFile && avatarEditable.value) {
+            // 普通插件智能体头像由插件提供（后端返回 400）；系统插件智能体允许自定义
             const response = await apiService.uploadAvatar(agent['id'], avatarFile);
             agent.avatarUrl = response.url;
             settingPanelRef.value.clearAvatarFile();

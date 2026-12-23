@@ -15,7 +15,12 @@ import {
   isValidAgentId,
   parseAgentMarkdown,
 } from "./agent-file.mapper";
-import { isPluginAgentId, PLUGIN_AGENT_ID_PREFIX } from "../plugins/registry/plugin-agent.registry";
+import {
+  isPluginAgentId,
+  pluginIdFromAgentId,
+  PluginAgentRegistry,
+  PLUGIN_AGENT_ID_PREFIX,
+} from "../plugins/registry/plugin-agent.registry";
 import { ASSISTANT_AGENT_ID } from "../personal-assistant/personal-assistant.constants";
 import { applyAssistantCapabilityDefaults } from "../personal-assistant/personal-assistant.capability-defaults";
 
@@ -78,15 +83,26 @@ export class AgentService {
         `非法智能体 id「${explicitId}」：只允许小写字母、数字与连字符，且以字母或数字开头（^[a-z0-9][a-z0-9-]*$）`,
       );
     }
-    // v4：保留前缀 plugin- 归插件注册的智能体，用户创建的智能体不落其上
-    if (explicitId && isPluginAgentId(explicitId)) {
+    // 内置默认助手由系统插件注册固定 id，不能被用户抢先创建
+    if (explicitId === DEFAULT_AGENT_ID) {
       throw new BadRequestException(
-        `智能体 id 前缀「${PLUGIN_AGENT_ID_PREFIX}」为插件注册智能体保留，不能使用`,
+        `内置默认智能体 id「${DEFAULT_AGENT_ID}」为系统保留，不能使用`,
       );
     }
     // 个人助理的系统 id：固定会话引用它，不能让用户抢先创建
     if (explicitId === ASSISTANT_AGENT_ID) {
       throw new BadRequestException("该智能体 id 为个人助理系统保留，不能使用");
+    }
+    // v4：保留前缀 plugin- 归普通插件注册的智能体，用户创建的智能体不落其上
+    if (explicitId && explicitId.startsWith(PLUGIN_AGENT_ID_PREFIX)) {
+      throw new BadRequestException(
+        `智能体 id 前缀「${PLUGIN_AGENT_ID_PREFIX}」为插件注册智能体保留，不能使用`,
+      );
+    }
+    if (explicitId && PluginAgentRegistry.hasAny(explicitId)) {
+      throw new BadRequestException(
+        `智能体 id「${explicitId}」已被插件注册智能体占用，不能使用`,
+      );
     }
 
     const agent = await this.agentStore.create({
@@ -104,8 +120,9 @@ export class AgentService {
   async updateAgent(agentId: string, data: any) {
     // v4.1：插件注册的智能体走用户覆盖层——提示词/工具绑定由插件代码权威
     // （settings 中的 systemPrompt/__pluginAgent 剔除，运行时另有常开豁免兜底），
-    // 名称/描述/模型及其余 settings 正常编辑，落 agent-overrides 而非 AGENT.md
-    if (isPluginAgentId(agentId)) {
+    // 名称/描述/模型及其余 settings 正常编辑，落 agent-overrides 而非 AGENT.md。
+    // 固定 id 的系统插件智能体（默认助手）同样按虚拟身份分流，不依赖 plugin- 前缀。
+    if (PluginAgentRegistry.hasAny(agentId) || isPluginAgentId(agentId)) {
       return this.updatePluginAgentOverride(agentId, data);
     }
     const existing = await this.agentStore.findById(agentId);
@@ -169,7 +186,7 @@ export class AgentService {
       throw new BadRequestException("个人助理智能体不可删除");
     }
     // v4：插件注册的智能体随插件卸载/禁用消失，不走删除流程
-    if (isPluginAgentId(agentId)) {
+    if (isPluginAgentId(agentId) || PluginAgentRegistry.hasAny(agentId)) {
       throw new BadRequestException(
         `插件注册的智能体「${agentId}」不可删除（禁用或卸载来源插件即可移除）`,
       );
@@ -189,15 +206,11 @@ export class AgentService {
    * 正常保存路径不会携带它们，携带即视为绕过尝试，丢弃即可。
    */
   private async updatePluginAgentOverride(agentId: string, data: any) {
-    if (!this.agentStore.findById(agentId)) {
+    const existing = await this.agentStore.findById(agentId);
+    if (!existing && !PluginAgentRegistry.hasAny(agentId)) {
       // 虚拟智能体可能被插件禁用/卸载：覆盖层仍允许写入（重装恢复），
       // 但完全不存在的 id（从未注册过的插件）拒绝，防拼写错误静默积存
-      const { PluginAgentRegistry } = await import(
-        "../plugins/registry/plugin-agent.registry"
-      );
-      if (!PluginAgentRegistry.hasAny(agentId)) {
-        throw new BadRequestException(`智能体不存在`);
-      }
+      throw new BadRequestException(`智能体不存在`);
     }
     const overrideSettings: Record<string, any> | undefined =
       data.settings !== undefined && data.settings !== null
@@ -225,7 +238,12 @@ export class AgentService {
     const agent = await this.agentStore.findById(agentId);
     if (!agent) {
       // 插件当前禁用：写入成功但暂不可见，返回占位避免前端报错
-      return { id: agentId, pluginId: agentId.split("-")[1] ?? null, hidden: true };
+      const reg = PluginAgentRegistry.findAnyById(agentId);
+      return {
+        id: agentId,
+        pluginId: reg?.pluginId ?? pluginIdFromAgentId(agentId),
+        hidden: true,
+      };
     }
     return this.withAbsoluteAvatar(agent);
   }
@@ -236,8 +254,10 @@ export class AgentService {
    * 头像随智能体目录存亡：删除智能体即随目录进回收站，不产生孤儿文件。
    */
   async uploadAvatar(agentId: string, file: any) {
-    // v4：插件智能体头像由插件资源提供，不可上传覆盖
-    if (isPluginAgentId(agentId)) {
+    // v4：普通插件智能体头像由插件资源提供，不可上传覆盖；
+    // 系统插件智能体（默认助手）允许用户自定义头像。
+    const reg = PluginAgentRegistry.findAnyById(agentId);
+    if ((reg && !reg.system) || (!reg && isPluginAgentId(agentId))) {
       throw new BadRequestException(
         `插件注册的智能体「${agentId}」不可上传头像（由来源插件管理）`,
       );

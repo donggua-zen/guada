@@ -31,6 +31,7 @@ import { PluginHttpRegistry } from "./http/plugin-http.registry";
 import { PluginHttpController } from "./http/plugin-http.controller";
 import { PluginLlmService } from "./llm/plugin-llm.service";
 import { PluginMarketModule } from "./market/market.module";
+import { DefaultAssistantPlugin } from "../agents/default-assistant.plugin";
 
 @Global()
 @Module({
@@ -52,6 +53,7 @@ import { PluginMarketModule } from "./market/market.module";
     LocalSlashCommandRegistry,
     // ExternalPluginLoader 放在内建插件之后，确保 onModuleInit 顺序
     ExternalPluginLoader,
+    DefaultAssistantPlugin,
     FilePlugin,
     ImageRecognitionPlugin,
     MemoryPlugin,
@@ -89,6 +91,9 @@ export class PluginsModule implements OnModuleInit {
 
   async onModuleInit() {
     // 由 NestJS DI 容器自动注入依赖，通过 ModuleRef 获取已实例化的插件
+    await this.pluginManager.registerPlugin(
+      this.moduleRef.get(DefaultAssistantPlugin),
+    );
     await this.pluginManager.registerPlugin(this.moduleRef.get(FilePlugin));
     await this.pluginManager.registerPlugin(this.moduleRef.get(ImageRecognitionPlugin));
     await this.pluginManager.registerPlugin(this.moduleRef.get(MemoryPlugin));

@@ -670,8 +670,9 @@ PREREQUISITE: call skill_learn("assistant-mcp") before using this tool. It is th
 
 Actions: list_agents, get_agent, create_agent, update_agent, clone_agent, list_capability_targets, update_agent_capabilities.
 
-- Only normal, visible agents can be managed.
-- Plugin-registered agents are read-only; the personal assistant itself and hidden agents are protected.
+- Only normal, visible agents (including virtual plugin-registered agents) can be managed.
+- The built-in default assistant is a system-plugin virtual agent: non-prompt settings can be changed, but its system prompt is fixed (PROMPT_LOCKED).
+- Ordinary plugin-registered agents are read-only; the personal assistant itself and hidden agents are protected.
 - Delete is not supported in this phase.
 - update_agent preserves unspecified settings; clone_agent copies config and prompt but not avatar.
 - update_agent_capabilities supports toolkits/skills/MCP/sub-agents with all/none/allow/deny modes; allow/deny replace that capability group.

@@ -16,6 +16,7 @@ import { turnApprovalMemory } from '../../src/common/services/turn-approval-memo
 import { TokenMeterService } from '../../src/modules/chat/token-meter.service';
 import type { Message } from '../../src/common/types/conversation.types';
 import { ASSISTANT_AGENT_ID } from '../../src/modules/personal-assistant/personal-assistant.constants';
+import { PluginAgentRegistry } from '../../src/modules/plugins/registry/plugin-agent.registry';
 import { ASSISTANT_SYSTEM_PROMPT } from '../../src/modules/personal-assistant/personal-assistant.prompt';
 import {
   ASSISTANT_FIXED_AGENTS_CONFIG,
@@ -252,6 +253,84 @@ describe('sub_agent 有效设置合并', () => {
       demo: { toolkits_allow: ['kit'] },
     });
     expect(ctx.getSettings('skills')).toEqual({ 'parent-skill': true });
+  });
+});
+
+describe('系统插件智能体（默认助手）会话设置', () => {
+  afterEach(() => {
+    PluginAgentRegistry.clear();
+  });
+
+  it('只锁提示词，plugins/skills/agents 仍按 session > agent 合并', async () => {
+    PluginAgentRegistry.clear();
+    PluginAgentRegistry.commit(
+      'default-assistant',
+      'assistant-agent',
+      { id: 'assistant-agent', name: '默认助手', systemPrompt: 'PLUGIN PROMPT' },
+      { system: true },
+    );
+    const { ctx } = createContext({
+      session: {
+        sessionType: 'web',
+        agentId: 'assistant-agent',
+        settings: {
+          systemPrompt: 'SESSION HACKED PROMPT',
+          plugins: { web: { toolkits_filter: 'deny_all' } },
+          skills: { __default: false, s1: true },
+          agents: { __default: false, generic: true },
+          memory: { summaryMode: 'session' },
+        },
+        agent: {
+          pluginId: 'default-assistant',
+          pluginPromptLocked: true,
+          pluginCapabilitiesLocked: false,
+          settings: {
+            systemPrompt: 'PLUGIN PROMPT',
+            plugins: { web: { toolkits_filter: 'allow', toolkits_allow: ['web'] } },
+            skills: { __default: true },
+            agents: { __default: false },
+            memory: { summaryMode: 'agent' },
+          },
+        },
+      },
+    });
+    await ctx.initialize();
+
+    expect(ctx.getSettings('systemPrompt')).toBe('PLUGIN PROMPT');
+    expect(ctx.getSettings('plugins')).toEqual({
+      web: { toolkits_filter: 'deny_all' },
+    });
+    expect(ctx.getSettings('skills')).toEqual({ __default: false, s1: true });
+    expect(ctx.getSettings('agents')).toEqual({
+      __default: false,
+      generic: true,
+    });
+  });
+
+  it('普通插件智能体仍锁定提示词与能力字段', async () => {
+    const { ctx } = createContext({
+      session: {
+        sessionType: 'web',
+        agentId: 'plugin-agent',
+        settings: {
+          systemPrompt: 'SESSION HACKED',
+          plugins: { web: { toolkits_filter: 'deny_all' } },
+        },
+        agent: {
+          pluginId: 'demo-plugin',
+          settings: {
+            systemPrompt: 'PLUGIN PROMPT',
+            plugins: { demo: { toolkits_filter: 'allow' } },
+          },
+        },
+      },
+    });
+    await ctx.initialize();
+
+    expect(ctx.getSettings('systemPrompt')).toBe('PLUGIN PROMPT');
+    expect(ctx.getSettings('plugins')).toEqual({
+      demo: { toolkits_filter: 'allow' },
+    });
   });
 });
 

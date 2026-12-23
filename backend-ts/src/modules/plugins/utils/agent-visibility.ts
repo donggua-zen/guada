@@ -1,4 +1,5 @@
 import { VisibleToAgent } from "../types/plugin.types";
+import { isPluginAgentOf } from "../registry/plugin-agent.registry";
 
 /**
  * 能力作用域判定（v4）：注册内容声明的 visibleTo 是否对当前智能体放行。
@@ -21,9 +22,10 @@ export function isVisibleToAgent(
 ): boolean {
   if (!visibleTo || visibleTo.length === 0) return true;
   if (!agentId) return false;
-  const selfPrefix = `plugin-${pluginId}-`;
   return visibleTo.some((entry) => {
-    if (entry === "self") return agentId.startsWith(selfPrefix);
+    // 注册表优先：固定 id 的系统插件智能体也算本插件自身；
+    // 未注册的旧插件智能体仍按 plugin-<pluginId>- 前缀兜底。
+    if (entry === "self") return isPluginAgentOf(agentId, pluginId);
     return entry === agentId;
   });
 }

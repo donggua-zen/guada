@@ -245,7 +245,7 @@ module.exports = MyPlugin;
 
 | 方法 | 版本 | 说明 |
 | --- | --- | --- |
-| `registerAgent(def)` | v4 | 插件专属智能体；id 归一化为 `plugin-<pluginId>-<id>` |
+| `registerAgent(def)` | v4 | 插件专属智能体；普通插件 id 归一化为 `plugin-<pluginId>-<id>`，受信内置系统插件直接使用 `def.id` |
 | `registerSkill(def)` | v4.1 | 插件级技能（`provider = plugin:<id>`） |
 
 ### 3.8 数据与路径

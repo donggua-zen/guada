@@ -1,5 +1,8 @@
 import { PluginAgentDef } from "../types/plugin.types";
-import { PluginAgentRegistration } from "./plugin-agent.registry";
+import {
+  PluginAgentRegistration,
+  PluginAgentRegistry,
+} from "./plugin-agent.registry";
 
 /**
  * 插件智能体能力合成（v4）
@@ -38,6 +41,13 @@ export function composePluginAgentSettings(
   // 提示词正文 → settings.systemPrompt（虚拟 AGENT.md body 等效形态）
   if (def.systemPrompt && def.systemPrompt.trim()) {
     settings.systemPrompt = def.systemPrompt;
+  }
+
+  // 系统插件智能体（默认助手）：提示词外的一切配置保持普通智能体语义，
+  // 直接使用 def.settings，不做能力隔离/白名单收口。
+  if (registration.system) {
+    settings.__pluginAgent = agentId;
+    return settings;
   }
 
   // ── 工具包门控 ──
@@ -136,6 +146,8 @@ export interface PluginAgentOverride {
   name?: string;
   description?: string | null;
   modelId?: string | null;
+  /** 用户上传的虚拟智能体头像（相对 agents 资源路径或 http(s) URL） */
+  avatarUrl?: string | null;
   settings?: Record<string, any>;
 }
 
@@ -193,10 +205,15 @@ export function normalizeAgentRefs(registration: PluginAgentRegistration): strin
       id = "generic";
     } else {
       const sep = trimmed.indexOf(":");
-      id =
-        sep > 0
-          ? `plugin-${trimmed.slice(0, sep)}-${trimmed.slice(sep + 1)}`
-          : `plugin-${pluginId}-${trimmed}`;
+      const targetPluginId =
+        sep > 0 ? trimmed.slice(0, sep) : pluginId;
+      const roleId = sep > 0 ? trimmed.slice(sep + 1) : trimmed;
+      const target = PluginAgentRegistry.getByPlugin(targetPluginId).find(
+        (item) => item.defId === roleId,
+      );
+      id = target
+        ? target.agentId
+        : `plugin-${targetPluginId}-${roleId}`;
     }
     if (!out.includes(id)) out.push(id);
   }
@@ -209,10 +226,13 @@ const LOCKED_SETTINGS_KEYS = new Set(["systemPrompt", "__pluginAgent"]);
 /**
  * 合成最终虚拟视图 settings：插件声明 → 用户 override 合并 → 锁定重申。
  *
+ * 系统插件智能体（默认助手）只锁定 systemPrompt，其余配置与普通磁盘智能体一致；
+ * 普通插件智能体维持能力锁定语义。
+ *
  * 语义（与 docs/plugin-agents.md 的细粒度表一致）：
  * - override.name/description/modelId 浅覆盖 def 侧
  * - override.settings 与合成 settings 浅合并，但 systemPrompt/__pluginAgent 不可覆盖
- * - 锁定重申（用户配置不可关掉插件绑定能力）：
+ * - 普通插件智能体锁定重申（用户配置不可关掉插件绑定能力）：
  *   - owner 插件条目 toolkits_allow = override 允许的 ∪ 锁定包（allow 白名单下锁定包必在）
  *   - plugins.skill 门控：锁定技能存在 → 强制 allow（压过用户的 deny_all）
  *   - settings.skills：锁定技能强制 true（白名单模式下也保留）
@@ -247,6 +267,11 @@ export function mergePluginAgentOverrides(
       if (LOCKED_SETTINGS_KEYS.has(k)) continue;
       mergedSettings[k] = v;
     }
+  }
+
+  // 系统插件智能体（默认助手）：只锁定提示词，能力/技能/子代理均按用户配置自由生效。
+  if (registration.system) {
+    return { name, description, modelId, settings: mergedSettings };
   }
 
   // ── 锁定重申 ──

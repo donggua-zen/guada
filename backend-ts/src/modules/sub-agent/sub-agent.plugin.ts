@@ -109,11 +109,9 @@ export class SubAgentPlugin extends PluginBase {
     // ── spawn：创建 + 执行子代理 ──
     subKit.registerTool({
       name: "subagent_spawn",
-      description: `Create a sub-agent to execute an independent task, or to research/explore the codebase in parallel.
-Use it when answering means sweeping multiple files, directories, or naming conventions and you only need the conclusion, not the file dumps; also for independent sub-tasks that can run concurrently.
-The sub-agent has its own independent conversation context and tool capabilities — it cannot see this conversation. Put everything it needs into \`task\`: background, relevant file paths, constraints, and the expected output. Once you delegate a search, do not also run it yourself — wait for the result.
-In plan mode, keep every delegated task read-only: ask sub-agents to research and report findings, never to edit files or run state-changing commands. Sub-agents do not inherit plan mode, so state this restriction in the task itself.
-Foreground (default) blocks until done and returns the result. Background mode returns the sub-agent session id immediately (its work address); track it with work_read / work_stop, continue the conversation with work_send, and you will be notified when it finishes.`,
+      description: `Create a sub-agent with its own context and tools to handle an independent, parallelizable task (broad research, multi-file analysis, or isolated coding work). It cannot see this conversation, so put all needed background, paths, constraints, and expected output in \`task\`.
+Once delegated, do not repeat that work yourself. In plan mode, tell sub-agents in \`task\` to stay read-only (they do not inherit plan mode).
+Foreground (default) waits and returns the result. Background returns a session id immediately (its work address); track it with work_read / work_stop, continue with work_send, and you will be notified when it finishes. Do not busy-poll; wait only when blocked.`,
       inputSchema: z.object({
         name: z
           .string()
@@ -253,40 +251,28 @@ Foreground (default) blocks until done and returns the result. Background mode r
         const sections: string[] = [
           "# Sub-Agents",
           "",
-          "## Usage Guide",
+          "## When to Use",
+          "   - Broad exploration/research across multiple files, directories, or naming conventions where you need conclusions, not file dumps.",
+          "   - Independent tasks that can run in parallel; send multiple subagent_spawn calls in one message.",
+          "   - Heavy reasoning work (debugging, code review, research) or work where you only need the final deliverable.",
+          "   - Do not delegate a simple known-file lookup or any task that needs user interaction during execution.",
           "",
-          "### 1. When to Use",
-          "   - Broad codebase exploration/research across multiple files, directories, or naming conventions — especially when you only need the conclusion, not the file dumps.",
-          "   - Multiple independent research questions that can run in parallel; send them in a single message with multiple subagent_spawn calls.",
-          "   - The task involves heavy reasoning, e.g., in-depth debugging, complex code review, technical research.",
-          "   - You care only about the final deliverable and do not need to intervene in the sub-task's execution in real time.",
-          "   - The sub-task is independent and can run in parallel with other tasks without blocking.",
+          "## Writing the Task",
+          "   - Sub-agents start a fresh conversation and cannot see this dialogue. Include background, relevant file paths, constraints, and expected output.",
+          "   - In plan mode, sub-agents do not inherit plan mode: instruct them in the task to stay read-only and report findings without editing files or running state-changing commands.",
+          "   - Preset agents have built-in working instructions; the task itself must still carry the needed context.",
           "",
-          "### 2. When NOT to Use",
-          "   - A single known-file lookup or a task completable with one tool call → do it directly; broad or multi-area exploration → delegate.",
-          "   - The task requires soliciting user input or obtaining real-time feedback during execution → sub-agents cannot directly interact with users; such interactions must remain in the main flow.",
+          "## Choosing an Agent",
+          "   1) User explicitly specifies an agent or @mentions it: use that agentId.",
+          "   2) Otherwise match a preset agent by its description in Available Agents below.",
+          "   3) If none fits, omit agentId or use \"generic\".",
           "",
-          "### 2b. Plan Mode",
-          "   - In plan mode, delegate read-only analysis only. Sub-agents do not inherit plan mode, so put the restriction in the task itself: tell the sub-agent to research and report findings without editing files or running state-changing commands.",
-          "",
-          "### 2c. Writing the Task",
-          "   - The sub-agent starts a fresh conversation and cannot see this dialogue. Write a self-contained task: the background it needs, relevant file paths, constraints, and the expected output.",
-          "   - For a preset Agent you don't need to teach its workflow — its built-in instructions cover how to work — but the task itself must still carry this context.",
-          "",
-          "### 3. Priority for Selecting a Sub-Agent",
-          "   When you decide that a sub-task is needed, determine which agent to use strictly in the following priority:",
-          "   1) User explicitly specifies (highest priority): If the user @mentions or clearly provides an agentId, you must unconditionally use that agent.",
-          "   2) Predefined specialized agent (second priority): If the user does not specify, scan the descriptions of agents in the preset list and match one that best fits the current requirements.",
-          "",
-          "### 4. Detailed Rules for agentId",
-          '   - This parameter is optional; leaving it empty or passing "generic" invokes the generic sub-agent.',
-          "   - You can obtain preset agent IDs from the available agents list below.",
-          "",
-          "### 5. Critical Operational Guidelines (Cautions)",
-          "   - Boundary isolation: When splitting tasks, the boundaries must be absolutely clear. It is strictly forbidden to assign the same file to multiple sub-agents for modification, or to have overlapping responsibilities among different sub-agents.",
-          "   - Resource release: nothing to release. A sub-agent's run simply ends once its result is delivered to you — there is no close call and no session to dispose. The session and its files stay available for replay, and work_send resumes it with full context. To interact with a background sub-agent, use work_send on its session id: while it is running, the message starts a new visible turn once its current tool batch ends (it does not interrupt the current tool); when it has finished, it resumes automatically with a new turn. The completion notification fires only after all queued follow-ups are processed.",
-          "   - Steering timing: work_send to a running sub-agent takes effect at the tool-batch boundary — a message cannot unstick a sub-agent blocked inside one long tool call; use work_stop only if you want to end it.",
-          "   - Transparency management: You must not assume that users are aware of execution details. Ultimately, you must summarize and distill the results of sub-tasks and present them to the user in a clear, structured form.",
+          "## Operating Rules",
+          "   - Keep write boundaries disjoint: never assign the same file to multiple sub-agents.",
+          "   - Do not duplicate delegated work; while a sub-agent runs in the background, do meaningful non-overlapping work.",
+          "   - The system notifies you when background work finishes. Do not busy-poll or sleep on it; call work_read with wait_ms only when genuinely blocked.",
+          "   - When a sub-agent returns a result, verify it against files, tests, or the deliverable before relying on it.",
+          "   - Transparency management: you must not assume the user knows execution details; summarize and present sub-task results clearly.",
         ];
 
         if (agents.length > 0) {
@@ -300,7 +286,7 @@ Foreground (default) blocks until done and returns the result. Background mode r
             "",
             "## Available Agents",
             "",
-            "These preset Agents have built-in system instructions and dedicated working methods. Scan their descriptions to see if they match the user's requirements. If so, use subagent_spawn with the corresponding agentId to create a sub-agent. When using a preset Agent, you only need to specify requirements and deliverables — its built-in instructions cover how to work — but the task must still be self-contained: the sub-agent cannot see this conversation.",
+            "These preset Agents have built-in instructions and working methods. Scan their descriptions and use the matching agentId; still provide a self-contained task and required deliverables.",
             "",
             "<agents>",
             agentXml,

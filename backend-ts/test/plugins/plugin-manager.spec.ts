@@ -1,6 +1,7 @@
 import { PluginManager } from "../../src/modules/plugins/plugin.manager";
 import { PluginBase } from "../../src/modules/plugins/base-plugin";
 import { PluginRegistry } from "../../src/modules/plugins/registry/plugin-registry";
+import { PluginAgentRegistry } from "../../src/modules/plugins/registry/plugin-agent.registry";
 
 // ==================== Mock Helpers ====================
 // V3 决议语义：全局层控插件启停；角色层只裁剪工具包（能力包），
@@ -384,5 +385,65 @@ describe("PluginManager", () => {
     await manager.setPluginEnabled("p_sys", false);
     const inst = (manager as any).instances.get("p_sys");
     expect(inst.enabled).not.toBe(false); // 保持原始状态
+  });
+
+  describe("系统插件智能体固定 id 与保护", () => {
+    afterEach(() => {
+      PluginAgentRegistry.removeByPlugin("p_sys_agent");
+      PluginAgentRegistry.removeByPlugin("p_user_agent");
+    });
+
+    function createAgentPlugin(
+      id: string,
+      category: "system" | "user",
+      source?: "builtin" | "user",
+    ): PluginBase {
+      return {
+        manifest: {
+          id,
+          name: id,
+          version: "1.0",
+          description: "",
+          category,
+          ...(source ? { source } : {}),
+        },
+        _enabled: true,
+        onLoad: async (api: any) => {
+          api.registerAgent({
+            id: "fixed-agent",
+            name: "Fixed",
+            systemPrompt: "x",
+          });
+        },
+      } as PluginBase;
+    }
+
+    it("内置 system 插件注册固定 agentId，且拒绝重载/卸载", async () => {
+      const plugin = createAgentPlugin("p_sys_agent", "system");
+      await manager.registerPlugin(plugin);
+
+      const reg = PluginAgentRegistry.findAnyById("fixed-agent");
+      expect(reg).toMatchObject({
+        agentId: "fixed-agent",
+        pluginId: "p_sys_agent",
+        system: true,
+      });
+
+      await expect(manager.reloadPlugin("p_sys_agent")).rejects.toThrow(
+        /不可重载/,
+      );
+      await manager.unregisterPlugin("p_sys_agent");
+      expect(PluginAgentRegistry.findAnyById("fixed-agent")).toBeDefined();
+    });
+
+    it("外部（source=user）即使声明 category=system 也只得到前缀 id", async () => {
+      const plugin = createAgentPlugin("p_user_agent", "user", "user");
+      await manager.registerPlugin(plugin);
+
+      expect(PluginAgentRegistry.findAnyById("fixed-agent")).toBeUndefined();
+      expect(
+        PluginAgentRegistry.findAnyById("plugin-p_user_agent-fixed-agent"),
+      ).toMatchObject({ system: false });
+    });
   });
 });

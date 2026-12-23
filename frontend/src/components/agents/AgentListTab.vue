@@ -52,8 +52,8 @@
                     <div class="font-medium text-base text-gray-900 dark:text-[#e8e9ed] truncate" v-tooltip="agent.name">
                       {{ agent.name }}
                     </div>
-                    <!-- 插件智能体徽标：只读，随插件启停 -->
-                    <span v-if="agent.pluginId"
+                    <!-- 插件智能体徽标：普通插件智能体只读；系统插件智能体（默认助手）按普通智能体展示 -->
+                    <span v-if="showPluginBadge(agent)"
                       class="shrink-0 inline-flex items-center px-1.5 py-0.5 text-[10px] leading-none rounded border border-purple-300 dark:border-purple-700 bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-300"
                       v-tooltip="t('agents.list.pluginAgentTip', { plugin: agent.pluginId })">
                       {{ t('agents.list.pluginAgentBadge') }}
@@ -84,7 +84,7 @@
               {{ t('agents.list.useAgent') }}
             </GdButton>
             <GdButton size="small" class="flex-1 shadow-sm" @click.stop="$emit('editAgent', agent)">
-              {{ agent.pluginId ? t('agents.list.viewAgent') : t('agents.list.agentSettings') }}
+              {{ isPluginReadOnly(agent) ? t('agents.list.viewAgent') : t('agents.list.agentSettings') }}
             </GdButton>
           </div>
         </div>
@@ -115,6 +115,11 @@ import { Add16Regular, Delete20Regular, ArrowUpload16Regular, QuestionCircle16Re
 import { Avatar } from '../ui'
 import { apiService } from '../../services/ApiService'
 import type { Agent } from '@/types/agent'
+import {
+  canDeleteAgent,
+  isPluginReadOnly,
+  showPluginBadge,
+} from '@/utils/agentPolicy'
 
 defineProps<{
   agents: Agent[]
@@ -130,12 +135,7 @@ const emit = defineEmits<{
   imported: []
 }>()
 
-// 内置默认智能体：后端保证恒排第一且禁止删除，前端同步隐藏删除入口
-const DEFAULT_AGENT_ID = 'assistant-agent'
-
-// 插件注册的智能体：只读（随插件启停，定义由插件代码权威）
-const canDelete = (agent: Agent): boolean =>
-  agent.id !== DEFAULT_AGENT_ID && !agent.pluginId
+const canDelete = (agent: Agent): boolean => canDeleteAgent(agent)
 
 const fileInputRef = ref<HTMLInputElement>()
 

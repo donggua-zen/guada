@@ -29,6 +29,7 @@ import { TokenBreakdown, TurnFinish } from './interfaces';
 import { AUTO_DURABLE_FRAMES, persistAutoDurableFrame } from './stream-durability';
 import { ProviderFileStore } from '../llm-core/provider-file.store';
 import { PluginManager } from '../plugins/plugin.manager';
+import { PluginAgentRegistry } from '../plugins/registry/plugin-agent.registry';
 import { SessionStreamManager } from './session-stream.manager';
 import { PromptAssembler } from '../plugins/prompt-assembler.service';
 import { WorkspaceService } from '../../common/services/workspace.service';
@@ -1766,36 +1767,54 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
   /**
    * 合并会话设置与智能体默认配置（优先级：会话 > 智能体）。
    *
-   * v4：插件注册的智能体（agent.pluginId 非空）锁定四个隔离字段——
-   * plugins/skills/agents/systemPrompt 强制取智能体侧，会话级覆盖不生效。
-   * 这是能力收口的最后一道闸：白名单门控若可被会话设置穿透，隔离即失效。
+   * v4：插件注册的智能体锁定提示词；能力字段按插件策略区分：
+   * - 普通插件智能体：plugins/skills/agents 强制取智能体侧，会话覆盖不生效；
+   * - 系统插件智能体（默认助手）：只锁提示词，其余能力仍按“会话 > 智能体”合并。
+   * 豆豆由 ASSISTANT_AGENT_ID 固定策略单独处理。
    */
   private buildEffectiveSettings(): EffectiveSettings {
     const sessionSettings = this.session.settings || {};
     const agentSettings = this.session.agent?.settings || {};
     const isAssistantAgent = this.agentId === ASSISTANT_AGENT_ID;
 
-    const agentIsPluginOwned = Boolean(this.session.agent?.pluginId);
+    const reg = PluginAgentRegistry.findAnyById(
+      this.agentId || this.session.agent?.id || '',
+    );
+    const agentIsPluginOwned =
+      Boolean(this.session.agent?.pluginId) || Boolean(reg);
+    const promptLocked = agentIsPluginOwned;
+    const capabilitiesLocked = agentIsPluginOwned
+      ? reg
+        ? !reg.system
+        : this.session.agent?.pluginCapabilitiesLocked !== false
+      : false;
+
     // 子代理会话是父会话能力配置的快照：通用子代理会显式写入 systemPrompt/plugins/skills，
     // 即使父代理由插件注册，也应以 session 值为准；缺失时再回落到 agent 配置。
-    const preferSession = !agentIsPluginOwned || this.sessionType === 'sub_agent';
-    const pick = (sessionVal: any, agentVal: any) =>
-      preferSession ? (sessionVal ?? agentVal) : agentVal;
+    const preferSessionForCaps =
+      !capabilitiesLocked || this.sessionType === 'sub_agent';
+    const preferSessionForPrompt =
+      !promptLocked || this.sessionType === 'sub_agent';
+    const pickCaps = (sessionVal: any, agentVal: any) =>
+      preferSessionForCaps ? (sessionVal ?? agentVal) : agentVal;
+    const pickPrompt = (sessionVal: any, agentVal: any) =>
+      preferSessionForPrompt ? (sessionVal ?? agentVal) : agentVal;
 
     // 豆豆：能力由宿主固定策略决定，忽略 session/agent 存储值（含历史脏数据/外部篡改）。
     const mergedTools = isAssistantAgent
       ? buildAssistantFixedRoleConfig()
-      : pick(sessionSettings.plugins, agentSettings.plugins);
+      : pickCaps(sessionSettings.plugins, agentSettings.plugins);
     const mergedSkills = isAssistantAgent
       ? buildAssistantFixedSkillsConfig()
-      : pick(sessionSettings.skills, agentSettings.skills);
+      : pickCaps(sessionSettings.skills, agentSettings.skills);
     const mergedAgents = isAssistantAgent
       ? { ...ASSISTANT_FIXED_AGENTS_CONFIG }
-      : pick(sessionSettings.agents, agentSettings.agents);
+      : pickCaps(sessionSettings.agents, agentSettings.agents);
 
-    let systemPrompt = preferSession
-      ? sessionSettings.systemPrompt || agentSettings.systemPrompt || ''
-      : agentSettings.systemPrompt || '';
+    let systemPrompt = pickPrompt(
+      sessionSettings.systemPrompt,
+      agentSettings.systemPrompt,
+    ) || '';
     // 主助理人格提示词也由代码固定；通用子代理保留自己的 SUB_AGENT_DEFAULT_PROMPT。
     if (isAssistantAgent && this.sessionType !== 'sub_agent') {
       systemPrompt = ASSISTANT_SYSTEM_PROMPT;

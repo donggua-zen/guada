@@ -3,7 +3,10 @@ import {
   normalizeAgentRefs,
   normalizeKitRefs,
 } from "./plugin-agent-settings";
-import { PluginAgentRegistration } from "./plugin-agent.registry";
+import {
+  PluginAgentRegistration,
+  PluginAgentRegistry,
+} from "./plugin-agent.registry";
 
 function makeRegistration(
   overrides: Partial<PluginAgentRegistration["def"]> = {},
@@ -12,6 +15,7 @@ function makeRegistration(
     agentId: "plugin-demo-main",
     pluginId: "demo",
     defId: "main",
+    system: false,
     def: {
       id: "main",
       name: "演示智能体",
@@ -30,6 +34,7 @@ describe("normalizeKitRefs", () => {
       agentId: "plugin-demo-main",
       pluginId: "demo",
       defId: "main",
+      system: false,
       def: { id: "main", name: "x", toolkits: ["kit_a", "other:kit_b"] },
     });
     expect(refs).toEqual([
@@ -43,6 +48,7 @@ describe("normalizeKitRefs", () => {
       agentId: "plugin-demo-main",
       pluginId: "demo",
       defId: "main",
+      system: false,
       def: { id: "main", name: "x", toolkits: ["kit_a", "", "kit_a", ":"] },
     });
     expect(refs).toEqual([{ pluginId: "demo", kitId: "kit_a" }]);
@@ -214,5 +220,109 @@ describe("settings.agents 合成与锁定", () => {
       "plugin-other-critic": true,
       "plugin-demo-recon": true,
     });
+  });
+});
+
+describe("系统插件智能体（默认助手）只锁提示词", () => {
+  function makeSystemRegistration(): PluginAgentRegistration {
+    return {
+      agentId: "assistant-agent",
+      pluginId: "default-assistant",
+      defId: "assistant-agent",
+      system: true,
+      def: {
+        id: "assistant-agent",
+        name: "智能助手",
+        description: "默认助手",
+        systemPrompt: "固定提示词",
+        settings: {
+          memory: { summaryMode: "memory_sync" },
+          plugins: {
+            sub_agent: {
+              toolkits_filter: "allow",
+              toolkits_allow: ["subagent"],
+            },
+          },
+          agents: { __default: false, generic: true },
+        },
+      },
+    };
+  }
+
+  it("直接使用 def.settings，不做隔离收口", () => {
+    const merged = mergePluginAgentOverrides(makeSystemRegistration(), null);
+    expect(merged.settings.systemPrompt).toBe("固定提示词");
+    expect(merged.settings.plugins).toEqual({
+      sub_agent: {
+        toolkits_filter: "allow",
+        toolkits_allow: ["subagent"],
+      },
+    });
+    expect(merged.settings.skills).toBeUndefined();
+    expect(merged.settings.agents).toEqual({
+      __default: false,
+      generic: true,
+    });
+  });
+
+  it("能力/技能/MCP/子代理/记忆可自由覆盖，但提示词仍不可覆盖", () => {
+    const merged = mergePluginAgentOverrides(makeSystemRegistration(), {
+      settings: {
+        systemPrompt: "hacked",
+        __pluginAgent: "forged",
+        memory: { summaryMode: "custom" },
+        plugins: {
+          web_search: { toolkits_filter: "allow", toolkits_allow: ["web"] },
+          mcp: { toolkits_filter: "allow", toolkits_allow: ["mcp_s1"] },
+        },
+        skills: { __default: false, my_skill: true },
+        agents: { __default: false, generic: false },
+      },
+    });
+    expect(merged.settings.systemPrompt).toBe("固定提示词");
+    expect(merged.settings.__pluginAgent).toBe("assistant-agent");
+    expect(merged.settings.memory).toEqual({ summaryMode: "custom" });
+    expect(merged.settings.plugins.web_search).toEqual({
+      toolkits_filter: "allow",
+      toolkits_allow: ["web"],
+    });
+    expect(merged.settings.plugins.mcp).toEqual({
+      toolkits_filter: "allow",
+      toolkits_allow: ["mcp_s1"],
+    });
+    expect(merged.settings.skills).toEqual({
+      __default: false,
+      my_skill: true,
+    });
+    expect(merged.settings.agents).toEqual({
+      __default: false,
+      generic: false,
+    });
+  });
+
+  it("角色引用可解析到系统插件固定 id", () => {
+    PluginAgentRegistry.clear();
+    try {
+      PluginAgentRegistry.commit(
+        "default-assistant",
+        "assistant-agent",
+        {
+          id: "assistant-agent",
+          name: "默认助手",
+          systemPrompt: "x",
+        },
+        { system: true },
+      );
+      const refs = normalizeAgentRefs({
+        ...makeSystemRegistration(),
+        def: {
+          ...makeSystemRegistration().def,
+          agents: ["default-assistant:assistant-agent"],
+        },
+      });
+      expect(refs).toEqual(["assistant-agent"]);
+    } finally {
+      PluginAgentRegistry.clear();
+    }
   });
 });

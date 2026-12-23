@@ -124,38 +124,22 @@ export class TodoPlugin extends PluginBase {
     // ── todo 工具 ──
     todoKit.registerTool({
       name: "todo",
-      description: `You have access to a todo tool which tracks steps and progress and renders them to the user. Using the tool helps demonstrate that you've understood the task and conveys how you're approaching it. A todo list can help make complex, ambiguous, or multi-phase work clearer and more collaborative for the user. A good todo list should break the task into meaningful, logically ordered steps that are easy to verify as you go.
+      description: `Use this tool to keep a visible, up-to-date todo list for multi-step work.
+Use it when the task is non-trivial, has multiple phases or dependencies, benefits from checkpoints, or the user asks for several things. Do not use it for simple or single-step requests, and do not pad the list with obvious or unverifiable steps.
 
-Note that todos are not for padding out simple work with filler steps or stating the obvious. The content of your todo should not involve doing anything that you aren't capable of doing (i.e. don't try to test things that you can't test). Do not use todos for simple or single-step queries that you can just do or answer immediately.
+Workflow:
+- Start with action="create" using meaningful, logically ordered steps; put the first active step in_progress.
+- Before moving on, mark the current step completed with action="next" (this also starts the next pending step). If a single pass completes everything, use action="update" to mark all remaining steps completed.
+- When the plan changes, call action="update" with the full updated list and explain the change briefly in your reply.
+- Keep one item in_progress while work is active; never more than one. Do not jump a pending step straight to completed without moving it through in_progress.
+- After updating the list, do not repeat its full contents to the user — the UI already displays it. Summarize what changed and what comes next.
 
-When you are ready to act, before running a command, consider whether or not you have completed the previous step, and make sure to mark it as completed (via \`action="next"\`) before moving on to the next step. 
-It may be the case that you complete all steps in your todo after a single pass of implementation — if so, you can mark all remaining steps as completed via \`action="update"\`. 
-Sometimes, you may need to change todos in the middle of a task: call \`action="update"\` with the updated todo and make sure to provide an explanation of the rationale when doing so.
+Actions:
+- create: contents (object[]) — replace any existing list with a new one.
+- add / update: contents (object[], optional) — add appends steps; update replaces the entire list.
+- next: complete the current in_progress step and start the next pending step; if none remain, the todo is complete.
 
-**Pro tip:** Mark the first step as \`in_progress\`, then advance step by step using \`action="next"\`.
-
-**Use a todo when:**  
-- The task is non-trivial and will require multiple actions over a long time horizon.  
-- There are logical phases or dependencies where sequencing matters.  
-- The work has ambiguity that benefits from outlining high-level goals.  
-- You want intermediate checkpoints for feedback and validation.  
-- The user asked you to do more than one thing in a single prompt.  
-- You have generated additional steps while working, and plan to do them before yielding to the user.
-
-**Actions:**
-- action="create" → Params: contents (object[]). Creates a brand-new todo list with the given items, clearing any previous todo data.
-- action="add" / action="update" → Params: contents (object[], optional).
-  * Each item: { step, status }
-  * add → append steps to the existing todo; update → replace the entire todo.
-- action="next" → Advance to the next step. Completes the current in_progress step, then starts the next pending step. If there is no next step, the todo is considered complete.
-
-**Validation:** At most one item can have status \`in_progress\`. Calls violating this rule will return an error.
-
-**Display format:**
-  [x] Step     (completed)  
-  [>] Step     (in_progress)  
-  [ ] Step     (pending)  
-`,
+Each item is { step, status } with status pending | in_progress | completed. Validation rejects more than one in_progress item.`,
       inputSchema: z.object({
         action: z.enum(["create", "add", "update", "next"]),
         contents: z

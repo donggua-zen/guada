@@ -37,38 +37,49 @@ api.registerAgent({
 | 方面 | 行为 |
 |---|---|
 | 存在形式 | **虚拟智能体**：不落盘，`AgentFileStore` 读取层合并；`GET /agents` 与 `findById` 单一收口 |
-| id 规则 | 归一化为 `plugin-<pluginId>-<id>`；前缀 `plugin-` 对用户创建的智能体保留（创建即 400） |
-| 生命周期 | 随插件：加载即出现；**全局禁用/卸载即从列表隐藏**；启用恢复 |
+| id 规则 | 普通插件归一化为 `plugin-<pluginId>-<id>`；受信内置系统插件（builtin + category=system）直接使用 `def.id`（默认助手为 `assistant-agent`），宿主判定，插件不能自封 |
+| 生命周期 | 随插件：加载即出现；普通插件**全局禁用/卸载即从列表隐藏**；系统插件不可禁用/卸载/重载 |
 | 已绑定会话 | 插件移除后会话 hydrate 拿不到 agent → 降级为无 agent 配置，模型从 session.modelId 解析，不崩溃 |
-| 能力收口 | 合成等效 settings（见下）；skill/mcp/sub_agent 三个自治理系统包**未显式列入 toolkits 时整包关闭** |
-| 编辑粒度 | **部分可编辑**（v4.1，见下节）：提示词与插件绑定能力锁定，其余配置开放 |
-| 会话锁定 | `buildEffectiveSettings` 检测 `agent.pluginId` → `plugins/skills/agents/systemPrompt` 四字段强制取智能体侧，会话级覆盖不生效 |
-| 用户不可改 | 提示词/绑定能力由插件代码权威；插件更新即跟随更新 |
+| 能力收口 | 普通插件合成隔离 settings（见下）；系统插件智能体保留 `def.settings`，只锁提示词，其余能力自由配置 |
+| 编辑粒度 | 普通插件：提示词与插件绑定能力锁定；系统插件智能体（默认助手）：仅提示词锁定，其余配置/头像开放 |
+| 会话锁定 | `buildEffectiveSettings` 按策略拆分：所有插件智能体锁提示词；仅普通插件锁 `plugins/skills/agents`，系统插件智能体按“会话 > 智能体”合并 |
+| 用户不可改 | 提示词由插件代码权威；普通插件绑定能力也锁定；系统插件智能体仅提示词固定，随应用升级更新 |
 
 ### 编辑粒度（v4.1：锁定 vs 可编辑）
 
 插件智能体不再是整体只读。弹窗正常打开（AgentSettingPanel + `pluginLock` prop），
 分界如下：
 
-| 配置项 | 用户可改 | 持久化 | 权威 |
-|---|---|---|---|
-| systemPrompt | ❌ 禁用展示 | — | 插件代码 |
-| 插件绑定的工具包（`def.toolkits`） | ❌ 锁定常开（UI 开关禁用 +「插件绑定」徽标） | — | 插件代码 |
-| 插件绑定的技能（`def.skills`） | ❌ 锁定常开 | — | 插件代码 |
-| 其他插件工具包 / MCP 服务器 / 技能 / 子代理 | ✅ 正常开关 | override | 用户 |
-| name / description / modelId / memory 档位 / assistantName | ✅ 正常编辑 | override | 用户 |
-| 头像 | ❌（上传仍 400） | — | 插件 |
+| 配置项 | 普通插件智能体 | 系统插件智能体（默认助手） |
+|---|---|---|
+| systemPrompt | ❌ 禁用展示（插件代码） | ❌ 禁用展示（插件代码/随包 `AGENT.md`，随版本更新） |
+| 插件绑定的工具包（`def.toolkits`） | ❌ 锁定常开 | ✅ 不锁定，按普通智能体配置 |
+| 插件绑定的技能（`def.skills`） | ❌ 锁定常开 | ✅ 不锁定 |
+| 其他插件工具包 / MCP 服务器 / 技能 / 子代理 | ✅ 正常开关 | ✅ 正常开关 |
+| name / description / modelId / memory 档位 / assistantName | ✅ 正常编辑 | ✅ 正常编辑 |
+| 头像 | ❌（上传仍 400，由插件提供） | ✅ 上传覆盖，存虚拟头像目录并记录 override |
 
 - **Override 存储**：`SettingsStorage` group `agent-overrides`（key=agentId），结构
-  `{ name?, description?, modelId?, settings? }`；写入经 `AgentService.updateAgent`
-  分流（`PUT /agents/:id` 不变），settings 中的 `systemPrompt`/`__pluginAgent` 静默丢弃。
+  `{ name?, description?, modelId?, avatarUrl?, settings? }`；写入经 `AgentService.updateAgent`
+  分流（`PUT /agents/:id` 不变），字段级合并，settings 中的 `systemPrompt`/`__pluginAgent`
+  静默丢弃。系统插件智能体不锁能力，override 的 plugins/skills/agents 直接生效。
 - **合并收口**：`AgentFileStore.virtualToView` → `mergePluginAgentOverrides`
-  （plugin-agent-settings.ts）：合成声明 + override 浅合并 + **锁定重申**（owner 条目
-  allow 必含锁定包、锁定技能 `settings.skills` 强制 true + `plugins.skill` 门控救回）。
-- **常开保障**：`PluginManager.applyLockedKitLayer`——agentId 命中插件智能体时，绑定
-  工具包从 `deniedToolkits` 移除，用户的 `deny_nonsystem`/白名单/黑名单一律压不过
-  （语义镜像 essential 插件）；自治理包（mcp/skill/sub_agent）由 store 层 roleCfg 重申兜住。
-- DELETE / 头像上传对插件智能体仍 400；卸载插件后重装，override 自动恢复。
+  （plugin-agent-settings.ts）：普通插件合成隔离声明 + override 浅合并 + **锁定重申**；
+  系统插件只保留 `def.settings` 与 override，不做能力隔离收口。
+- **常开保障**：`PluginManager.applyLockedKitLayer`——普通插件智能体绑定的工具包从
+  `deniedToolkits` 移除，用户配置压不过；系统插件智能体没有锁定工具包。
+- DELETE / 头像上传：普通插件智能体仍 400；系统插件智能体可上传头像、不可删除。卸载插件后重装，override 自动恢复。
+
+### 系统插件智能体（固定 ID / 默认助手）
+
+- 判定由宿主 `PluginManager.isTrustedSystemPlugin` 完成：只有内置来源（`source` 为
+  `builtin`/未标记）且 `manifest.category === "system"` 的插件，其注册的智能体才直接使用
+  `def.id`，并获得“只锁提示词、能力/头像自由”的策略；外部插件加载器强制写
+  `user`/`dev`，不能自封。
+- 默认助手由内置插件 `default-assistant` 注册：`id = assistant-agent`，提示词与默认设置
+  实时读取 `bundled-agents/assistant-agent/AGENT.md`（随应用版本更新）；用户配置写入
+  `agent-overrides`，旧磁盘 `assistant-agent/` 启动时迁移非提示词配置并归档到 `.legacy/`。
+- 普通插件智能体（`plugin-<pluginId>-<id>`）继续使用隔离与能力锁定语义。
 
 ### 能力收口细节（合成 settings）
 
@@ -93,7 +104,7 @@ api.registerAgent({
 语义：
 
 - **省略 = 全局可见**（现状语义不变，仍受智能体层 `settings.plugins` 治理）
-- `"self"` = 仅本插件注册的智能体（按 id 前缀 `plugin-<pluginId>-` 匹配）
+- `"self"` = 仅本插件注册的智能体（注册表反查归属，兼容 `plugin-<pluginId>-` 前缀与系统插件固定 id）
 - 其余条目 = 智能体 id 精确匹配（可多个）
 - 声明了但当前无智能体上下文 → **不可见**（fail-closed）
 
@@ -140,6 +151,8 @@ async onLoad(api) {
 | 会话锁定 | `backend-ts/src/modules/chat/jsonl-session-context.ts`（`buildEffectiveSettings`） |
 | 技能过滤 | `backend-ts/src/modules/skills/plugins/skill.plugin.ts`（清单 + `skill_learn` 校验） |
 | 活样例 | `plugins/hello-plugin`（`registerPluginAgent` + `visibleTo:["self"]` 提示词段） |
+| 系统插件固定 ID | `backend-ts/src/modules/agents/default-assistant.plugin.ts`（读取 bundled `AGENT.md`） |
+| 旧默认助手迁移 | `backend-ts/src/modules/agents/default-assistant.migration.ts`（保留配置、归档旧目录） |
 
 ## 五、已知限制
 

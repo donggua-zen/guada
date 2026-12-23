@@ -34,10 +34,7 @@ import { SkillRegistry } from "../skills/core/skill-registry.service";
 import { TurnReminderRegistry } from "./turn-reminders/turn-reminder.registry";
 import { isToolkitAllowedByRoleConfig } from "./utils/role-toolkit-filter";
 import { isVisibleToAgent } from "./utils/agent-visibility";
-import {
-  PluginAgentRegistry,
-  isPluginAgentId,
-} from "./registry/plugin-agent.registry";
+import { PluginAgentRegistry } from "./registry/plugin-agent.registry";
 import { normalizeKitRefs } from "./registry/plugin-agent-settings";
 import { ProviderContributionCoordinator } from "../llm-core/provider-contribution.coordinator";
 import { ProviderFileStore } from "../llm-core/provider-file.store";
@@ -196,6 +193,22 @@ export class PluginManager {
   // ── 生命周期 ──
 
   /**
+   * 宿主可信分类：只有内置来源且 category=system 的插件注册智能体时才使用
+   * 固定 id / 自由能力策略。外部插件加载器会强制写入 source=user/dev，
+   * 不能通过 manifest 自封。
+   */
+  private isTrustedSystemPlugin(plugin: PluginBase): boolean {
+    const source = plugin.manifest?.source;
+    const builtin = !source || source === "builtin";
+    return builtin && plugin.manifest?.category === "system";
+  }
+
+  /** 插件是否承载受信系统智能体（例如默认助手） */
+  hasSystemAgentPlugin(pluginId: string): boolean {
+    return PluginAgentRegistry.hasSystemAgent(pluginId);
+  }
+
+  /**
    * 注册并加载一个插件实例
    */
   async registerPlugin(plugin: PluginBase, enabled?: boolean): Promise<void> {
@@ -235,6 +248,7 @@ export class PluginManager {
       return;
     }
 
+    const trustedSystem = this.isTrustedSystemPlugin(plugin);
     const api = new PluginApiImpl(
       id,
       plugin.manifest.name,
@@ -250,6 +264,7 @@ export class PluginManager {
       this.httpRegistry,
       this.pluginLlm,
       (providerId) => this.resolveProviderCredentials(providerId),
+      trustedSystem,
     );
     if (plugin.onLoad) {
       let onLoadError: any = null;
@@ -259,12 +274,16 @@ export class PluginManager {
       });
       // 供应商包/语音引擎包要求贡献完整：onLoad 失败意味着能力可能缺失，
       // 继续注册会留下「插件已装但引擎不可用」的半状态，直接整包失败。
+      // 内置系统插件的智能体贡献同理（默认助手缺失不能静默继续）。
       if (
         onLoadError &&
-        (plugin.manifest.providerApi ||
+        (trustedSystem ||
+          plugin.manifest.providerApi ||
           plugin.manifest.provides ||
           api.getSpeechEngines().length > 0)
       ) {
+        PluginRegistry.clearPlugin(id);
+        PluginAgentRegistry.removeByPlugin(id);
         throw new Error(
           `Plugin ${id} onLoad failed: ${onLoadError?.message || onLoadError}`,
         );
@@ -291,6 +310,7 @@ export class PluginManager {
       this.commitProviderContributions(id, api, finalEnabled);
     } catch (err: any) {
       PluginRegistry.clearPlugin(id);
+      PluginAgentRegistry.removeByPlugin(id);
       this.logger.error(
         `Plugin ${id} provider contribution rejected: ${err?.message || err}`,
       );
@@ -302,6 +322,7 @@ export class PluginManager {
       this.commitSpeechEngines(id, api, finalEnabled);
     } catch (err: any) {
       PluginRegistry.clearPlugin(id);
+      PluginAgentRegistry.removeByPlugin(id);
       this.logger.error(
         `Plugin ${id} speech engine contribution rejected: ${err?.message || err}`,
       );
@@ -424,6 +445,7 @@ export class PluginManager {
             const inst = this.instances.get(id);
             return inst ? inst.enabled : finalEnabled;
           },
+          isSystemPlugin: this.isTrustedSystemPlugin(plugin),
         }),
       onContext: (ctx) => {
         const inst = this.instances.get(id);
@@ -437,11 +459,13 @@ export class PluginManager {
       await runtime.start();
     } catch (error) {
       PluginRegistry.clearPlugin(id);
+      PluginAgentRegistry.removeByPlugin(id);
       throw error;
     }
 
     if (runtime.getState() === "failed") {
       PluginRegistry.clearPlugin(id);
+      PluginAgentRegistry.removeByPlugin(id);
       throw new Error(`Plugin ${id} failed to apply v6 context`);
     }
 
@@ -506,6 +530,13 @@ export class PluginManager {
     const instance = this.instances.get(pluginId);
     if (!instance) return;
 
+    if (this.hasSystemAgentPlugin(pluginId)) {
+      this.logger.warn(
+        `Refusing to unregister system agent plugin: ${pluginId}`,
+      );
+      return;
+    }
+
     if (instance.runtime) {
       await instance.runtime.unload();
     } else {
@@ -555,6 +586,11 @@ export class PluginManager {
     if (!instance) {
       this.logger.warn(`Plugin ${pluginId} not found, cannot reload`);
       return;
+    }
+    if (this.hasSystemAgentPlugin(pluginId)) {
+      throw new Error(
+        `内置系统智能体所属插件「${pluginId}」不可重载`,
+      );
     }
 
     const plugin = instance.plugin;
@@ -804,7 +840,7 @@ export class PluginManager {
     stateMap: Map<string, PluginResolutionState>,
     agentId: string | null | undefined,
   ): void {
-    if (!agentId || !isPluginAgentId(agentId)) return;
+    if (!agentId) return;
     const reg = PluginAgentRegistry.findVisibleById(agentId);
     if (!reg) return;
     const lockedRefs = normalizeKitRefs(reg);

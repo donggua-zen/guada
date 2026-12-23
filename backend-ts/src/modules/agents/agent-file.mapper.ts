@@ -67,13 +67,14 @@ export const AGENT_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export const AGENT_ID_PREFIX = ID_PREFIXES.agent;
 
 /**
- * 内置默认智能体（bundled 补种，目录名固定）。
+ * 内置默认智能体 id。
  *
- * 两条强约束（2026-09-18 起）：
+ * 默认助手由内置系统插件 `default-assistant` 注册为固定 id 虚拟智能体
+ * （提示词来自随包 `bundled-agents/assistant-agent/AGENT.md`，用户目录不再补种）；
+ * 以下约束保持不变：
  * 1. 列表排序恒排第一（`AgentFileStore.listAgents`）——顺带让
  *    「新建会话回退 agents[0]」的默认选中确定性地落在它身上；
- * 2. 禁止删除（HTTP 边界 400 + store 防御性拦截），保证任何环境下
- *    始终存在一个可用的默认智能体。
+ * 2. 禁止删除（HTTP 边界 400 + store 防御性拦截），旧用户磁盘目录启动时迁移归档。
  */
 export const DEFAULT_AGENT_ID = "assistant-agent";
 

@@ -182,6 +182,38 @@ describe('AssistantAgentAdminService', () => {
     });
   });
 
+  it('默认助手（系统插件智能体）可改非提示词配置，提示词更新被明确拒绝', async () => {
+    const defaultAgent = agent({
+      id: 'assistant-agent',
+      name: '智能助手',
+      pluginId: 'default-assistant',
+      pluginPromptLocked: true,
+      pluginCapabilitiesLocked: false,
+    });
+    agents.getAgentById.mockResolvedValueOnce(defaultAgent);
+    agents.updateAgent.mockResolvedValue(defaultAgent);
+
+    await expect(
+      service.updateAgent({ id: 'assistant-agent', name: '新名字' }),
+    ).resolves.toContain('OK updated id=assistant-agent');
+    expect(agents.updateAgent).toHaveBeenCalledWith('assistant-agent', {
+      name: '新名字',
+    });
+
+    agents.getAgentById.mockResolvedValueOnce(defaultAgent);
+    await expect(
+      service.updateAgent({
+        id: 'assistant-agent',
+        systemPrompt: '想改提示词',
+      }),
+    ).rejects.toMatchObject({ code: 'PROMPT_LOCKED' });
+
+    agents.getAgentById.mockResolvedValueOnce(defaultAgent);
+    const detail = await service.getAgent('assistant-agent');
+    expect(detail).toContain('default=true');
+    expect(detail).toContain('pluginId=-');
+  });
+
   it('updateAgent 只改名称时不传 settings', async () => {
     agents.getAgentById.mockResolvedValue(agent());
     agents.updateAgent.mockResolvedValue(agent({ name: '新名字' }));

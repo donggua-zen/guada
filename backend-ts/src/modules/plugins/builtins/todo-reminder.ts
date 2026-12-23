@@ -85,10 +85,10 @@ export function formatTodoListForReminder(store: TodoStore): string {
 /** 提醒正文 */
 export function buildTodoReminderText(store: TodoStore): string {
   return [
-    "You haven't updated the todo list recently. If you're working on a multi-step task, update it now:",
+    "You haven't updated the todo list recently. If still relevant, update it now:",
     '- Mark the current step completed with action="next" before moving on.',
     '- If the plan changed, call action="update" with the full updated list.',
-    "- Keep at most one item in_progress.",
+    "- Keep one item in_progress while work is active; never more than one.",
     "If this reminder is not applicable, ignore it.",
     "",
     "Current todo:",

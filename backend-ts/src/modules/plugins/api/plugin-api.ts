@@ -526,6 +526,8 @@ export class PluginApiImpl implements PluginApi {
     private providerResolver?: (
       providerId: string,
     ) => import("../types/plugin.types").PluginProviderCredentials | null,
+    /** 宿主判定：受信内置系统插件（固定 id / 自由能力，不由插件自报） */
+    private systemPlugin: boolean = false,
   ) {}
 
   registerTool(def: any): void {
@@ -1282,7 +1284,9 @@ export class PluginApiImpl implements PluginApi {
           this._toolKits.map((tk) => tk.toRegistration().def.id),
         skills: def.skills ?? undefined,
       };
-      PluginAgentRegistry.commit(this.pluginId, def.id, resolved);
+      PluginAgentRegistry.commit(this.pluginId, def.id, resolved, {
+        system: this.systemPlugin,
+      });
     }
   }
 

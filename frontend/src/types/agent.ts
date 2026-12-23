@@ -33,6 +33,12 @@ export interface Agent {
     lockedToolkits?: string[]
     /** 插件绑定的技能 id（同样锁定常开） */
     lockedSkills?: string[]
+    /** 系统提示词是否由插件固定（所有插件智能体为 true） */
+    pluginPromptLocked?: boolean
+    /** 插件是否锁定工具包/技能/子代理（默认助手为 false，能力自由配置） */
+    pluginCapabilitiesLocked?: boolean
+    /** 是否允许用户上传头像覆盖插件默认头像 */
+    pluginAvatarEditable?: boolean
 }
 
 /**

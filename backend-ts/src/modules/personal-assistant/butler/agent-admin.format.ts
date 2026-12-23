@@ -18,6 +18,9 @@ export interface AgentAdminView {
   pluginId?: string | null;
   lockedToolkits?: string[];
   lockedSkills?: string[];
+  pluginPromptLocked?: boolean;
+  pluginCapabilitiesLocked?: boolean;
+  pluginAvatarEditable?: boolean;
   createdAt?: Date | string;
   updatedAt?: Date | string;
 }
@@ -90,8 +93,9 @@ function settingsSummary(settings?: Record<string, any> | null): string {
 
 function agentFlags(agent: AgentAdminView): string {
   const flags: string[] = [];
-  if (agent.id === DEFAULT_AGENT_ID) flags.push('default');
-  if (agent.pluginId) flags.push(`plugin=${agent.pluginId}`);
+  const isDefault = agent.id === DEFAULT_AGENT_ID;
+  if (isDefault) flags.push('default');
+  if (agent.pluginId && !isDefault) flags.push(`plugin=${agent.pluginId}`);
   if ((agent.lockedToolkits?.length ?? 0) > 0) flags.push('locked-toolkits');
   if ((agent.lockedSkills?.length ?? 0) > 0) flags.push('locked-skills');
   return flags.length > 0 ? flags.join(',') : '-';
@@ -145,7 +149,7 @@ export function formatAgentDetail(agent: AgentAdminView): string {
     `description=${agent.description || '-'}`,
     `modelId=${agent.modelId || '-'}`,
     `default=${agent.id === DEFAULT_AGENT_ID}`,
-    `pluginId=${agent.pluginId || '-'}`,
+    `pluginId=${agent.id === DEFAULT_AGENT_ID ? '-' : agent.pluginId || '-'}`,
     `lockedToolkits=${agent.lockedToolkits?.join(', ') || '-'}`,
     `lockedSkills=${agent.lockedSkills?.join(', ') || '-'}`,
     `createdAt=${iso(agent.createdAt)}`,

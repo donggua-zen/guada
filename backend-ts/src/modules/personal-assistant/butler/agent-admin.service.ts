@@ -407,6 +407,13 @@ export class AssistantAgentAdminService {
     const existing = await this.loadAgent(params.id);
     this.assertEditable(existing);
 
+    if (params.systemPrompt !== undefined && existing.pluginPromptLocked) {
+      throw new AgentAdminError(
+        'PROMPT_LOCKED',
+        `智能体 "${existing.id}" 的系统提示词由系统固定，不可修改；其余配置仍可调整`,
+      );
+    }
+
     const patch: Record<string, any> = {};
     const fields: string[] = [];
 
@@ -663,7 +670,10 @@ export class AssistantAgentAdminService {
 
   private assertEditable(agent: any): void {
     this.assertManageableForRead(agent);
-    if (agent.pluginId || isPluginAgentId(String(agent.id))) {
+    const pluginOwned =
+      Boolean(agent.pluginId) || isPluginAgentId(String(agent.id));
+    // 系统插件智能体（默认助手）只锁提示词，能力自由可配置；普通插件智能体只读。
+    if (pluginOwned && agent.pluginCapabilitiesLocked !== false) {
       throw new AgentAdminError(
         'PLUGIN_AGENT_READONLY',
         `智能体 "${agent.id}" 由插件注册，只能查看；请到智能体设置页调整可编辑项`,

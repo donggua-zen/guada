@@ -34,7 +34,7 @@ const PLAN_MODE_PLUGIN_ID = "plan-mode";
  * 提醒文案版本。
  * 内容变更时递增：已落库的旧版本完整提醒会被视为过期，下次运行补一份新版本。
  */
-export const PLAN_MODE_REMINDER_VERSION = 4;
+export const PLAN_MODE_REMINDER_VERSION = 5;
 
 export type PlanModeReminderKind = "full" | "exit";
 
@@ -56,8 +56,8 @@ function buildFullReminder(
   hasAskTool: boolean,
 ): string {
   const phase1Goal = hasAskTool
-    ? "Goal: Gain a comprehensive understanding of the user's request by reading the code and asking questions. When a decision is genuinely the user's to make and you cannot resolve it from the code or sensible defaults, ask with the ask_user tool instead of guessing."
-    : "Goal: Gain a comprehensive understanding of the user's request by reading the code and asking questions.";
+    ? "Goal: Ground yourself in the code and runtime state first, then understand the user's request. When a decision is genuinely the user's to make and you cannot resolve it from the code or sensible defaults, ask with the ask_user tool instead of guessing."
+    : "Goal: Ground yourself in the code and runtime state first, then understand the user's request.";
 
   const phase1 = hasSubAgentTool
     ? `### Phase 1: Initial Understanding
@@ -92,7 +92,7 @@ ${phase1}
 Goal: Design an implementation approach.
 - Use the context gathered in Phase 1, including relevant files and code paths.
 - Account for the user's requirements and constraints.
-- Produce a concrete implementation plan detailed enough to execute.
+- Produce a concrete, decision-complete implementation plan detailed enough to execute without further decisions.
 - Consider the perspectives that matter for this task type:
   - New feature: simplicity vs performance vs maintainability
   - Bug fix: root cause vs workaround vs prevention
