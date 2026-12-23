@@ -9,6 +9,49 @@ import { z } from "zod";
 import { flattenJsonSchema } from "../toolkit/toolkit";
 import type { ToolHandlerDef } from "../types/plugin.types";
 
+/** 递归移除旧式 parameters 里属性上的布尔 required 标记（如 required:false）。 */
+function stripLegacyRequiredMarkers(value: any): any {
+  if (Array.isArray(value)) return value.map(stripLegacyRequiredMarkers);
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, any> = {};
+  for (const [key, child] of Object.entries(value)) {
+    if (key === "required" && typeof child === "boolean") continue;
+    out[key] = stripLegacyRequiredMarkers(child);
+  }
+  return out;
+}
+
+/**
+ * 归一化旧式 `parameters`（属性表）为合法 JSON Schema。
+ *
+ * 历史上插件用 `{ ratio: { type: "string", required: false } }` 表达可选参数；
+ * 这些布尔标记只是注册期元数据，不能原样留在属性 schema 中——JSON Schema 的
+ * `required` 只能是顶层字符串数组，严格供应商（OpenAI 等）会直接拒绝。
+ */
+export function normalizeLegacyToolParameters(
+  parameters: Record<string, any> | null | undefined,
+): ToolHandlerDef["parameters"] {
+  if (!parameters || typeof parameters !== "object") {
+    return { type: "object", properties: {} };
+  }
+  const properties: Record<string, any> = {};
+  const required: string[] = [];
+  for (const [key, value] of Object.entries(parameters)) {
+    if (!key) continue;
+    const marker =
+      value && typeof value === "object" && !Array.isArray(value)
+        ? (value as any).required
+        : undefined;
+    if (marker !== false) required.push(key);
+    properties[key] = stripLegacyRequiredMarkers(value);
+  }
+  return {
+    type: "object",
+    properties,
+    ...(required.length > 0 ? { required } : {}),
+  };
+}
+
 export function buildToolHandlerDef(def: any): ToolHandlerDef {
   if (def.inputSchema) {
     const zodSchema = def.inputSchema as any;
@@ -63,20 +106,7 @@ export function buildToolHandlerDef(def: any): ToolHandlerDef {
     };
   }
 
-  const schema = def.parameters
-    ? {
-        type: "object" as const,
-        properties: def.parameters,
-        required:
-          Object.entries(def.parameters)
-            .filter(([, value]) => (value as any).required !== false)
-            .map(([key]) => key)
-            .filter((key) => key.length > 0) || undefined,
-      }
-    : {
-        type: "object" as const,
-        properties: {} as Record<string, any>,
-      };
+  const schema = normalizeLegacyToolParameters(def.parameters);
 
   const argsKey =
     def.display?.argsKey ||

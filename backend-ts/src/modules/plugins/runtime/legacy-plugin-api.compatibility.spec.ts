@@ -86,6 +86,25 @@ describe("PluginApi v5 compatibility", () => {
     ]);
   });
 
+  it("normalizes legacy parameters without leaking boolean required into property schema", () => {
+    const { api } = makeApi();
+    api.registerTool({
+      name: "legacy_optional_tool",
+      description: "legacy",
+      parameters: {
+        prompt: { type: "string" },
+        ratio: { type: "string", required: false },
+      },
+      execute: async () => "ok",
+    });
+    api.flush();
+
+    const [tool] = PluginRegistry.getTools("legacy-plugin");
+    expect(tool.parameters.required).toEqual(["prompt"]);
+    expect(tool.parameters.properties.ratio).toEqual({ type: "string" });
+    expect(JSON.stringify(tool.parameters)).not.toContain('"required":false');
+  });
+
   it("keeps getProviderCredentials returning the plaintext key for v5", () => {
     const { api, credentials } = makeApi();
     expect(api.getProviderCredentials("p1")).toEqual(credentials);

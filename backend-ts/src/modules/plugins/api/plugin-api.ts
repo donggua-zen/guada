@@ -30,6 +30,7 @@ import type { WorkSource } from "../../work/work.types";
 import { PluginRegistry } from "../registry/plugin-registry";
 import { PluginAgentRegistry } from "../registry/plugin-agent.registry";
 import { Toolkit, flattenJsonSchema } from "../toolkit/toolkit";
+import { normalizeLegacyToolParameters } from "../runtime/tool-def";
 import { z } from "zod";
 import {
   commitPluginSkill as commitPluginSkillToRegistry,
@@ -592,20 +593,7 @@ export class PluginApiImpl implements PluginApi {
     }
 
     // 旧方式：parameters 手写 JSON Schema 或从 execute toString 推断
-    const schema = def.parameters
-      ? {
-          type: "object" as const,
-          properties: def.parameters,
-          required:
-            Object.entries(def.parameters)
-              .filter(([_, v]) => (v as any).required !== false)
-              .map(([k]) => k)
-              .filter((k) => k.length > 0) || undefined,
-        }
-      : {
-          type: "object" as const,
-          properties: {} as Record<string, any>,
-        };
+    const schema = normalizeLegacyToolParameters(def.parameters);
 
     const argsKey =
       def.display?.argsKey ||
