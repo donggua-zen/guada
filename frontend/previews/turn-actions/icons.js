@@ -6,7 +6,7 @@ export const icons = {
   more: { label: '更多', body: '<g fill="currentColor" stroke="none"><circle cx="3.5" cy="8" r=".875"/><circle cx="8" cy="8" r=".875"/><circle cx="12.5" cy="8" r=".875"/></g>' },
   usage: { label: 'Token 用量', body: '<path d="M2.5 3.5v9a1 1 0 0 0 1 1h10M6 10V7M9.5 10V3M13 10V5"/>' },
   clock: { label: '工作时长', body: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.5V8l2.5 1.5"/>' },
-  speaker: { label: '朗读', body: '<path d="m7.5 3.5-4 3h-2v3h2l4 3zM10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6.25 6.25 0 0 1 0 9"/>' },
+  speaker: { label: '朗读', body: '<path d="M7.75 2.5 4 6H2v4h2l3.75 3.5zM10.25 5.5c1.35 1.4 1.35 3.6 0 5M12 3.25c2.6 2.65 2.6 6.85 0 9.5"/>' },
   edit: { label: '编辑', body: '<path d="m9.5 3.5 3 3M3 10l7.5-7.5a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L6 13l-3.5.5z"/>' },
   delete: { label: '删除', body: '<path d="M2.5 4.5h11M6 4.5v-2h4v2M4 4.5l.5 8a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1l.5-8M6.5 7.5v3M9.5 7.5v3"/>' },
 };
