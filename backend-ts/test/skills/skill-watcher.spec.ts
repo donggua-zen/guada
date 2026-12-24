@@ -83,8 +83,14 @@ describe("SkillWatcherService.dispatch", () => {
   });
 
   it("unlinkDir 绝对路径应触发 onRemove", () => {
-    (watcher as any).handlers.set("D:\\skills\\*/SKILL.md", { onAdd, onRemove });
-    (watcher as any).dispatch("unlinkDir", "D:\\skills\\another-skill");
+    // 同「绝对路径 pattern」用例：按当前平台的绝对根拼路径，
+    // 硬编码 Windows 盘符会让 path.resolve 在 macOS/Linux 上把盘符当成普通目录名。
+    const skillsRoot = path.resolve(path.sep, "abs-skills");
+    (watcher as any).handlers.set(path.join(skillsRoot, "*/SKILL.md"), {
+      onAdd,
+      onRemove,
+    });
+    (watcher as any).dispatch("unlinkDir", path.join(skillsRoot, "another-skill"));
 
     expect(onRemove).toHaveBeenCalledTimes(1);
     expect(onRemove).toHaveBeenCalledWith("another-skill");
@@ -144,13 +150,17 @@ describe("SkillWatcherService.dispatch", () => {
   // ── 生产场景：绝对路径 pattern（addWatch 的实际行为） ──
 
   it("绝对路径 pattern + 绝对路径 filePath（标准 Windows 场景）", async () => {
-    (watcher as any).handlers.set(
-      "D:\\AI\\ai_chat\\backend-ts\\skills/*/SKILL.md",
-      { onAdd, onRemove }
-    );
+    // 用 win32 语义在这里的 path 上手工拼绝对路径，而不是硬编码 "D:\..."：
+    // dispatch 内部用当前平台的 path.resolve 归一化，在 macOS/Linux 上
+    // path.resolve("D:\...") 会变成 "<cwd>/D:\..."，前缀匹配必然失败。
+    // 需要验证的是「绝对路径 pattern 能匹配绝对路径 filePath」这个行为，
+    // 与盘符字面量无关，所以按当前平台取绝对根。
+    const skillsRoot = path.resolve(path.sep, "abs-skills");
+    const pattern = path.join(skillsRoot, "*/SKILL.md");
+    (watcher as any).handlers.set(pattern, { onAdd, onRemove });
     await dispatchAndSettle(
       "add",
-      "D:\\AI\\ai_chat\\backend-ts\\skills\\my-skill\\SKILL.md"
+      path.join(skillsRoot, "my-skill", "SKILL.md")
     );
 
     expect(onAdd).toHaveBeenCalledTimes(1);
@@ -159,10 +169,11 @@ describe("SkillWatcherService.dispatch", () => {
   });
 
   it("绝对路径 pattern + 相对 filePath（chokidar 可能发出相对路径）", async () => {
-    (watcher as any).handlers.set(
-      "D:\\AI\\ai_chat\\backend-ts\\skills\\*/SKILL.md",
-      { onAdd, onRemove }
-    );
+    // dispatch 用 path.resolve 把相对 filePath 补成绝对路径，因此 handler key
+    // 必须用当前 cwd 下的绝对路径才能命中；硬编码 Windows 盘符在其他平台不成立。
+    const skillsRoot = path.resolve("skills");
+    const pattern = path.join(skillsRoot, "*/SKILL.md");
+    (watcher as any).handlers.set(pattern, { onAdd, onRemove });
     await dispatchAndSettle("add", "skills/my-skill/SKILL.md");
 
     expect(onAdd).toHaveBeenCalledTimes(1);
@@ -171,10 +182,9 @@ describe("SkillWatcherService.dispatch", () => {
   });
 
   it("绝对路径 pattern + 相对 unlink 路径", async () => {
-    (watcher as any).handlers.set(
-      "D:\\AI\\ai_chat\\backend-ts\\skills\\*/SKILL.md",
-      { onAdd, onRemove }
-    );
+    const skillsRoot = path.resolve("skills");
+    const pattern = path.join(skillsRoot, "*/SKILL.md");
+    (watcher as any).handlers.set(pattern, { onAdd, onRemove });
     (watcher as any).dispatch("unlink", "skills/My-Skill/SKILL.md");
 
     expect(onRemove).toHaveBeenCalledTimes(1);
