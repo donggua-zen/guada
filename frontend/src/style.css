@@ -351,7 +351,7 @@
 
   /* 布局卡片：满铺卡面 + 左侧方向影（见 .content-card 的注释） */
   --gd-layout-card-gap: 4px; /* 已废弃：卡片不再留缝隙，无消费方，勿新增依赖 */
-  --gd-layout-card-radius: 6px; /* 已废弃：卡片已无圆角，无消费方 */
+  --gd-layout-card-radius: 12px;
   --gd-layout-card-border: var(--gd-color-border);
   /* 内容卡阴影（实测运行中 Qoder getComputedStyle）：朝左的方向影，压在侧栏右缘上 */
   --gd-layout-card-shadow: -4px 0 12px -8px rgba(0, 0, 0, 0.1);
@@ -706,9 +706,9 @@ html {
   background: var(--gd-color-app-backdrop) !important;
 }
 
-/* 内容区卡片：满铺卡面——四边没有外边距、任何平台都没有圆角，右/下直接贴窗口
-   （或视口）边缘，只保留左侧方向影与 1px 左分隔线（左缘紧邻侧栏，需要区分）。
-   圆角已全部取消：贴边的四角本来要被窗口裁切，留圆角只会出现半像素缺口。
+/* 内容区卡片：满铺卡面——四边没有外边距，右/下直接贴窗口（或视口）边缘，
+   只保留左侧上下圆角、左侧方向影与 1px 左分隔线（左缘紧邻侧栏，需要区分）。
+   右侧两角贴窗口边，圆角会被系统裁切成错位，保持直角。
 
    左线用真实 border-left，不再用 ::after 覆盖环：border 属于卡片自身的装饰层，
    永远画在内容**之下**，页面内的弹窗 / iframe / 浮层不会被这条线压到。
@@ -725,13 +725,15 @@ html {
   margin: 0;
   height: 100%;
   border-left: 1px solid var(--gd-layout-card-border);
-  border-radius: 0;
+  /* 只给左侧两角：右侧贴窗口边，圆角只会被系统裁切后留下错位 */
+  border-radius: var(--gd-layout-card-radius) 0 0 var(--gd-layout-card-radius);
   box-shadow: var(--gd-layout-card-shadow);
   transition: box-shadow 0.3s ease;
 }
 
-/* 侧栏收起后卡片左缘即窗口左缘：左线压在窗口边上，一并去掉 */
+/* 侧栏收起后卡片左缘即窗口左缘：左圆角变成两个豁口、左线压在窗口边上，一并去掉 */
 .content-card.sidebar-collapsed {
+  border-radius: 0;
   border-left: none;
   box-shadow: none;
 }
@@ -1286,9 +1288,10 @@ html.mobile.touch .tool-btn::after {
   inset: -8px;
 }
 
-/* 移动端：满铺基础上再去掉左分隔线（左侧没有常驻侧栏，抽屉是浮层，
-   贴边的分隔线只是一条多余竖线） */
+/* 移动端：满铺基础上再去掉左分隔线与左圆角（左侧没有常驻侧栏，抽屉是浮层，
+   贴视口左缘的圆角只会变成两个豁口） */
 html.mobile .content-card {
+  border-radius: 0;
   border-left: none;
 }
 
