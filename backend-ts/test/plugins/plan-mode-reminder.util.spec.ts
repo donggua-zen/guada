@@ -19,15 +19,17 @@ describe("buildPlanModeTurnInjection", () => {
     epoch?: string | null;
     pluginEnabled?: boolean;
     sessionType?: string;
-    /** 本会话实际解析出的工具名；缺省 = 计划工具包、子代理工具都在册 */
+    /** 本会话实际解析出的工具名；缺省 = 计划工具包、子代理工具、停止后台工作的工具都在册 */
     tools?: string[];
     askUser?: boolean;
     subAgentTool?: boolean;
+    workStopTool?: boolean;
   }) {
     const tools = options.tools ?? [
       "submit_plan",
       ...(options.askUser === false ? [] : ["ask_user"]),
       ...(options.subAgentTool === false ? [] : ["subagent_spawn"]),
+      ...(options.workStopTool === false ? [] : ["work_stop"]),
     ];
     return {
       sessionId: "s-plan",
@@ -284,6 +286,44 @@ describe("buildPlanModeTurnInjection", () => {
     const text = textOf(result.persist![0]);
     expect(text).not.toContain("sub-agent");
     expect(text).not.toContain("subagent_spawn");
+  });
+
+  // ── work_stop：只读约束的唯一例外 ──
+  //
+  // 计划态放行 subagent_spawn，就必须放行 work_stop——否则派出去的子代理无法终止。
+  // 提醒里不写这句，模型会按"不得运行 non-readonly 工具"把 work_stop 也排除掉。
+
+  it("work_stop 在册：完整提醒把它声明为只读约束的例外", () => {
+    const result = buildPlanModeTurnInjection(
+      createContext({ planEnabled: true }),
+      1,
+      [],
+    );
+    const text = textOf(result.persist![0]);
+    expect(text).toContain("work_stop");
+    expect(text).toContain("Stopping work you started yourself");
+  });
+
+  it("work_stop 在册 + 子代理在册：例外句同时覆盖子代理与后台命令", () => {
+    const text = textOf(
+      buildPlanModeTurnInjection(
+        createContext({ planEnabled: true, subAgentTool: true }),
+        1,
+        [],
+      ).persist![0],
+    );
+    expect(text).toMatch(/work_stop[\s\S]*sub-agent/);
+  });
+
+  it("work_stop 不在册：全篇不提 work_stop（提示词与工具面一致）", () => {
+    const result = buildPlanModeTurnInjection(
+      createContext({ planEnabled: true, workStopTool: false }),
+      1,
+      [],
+    );
+    const text = textOf(result.persist![0]);
+    expect(text).not.toContain("work_stop");
+    expect(text).not.toContain("Stopping work you started yourself");
   });
 });
 

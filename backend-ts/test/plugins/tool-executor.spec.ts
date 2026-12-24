@@ -15,6 +15,7 @@ import { PromptCollector } from "../../src/modules/plugins/prompt-collector.serv
 import { CommandProviderRegistry } from "../../src/modules/commands/command-provider-registry.service";
 import { NlsService } from "../../src/modules/plugins/i18n/nls.service";
 import { EventBusService } from "../../src/common/events/event-bus.service";
+import { WorkPlugin } from "../../src/modules/work/work.plugin";
 import { z } from "zod";
 
 // ── Mock SettingsStorage ──
@@ -174,6 +175,40 @@ describe("ToolExecutor", () => {
 
       const result = await orchestrator.executeTool("ro_tool", {}, "r1", session, undefined);
       expect(result.isError).toBe(false);
+    });
+
+    /**
+     * 真插件走真注册链路（Toolkit → ToolHandlerDef）的钉子：
+     * 计划态能派子代理，就必须能终止它——否则用户放弃某条调研方向时只能干等。
+     */
+    it("计划态：真实 work_stop 放行并终止子代理工作（能力声明穿到执行门）", async () => {
+      const registry = {
+        kill: jest.fn().mockReturnValue("killed"),
+        get: jest.fn(() => ({
+          address: "sess-sub-1",
+          readModel: "transcript",
+          status: "killed",
+          source: "subagent",
+        })),
+      };
+      await pluginManager.registerPlugin(new WorkPlugin(registry as any));
+
+      const session = createMockSessionContext();
+      const resolved = await pluginManager.resolvePlugins(session);
+      (session.getResolvedPlugins as jest.Mock).mockReturnValue(resolved);
+      (session.getPlanEnabled as jest.Mock).mockReturnValue(true);
+
+      const result = await orchestrator.executeTool(
+        "work_stop",
+        { target: "sess-sub-1" },
+        "r1",
+        session,
+        undefined,
+      );
+
+      expect(result.isError).toBe(false);
+      expect(registry.kill).toHaveBeenCalledWith("sess-sub-1", "s1", undefined);
+      expect(result.content).toContain("requested cancellation");
     });
   });
 

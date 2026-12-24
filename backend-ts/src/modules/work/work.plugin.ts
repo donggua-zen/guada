@@ -241,6 +241,12 @@ export class WorkPlugin extends PluginBase {
         icon: "terminal",
       },
       dangerLevel: "high",
+      // 计划模式逃生舱：计划阶段允许 subagent_spawn（见 sub-agent.plugin.ts），就必须允许收尾，
+      // 否则派出去的子代理在计划态里无法终止（用户放弃调研方向时只能干等）。
+      // 安全边界：kill 只作用于本会话自己登记的工作（WorkRegistry.kill 校验 ownerSessionId），
+      // 而计划态能产生的工作只有 subagent_spawn 与只读沙箱命令——停它不构成对工作区的新写权限。
+      // 只放行"停止"，不放行 work_send：续聊会给子代理派新活，那才是写类能力。
+      allowedInPlanMode: true,
     });
 
     kit.registerTool({

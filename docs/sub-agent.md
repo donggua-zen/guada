@@ -47,7 +47,7 @@ spawn({ parentContext, name, task, agentId?, toolCallId? }, mode = "foreground")
     └─ 6. 启动流 → foreground 返回结果 / background 返回 work 地址（子会话 id）
 ```
 
-**权限不逃逸**：父会话在计划模式时，子会话强制 `sandboxMode = read-only` + `planEnabled = true`；其余情况继承父会话沙箱档位（Windows 上归一为 `workspace-write`）。父会话绑定的远程连接（如 ssh-connection）经 `attachments` 传给子会话复用。
+**权限继承**：子会话**不继承**计划模式（`spawn` 只继承 `thinkingEffort` / `sandboxMode` / `attachments`），计划态下子代理的只读性是**任务约定**（主代理写进任务描述），不是系统强制；沙箱档位继承父会话（Windows 上归一为 `workspace-write`）。理由与取舍见 `docs/计划模式实施方案.md` §8。父会话绑定的远程连接（如 ssh-connection）经 `attachments` 传给子会话复用。
 
 ## 生命周期
 
@@ -105,7 +105,7 @@ interface ParentSessionState {
 | tools / plugins | 父会话合并后的插件集（会话 > 智能体） | ✅ 创建时指定 |
 | mcpServers | 父会话配置 | ✅ |
 | modelId | 智能体模型 > 父会话模型 | ✅ `agentId` |
-| thinkingEffort / sandboxMode / planEnabled | 父会话（计划模式强制只读） | ❌ |
+| thinkingEffort / sandboxMode | 父会话（Windows 归一为 `workspace-write`） | ❌ |
 | workspacePath | 父会话 | ❌ |
 
 ## 关键特性

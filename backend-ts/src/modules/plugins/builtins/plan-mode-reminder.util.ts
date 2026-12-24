@@ -27,6 +27,9 @@ const READ_ONLY_NOTE =
 /** 提问工具名（plugins/builtins/ask-user.plugin.ts） */
 const ASK_USER_TOOL_NAME = "ask_user";
 
+/** 停止后台工作的工具名（modules/work/work.plugin.ts）——计划态唯一的"收尾"类逃生舱 */
+const WORK_STOP_TOOL_NAME = "work_stop";
+
 /** 计划模式插件 id（用于确认插件确实启用，禁用插件也会执行 onLoad） */
 const PLAN_MODE_PLUGIN_ID = "plan-mode";
 
@@ -34,7 +37,7 @@ const PLAN_MODE_PLUGIN_ID = "plan-mode";
  * 提醒文案版本。
  * 内容变更时递增：已落库的旧版本完整提醒会被视为过期，下次运行补一份新版本。
  */
-export const PLAN_MODE_REMINDER_VERSION = 5;
+export const PLAN_MODE_REMINDER_VERSION = 6;
 
 export type PlanModeReminderKind = "full" | "exit";
 
@@ -50,10 +53,12 @@ export interface PlanModeMarker {
  * 两处"工具面二选一"（判据一律取"本会话实际解析出的工具"）：
  * - Phase 1 的探索方式：按"本会话有没有子代理工具"；
  * - Phase 3/4 的提问方式：按"本会话有没有 ask_user 工具"。
+ * 另有 `hasWorkStopTool`：决定是否声明 work_stop 为只读约束的例外（工具不在册就不提）。
  */
 function buildFullReminder(
   hasSubAgentTool: boolean,
   hasAskTool: boolean,
+  hasWorkStopTool: boolean,
 ): string {
   const phase1Goal = hasAskTool
     ? "Goal: Ground yourself in the code and runtime state first, then understand the user's request. When a decision is genuinely the user's to make and you cannot resolve it from the code or sensible defaults, ask with the ask_user tool instead of guessing."
@@ -82,7 +87,18 @@ ${phase1Goal}
     ? "**Important:** Request plan approval only via submit_plan; use ask_user only to clarify requirements or choose between approaches."
     : "**Important:** Request plan approval only via submit_plan.";
 
-  return `Plan mode is active. The user does not want you to execute yet — you MUST NOT make any edits, run any non-readonly tools, or otherwise make any changes to the system. This supersedes any other instructions you have received.
+  // 只读约束的唯一例外：收尾自己派出去的活不是"改系统"。不写这句，模型会把
+  // work_stop 也算进"non-readonly"，从而把子代理/后台只读命令晾在运行态。
+  // 措辞跟随工具面：子代理工具不在册时不提子代理（与 Phase 1 同一口径）。
+  const stopCarveOut = hasWorkStopTool
+    ? `\n\nStopping work you started yourself is not a change to the system: use work_stop to cancel ${
+        hasSubAgentTool
+          ? "a sub-agent you no longer need, or a read-only command that went to the background"
+          : "a read-only command that went to the background"
+      }.`
+    : "";
+
+  return `Plan mode is active. The user does not want you to execute yet — you MUST NOT make any edits, run any non-readonly tools, or otherwise make any changes to the system. This supersedes any other instructions you have received.${stopCarveOut}
 
 ## Plan Workflow
 
@@ -259,6 +275,7 @@ export function buildPlanModeTurnInjection(
 
   const hasAskTool = hasTool(resolved, ASK_USER_TOOL_NAME);
   const hasSubAgentTool = hasTool(resolved, "subagent_spawn");
+  const hasWorkStopTool = hasTool(resolved, WORK_STOP_TOOL_NAME);
 
   // 当前周期已有可见且版本匹配的完整提醒：后续迭代只给稀疏版
   if (
@@ -283,7 +300,7 @@ export function buildPlanModeTurnInjection(
     persist: [
       persistedReminderMessage(
         sessionContext,
-        buildFullReminder(hasSubAgentTool, hasAskTool),
+        buildFullReminder(hasSubAgentTool, hasAskTool, hasWorkStopTool),
         "full",
         epoch,
       ),

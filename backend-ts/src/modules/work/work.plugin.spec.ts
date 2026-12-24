@@ -146,3 +146,45 @@ describe("WorkPlugin work_send 回执", () => {
     expect(registry.kill).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * 计划模式能力声明。
+ *
+ * 计划态放行 `subagent_spawn`，就必须放行 `work_stop`——否则派出去的子代理无法终止。
+ * `work_send` 保持拒绝：续聊等于给子代理派新活，那才是写类能力。
+ */
+describe("WorkPlugin 计划模式能力声明", () => {
+  const ctx = { session: { sessionId: "owner-1" } } as any;
+
+  it("work_stop 带 allowedInPlanMode 逃生舱；work_send 不带", async () => {
+    const tools = await loadTools({});
+
+    expect(tools.work_stop.allowedInPlanMode).toBe(true);
+    expect(tools.work_send.allowedInPlanMode).toBeUndefined();
+  });
+
+  it("work_stop 终止子代理工作：按 owner 会话转交 registry.kill", async () => {
+    const registry = {
+      kill: jest.fn().mockReturnValue("killed"),
+      get: () => ({
+        address: "sess-sub-1",
+        readModel: "transcript",
+        status: "killed",
+        source: "subagent",
+      }),
+    };
+    const tools = await loadTools(registry);
+
+    const content = await tools.work_stop.execute(
+      { target: "sess-sub-1", reason: "no longer needed" },
+      ctx,
+    );
+
+    expect(registry.kill).toHaveBeenCalledWith(
+      "sess-sub-1",
+      "owner-1",
+      "no longer needed",
+    );
+    expect(content).toContain("requested cancellation of work sess-sub-1");
+  });
+});
