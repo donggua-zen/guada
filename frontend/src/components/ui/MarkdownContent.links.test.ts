@@ -105,6 +105,36 @@ describe.each(['component', 'html'] as const)('聊天文件链接（%s）', mode
     expect(useTabStore().tabs).toHaveLength(0)
   })
 
+  it('辅助对话中的相对文件链接打开当前主会话工作区预览', async () => {
+    const tabs = useTabStore()
+    tabs.openSideChatTab('side-1', 's1')
+    expect(await click(message, mode, 'side-1')).toBe(true)
+    expect(layout.workspaceVisible).toBe(true)
+    expect(tabs.activeTabKey).toBe(`file:${video}`)
+    expect(tabs.tabs.find(tab => tab.key === `file:${video}`)).toMatchObject({
+      name: video,
+      path: video,
+      isPreview: true,
+      outsideWorkspace: false,
+    })
+  })
+
+  it('其它主会话的辅助对话标签链接仍被拒绝', async () => {
+    const tabs = useTabStore()
+    tabs.openSideChatTab('side-1', 'other')
+    expect(await click(message, mode, 'side-1')).toBe(true)
+    expect(layout.workspaceVisible).toBe(false)
+    expect(tabs.tabs.some(tab => tab.type === 'file')).toBe(false)
+  })
+
+  it('子代理标签中的相对文件链接打开当前主会话工作区预览', async () => {
+    const tabs = useTabStore()
+    tabs.tabs.push({ type: 'subagent', key: 'subagent:sub-1', name: '子代理' })
+    expect(await click(message, mode, 'sub-1')).toBe(true)
+    expect(layout.workspaceVisible).toBe(true)
+    expect(tabs.activeTabKey).toBe(`file:${video}`)
+  })
+
   it('读取子节点点击，解码后按文件树路径复用标签', async () => {
     const tabs = useTabStore()
     const path = '视频/测试 #1.mp4'

@@ -137,6 +137,24 @@ async function revealWorkspaceAndOpen(tabInput: {
 }
 
 /**
+ * 来源会话是否允许使用当前主会话的工作区预览。
+ *
+ * 辅助对话（side_chat）与子代理（subagent）是主会话下的子会话，工作目录继承自主会话，
+ * 但它们的消息会话 id 与 sessionStore.activeSessionId（主会话）不同。
+ * 仅放行仍挂在当前主会话侧边栏标签上的子会话；其它来源会话仍视为过期链接拒绝。
+ */
+function isPreviewSourceAllowed(sourceSessionId: string, activeSessionId: string): boolean {
+    if (!sourceSessionId || sourceSessionId === activeSessionId) return true
+    return useTabStore().tabs.some(
+        (tab) =>
+            (tab.type === 'sidechat'
+                && tab.key === `sidechat:${sourceSessionId}`
+                && tab.parentSessionId === activeSessionId)
+            || (tab.type === 'subagent' && tab.key === `subagent:${sourceSessionId}`),
+    )
+}
+
+/**
  * 预览工作区文件（打开文件预览标签）
  *
  * 直接通过 tabStore 操作：添加标签 + 选中 + 进入预览模式。
@@ -150,11 +168,12 @@ async function revealWorkspaceAndOpen(tabInput: {
 export async function previewFile(filePath: string, sourceSessionId?: string): Promise<void> {
     const sessionStore = useSessionStore()
     // 聊天链接按需加载本模块，加载期间已切换会话时不能拿新工作目录解析旧链接。
-    if (!sessionStore.activeSessionId || (sourceSessionId && sourceSessionId !== sessionStore.activeSessionId)) return
+    const activeSessionId = sessionStore.activeSessionId
+    if (!activeSessionId || (sourceSessionId && !isPreviewSourceAllowed(sourceSessionId, activeSessionId))) return
 
     let targetPath = filePath
     if (isAbsoluteLocalPath(filePath)) {
-        const workspaceDir = await useWorkspaceTreeStore().ensureWorkspacePath(sessionStore.activeSessionId)
+        const workspaceDir = await useWorkspaceTreeStore().ensureWorkspacePath(activeSessionId)
         const relativePath = workspaceDir ? toWorkspaceRelative(filePath, workspaceDir) : null
         // "" / null：指向工作区根目录本身、工作区外，或工作目录不可知，都无法作为文件标签预览
         if (!relativePath) {
