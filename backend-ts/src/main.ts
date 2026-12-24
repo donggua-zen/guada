@@ -12,9 +12,16 @@ import { createCsrfMiddleware } from "./common/middleware/csrf.middleware";
 import { allowedOriginsFromEnv } from "./common/utils/origin.util";
 import { SESSION_COOKIE_NAME } from "./modules/auth/session-cookie.service";
 import { resolveSessionsBasePath } from "./common/utils/session-path.util";
+import { stripElectronRunAsNodeEnv } from "./common/utils/electron-env.util";
 import * as express from "express";
 import * as path from "path";
 import * as fs from "fs";
+
+// 打包态后端由 Electron 以 ELECTRON_RUN_AS_NODE=1 启动（见 electron/main.ts 生产分支）。
+// 该变量只在 Electron 启动瞬间决定运行模式，对已进入 Node 模式的当前进程无用，但会被所有
+// 子进程继承（run_command / 终端 / MCP / git 等），使其中任何 Electron 可执行文件退化成
+// 纯 Node。这里在入口尽早剔除，只影响下游；当前进程仍是 Electron 内置 Node。
+stripElectronRunAsNodeEnv();
 
 // 日志目录基于 __dirname 解析（backend-ts/logs），不依赖 cwd：全局异常处理器
 // 在 bootstrap 的 chdir 之前注册，必须现在就能拿到日志目录

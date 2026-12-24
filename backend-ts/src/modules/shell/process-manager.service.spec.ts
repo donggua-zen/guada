@@ -556,3 +556,26 @@ describe("ProcessManagerService 句柄释放", () => {
     expect(stdin.destroyed).toBe(true);
   });
 });
+
+describe("ProcessManagerService 子进程环境", () => {
+  it("buildChildEnv 剔除继承的 ELECTRON_RUN_AS_NODE", () => {
+    const saved = process.env.ELECTRON_RUN_AS_NODE;
+    process.env.ELECTRON_RUN_AS_NODE = "1";
+    try {
+      const service = new ProcessManagerService(
+        {} as unknown as ChatRunnerService,
+        new EventEmitter2(),
+      );
+      const env = (service as any).buildChildEnv({
+        CUSTOM_FLAG: "1",
+      }) as NodeJS.ProcessEnv;
+
+      expect(env).not.toHaveProperty("ELECTRON_RUN_AS_NODE");
+      expect(env.CUSTOM_FLAG).toBe("1");
+      expect(env.PYTHONUNBUFFERED).toBe("1");
+    } finally {
+      if (saved === undefined) delete process.env.ELECTRON_RUN_AS_NODE;
+      else process.env.ELECTRON_RUN_AS_NODE = saved;
+    }
+  });
+});

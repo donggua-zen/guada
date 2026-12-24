@@ -27,6 +27,7 @@ import {
   applyNodeShim,
   type NodeShimKind,
 } from "../../common/utils/node-shim.util";
+import { stripElectronRunAsNodeEnv } from "../../common/utils/electron-env.util";
 import { OutputTailer } from "./output-tailer";
 import {
   closeNativeHandle,
@@ -2214,7 +2215,8 @@ export class ProcessManagerService
   }
 
   /**
-   * 命令子进程的环境：继承进程 env，并把内置 Node 的 shim 追加到 PATH 末尾
+   * 命令子进程的环境：继承进程 env（先剔除 ELECTRON_RUN_AS_NODE，避免命令里的 Electron
+   * 退化成 Node，见 electron-env.util.ts），并把内置 Node 的 shim 追加到 PATH 末尾
    * （没装 Node 的机器上让命令里的 `node` 回落到 app 内置的 Electron Node，见 node-shim.util.ts）。
    *
    * Git Bash 要 posix shim：bash 只按精确文件名查找，不会命中 node.cmd；
@@ -2225,10 +2227,12 @@ export class ProcessManagerService
       this.shellInfo.kind === "powershell" || this.shellInfo.kind === "cmd"
         ? "win"
         : "posix";
-    return applyNodeShim(
-      { ...process.env, PYTHONUNBUFFERED: "1", ...extra },
-      kind,
-    );
+    const env = stripElectronRunAsNodeEnv({
+      ...process.env,
+      PYTHONUNBUFFERED: "1",
+      ...extra,
+    });
+    return applyNodeShim(env, kind);
   }
 
   /**

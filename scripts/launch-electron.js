@@ -57,9 +57,15 @@ if (
   );
 }
 
+// 与 run-electron.cjs 同样剔除 ELECTRON_RUN_AS_NODE：Electron 按「变量是否存在」判断运行
+// 模式，空串也会退化成纯 Node。若从 GuaDa 的 AI shell / 集成终端（继承了该变量）启动
+// dev Electron，没有这一步会拿不到 app/BrowserWindow。
+const env = { ...process.env };
+delete env.ELECTRON_RUN_AS_NODE;
+
 const child = spawn(electronBinary, [...extra, ...args], {
   stdio: "inherit",
-  env: { ...process.env },
+  env,
 });
 
 child.on("exit", (code, signal) => {

@@ -13,6 +13,7 @@ import { PtyHandle } from "./types";
 import { ensureSpawnHelperExecutable, PtyHelperError } from "./pty-helper";
 import { envValue, resolveWindowsShell } from "../shell/windows-shell-detect";
 import { SettingsStorage } from "../../common/utils/settings-storage.util";
+import { stripElectronRunAsNodeEnv } from "../../common/utils/electron-env.util";
 import {
   SG_SYSTEM,
   SK_SYS_SHELL_BACKEND,
@@ -262,7 +263,11 @@ export class TerminalService
         cols,
         rows,
         cwd,
-        env: { ...process.env, TERM: "xterm-256color", ...shell.env },
+        env: stripElectronRunAsNodeEnv({
+          ...process.env,
+          TERM: "xterm-256color",
+          ...shell.env,
+        }),
         useConpty: true,
       });
     } catch (e: any) {

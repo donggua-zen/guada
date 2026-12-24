@@ -142,6 +142,19 @@ describe("TerminalService", () => {
       expect(opts).toMatchObject({ name: "xterm-256color", cols: 120, rows: 30, cwd: "D:/proj", useConpty: true });
       expect(opts.env.TERM).toBe("xterm-256color");
     });
+
+    it("不把继承的 ELECTRON_RUN_AS_NODE 透传给 PTY", () => {
+      const saved = process.env.ELECTRON_RUN_AS_NODE;
+      process.env.ELECTRON_RUN_AS_NODE = "1";
+      try {
+        service.createUiTerminal("s1", "D:/ws");
+      } finally {
+        if (saved === undefined) delete process.env.ELECTRON_RUN_AS_NODE;
+        else process.env.ELECTRON_RUN_AS_NODE = saved;
+      }
+
+      expect(service.spawns[0].opts.env).not.toHaveProperty("ELECTRON_RUN_AS_NODE");
+    });
   });
 
   describe("createAgentTerminal", () => {
