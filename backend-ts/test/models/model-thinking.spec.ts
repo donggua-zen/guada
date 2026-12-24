@@ -365,6 +365,25 @@ describe('ModelService：thinking 载荷与白名单 patch', () => {
     );
   });
 
+  it('addModel 未命中 Kimi 预设时走默认 1M 配置（不再兜底 128K）', async () => {
+    const { store, service } = buildService();
+    await service.addModel({
+      providerId: 'p1',
+      modelName: 'kimi-k2.5',
+      config: {},
+    });
+    expect(store.addModel).toHaveBeenCalledWith(
+      'p1',
+      expect.objectContaining({
+        modelName: 'kimi-k2.5',
+        config: expect.objectContaining({
+          contextWindow: 1000000,
+          features: ['tools'],
+        }),
+      }),
+    );
+  });
+
   it('addModel 未命中 preset 时默认 1M 上下文并启用 tools', async () => {
     const { store, service } = buildService();
     await service.addModel({

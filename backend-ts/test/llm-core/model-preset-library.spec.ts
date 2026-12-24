@@ -99,7 +99,6 @@ describe('预设库：顺序（具体模式必须先于 catch-all）', () => {
     // Step 5 Preview 有专属预设（1M / 输出 1M / reasoning_effort 三档）
     ['step-5-preview', 'step-5'],
     ['stepfun/step-5-preview', 'step-5'],
-    ['kimi-k2.5', 'kimi-general'],
     ['glm-5', 'glm-5'],
     ['qwen3.5-397b-a17b', 'qwen-general'],
     ['text-embedding-3-small', 'embedding-openai-small'],
@@ -153,6 +152,8 @@ describe('预设库：顺序（具体模式必须先于 catch-all）', () => {
     ['qwen3.8-max', 'qwen3.8'],
     ['qwen3.7-plus', 'qwen3.7'],
     ['kimi-k3.1-pro', 'kimi-k3.1'],
+    ['kimi-k3.2-flash', 'kimi-k3.2-flash'],
+    ['k3.2-flash', 'kimi-k3.2-flash'],
     ['kimi-k2.7', 'kimi-k2.7'],
     ['minimax-m3.1-flash', 'minimax-m3.1'],
     ['mimo-v2.6-pro', 'mimo-v2.6'],
@@ -235,6 +236,29 @@ describe('预设库：档位与兜底的边界', () => {
     expect(
       resolveThinkingEfforts({ modelName: unknown }, undefined),
     ).toEqual(GENERIC_EFFORT_MENU);
+  });
+
+  it('Kimi 不再提供兜底预设：未匹配型号返回 null，由默认 1M 配置接管', () => {
+    expect(findModelPreset('kimi-k2.5')).toBeNull();
+    expect(findModelPreset('kimi-future-128k')).toBeNull();
+    expect(findModelPreset('moonshot-v1-8k')).toBeNull();
+  });
+
+  it('Kimi K3.2 Flash 为 1M 多模态并支持五档思考', () => {
+    const p = findModelPreset('kimi-k3.2-flash')!;
+    expect(p.supportsThinking).toBe(true);
+    expect(p.thinkingEfforts).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ]);
+    const s = specOf('kimi-k3.2-flash')!;
+    expect(s.ctx).toBe(1000000);
+    expect(s.max).toBe(131000);
+    expect(s.input).toBe('text+image+video+pdf');
+    expect(s.tools).toBe(true);
   });
 
   it('grok-4.5 声明低/中/高三档（官方无 off）', () => {

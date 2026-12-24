@@ -177,3 +177,28 @@ models:
         - tools
       contextWindow: 1048576
       maxOutputTokens: 131072
+  - modelName: kimi-k3.2-flash
+    modelType: text
+    supportsThinking: true
+    thinkingEfforts:
+      - low
+      - medium
+      - high
+      - xhigh
+      - max
+    compat:
+      thinkingFormat: openai
+      supportsReasoningEffort: true
+      requiresReasoningContentOnAssistantMessages: true
+    config:
+      inputCapabilities:
+        - text
+        - image
+        - video
+        - pdf
+      outputCapabilities:
+        - text
+      features:
+        - tools
+      contextWindow: 1048576
+      maxOutputTokens: 131072

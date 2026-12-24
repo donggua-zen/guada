@@ -945,10 +945,28 @@ export const MODEL_PRESETS: ModelPreset[] = [
 
   // ════════════════════════════════════════════════════════
   //  Kimi (Moonshot AI)
-  //  K3 (2026-07) 当前旗舰, 2.8T MoE, 1M context, 始终推理不可调节
+  //  K3.2 Flash (2026-12) 首个 Flash 模型：1M / 1M 上下文 / 始终推理
+  //  K3.1 Pro / K3 (2026-07) 当前旗舰, 2.8T MoE, 1M context, 始终推理不可调节
   //  K2.7-Code (2026-06) 编码专用, 强制思考模式不可调节
   //  K2 系列已于 2026-05 退役
   // ════════════════════════════════════════════════════════
+  {
+    id: 'kimi-k3.2-flash',
+    label: 'Kimi K3.2 Flash',
+    patterns: [/kimi.*k3\.2.*flash/, /^k3\.2.*flash/],
+    modeType: 'text',
+    config: mergeConfig(
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.WithTools, C1M, Out131K,
+    ),
+    supportsThinking: true,
+    thinkingEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    compat: {
+      thinkingFormat: 'openai',
+      supportsReasoningEffort: true,
+      requiresReasoningContentOnAssistantMessages: true,
+    },
+  },
   {
     id: 'kimi-k3.1',
     label: 'Kimi K3.1',
@@ -1055,19 +1073,6 @@ export const MODEL_PRESETS: ModelPreset[] = [
     ),
     supportsThinking: true,
     thinkingEfforts: ['low', 'medium', 'high', 'xhigh'],
-  },
-  {
-    id: 'kimi-general',
-    label: 'Kimi (other)',
-    patterns: [/kimi/, /moonshot/],
-    modeType: 'text',
-    config: mergeConfig(
-      ConfigFragments.TextOnly, ConfigFragments.TextOutput,
-      ConfigFragments.WithTools,
-      ConfigFragments.ContextWindow._128K, Out8K,
-    ),
-    supportsThinking: true,
-    thinkingEfforts: ['none', 'low', 'medium', 'high'],
   },
 
   // ════════════════════════════════════════════════════════

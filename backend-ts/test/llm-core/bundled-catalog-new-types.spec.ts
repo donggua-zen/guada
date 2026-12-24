@@ -76,4 +76,28 @@ describe('bundled 目录：新增供应商与关键型号', () => {
       models.find((m) => m.modelName === 'gemma-4-31b-it')?.thinkingEfforts,
     ).toEqual(['minimal', 'high']);
   });
+
+  it('Moonshot 目录包含 Kimi K3.2 Flash（1M / 五档思考 / 视频输入）', () => {
+    const model = catalog
+      .getCatalogModels('moonshot')
+      .find((m) => m.modelName === 'kimi-k3.2-flash');
+    expect(model).toBeDefined();
+    expect(model?.supportsThinking).toBe(true);
+    expect(model?.thinkingEfforts).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ]);
+    expect(model?.config?.contextWindow).toBe(1048576);
+    expect(model?.config?.maxOutputTokens).toBe(131072);
+    expect(model?.config?.inputCapabilities).toEqual([
+      'text',
+      'image',
+      'video',
+      'pdf',
+    ]);
+    expect(model?.compat?.supportsReasoningEffort).toBe(true);
+  });
 });
