@@ -13,15 +13,22 @@
         :key="askCtx.requestId"
         class="ask-card w-full bg-(--gd-color-surface) border border-(--gd-color-surface-border) rounded-(--gd-size-dialog-rounded-radius) px-4 py-3 shadow-sm"
         @keydown="onOptionsKeydown">
-        <!-- 头部：kind 分支标题 + 卡片标题 + 右端分页器 -->
-        <div class="flex items-center gap-2">
+        <!-- 头部：kind 分支标题 + 卡片标题 + 工具名 + 右端分页器（全部一行，省垂直空间；
+             工具名原先单占一行，现并进同行，超长时截断并悬停看全称。
+             计划审批不显示工具名——标题已说明来意，submit_plan 对用户是噪音） -->
+        <div class="flex shrink-0 min-w-0 items-center gap-2">
           <span
-            class="inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium"
+            class="shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium"
             :class="kindBadgeClass">
             {{ kindTitle }}
           </span>
           <span v-if="askCtx.title" class="min-w-0 truncate text-sm font-medium text-(--gd-color-text)">
             {{ askCtx.title }}
+          </span>
+          <span v-if="askCtx.toolName && !isPlanApproval"
+            class="shrink-0 max-w-40 truncate rounded px-1.5 py-0.5 bg-orange-100 dark:bg-orange-900/40 text-orange-700 dark:text-orange-300 text-xs font-mono"
+            :title="askCtx.toolName">
+            {{ askCtx.toolName }}
           </span>
           <span class="flex-1"></span>
           <!-- 并发待答计数：同会话还有多少个在排队（后端无超时，漏答会卡住回合） -->
@@ -46,29 +53,20 @@
           </span>
         </div>
 
-        <!-- 工具行：其它询问/审批保留工具名便于辨认；计划审批不显示
-             （标题已说明来意，submit_plan 对用户是噪音） -->
-        <div v-if="askCtx.toolName && !isPlanApproval"
-          class="mt-1.5 flex flex-wrap items-center gap-1.5">
-          <span class="rounded px-1.5 py-0.5 bg-orange-100 dark:bg-orange-900/40 text-orange-700 dark:text-orange-300 text-xs font-mono">
-            {{ askCtx.toolName }}
-          </span>
-        </div>
-
         <!-- 当前问题 -->
-        <div v-if="question" class="mt-2">
-          <div class="text-sm text-(--gd-color-text)">{{ question.question }}</div>
+        <div v-if="question" class="mt-2 flex min-h-0 flex-1 flex-col">
+          <div class="shrink-0 text-sm text-(--gd-color-text)">{{ question.question }}</div>
           <!-- 计划审批（submit_plan）的 detail 是计划全文，刻意不在弹窗内渲染：
                计划本体在流内计划卡（随消息滚动），完整文档从那里打开工作区计划面板；
                此处仅按 isPlanApproval 门控，避免全文落进下方纯文本分支铺开 -->
           <div v-if="question.detail && !isPlanApproval"
-            class="mt-1 text-xs text-gray-500 dark:text-gray-400 whitespace-pre-wrap break-all">
+            class="ask-detail mt-1 text-xs text-gray-500 dark:text-gray-400 whitespace-pre-wrap break-all">
             {{ question.detail }}
           </div>
 
           <!-- 选项 + 常驻自定义输入行：单击/上下键 = 移动选取（移动即选），
                双击/回车/「提交」= 提交；键盘处理挂在整卡上（见 onOptionsKeydown） -->
-          <div ref="optionsEl" class="mt-2 flex flex-col gap-1.5">
+          <div ref="optionsEl" class="mt-2 shrink-0 flex flex-col gap-1.5">
             <button v-for="(opt, i) in question.options" :key="opt.label"
               class="ask-option"
               :class="{ 'ask-option-active': isSelected(opt.label) }"
@@ -101,7 +99,7 @@
           </div>
 
           <!-- 页脚：键盘提示 + 忽略/主操作（常驻显示；未作答时主按钮禁用，翻页仍走右上箭头） -->
-          <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <div class="mt-2 shrink-0 flex flex-wrap items-center justify-between gap-2">
             <span class="ask-hint">{{ t('chat.ask.keyboardHint') }}</span>
             <div class="flex items-center gap-2">
               <GdButton size="small" :disabled="busy" v-tooltip="t('chat.ask.ignoreTip')" @click="ignoreAsk">
@@ -524,10 +522,27 @@ async function submit() {
   z-index: 2;
 }
 
-/* 卡片限高 + 内部滚动（max-h-[min(72dvh,42rem)]）：
-   弹窗顶替输入区位置，绝不超过视口——问题多/选项长时在卡内滚动，而不是把消息区挤没 */
+/* 卡片限高：外壳固定（头部/问题/选项/页脚常驻），只有详情区内部滚动——
+   2026-12-24 用户反馈：整卡滚动会把选项与「忽略/提交」顶出可视区（长命令审批卡尤甚）。
+   弹性收缩优先压详情区（min-height 兜底 2.5rem），极端小窗口仍放不下才退回整卡滚动。 */
 .ask-card {
-  max-height: min(60vh, 32rem);
+  display: flex;
+  flex-direction: column;
+  max-height: min(70dvh, 40rem);
   overflow-y: auto;
+}
+
+/* 详情区（命令原文 / 补充理由）：限高 + 内部滚动，不再靠整卡滚动。
+   overscroll-behavior: contain 防止滚到头把滚动传给消息区；
+   极浅底 + 圆角让可滚动边界可见。不给 tabindex：上下键已被整卡选取逻辑占用。 */
+.ask-detail {
+  flex: 1 1 auto;
+  min-height: 2.5rem;
+  max-height: min(30vh, 12rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.375rem;
+  background: var(--gd-color-surface-subtle);
 }
 </style>

@@ -170,6 +170,14 @@ interface AskRequest {
 > 全局 `* { outline: none !important }` 仍禁原生焦点环，此处刻意不再自绘（多选为未启用能力，
 > 将来启用需另配不与选中撞色的光标指示）。
 
+> **布局修订 2026-12-24（用户评审驱动：审批弹窗 UI 优化）**：
+> - **头部并成一行**：工具名 chip（`run_command`）从独立的第二行挪进头部行（kind 徽标 + 标题 + 工具名 + 排队计数/分页器），
+>   超长工具名截断（`max-w-40 truncate` + `title` 悬停全称）；计划审批卡仍不显示工具名。
+> - **卡片整体滚动 → 详情区独立滚动**：`.ask-card` 改纵向弹性容器（`max-height: min(70dvh, 40rem)`），
+>   头部 / 问题 / 选项 / 页脚各自 `shrink-0`，只有 `question.detail`（`.ask-detail`，`max-height: min(30vh, 12rem)`）
+>   内部滚动（`overscroll-behavior: contain`）。长命令不再把选项与「忽略/提交」顶出可视区；
+>   窗口极矮时优先压缩详情区（下限 2.5rem），仍放不下才退回整卡滚动兜底。
+
 ## 六、验证(2026-08-29)
 
 - 后端 `tsc --noEmit` 0 错;全量测试除 5 个已知存量/环境失败外全绿
