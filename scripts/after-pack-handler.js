@@ -187,18 +187,21 @@ function signMacApp(context) {
       throw new Error('临时钥匙串里没有可用的签名身份');
     }
 
-    sh(['codesign', '--force', '--deep', '--sign', sha1, appPath]);
-    sh(['codesign', '--verify', '--deep', '--strict', appPath]);
-    // Self-signed ad-hoc style signing does not carry the AX / Screen Recording
-    // TCC attributions by itself; the sidecar binary must also be signed so the
-    // host app bundle passes codesign --verify --deep (a foreign unsigned
-    // Mach-O inside Resources fails strict verification).
+    // 先签 sidecar，再签宿主 app —— 顺序不能反。
+    // 宿主用 --deep 签名时会把 Resources 里每个文件的内容哈希写进
+    // _CodeSignature/CodeResources；此后若再用 --force 重签 sidecar，
+    // sidecar 二进制内容就变了，宿主记录的哈希立刻失效，
+    // codesign --verify 报 "file modified: .../computer-sidecar/...",
+    // 表现为应用每次启动都重新弹钥匙串授权（签名身份无法确认）。
+    // sidecar 必须先签好，--deep 才能把它当前的哈希封进宿主签名。
     const sidecarDir = path.join(appPath, 'Contents', 'Resources', 'computer-sidecar');
     if (fs.existsSync(sidecarDir)) {
       for (const name of fs.readdirSync(sidecarDir)) {
         sh(['codesign', '--force', '--sign', sha1, path.join(sidecarDir, name)]);
       }
     }
+    sh(['codesign', '--force', '--deep', '--sign', sha1, appPath]);
+    sh(['codesign', '--verify', '--deep', '--strict', appPath]);
     const authority = execSync(`codesign -dv --verbose=2 "${appPath}" 2>&1 || true`).toString();
     const name = (authority.match(/Authority=(.+)/) || [])[1] || sha1;
     console.log(`[sign] ✓ 已签名并通过严格校验（Authority=${name.trim()}）`);
