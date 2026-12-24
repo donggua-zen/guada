@@ -1,5 +1,5 @@
 import type { ApiContext } from "./api-context";
-import type { Model, ModelPreset, ModelProvider, ProviderProtocol, ProviderTemplate, ThinkingCompatConfig } from "@/types/api";
+import type { Model, ModelPreset, ModelProvider, ProviderProtocol, ProviderTemplate, RequestCompressionSetting, ThinkingCompatConfig } from "@/types/api";
 import type { PaginatedResponse } from "@/types/common";
 
 /** 模型 config 块（与后端 addModel 的 config 白名单同构） */
@@ -59,8 +59,8 @@ export interface CreateProviderPayload {
     avatarUrl?: string
     attributes?: { headers?: Record<string, string> }
     compat?: ThinkingCompatConfig
-    /** 请求体压缩（true=大 JSON 请求体 gzip 上传；缺省=继承类型卡默认） */
-    requestCompression?: boolean
+    /** 请求体压缩协议（'gzip' | 'zstd'；false=关闭；缺省=继承类型卡默认） */
+    requestCompression?: RequestCompressionSetting
 }
 
 /** updateProvider 请求体（镜像后端 updateProvider 白名单） */
@@ -73,8 +73,8 @@ export interface UpdateProviderPayload {
     attributes?: { headers?: Record<string, string> }
     /** null = 清除实例级 compat 覆盖、回退类型卡声明 */
     compat?: ThinkingCompatConfig | null
-    /** true/false = 写入实例级覆盖；null = 清除覆盖、回退类型卡默认 */
-    requestCompression?: boolean | null
+    /** 协议值/false = 写入实例级覆盖；null = 清除覆盖、回退类型卡默认 */
+    requestCompression?: RequestCompressionSetting | null
 }
 
 /** testProviderConnection 请求体（后端直接解构 apiUrl/apiKey/attributes/protocol） */
@@ -83,6 +83,7 @@ export interface TestProviderConnectionPayload {
     apiKey?: string
     protocol?: string
     attributes?: { headers?: Record<string, string> }
+    requestCompression?: RequestCompressionSetting
 }
 
 export interface ModelApi {

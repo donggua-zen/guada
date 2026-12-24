@@ -44,7 +44,10 @@ import { mediaKindOfAttachment } from "../utils/model-capabilities.util";
 import { StreamBlockTracker } from "../utils/block-lifecycle.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { insecureFetch } from "../utils/tls.util";
-import { withRequestBodyCompression } from "../utils/compression.util";
+import {
+  parseRequestCompressionSetting,
+  withRequestBodyCompression,
+} from "../utils/compression.util";
 import { buildOutboundHeaders, buildSessionHeaders } from "../../../common/http/outbound-user-agent";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
 import { composeThinkingFields } from "../thinking/thinking-format-compose";
@@ -148,8 +151,9 @@ export class OpenAIAdapter implements IProtocolAdapter {
     clientOptions.defaultHeaders = buildOutboundHeaders(config.headers);
 
     // 请求体压缩（通用传输能力，按供应商配置启用：实例 > 类型卡）
-    clientOptions.fetch = config.requestCompression
-      ? withRequestBodyCompression(insecureFetch)
+    const compression = parseRequestCompressionSetting(config.requestCompression);
+    clientOptions.fetch = compression
+      ? withRequestBodyCompression(insecureFetch, compression)
       : insecureFetch;
 
     return new BodyPreservingOpenAI(clientOptions);

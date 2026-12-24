@@ -10,6 +10,7 @@ import {
 } from "@nestjs/common";
 import { Public } from "../auth/public.decorator";
 import { ModelService } from "./model.service";
+import { parseRequestCompressionSetting } from "../llm-core/utils/compression.util";
 
 @Controller()
 export class ModelsController {
@@ -108,7 +109,7 @@ export class ModelsController {
       body.avatarUrl || body.avatar_url,
       body.attributes,
       body.compat,
-      typeof body.requestCompression === "boolean" ? body.requestCompression : undefined,
+      parseRequestCompressionSetting(body.requestCompression),
     );
   }
 

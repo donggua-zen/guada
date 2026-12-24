@@ -130,10 +130,10 @@ export interface ModelProvider {
     attributes?: { headers?: Record<string, string> }
     /** 实例级 wire 兼容开关覆盖（缺省 = 继承类型卡） */
     compat?: ThinkingCompatConfig
-    /** 请求体压缩生效值（实例 > 类型卡 > 关闭） */
-    requestCompression?: boolean
+    /** 请求体压缩协议生效值（实例 > 类型卡 > 关闭） */
+    requestCompression?: RequestCompressionSetting
     /** 实例级 requestCompression 原始声明（null/undefined = 继承类型卡） */
-    requestCompressionOverride?: boolean
+    requestCompressionOverride?: RequestCompressionSetting
     /** 类型来源是否仍可用（插件包禁用/卸载后为 false；custom 恒为 true） */
     typeAvailable?: boolean
     typeSource?: 'builtin' | 'plugin'
@@ -145,6 +145,10 @@ export interface ModelProvider {
     updatedAt?: string
     models?: Model[]
 }
+
+/** 请求体压缩协议（'gzip' | 'zstd'）；false = 关闭 */
+export type RequestCompressionEncoding = 'gzip' | 'zstd'
+export type RequestCompressionSetting = RequestCompressionEncoding | false
 
 /**
  * 供应商模板
@@ -158,8 +162,8 @@ export interface ProviderTemplate {
     description?: string
     /** 类型卡附加属性（当前仅 headers） */
     attributes?: { headers?: Record<string, string> }
-    /** 类型卡默认的请求体压缩（创建实例时预选开关） */
-    requestCompression?: boolean
+    /** 类型卡默认的请求体压缩协议（创建实例时预选下拉） */
+    requestCompression?: RequestCompressionSetting
     /** 是否允许同类型建多个实例（缺省 true；false = 添加后模板卡标记「已添加」） */
     multiInstance?: boolean
     /** 该类型不依赖 API Key，创建/编辑时允许留空 */

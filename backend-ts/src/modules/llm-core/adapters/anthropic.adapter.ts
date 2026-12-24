@@ -38,7 +38,10 @@ import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { ProviderConfig, ConnectionTestResult, RemoteModel } from "../types/provider.types";
 import { insecureFetch } from "../utils/tls.util";
 import { extractReasoningTokens } from "../utils/usage.util";
-import { withRequestBodyCompression } from "../utils/compression.util";
+import {
+  parseRequestCompressionSetting,
+  withRequestBodyCompression,
+} from "../utils/compression.util";
 import { buildOutboundHeaders, buildSessionHeaders } from "../../../common/http/outbound-user-agent";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
 import { ModelCapabilityService } from "../model-capability.service";
@@ -391,14 +394,15 @@ export class AnthropicAdapter implements IProtocolAdapter {
    * 创建 Anthropic SDK 客户端（抽方法便于测试注入/覆写）。
    */
   protected createClient(providerConfig: any) {
+    const compression = parseRequestCompressionSetting(providerConfig.requestCompression);
     return new Anthropic({
       apiKey: providerConfig.apiKey || process.env.ANTHROPIC_API_KEY,
       baseURL: providerConfig.apiUrl || undefined,
       // 默认带 GuaDa 标识 UA；自定义头优先（SDK 在自身 UA 之后展开 defaultHeaders）
       defaultHeaders: buildOutboundHeaders(providerConfig.headers),
       // 请求体压缩（通用传输能力，按供应商配置启用：实例 > 类型卡）
-      fetch: providerConfig.requestCompression
-        ? withRequestBodyCompression(insecureFetch)
+      fetch: compression
+        ? withRequestBodyCompression(insecureFetch, compression)
         : insecureFetch,
       maxRetries: 0, // 禁用 SDK 内置重试，由 AgentEngine 统一处理重试
     });

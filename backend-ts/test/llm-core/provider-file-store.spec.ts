@@ -103,6 +103,47 @@ describe('ProviderFileStore', () => {
     ]);
   });
 
+  it('requestCompression 归一 legacy boolean、保留协议值并按类型卡继承', async () => {
+    const write = (id: string, extra: string[]) =>
+      fs.writeFileSync(
+        path.join(dir, `${id}.yaml`),
+        [
+          `id: ${id}`,
+          'type: demo',
+          `name: ${id}`,
+          'protocol: openai',
+          ...extra,
+          'models:',
+          '  - modelName: demo-model',
+        ].join('\n'),
+        'utf8',
+      );
+    write('legacy-true', ['requestCompression: true']);
+    write('legacy-false', ['requestCompression: false']);
+    write('zstd-inst', ['requestCompression: zstd']);
+    write('inherit-zstd', []);
+    fs.writeFileSync(
+      path.join(bundledDir, 'demo.yaml'),
+      ['type: demo', 'name: Demo', 'protocol: openai', 'requestCompression: zstd', 'models:', '  - modelName: demo-model'].join('\n'),
+      'utf8',
+    );
+
+    const fresh = new ProviderFileStore(new BundledCatalogService());
+    await fresh.initialize();
+    expect(fresh.getProvider('legacy-true')!.requestCompression).toBe('gzip');
+    expect(fresh.getProvider('legacy-false')!.requestCompression).toBe(false);
+    expect(fresh.getProvider('zstd-inst')!.requestCompression).toBe('zstd');
+
+    const viewOf = (id: string) => {
+      const p = fresh.getProvider(id)!;
+      const m = fresh.resolveMergedModels(p).find((x) => x.modelName === 'demo-model')!;
+      return fresh.resolveModelView(p, m).provider.requestCompression;
+    };
+    expect(viewOf('zstd-inst')).toBe('zstd');
+    expect(viewOf('inherit-zstd')).toBe('zstd');
+    expect(viewOf('legacy-false')).toBe(false);
+  });
+
   it('未知协议原样保留（不再静默回退 openai）', async () => {
     await store.saveProvider({
       id: 'weird',

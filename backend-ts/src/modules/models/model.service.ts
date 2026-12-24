@@ -21,6 +21,10 @@ import {
   PATCH_EXPR_VARIABLES,
   THINKING_PATCH_TEMPLATES,
 } from "../llm-core/thinking/thinking-patch-templates";
+import {
+  parseRequestCompressionSetting,
+  type RequestCompressionSetting,
+} from "../llm-core/utils/compression.util";
 
 /** 未命中目录/preset 的新模型默认配置：大多数模型支持 1M 上下文与工具调用 */
 function defaultUnmatchedModelConfig() {
@@ -180,8 +184,8 @@ export class ModelService {
         apiKeyUrl: card.apiKeyUrl,
         apiKeyOptional: card.apiKeyOptional === true,
         avatarUrl: this.resolveCardAvatarUrl(card),
-        // 类型卡默认的请求体压缩（创建实例时预选开关用）
-        requestCompression: card.requestCompression === true,
+        // 类型卡默认的请求体压缩协议（创建实例时预选下拉用）
+        requestCompression: card.requestCompression ?? false,
         // 是否允许同类型建多个实例（缺省 true；false = 模板卡添加后标记为「已添加」）
         multiInstance: card.multiInstance !== false,
         // 来源元信息：前端据此显示「供应商包」徽标/来源提示
@@ -257,12 +261,14 @@ export class ModelService {
   /** 测试供应商连接（不落盘） */
   async testProviderConnection(data: any) {
     const { apiKey, apiUrl, attributes, protocol } = data;
+    const requestCompression = parseRequestCompressionSetting(data.requestCompression);
 
     const config: ProviderConfig = {
       apiUrl: apiUrl || "",
       apiKey: apiKey,
       protocol: protocol || "openai",
       headers: attributes?.headers,
+      ...(requestCompression !== undefined ? { requestCompression } : {}),
     };
 
     try {
@@ -307,7 +313,7 @@ export class ModelService {
     _avatarUrl?: string,
     attributes?: any,
     compat?: any,
-    requestCompression?: boolean,
+    requestCompression?: RequestCompressionSetting,
   ) {
     const isKnownType = provider && this.bundledCatalog.hasType(provider) && provider !== "custom";
     const type = isKnownType ? provider! : "custom";
@@ -342,6 +348,7 @@ export class ModelService {
     // 名称全局唯一：否则列表与模型选择器里分不清哪个实例是哪个
     this.assertProviderNameAvailable(instanceName);
     const compatConfig = parseProviderCompatPatch({ compat });
+    const compressionSetting = parseRequestCompressionSetting(requestCompression);
 
     // 实例文件不复制目录模型（继承 + 覆盖语义）：models 缺省 = 完整继承类型目录，
     // 目录随应用升级自动流到该实例。用户后续的禁用/收藏/改参数写入覆盖条目。
@@ -357,8 +364,10 @@ export class ModelService {
         ? { headers: attributes.headers }
         : {}),
       ...(compatConfig ? { compat: compatConfig } : {}),
-      // 请求体压缩显式声明（缺省 = 继承类型卡默认）
-      ...(typeof requestCompression === "boolean" ? { requestCompression } : {}),
+      // 请求体压缩协议显式声明（缺省 = 继承类型卡默认）
+      ...(compressionSetting !== undefined
+        ? { requestCompression: compressionSetting }
+        : {}),
     };
 
     await this.store.saveProvider(config);
@@ -397,8 +406,11 @@ export class ModelService {
     if (data.requestCompression === null) {
       // 清除实例级覆盖 → 回退类型卡默认（与 compat 同一语义）
       patch.requestCompression = undefined;
-    } else if (typeof data.requestCompression === "boolean") {
-      patch.requestCompression = data.requestCompression;
+    } else {
+      const compressionSetting = parseRequestCompressionSetting(data.requestCompression);
+      if (compressionSetting !== undefined) {
+        patch.requestCompression = compressionSetting;
+      }
     }
     if (typeof data.enabled === "boolean") patch.enabled = data.enabled;
 

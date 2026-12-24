@@ -16,6 +16,10 @@ import type {
   ProviderThinkingConfig,
   ThinkingCompatConfig,
 } from '../thinking/thinking-vocabulary';
+import {
+  parseRequestCompressionSetting,
+  type RequestCompressionSetting,
+} from './compression.util';
 
 /** 运行时供应商配置（会话 ModelConfig.provider 与 LLMCompletionParams.providerConfig 的契约） */
 export interface RuntimeProviderConfig {
@@ -39,10 +43,10 @@ export interface RuntimeProviderConfig {
    */
   compat?: ThinkingCompatConfig;
   /**
-   * 请求体压缩（实例显式 > 类型卡默认 > false，由 store 合并解析）。
-   * true 时适配器把 fetch 包一层 gzip 装饰器（见 utils/compression.util.ts）。
+   * 请求体压缩协议（实例显式 > 类型卡默认 > false，由 store 合并解析）。
+   * 'gzip'/'zstd' 时适配器把 fetch 包一层压缩装饰器（见 utils/compression.util.ts）。
    */
-  requestCompression?: boolean;
+  requestCompression?: RequestCompressionSetting;
 }
 
 /**
@@ -60,7 +64,7 @@ export interface ProviderConfigSource {
   headers?: Record<string, string>;
   thinking?: ProviderThinkingConfig;
   compat?: ThinkingCompatConfig;
-  requestCompression?: boolean;
+  requestCompression?: RequestCompressionSetting | boolean;
 }
 
 /** 来源形态 → 运行形态（缺字段按运行默认值兜底，不做校验） */
@@ -76,6 +80,7 @@ export function toRuntimeProviderConfig(
     headers: provider?.headers,
     thinking: provider?.thinking,
     compat: provider?.compat,
-    requestCompression: provider?.requestCompression,
+    // legacy boolean 也在这里归一化：会话快照可能仍带 true/false
+    requestCompression: parseRequestCompressionSetting(provider?.requestCompression),
   };
 }

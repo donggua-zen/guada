@@ -252,4 +252,19 @@ describe('运行时供应商配置契约', () => {
       }),
     ).toMatchObject({ id: 'p', type: 'custom', protocol: 'anthropic' });
   });
+
+  it('toRuntimeProviderConfig：requestCompression legacy boolean 归一为协议值', () => {
+    expect(
+      toRuntimeProviderConfig({ id: 'a', type: 'custom', requestCompression: true }).requestCompression,
+    ).toBe('gzip');
+    expect(
+      toRuntimeProviderConfig({ id: 'a', type: 'custom', requestCompression: false }).requestCompression,
+    ).toBe(false);
+    expect(
+      toRuntimeProviderConfig({ id: 'a', type: 'custom', requestCompression: 'zstd' }).requestCompression,
+    ).toBe('zstd');
+    expect(
+      toRuntimeProviderConfig({ id: 'a', type: 'custom' }).requestCompression,
+    ).toBeUndefined();
+  });
 });

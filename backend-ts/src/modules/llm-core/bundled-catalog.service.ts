@@ -3,6 +3,10 @@ import * as path from 'path';
 import { Injectable, Logger } from '@nestjs/common';
 import * as yaml from 'js-yaml';
 import {
+  parseRequestCompressionSetting,
+  type RequestCompressionSetting,
+} from './utils/compression.util';
+import {
   ProviderThinkingConfig,
   ThinkingCompatConfig,
   ThinkingEffortMap,
@@ -51,10 +55,10 @@ export interface BundledTypeCard {
   /** 卡片级 wire 兼容开关（模型条目 compat / 实例 compat 可覆盖） */
   compat?: ThinkingCompatConfig;
   /**
-   * 卡片级请求体压缩默认值：该类型的所有实例默认对大 JSON 请求体做 gzip。
-   * 通用传输能力（任何协议可用）；实例 YAML 显式 false 可覆盖。
+   * 卡片级请求体压缩默认协议：'gzip' | 'zstd' | false。
+   * 通用传输能力（任何协议可用）；实例 YAML 显式值可覆盖，legacy true 归一为 gzip。
    */
-  requestCompression?: boolean;
+  requestCompression?: RequestCompressionSetting;
   /**
    * 是否允许同一 type 建多个实例（缺省 true）。
    * false = 单实例类型：已有实例时模板卡标记「已添加」，新增实例被 409 拒绝。
@@ -147,6 +151,7 @@ export function parseProviderTypeCard(
     Array.isArray(raw.thinking.defaultEfforts)
       ? { defaultEfforts: raw.thinking.defaultEfforts.map(String) }
       : undefined;
+  const requestCompression = parseRequestCompressionSetting(raw.requestCompression);
   return {
     type,
     name: typeof raw.name === 'string' ? raw.name : type,
@@ -158,7 +163,7 @@ export function parseProviderTypeCard(
     protocol: typeof raw.protocol === 'string' ? raw.protocol : 'openai',
     defaultApiUrl:
       typeof raw.defaultApiUrl === 'string' ? raw.defaultApiUrl : undefined,
-    ...(raw.requestCompression === true ? { requestCompression: true } : {}),
+    ...(requestCompression !== undefined ? { requestCompression } : {}),
     ...(typeof raw.multiInstance === 'boolean'
       ? { multiInstance: raw.multiInstance }
       : {}),

@@ -1,7 +1,7 @@
 # ========================================
 # Stage 1: Builder
 # ========================================
-FROM node:20-slim AS builder
+FROM node:24-slim AS builder
 
 # 与仓库布局保持一致（构建上下文是仓库根）：backend-ts 的 preinstall/postinstall
 # 用 ../scripts/xxx 引用仓库根脚本，只有保持 backend-ts 与 scripts 同级才能解析到
@@ -39,7 +39,7 @@ RUN pnpm prune --prod
 # ========================================
 # Stage 2: Production
 # ========================================
-FROM node:20-slim AS production
+FROM node:24-slim AS production
 
 WORKDIR /app
 

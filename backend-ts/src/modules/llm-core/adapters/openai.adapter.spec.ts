@@ -44,7 +44,19 @@ describe("OpenAIAdapter request compression wiring", () => {
     apiKey: 'sk-test',
   };
 
-  it("requestCompression=true 时注入压缩 fetch（与 insecureFetch 不同）", () => {
+  it.each(["gzip", "zstd"])(
+    "requestCompression=%s 时注入压缩 fetch（与 insecureFetch 不同）",
+    (encoding) => {
+      const client: any = (adapter as any).createClient({
+        ...baseConfig,
+        requestCompression: encoding,
+      });
+      expect(client.fetch).not.toBe(insecureFetch);
+      expect(typeof client.fetch).toBe('function');
+    },
+  );
+
+  it("legacy requestCompression=true 仍按 gzip 注入压缩 fetch", () => {
     const client: any = (adapter as any).createClient({
       ...baseConfig,
       requestCompression: true,

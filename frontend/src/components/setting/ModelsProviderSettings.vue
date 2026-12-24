@@ -88,11 +88,13 @@
               </GdButton>
             </div>
           </GdFormField>
-          <!-- 请求体压缩（通用传输能力：≥64KB 的 JSON 请求体 gzip 上传） -->
+          <!-- 请求体压缩（通用传输能力：≥64KB 的 JSON 请求体按所选协议压缩上传） -->
           <GdFormField :label="t('settings.models.requestCompression')" label-width="80px" hide-required-asterisk>
-            <div class="flex items-center">
-              <GdSwitch v-model="currentProviderEdit.requestCompression" />
-            </div>
+            <GdSelect v-model="currentProviderEdit.requestCompression" style="width: 100%">
+              <GdOption :label="t('settings.models.requestCompressionOff')" value="off" />
+              <GdOption label="gzip" value="gzip" />
+              <GdOption label="zstd" value="zstd" />
+            </GdSelect>
             <div class="text-xs text-gray-400 mt-1">{{ t('settings.models.requestCompressionDesc') }}</div>
           </GdFormField>
           <!-- 自定义请求头（仅自定义供应商可编辑） -->
@@ -140,7 +142,7 @@ import { apiService } from '../../services/ApiService'
 import { usePopup } from '../../composables/usePopup'
 import { notify } from '@/components/ui/toastService';
 import { openInExternalBrowser } from '@/utils/browserUtils'
-import type { Model, ModelPreset, ModelProvider, ProviderProtocol, ProviderTemplate } from '@/types/api'
+import type { Model, ModelPreset, ModelProvider, ProviderProtocol, ProviderTemplate, RequestCompressionEncoding, RequestCompressionSetting } from '@/types/api'
 import type { CreateProviderPayload, UpdateProviderPayload } from '../../services/modules/model.api'
 
 import GdButton from '@/components/ui/GdButton.vue';
@@ -149,7 +151,6 @@ import GdSelect from '@/components/ui/GdSelect.vue';
 import GdOption from '@/components/ui/GdSelectOption';
 import GdInput from '@/components/ui/GdInput.vue';
 import GdFormField from '@/components/ui/GdFormField.vue';
-import GdSwitch from '@/components/ui/GdSwitch.vue';
 import { useFormValidation } from '@/composables/useFormValidation';
 import { useModelCatalog } from '@/composables/useModelCatalog';
 
@@ -243,6 +244,19 @@ const currentProtocolUnavailable = computed(() => {
 // 协议能力标记（用于提示该协议支持的工具/视觉/思考等；streaming 是基线，不展示）
 const availableTemplates = computed(() => providerTemplates.value)
 
+type RequestCompressionChoice = 'off' | RequestCompressionEncoding
+
+// 后端生效值/旧版布尔值 → 下拉选项值（legacy true 等价 gzip）
+const toCompressionChoice = (value: unknown): RequestCompressionChoice => {
+  if (value === 'zstd') return 'zstd'
+  if (value === 'gzip' || value === true) return 'gzip'
+  return 'off'
+}
+
+// 下拉选项值 → API 请求值（off = false）
+const toCompressionSetting = (choice: RequestCompressionChoice): RequestCompressionSetting =>
+  choice === 'off' ? false : choice
+
 // 添加用于编辑的临时数据
 const currentProviderEdit = ref<{
   name: string
@@ -252,7 +266,7 @@ const currentProviderEdit = ref<{
   protocol: string
   apiKeyOptional?: boolean
   headers: string
-  requestCompression: boolean
+  requestCompression: RequestCompressionChoice
   attributes: {
     headers: Record<string, string>
   }
@@ -264,7 +278,7 @@ const currentProviderEdit = ref<{
   protocol: "openai",
   apiKeyOptional: false,
   headers: "",
-  requestCompression: false,
+  requestCompression: "off",
   attributes: {
     headers: {} as Record<string, string>
   }
@@ -365,7 +379,7 @@ const handleCreateGroup = async () => {
     protocol: "openai",
     apiKeyOptional: false,
     headers: '',
-    requestCompression: false,
+    requestCompression: 'off',
     attributes: {
       headers: {}
     }
@@ -386,8 +400,8 @@ const handleSaveProvider = async () => {
       const updateData: UpdateProviderPayload = {
         apiKey: currentProviderEdit.value.apiKey,
         apiUrl: currentProviderEdit.value.apiUrl,
-        // 显式写入实例级覆盖（开关状态即生效值，用户确认后不再依赖类型卡默认）
-        requestCompression: currentProviderEdit.value.requestCompression,
+        // 显式写入实例级覆盖（下拉选择即生效值，用户确认后不再依赖类型卡默认）
+        requestCompression: toCompressionSetting(currentProviderEdit.value.requestCompression),
         attributes: {
           headers
         }
@@ -425,7 +439,7 @@ const handleSaveProvider = async () => {
         apiKey: currentProviderEdit.value.apiKey,
         provider: currentProviderEdit.value.provider || 'custom',
         protocol: currentProviderEdit.value.protocol || 'openai',
-        requestCompression: currentProviderEdit.value.requestCompression,
+        requestCompression: toCompressionSetting(currentProviderEdit.value.requestCompression),
         attributes: {
           headers
         }
@@ -476,7 +490,8 @@ const handleTestConnection = async () => {
       apiUrl: currentProviderEdit.value.apiUrl,
       apiKey: currentProviderEdit.value.apiKey,
       protocol: currentProviderEdit.value.protocol || 'openai',
-      attributes: currentProviderEdit.value.attributes
+      attributes: currentProviderEdit.value.attributes,
+      requestCompression: toCompressionSetting(currentProviderEdit.value.requestCompression)
     })
 
     if (result.success) {
@@ -571,7 +586,7 @@ const handleEditProvider = (provider: ProviderRow) => {
     provider: provider.provider || "custom",
     protocol: provider.protocol || "openai",
     apiKeyOptional: provider.apiKeyOptional === true,
-    requestCompression: provider.requestCompression === true,
+    requestCompression: toCompressionChoice(provider.requestCompression),
     headers: Object.entries(existingHeaders)
       .map(([key, value]) => `${key}: ${value}`)
       .join('\n'),
@@ -605,7 +620,7 @@ const handleTemplateClick = (template: ProviderTemplateRow) => {
     provider: template.id,
     protocol: template.protocol || 'openai',
     apiKeyOptional: template.apiKeyOptional === true,
-    requestCompression: template.requestCompression === true,
+    requestCompression: toCompressionChoice(template.requestCompression),
     headers: '',
     attributes: {
       headers: {}

@@ -20,7 +20,10 @@ import type {
 import { logPreview } from "../../../common/utils/log-preview.util";
 import { ToolDefinition } from "../../tools/interfaces/tool-provider.interface";
 import { insecureFetch } from "../utils/tls.util";
-import { withRequestBodyCompression } from "../utils/compression.util";
+import {
+  parseRequestCompressionSetting,
+  withRequestBodyCompression,
+} from "../utils/compression.util";
 import { buildOutboundHeaders, buildSessionHeaders } from "../../../common/http/outbound-user-agent";
 import { applyJsonMergePatch } from "../thinking/json-merge-patch";
 import {
@@ -373,6 +376,7 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
    * 创建 OpenAI 客户端实例
    */
   private createClient(providerConfig: any) {
+    const compression = parseRequestCompressionSetting(providerConfig?.requestCompression);
     return new OpenAI({
       baseURL: providerConfig?.apiUrl || process.env.OPENAI_BASE_URL,
       apiKey:
@@ -382,8 +386,8 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
       // 默认带 GuaDa 标识 UA；自定义头优先（SDK 在自身 UA 之后展开 defaultHeaders）
       defaultHeaders: buildOutboundHeaders(providerConfig?.headers),
       // 请求体压缩（通用传输能力，按供应商配置启用：实例 > 类型卡）
-      fetch: providerConfig?.requestCompression
-        ? withRequestBodyCompression(insecureFetch)
+      fetch: compression
+        ? withRequestBodyCompression(insecureFetch, compression)
         : insecureFetch,
       timeout: DEFAULT_REQUEST_TIMEOUT_MS,
       maxRetries: 0, // 禁用 SDK 内置重试，由 AgentEngine 统一处理重试

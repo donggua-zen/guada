@@ -1,6 +1,7 @@
 import * as zlib from 'zlib';
 import {
   COMPRESSION_THRESHOLD_BYTES,
+  parseRequestCompressionSetting,
   resetCompressionStateForTests,
   withRequestBodyCompression,
 } from '../../src/modules/llm-core/utils/compression.util';
@@ -28,6 +29,12 @@ function bodyOf(init: any): Buffer {
 function gunzip(buf: Buffer): string {
   return zlib.gunzipSync(buf).toString('utf8');
 }
+
+function unzstd(buf: Buffer): string {
+  return (zlib as any).zstdDecompressSync(buf).toString('utf8');
+}
+
+const zstdIt = typeof (zlib as any).zstdCompressSync === 'function' ? it : it.skip;
 
 const BIG_JSON = JSON.stringify({ data: 'x'.repeat(COMPRESSION_THRESHOLD_BYTES + 100) });
 const SMALL_JSON = JSON.stringify({ data: 'x'.repeat(1024) });
@@ -72,6 +79,65 @@ describe('withRequestBodyCompression', () => {
     expect(new Headers(init.headers).get('content-length')).toBeNull();
     expect(gunzip(buf)).toBe(BIG_JSON);
     expect(buf.length).toBeLessThan(Buffer.byteLength(BIG_JSON) / 2);
+  });
+
+  zstdIt('zstd 压缩：content-encoding=zstd、magic、可还原', async () => {
+    const { fn, calls } = makeRecordingFetch();
+    const fetch = withRequestBodyCompression(fn, 'zstd');
+
+    await fetch('https://relay.example.com/v1/chat/completions', {
+      method: 'POST',
+      body: BIG_JSON,
+      headers: { 'content-type': 'application/json', 'content-length': String(BIG_JSON.length) },
+    });
+
+    expect(calls).toHaveLength(1);
+    const init = calls[0].init;
+    const buf = bodyOf(init);
+    expect([...buf.subarray(0, 4)]).toEqual([0x28, 0xb5, 0x2f, 0xfd]);
+    expect(new Headers(init.headers).get('content-encoding')).toBe('zstd');
+    expect(new Headers(init.headers).get('content-length')).toBeNull();
+    expect(unzstd(buf)).toBe(BIG_JSON);
+    expect(buf.length).toBeLessThan(Buffer.byteLength(BIG_JSON) / 2);
+  });
+
+  zstdIt('gzip 被拒的 origin 仍可尝试 zstd', async () => {
+    let call = 0;
+    const { fn, calls } = makeRecordingFetch(() => {
+      call += 1;
+      if (call === 1) {
+        return new Response('unsupported content encoding gzip', { status: 415 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+    const gzipFetch = withRequestBodyCompression(fn, 'gzip');
+    const zstdFetch = withRequestBodyCompression(fn, 'zstd');
+
+    await gzipFetch('https://mixed.example.com/v1/chat/completions', {
+      method: 'POST',
+      body: BIG_JSON,
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(calls).toHaveLength(2);
+    expect(new Headers(calls[1].init.headers).get('content-encoding')).toBeNull();
+
+    await zstdFetch('https://mixed.example.com/v1/chat/completions', {
+      method: 'POST',
+      body: BIG_JSON,
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(calls).toHaveLength(3);
+    expect(new Headers(calls[2].init.headers).get('content-encoding')).toBe('zstd');
+  });
+
+  it('parseRequestCompressionSetting：兼容 legacy 布尔并归一协议', () => {
+    expect(parseRequestCompressionSetting(true)).toBe('gzip');
+    expect(parseRequestCompressionSetting(false)).toBe(false);
+    expect(parseRequestCompressionSetting('gzip')).toBe('gzip');
+    expect(parseRequestCompressionSetting('ZSTD')).toBe('zstd');
+    expect(parseRequestCompressionSetting(' zstd ')).toBe('zstd');
+    expect(parseRequestCompressionSetting('br')).toBeUndefined();
+    expect(parseRequestCompressionSetting(undefined)).toBeUndefined();
   });
 
   it('非 JSON 字符串/非 string body 透传（FormData / Buffer）', async () => {
