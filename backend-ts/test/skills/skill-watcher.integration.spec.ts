@@ -142,4 +142,66 @@ describe("SkillWatcherService 真实文件系统集成", () => {
     await new Promise((r) => setTimeout(r, 3000));
     expect(onAdd).toHaveBeenCalledTimes(1);
   }, 20000);
+
+  // ================================================================
+  // fd 用量回归：技能自带的 node_modules 不得被递归 watch
+  //
+  // 曾经的 bug：watcher 只传 ignoreInitial，chokidar 会为技能目录里的**每个文件**
+  // 建一个 watch fd。装了带 node_modules 的技能后进程 fd 数从两位数涨到 1.6 万，
+  // 超过 macOS posix_spawn 的 closefrom 上限（实测 >10.2k），此后 child_process.spawn
+  // 一律抛 EBADF —— 用户侧表现为「AI 执行任何 shell 都报
+  // Tool execution failed: spawn EBADF」，且与沙盒开关无关。
+  //
+  // 判据用「fd 总数增量」而不是去解析每个 fd 指向谁：macOS 上 /dev/fd/<n> 的
+  // readlink 返回 EINVAL，按目标路径统计会恒为 0，让断言假通过。
+  // 实测同一场景：旧配置 +301（300 个文件全被 watch），新配置 +1。
+  // ================================================================
+
+  it("技能内的 node_modules 不应被递归 watch（fd 用量回归）", async () => {
+    const skillName = "test-heavy-skill";
+    const skillDir = path.join(skillsDir, skillName);
+    const nmDir = path.join(skillDir, "node_modules", "fake-pkg");
+    const HEAVY_FILES = 300;
+
+    const fdsBefore = countOpenFds();
+
+    fs.mkdirSync(nmDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      `---\nname: ${skillName}\ndescription: Test\n---\n\nContent.`
+    );
+    for (let i = 0; i < HEAVY_FILES; i++) {
+      fs.writeFileSync(path.join(nmDir, `mod-${i}.js`), `export const v = ${i};\n`);
+    }
+
+    // 让 chokidar 处理完新增目录
+    await new Promise((r) => setTimeout(r, 3000));
+
+    // 核心断言：fd 增量必须与 node_modules 里的文件数脱钩。
+    // 留 10% 余量吸收平台差异（fsevents 等），但绝不允许线性增长。
+    const fdDelta = countOpenFds() - fdsBefore;
+    expect(fdDelta).toBeLessThan(HEAVY_FILES / 10);
+
+    // 顺带确认 node_modules 里的改动不会误触发技能注册
+    onAdd.mockClear();
+    fs.writeFileSync(path.join(nmDir, "mod-0.js"), "export const v = -1;\n");
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(onAdd).not.toHaveBeenCalled();
+  }, 25000);
 });
+
+/**
+ * 当前进程已打开的 fd 数。
+ *
+ * 用 /dev/fd 目录条目数：macOS/Linux 都可靠，且不受「fd 指向何处」的探测限制。
+ * Windows 无此路径，返回 0 让断言退化为不失败 —— 这条用例的守护目标是 Unix 上
+ * 的 fd 爆炸。
+ */
+function countOpenFds(): number {
+  if (process.platform === "win32") return 0;
+  try {
+    return fs.readdirSync("/dev/fd").length;
+  } catch {
+    return 0;
+  }
+}
