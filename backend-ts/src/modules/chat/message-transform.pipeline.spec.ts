@@ -496,10 +496,10 @@ describe('isFullReasoningRelayModel', () => {
 });
 
 describe('empty-content-compat step', () => {
-  it('assistant 空 content → 单个换行文本块', () => {
+  it('assistant 空 content 保持为空，由 adapter 在 wire 边界跳过', () => {
     const msgs = [makeMsg('assistant', [])];
     const out = emptyContentCompatStep.apply(msgs, baseCtx);
-    expect(out[0].content).toEqual([{ type: 'text', text: '\n' }]);
+    expect(out[0].content).toEqual([]);
   });
 
   it('user 空 content 同样 → 换行文本块（否则 OpenAI 400 missing messages.content）', () => {
@@ -557,7 +557,7 @@ describe('default pipeline', () => {
     expect(out[1].content.every((b) => b.type !== 'reasoning')).toBe(true);
   });
 
-  it('思考模式历史轮次剥离后空 content 由 empty-content-compat 兜底', () => {
+  it('思考模式历史轮次剥离后 assistant 保持空 content（由 adapter 跳过）', () => {
     const pipeline = createDefaultMessageTransformPipeline();
     const msgs = [
       makeMsg('assistant', [reasoning('only thought')], { turnId: 'T1' }),
@@ -568,7 +568,7 @@ describe('default pipeline', () => {
       thinkingMode: true,
       currentTurnId: 'T2',
     });
-    expect(out[0].content).toEqual([{ type: 'text', text: '\n' }]);
+    expect(out[0].content).toEqual([]);
   });
 
   it('入参数组不被任何步骤修改', () => {

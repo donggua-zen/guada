@@ -853,7 +853,8 @@ export class AnthropicAdapter implements IProtocolAdapter {
           });
         }
 
-        // 只有在有实际内容块时才返回
+        // 只有在有实际内容块时才返回；空 assistant（无可见内容/无 reasoning）跳过，
+        // 避免把 content: "" 发给会拒绝空消息的端点。
         if (blocks.length > 0) {
           result.push({ role: "assistant", content: blocks });
         } else if (droppedSignedReasoning || hadReasoningBlock) {
@@ -863,10 +864,8 @@ export class AnthropicAdapter implements IProtocolAdapter {
             role: "assistant",
             content: [{ type: "text", text: "[Thinking removed]" }],
           });
-        } else {
-          // 没有内容块则降级为空文本
-          result.push({ role: "assistant", content: "" });
         }
+        // 完全空且无 tool-call：不发该 assistant 消息
         continue;
       }
 

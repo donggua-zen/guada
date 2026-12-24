@@ -451,7 +451,7 @@ describe('JsonlSessionContext 读取层直通', () => {
     expect(messageStore.loadContext).toHaveBeenCalledTimes(2);
   });
 
-  it('provider 变换（KIMI 空 content）在副本上执行，不污染 store 缓存对象', async () => {
+  it('provider 变换（assistant 空 content）在副本上执行，不污染 store 缓存对象', async () => {
     const { ctx, messageStore } = createContext();
     await ctx.initialize();
 
@@ -461,13 +461,12 @@ describe('JsonlSessionContext 读取层直通', () => {
       kind: 'model',
       source: { kind: 'model', provider: 'test', model: 'test-model' },
       metadata: {},
-      content: [], // 空 content → KIMI 兼容
+      content: [], // assistant 空 content：由 adapter 在 wire 边界跳过
     };
     messageStore.loadContext.mockResolvedValueOnce([storeMsg]);
     const got = await ctx.getHistory();
     const assistant = got.find((m) => m.id === 'a1')!;
-    expect(assistant.content.length).toBe(1);
-    expect((assistant.content[0] as any).text).toBe('\n');
+    expect(assistant.content).toEqual([]);
     // store 缓存对象未被污染
     expect(storeMsg.content.length).toBe(0);
   });

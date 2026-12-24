@@ -467,6 +467,16 @@ export class OpenAIAdapter implements IProtocolAdapter {
           function: { name: tc.name, arguments: tc.arguments },
         }));
       }
+      // 无可见 wire 内容且无 tool_calls 的 assistant：整条跳过。
+      // 这类消息常见于 reasoning-only / 被中断的空回复 / 空 text；
+      // 有 tool_calls 时绝不能跳过，否则 tool-call 与 tool-result 配对断裂。
+      if (
+        msg.role === "assistant" &&
+        (filtered.content as any[]).length === 0 &&
+        toolCalls.length === 0
+      ) {
+        continue;
+      }
       result.push(filtered);
     }
     return result;

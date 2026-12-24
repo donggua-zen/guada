@@ -625,16 +625,19 @@ export const reasoningPolicyStep: TransformStep = {
 };
 
 /**
- * 步骤 3：空 content 兼容（所有消息角色）。
- * 部分端点（OpenAI/KIMI 等）拒绝空 content 数组（400 missing messages.content），
- * 重建为单个 '\n' 文本块。来源：DISABLED 检查点、reasoning 剥离后的 assistant、
- * 空 user 消息等——adapter 序列化边界前必须保证每个消息都有有效 content。
+ * 步骤 3：空 content 兼容（按角色区分）。
+ *
+ * - assistant 空 content：原样保留，由 adapter 在 wire 边界决定跳过（无可见内容且无
+ *   tool_calls 的 assistant 不发；对齐 DSH 的空 assistant 清理）。
+ * - user/tool 等空 content：仍补单个 '\n' 文本块，避免“缺少 prompt/内容”类 400。
+ *
+ * 来源：DISABLED 检查点、reasoning 剥离后的 assistant、空 user 消息等。
  */
 export const emptyContentCompatStep: TransformStep = {
   name: 'empty-content-compat',
   apply(messages) {
     return messages.map((msg) => {
-      if (msg.content.length === 0) {
+      if (msg.content.length === 0 && msg.role !== 'assistant') {
         return { ...msg, content: [{ type: 'text', text: '\n' }] };
       }
       return msg;

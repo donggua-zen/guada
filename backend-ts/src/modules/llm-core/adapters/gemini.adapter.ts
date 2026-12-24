@@ -497,6 +497,12 @@ export class GeminiAdapter implements IProtocolAdapter {
         }
       }
 
+      // 空 assistant（无可见内容、无 functionCall）不发送；有 tool-call 时 parts
+      // 包含 functionCall，自然保留。
+      if (msg.role === "assistant" && parts.length === 0) {
+        continue;
+      }
+
       result.push({
         role: msg.role === "assistant" ? "model" : "user",
         parts,
