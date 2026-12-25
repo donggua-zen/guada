@@ -806,7 +806,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/qwen3\.8.*omni/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.AudioInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.AudioInput, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C65K,
       { maxOutputTokens: 16384 },
     ),
@@ -821,7 +821,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/qwen3\.8/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, Out131K,
     ),
     supportsThinking: true,
@@ -834,7 +834,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/qwen3\.7/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, Out131K,
     ),
     supportsThinking: true,
@@ -847,7 +847,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/qwen3\.[56]-(plus|flash)/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, Out65K,
     ),
     supportsThinking: true,
@@ -873,7 +873,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/qwen3.*vl/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C262K, Out32K,
     ),
     supportsThinking: true,
@@ -956,7 +956,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/kimi.*k3\.2.*flash/, /^k3\.2.*flash/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, Out131K,
     ),
     supportsThinking: true,
@@ -973,7 +973,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/kimi.*k3\.1/, /^k3\.1/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, Out131K,
     ),
     supportsThinking: true,
@@ -990,7 +990,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/kimi.*k2\.7.*code/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C262K, { maxOutputTokens: 262144 },
     ),
     supportsThinking: true,
@@ -1003,7 +1003,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/kimi.*k2\.7/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C262K, { maxOutputTokens: 262144 },
     ),
     supportsThinking: true,
@@ -1016,7 +1016,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/kimi.*k2\.6/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C262K, { maxOutputTokens: 262144 },
     ),
     supportsThinking: true,
@@ -1026,10 +1026,10 @@ export const MODEL_PRESETS: ModelPreset[] = [
   {
     id: 'kimi-k3-256k',
     label: 'Kimi K3 (256K)',
-    patterns: [/^k3-256k/],
+    patterns: [/kimi.*k3-256k/, /^k3-256k/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C256K, Out128K,
     ),
     supportsThinking: true,
@@ -1041,7 +1041,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/kimi.*k3/, /kimi-k3/, /^k3/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, Out128K,
     ),
     supportsThinking: true,
@@ -1055,7 +1055,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/for-coding/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, Out128K,
     ),
     supportsThinking: true,
@@ -1068,7 +1068,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/kimi.*code/, /kimi.*cod/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C256K, Out256K,
     ),
     supportsThinking: true,
@@ -1269,7 +1269,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/minimax.*m3\.1/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, { maxOutputTokens: 524288 },
     ),
     supportsThinking: true,
@@ -1281,7 +1281,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/minimax.*m3/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.VideoInput, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C1M, { maxOutputTokens: 512000 },
     ),
     supportsThinking: true,
@@ -1507,7 +1507,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     patterns: [/(^|\/)seed-?\d/, /doubao/],
     modeType: 'text',
     config: mergeConfig(
-      ConfigFragments.Multimodal, ConfigFragments.PdfInput, ConfigFragments.TextOutput,
+      ConfigFragments.Multimodal, ConfigFragments.TextOutput,
       ConfigFragments.WithTools, C256K, Out32K,
     ),
     supportsThinking: true,

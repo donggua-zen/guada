@@ -132,6 +132,7 @@ describe('预设库：顺序（具体模式必须先于 catch-all）', () => {
     // 裸 k3（kimi-coding 上的短名）必须也能命中
     ['k3', 'kimi-k3'],
     ['k3-256k', 'kimi-k3-256k'],
+    ['kimi-k3-256k', 'kimi-k3-256k'],
     // 编码专用：for-coding 已升级到 K3 级（1M），须与 k2.7-code（256K）区分
     ['kimi-for-coding', 'kimi-for-coding'],
     ['kimi-for-coding-highspeed', 'kimi-for-coding'],
@@ -257,8 +258,25 @@ describe('预设库：档位与兜底的边界', () => {
     const s = specOf('kimi-k3.2-flash')!;
     expect(s.ctx).toBe(1000000);
     expect(s.max).toBe(131000);
-    expect(s.input).toBe('text+image+video+pdf');
+    expect(s.input).toBe('text+image+video');
     expect(s.tools).toBe(true);
+  });
+
+  it('Kimi 系列预设不再声明 PDF 原生输入；K3-256K 不支持视频', () => {
+    expect(specOf('kimi-k3')!.input).toBe('text+image+video');
+    expect(specOf('kimi-k3-256k')!.input).toBe('text+image');
+    expect(specOf('kimi-k2.6')!.input).toBe('text+image+video');
+    expect(specOf('kimi-k2.7-code')!.input).toBe('text+image+video');
+    for (const name of [
+      'kimi-k3',
+      'kimi-k3-256k',
+      'kimi-k3.1-pro',
+      'kimi-k3.2-flash',
+      'kimi-k2.6',
+      'kimi-k2.7-code',
+    ]) {
+      expect(specOf(name)!.input).not.toContain('pdf');
+    }
   });
 
   it('grok-4.5 声明低/中/高三档（官方无 off）', () => {

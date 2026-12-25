@@ -28,8 +28,6 @@ models:
       inputCapabilities:
         - text
         - image
-        - video
-        - pdf
       outputCapabilities:
         - text
       features:
@@ -49,8 +47,6 @@ models:
       inputCapabilities:
         - text
         - image
-        - video
-        - pdf
       outputCapabilities:
         - text
       features:
@@ -69,7 +65,6 @@ models:
       inputCapabilities:
         - text
         - image
-        - pdf
       outputCapabilities:
         - text
       features:
