@@ -7,8 +7,6 @@ import type {
   UpdateStatusPayload,
 } from '@/types/electron'
 
-const SKIP_VERSION_KEY = 'update-skip-version'
-
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message
   if (typeof error === 'string') return error
@@ -28,7 +26,6 @@ export const useUpdateStore = defineStore('update', () => {
   const error = ref<string | undefined>()
   const errorPhase = ref<'check' | 'download' | 'install' | undefined>()
   const downloadedVersion = ref<string | null>(null)
-  const skipVersion = ref<string | null>(localStorage.getItem(SKIP_VERSION_KEY))
   const isChecking = ref(false)
 
   let initialized = false
@@ -65,10 +62,6 @@ export const useUpdateStore = defineStore('update', () => {
   /** 标题栏徽标展示条件：有更新，或已经在下载/已下载。 */
   const hasUpdate = computed(() =>
     ['available', 'downloading', 'downloaded', 'installing'].includes(status.value),
-  )
-
-  const isSkipped = computed(
-    () => !!info.value?.version && skipVersion.value === info.value.version,
   )
 
   const isDownloading = computed(() => status.value === 'downloading')
@@ -215,17 +208,6 @@ export const useUpdateStore = defineStore('update', () => {
     }
   }
 
-  function dontRemind(): void {
-    if (!info.value?.version) return
-    skipVersion.value = info.value.version
-    localStorage.setItem(SKIP_VERSION_KEY, info.value.version)
-  }
-
-  function cancelSkip(): void {
-    skipVersion.value = null
-    localStorage.removeItem(SKIP_VERSION_KEY)
-  }
-
   return {
     status,
     info,
@@ -233,14 +215,12 @@ export const useUpdateStore = defineStore('update', () => {
     error,
     errorPhase,
     downloadedVersion,
-    skipVersion,
     isChecking,
     isElectron,
     isWindows,
     isMac,
     canInPlaceUpdate,
     hasUpdate,
-    isSkipped,
     isDownloading,
     isDownloaded,
     init,
@@ -250,7 +230,5 @@ export const useUpdateStore = defineStore('update', () => {
     installAndRestart,
     openManualDownload,
     openChangelog,
-    dontRemind,
-    cancelSkip,
   }
 })

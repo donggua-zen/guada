@@ -60,15 +60,15 @@
     </div>
   </div>
 
-  <!-- 更新弹窗 -->
-  <UpdateDialog v-model:visible="showUpdateDialog" :is-skipped="updateStore.isSkipped" @dont-remind="updateStore.dontRemind" @cancel-skip="updateStore.cancelSkip" />
+  <!-- 更新弹窗：只在点击更新徽标时打开 -->
+  <UpdateDialog v-model:visible="showUpdateDialog" />
 
   <!-- 会话搜索弹窗 -->
   <SessionSearchDialog v-model="showSearchDialog" />
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowDownload16Regular, ArrowSync16Regular, Bug16Regular, Search16Regular } from '@vicons/fluent'
 import UpdateDialog from './UpdateDialog.vue'
@@ -149,16 +149,7 @@ const updateBadgeClass = computed(() => ({
   'update-badge--installing': updateStore.status === 'installing',
 }))
 
-// 自动弹窗：只在“发现新版本”时弹一次；下载/已下载状态不重复打扰。
-watch(
-  () => updateStore.status,
-  (status) => {
-    if (status === 'available' && !updateStore.isSkipped) {
-      showUpdateDialog.value = true
-    }
-  },
-)
-
+// 更新提示以徽标为准：检测到新版本时不自动弹窗，点击徽标才打开更新弹窗。
 const toggleDebugMenu = () => {
   showDebugMenu.value = !showDebugMenu.value
 }
@@ -187,10 +178,6 @@ const handleClickOutside = (event: MouseEvent) => {
 
 onMounted(() => {
   updateStore.init()
-  // init() 里的状态查询是异步的；若检查结果已在挂载前到达，这里补一次自动弹窗。
-  if (updateStore.status === 'available' && !updateStore.isSkipped) {
-    showUpdateDialog.value = true
-  }
   document.addEventListener('click', handleClickOutside)
 })
 

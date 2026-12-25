@@ -89,16 +89,7 @@
     </div>
 
     <template #footer>
-      <div class="flex items-center justify-between w-full">
-        <GdCheckbox
-          v-if="store.status === 'available'"
-          v-model="dontRemind"
-          size="small"
-          class="text-xs"
-        >
-          {{ t('ui.update.dontRemind') }}
-        </GdCheckbox>
-        <span v-else></span>
+      <div class="flex items-center justify-end w-full">
         <div class="flex items-center gap-3">
           <template v-if="store.isDownloading">
             <GdButton @click="handleCancelDownload">{{ t('ui.update.cancelDownload') }}</GdButton>
@@ -131,27 +122,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import GdButton from '@/components/ui/GdButton.vue';
-import GdCheckbox from '@/components/ui/GdCheckbox.vue';
 import GdProgress from '@/components/ui/GdProgress.vue';
 
 import GdDialog from '@/components/ui/GdDialog.vue'
 import { useUpdateStore } from '@/stores/update'
 
-const props = defineProps<{
+defineProps<{
   visible: boolean
-  isSkipped?: boolean
 }>()
 
-const emit = defineEmits(['update:visible', 'dont-remind', 'cancel-skip'])
+const emit = defineEmits(['update:visible'])
 
 const { t } = useI18n()
 const store = useUpdateStore()
-
-const dontRemind = ref(props.isSkipped ?? false)
 
 const info = computed(() => store.info)
 const progress = computed(() => store.progress)
@@ -171,28 +158,11 @@ const errorText = computed(() => {
   return t('ui.update.checkFailed', { error: store.error })
 })
 
-// 当弹窗打开时，同步父组件传入的跳过状态
-watch(() => props.visible, (val: boolean) => {
-  if (val) {
-    dontRemind.value = props.isSkipped ?? false
-  }
-})
-
-const syncSkip = () => {
-  if (dontRemind.value && !props.isSkipped) {
-    emit('dont-remind')
-  } else if (!dontRemind.value && props.isSkipped) {
-    emit('cancel-skip')
-  }
-}
-
 const handleClose = () => {
-  syncSkip()
   emit('update:visible', false)
 }
 
 const onVisibleChange = (val: boolean) => {
-  if (!val) syncSkip()
   emit('update:visible', val)
 }
 

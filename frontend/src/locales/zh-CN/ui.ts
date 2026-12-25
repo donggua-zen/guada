@@ -85,7 +85,6 @@ export default {
     content: '更新内容',
     noDescription: '暂无更新说明',
     mandatoryTip: '此版本为强制更新，建议尽快升级以获得最佳体验',
-    dontRemind: '不再弹窗提醒',
     viewChangelog: '查看更新日志',
     download: '下载更新',
     downloading: '正在下载 {percent}%',

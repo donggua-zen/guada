@@ -85,7 +85,6 @@
     content: 'Release Notes',
     noDescription: 'No update notes available',
     mandatoryTip: 'This is a mandatory update. We recommend upgrading as soon as possible for the best experience.',
-    dontRemind: 'Do not remind again',
     viewChangelog: 'View Changelog',
     download: 'Download Update',
     downloading: 'Downloading {percent}%',
