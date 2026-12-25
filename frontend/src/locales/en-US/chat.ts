@@ -227,6 +227,8 @@
     interruptedRecovered: 'This reply was interrupted unexpectedly (client or backend process). It has been closed out automatically; you can continue the conversation.',
     maxIterationsReached: 'Maximum tool call iterations reached',
     rateLimitedPaused: 'Request was rate limited, please retry later',
+    contentFiltered: 'Reply blocked upstream',
+    contentFilteredHint: 'The model service stopped this output under its content-safety policy, so the reply may be incomplete. Rephrase and retry, or switch models.',
     working: 'Working',
     workingWithDuration: 'Working · {duration}',
     // 思考中状态轮播文案（ThinkingStatus.vue）：随机起始、每 10s 随机跳一条（不与上一条重复）

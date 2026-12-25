@@ -52,7 +52,8 @@ stop / tool_calls / tool-calls / plan_rejected
 `plan_rejected` 列入白名单：用户驳回计划是一次**完整的业务结论**，不是半截输出。
 
 其余全部视为异常，包括 `error`、`network_error`、`timeout`、`rate_limited`、
-`user_cancel`、`interrupted`、`max_iterations`、`handoff`、`stream_recovery_discarded`。
+`user_cancel`、`interrupted`、`max_iterations`、`handoff`、`stream_recovery_discarded`、
+`content_filtered`（上游内容安全终止：`content_filter` / `refusal` / `safety` 等归一）。
 **未列入白名单的新原因同样按异常处理**——宁可平铺，也不藏上下文。
 
 缺省（`undefined` / 空串）按正常处理：`turn/finish` 由后端每次收口必写，缺失只出现在

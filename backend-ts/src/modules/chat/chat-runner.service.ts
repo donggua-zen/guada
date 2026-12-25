@@ -754,6 +754,8 @@ export class ChatRunnerService {
    *
    * - 正常收尾（stop/plan_rejected）：调用方直接 processQueue，不经过这里；
    * - user_cancel：不自动重开用户刚停止的回合，通知保留到下一次用户主动回合；
+   * - content_filtered：上游内容安全拦截不是瞬时故障，重发只会再被拦——
+   *   与 user_cancel 同处理，保留到下一次用户主动输入；
    * - error/timeout/rate_limited：有界退避重试（1s/3s/9s，最多 3 次）。
    */
   private scheduleQueueRetry(
@@ -766,6 +768,13 @@ export class ChatRunnerService {
     if (reason === "user_cancel") {
       this.logger.log(
         `回合被用户取消，保留 ${pending} 条队列消息等待下一次用户输入: ${sessionId}`,
+      );
+      return;
+    }
+
+    if (reason === "content_filtered") {
+      this.logger.log(
+        `回合被上游内容安全策略拦截，保留 ${pending} 条队列消息等待下一次用户输入: ${sessionId}`,
       );
       return;
     }

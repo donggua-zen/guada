@@ -153,6 +153,8 @@ describe("planWorkFold：不该折叠的时机", () => {
     "max_iterations",
     "handoff",
     "stream_recovery_discarded",
+    // 上游内容安全终止：正文可能半截或为空，保留上下文可见
+    "content_filtered",
   ])("异常终态 %s 不折叠（保留中断上下文）", (finishReason) => {
     const groups = [processGroup(["read"]), contentGroup()];
     const plan = planWorkFold({ groups, isStreaming: false, finishReason });

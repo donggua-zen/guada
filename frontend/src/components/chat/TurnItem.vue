@@ -167,6 +167,17 @@
         class="mt-2 text-sm text-(--gd-color-text-gray)">
         {{ t('chat.turn.interruptedRecovered') }}
       </div>
+
+      <!-- 内容安全终止（上游 content_filter / refusal / safety 归一后的 content_filtered）：
+           正文可能半截或为空，必须说清"被策略拦下"而不是让用户觉得什么都没发生。
+           errorDetail 是原始上游原因（finish_reason=…），便于排障 -->
+      <GdAlert v-if="assistantMetadata.finishReason === 'content_filtered'"
+        :title="t('chat.turn.contentFiltered')" type="warning" class="mt-2">
+        <div>{{ t('chat.turn.contentFilteredHint') }}</div>
+        <div v-if="assistantMetadata.errorDetail" class="mt-1 text-xs text-(--gd-color-text-gray)">
+          {{ assistantMetadata.errorDetail }}
+        </div>
+      </GdAlert>
     </template>
 
     <!-- 操作按钮：移到门外、置于状态提示之后——控制条永远在最下方。

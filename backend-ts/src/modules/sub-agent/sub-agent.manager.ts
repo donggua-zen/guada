@@ -104,6 +104,7 @@ export function mapFinishReason(reason?: string): SubAgentStopReason {
       return "max_tokens";
     case "content_filter":
     case "refusal":
+    case "content_filtered":
       return "refusal";
     case "user_cancel":
     case "aborted":
@@ -2922,10 +2923,16 @@ export class SubAgentManager implements OnModuleInit {
                 fallbackContent += event.text;
               }
               if (event.type === "turn_end") {
+                // 先看 finishReason：content_filtered 等业务原因自带 errorDetail，
+                // 若先判 event.error 会把 refusal 吞成笼统的 "error"。
+                const mapped = mapFinishReason(event.finishReason);
                 status = event.error ? "error" : "completed";
-                stopReason = event.error
-                  ? "error"
-                  : mapFinishReason(event.finishReason);
+                stopReason =
+                  mapped !== "completed"
+                    ? mapped
+                    : event.error
+                      ? "error"
+                      : "completed";
                 finishReason = event.finishReason;
                 errorMsg = event.error;
               }

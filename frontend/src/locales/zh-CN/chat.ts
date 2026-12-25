@@ -227,6 +227,8 @@ export default {
     interruptedRecovered: '本次回复被意外中断（客户端或后端进程中断），已完成自动收尾，可继续对话',
     maxIterationsReached: '已达到最大工具调用轮次限制',
     rateLimitedPaused: '请求触发限流，请稍后继续',
+    contentFiltered: '回复被上游拦截',
+    contentFilteredHint: '模型服务以内容安全策略终止了本次输出，正文可能不完整。可修改提问后重试，或切换模型。',
     working: '工作中',
     workingWithDuration: '工作中 · {duration}',
     // 思考中状态轮播文案（ThinkingStatus.vue）：随机起始、每 10s 随机跳一条（不与上一条重复）

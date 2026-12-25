@@ -60,6 +60,10 @@ import {
   UpstreamResponseFailedError,
   UpstreamStreamTruncatedError,
 } from "../llm-core/utils/upstream-errors";
+import {
+  CONTENT_FILTERED_FINISH_REASON,
+  isContentSafetyFinishReason,
+} from "../llm-core/utils/content-safety.util";
 import { LLMService } from "../llm-core/llm.service";
 import type {
   LLMCompletionParams,
@@ -950,7 +954,9 @@ export class AgentEngine {
     /** 最近一次 LLM 请求的媒体投影统计（每轮重置；用于 context_stats 展示） */
     let lastRequestMedia: LLMRequestMediaStats | undefined;
     // 业务层结束原因：完全独立于上游适配器的 finishReason
-    // 上游 finishReason 留在 MessageContent.metadata 供审计，不参与业务判断
+    // 上游 finishReason 留在 MessageContent.metadata 供审计，不参与业务判断；
+    // 唯一例外是内容安全终止（content_filter / refusal / safety…）：
+    // 经 content-safety.util 归一后收口为 content_filtered，进 turn_end 让前端提示。
     let businessReason: string | undefined;
     /** 工具转交的用户输入（计划审批反馈）：终止回合时随返回值交回 chat-runner 开新轮 */
     let pendingFollowUpInput: string | undefined;
@@ -1140,6 +1146,8 @@ export class AgentEngine {
 
       // 本轮组装产物（流结束后填充；同一 Message 对象入 parts，便于后续回写元数据）
       let assistantMessage: Message | null = null;
+      /** 本轮被上游内容安全策略终止（content_filter / refusal / safety…） */
+      let contentSafetyTerminated = false;
       /** 本次 step 的输出长度续写摘要（step/end 在流块外收口） */
       let stepOutputContinuation:
         | { attempt: number; maxAttempts: number }
@@ -1385,10 +1393,30 @@ export class AgentEngine {
             preserveRawArguments || streamFailure !== undefined,
         });
 
+        // 内容安全终止（content_filter / refusal / safety…）：
+        // 上游拦下的是整条回复，属于显式业务终止，不是断流——
+        // 不重试、不进 Core Stream Recovery、不执行这条响应里的工具调用。
+        // 空正文时 toMessage 返回 null（无消息落库），原因从 assembler 快照取。
+        const rawFinishReason =
+          (assistantMessage?.metadata.finishReason as string | undefined) ??
+          assembler.snapshot().finishReason;
+        contentSafetyTerminated =
+          !streamFailure &&
+          !userAborted &&
+          isContentSafetyFinishReason(rawFinishReason);
+        if (contentSafetyTerminated) {
+          businessReason = CONTENT_FILTERED_FINISH_REASON;
+          finalError = `finish_reason=${rawFinishReason}`;
+          this.logger.warn(
+            `回合被上游内容安全策略终止: session=${sessionContext.sessionId} turn=${turnId} finish_reason=${rawFinishReason}`,
+          );
+        }
+
         // 成功流但仍有显式残缺工具（argumentsComplete=false）：按截断处理，
         // 交给同一套恢复逻辑，避免半截参数执行。undefined 视为历史/兼容形态，
         // 正常完成时仍可执行（所有 adapter 的正常路径都会显式写 true）。
-        if (!streamFailure && assistantMessage) {
+        // 安全终止不走截断恢复：被拦的是整条回复，不是传输断流。
+        if (!streamFailure && assistantMessage && !contentSafetyTerminated) {
           const explicitIncomplete = assistantMessage.content.filter(
             (
               b,
@@ -1561,11 +1589,14 @@ export class AgentEngine {
           let appendedResults: Message[] = [];
           // 工具执行：仅成功流且未中止时执行。流失败已由 Core Stream Recovery
           // 结算（完整工具）或丢弃（无完整工具），不会走到这里。
+          // 内容安全终止的响应不执行工具：被拦的是整条回复，半截参数不该产生副作用；
+          // 未执行的缺口由下方 closeToolPairing 补「未派发」桩，保证 wire 配对完整。
           if (
             hasToolCalls &&
             tools &&
             !streamAborted &&
             !skipToolExecution &&
+            !contentSafetyTerminated &&
             !abortSignal?.aborted
           ) {
             try {

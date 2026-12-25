@@ -1337,13 +1337,9 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
           });
           for (const c of handleOutputArray(event.response?.output)) yield c;
           const incompleteReason = event.response?.incomplete_details?.reason;
-          // 输出上限的统一语义是 length；model_context_window_exceeded 属于
-          // “成功响应但填满窗口”，同样交给 output continuation 续写。
           pendingFinish =
-            event.type === "response.incomplete" &&
-            (incompleteReason === "max_output_tokens" ||
-              incompleteReason === "model_context_window_exceeded")
-              ? "length"
+            event.type === "response.incomplete"
+              ? this.mapIncompleteFinishReason(incompleteReason)
               : "stop";
           if (event.response?.usage) {
             pendingUsage = {
@@ -1634,13 +1630,31 @@ export class OpenAIResponseAdapter implements IProtocolAdapter {
     yield {
       type: "finish",
       finishReason:
-        response.status === "incomplete" &&
-        (incompleteReason === "max_output_tokens" ||
-          incompleteReason === "model_context_window_exceeded")
-          ? "length"
+        response.status === "incomplete"
+          ? this.mapIncompleteFinishReason(incompleteReason)
           : "stop",
       ...(reasoningItems.length ? { reasoningItems } : {}),
     };
+  }
+
+  /**
+   * Responses `response.incomplete` 的 incomplete_details.reason → finishReason 词表。
+   *
+   * - max_output_tokens / model_context_window_exceeded：输出上限，统一 length
+   *   （后者属于“成功响应但填满窗口”，同样交给 output continuation 续写）；
+   * - content_filter：上游内容安全拦截，必须保留原值（曾一律写成 stop，
+   *   导致 AgentEngine 把被拦的回合当作正常完成，连安全原因都丢失）；
+   * - 其余/缺失：stop。
+   */
+  private mapIncompleteFinishReason(incompleteReason: unknown): string {
+    if (
+      incompleteReason === "max_output_tokens" ||
+      incompleteReason === "model_context_window_exceeded"
+    ) {
+      return "length";
+    }
+    if (incompleteReason === "content_filter") return "content_filter";
+    return "stop";
   }
 
   /**

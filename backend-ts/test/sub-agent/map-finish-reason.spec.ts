@@ -15,6 +15,8 @@ describe("mapFinishReason", () => {
     ["max_tokens", "max_tokens"],
     ["content_filter", "refusal"],
     ["refusal", "refusal"],
+    // turn_end 上的业务原因（AgentEngine 归一后）
+    ["content_filtered", "refusal"],
     ["user_cancel", "aborted"],
     ["aborted", "aborted"],
   ])("已知原因 %s → %s", (input, expected) => {
