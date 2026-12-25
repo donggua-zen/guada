@@ -547,6 +547,9 @@ export function foldEvent(
         seq: event.seq,
         turnId: headTurnId,
       } satisfies MessageNode);
+      // surface 已被替换：压缩前记录的 usage 锚点只描述旧 surface，必须作废，
+      // 否则后续计量会拿旧请求的总量继续外推（见 TokenMeasurement）。
+      state.tokenAnchor = null;
       break;
     }
 

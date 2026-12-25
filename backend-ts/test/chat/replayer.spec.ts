@@ -259,6 +259,26 @@ describe('replayer 折叠 - token 计量锚点（TokenAnchor）', () => {
     expect(state.tokenAnchor).toBeNull();
   });
 
+  it('压缩替换 surface → 旧 tokenAnchor 作废（不再拿旧请求总量外推）', () => {
+    const state = foldEvents([
+      turnStart('t1', 1),
+      userMessage('u1', 2),
+      assistantWithUsage('a1', 3, 1000, { headerHash: 'h1', surfaceTokens: 450 }),
+      {
+        type: 'compaction/summary' as const,
+        seq: 4,
+        time: 4,
+        data: {
+          summaryMessageId: 'sum1',
+          shadowedEndId: 'u1',
+          shadowedCount: 1,
+          summary: 'S',
+        },
+      },
+    ]);
+    expect(state.tokenAnchor).toBeNull();
+  });
+
   it('旧 compaction/end 与 context/stats 字段不再改变计量锚点（仅展示/历史）', () => {
     const anchor = { headerHash: 'h1', surfaceTokens: 450 };
     const state = foldEvents([

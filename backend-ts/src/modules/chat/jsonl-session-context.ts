@@ -1475,17 +1475,14 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
         ? snap.prefixTokens[snap.prefixTokens.length - 1]
         : 0;
     const beforeTokens = measurement.totalTokens;
-    // baseline/header/anchor 未变，surface 替换为摘要节点后 total 变化量即
-    // (-shadowedTokens + summaryTokens)，用于压缩后展示值预估。
-    const usedTokens = Math.max(
-      0,
-      beforeTokens - shadowedTokens + summaryTokens,
-    );
+    // 压缩后的占用 = 新 surface 自身：历史（含摘要）+ 系统提示 + 工具定义。
+    // 不再从压缩前总量做减法——压缩替换 surface 后，旧锚点已随重放作废。
     const historyAfter = Math.max(
       0,
       viewTokens - shadowedTokens + summaryTokens,
     );
     const breakdown = await this.getTokenBreakdown();
+    const usedTokens = historyAfter + breakdown.systemPrompt + breakdown.tools;
     return {
       usedTokens,
       effectiveContextWindow,
