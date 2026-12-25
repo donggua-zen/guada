@@ -253,8 +253,41 @@ export async function installMacDmg(dmgPath: string): Promise<void> {
       );
     }
 
-    // ditto 能保留签名、扩展属性与资源分支，比 cp -R 更可靠。
-    await run("ditto", [sourceApp, targetApp]);
+    // ditto 能保留签名、扩展属性与资源分支，比 cp -R 更可靠 —— 但它是**合并覆盖**，
+    // 不会删除目标里已不存在的旧文件。不能直接 ditto 到现有 .app：
+    // 旧版本独有、新版本已删掉的文件（例如重构后移除的某个 backend dist 模块）会残留，
+    // 使 _CodeSignature 与包内容对不上（codesign --verify 报
+    // "a sealed resource is missing or invalid"），macOS 因此无法确认
+    // 「还是同一个程序」，每次启动都会重新弹钥匙串授权（safeStorage 解不开
+    // 登录 Cookie 的加密密钥）。持久化症状是「每次更新后都要重新授权钥匙串」。
+    //
+    // 做法：先完整拷到同级临时目录（同卷，rename 才是原子的），旧包改名留作备份，
+    // 新包就位后再删备份。任何一步失败都把旧包换回来——绝不能留下「一个都不剩」。
+    const stagedApp = `${targetApp}.incoming-${process.pid}`;
+    const backupApp = `${targetApp}.backup-${process.pid}`;
+    await fs.promises.rm(stagedApp, { recursive: true, force: true });
+    await fs.promises.rm(backupApp, { recursive: true, force: true });
+    let oldMovedAside = false;
+    try {
+      await run("ditto", [sourceApp, stagedApp]);
+      // 旧包先改名而不是直接删：rename 失败时还能换回来。
+      await fs.promises.rename(targetApp, backupApp);
+      oldMovedAside = true;
+      await fs.promises.rename(stagedApp, targetApp);
+    } catch (error) {
+      // 回滚：新包没就位，把旧包换回去
+      await fs.promises.rm(stagedApp, { recursive: true, force: true }).catch(() => undefined);
+      if (oldMovedAside) {
+        await fs.promises.rename(backupApp, targetApp).catch((rollbackError: any) => {
+          log.error(
+            `[updater] 回滚失败，原应用备份保留在 ${backupApp}：`,
+            rollbackError?.message ?? rollbackError,
+          );
+        });
+      }
+      throw error;
+    }
+    await fs.promises.rm(backupApp, { recursive: true, force: true }).catch(() => undefined);
     // 关键：清掉从网络继承的隔离属性，否则新版本会被 Gatekeeper 拦。
     try {
       await run("xattr", ["-cr", targetApp]);

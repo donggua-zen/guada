@@ -3011,11 +3011,15 @@ function setupIpcHandlers() {
       if (process.platform === "darwin") {
         // macOS：就地安装 dmg（挂载 → 覆盖 /Applications → 清隔离），随后重启。
         await installMacDmg(installerPath);
-        // app.getPath("exe") 形如 /Applications/GuaDa.app/Contents/MacOS/GuaDa，
-        // 上溯三级得到应用包路径，作为重启目标（此时磁盘上已是新版本）。
-        const bundlePath = path.resolve(app.getPath("exe"), "../../..");
+        // relaunch 的 execPath 是「要执行的程序」，不是 .app 包目录：
+        // 传包目录时 Electron 会 exec 那个目录（是一个 bundle，不是 Mach-O），
+        // 启动必然失败；而紧接着的 app.exit() 已经让当前进程退出 ——
+        // 用户看到的就是「更新完成后不自动启动，必须手动点图标」。
+        // 安装后 bundle 已被整体替换，重新解析一次可执行文件路径。
+        const exePath = app.getPath("exe");
+        const relaunchExe = fs.existsSync(exePath) ? exePath : process.execPath;
         setTimeout(() => {
-          app.relaunch({ execPath: bundlePath });
+          app.relaunch({ execPath: relaunchExe });
           app.exit(0);
         }, 500);
         return { success: true };

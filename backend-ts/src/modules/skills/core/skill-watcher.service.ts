@@ -9,6 +9,15 @@ export interface FileEventHandlers {
   onRemove: (id: string) => void;
 }
 
+/**
+ * 技能树里不参与热更新的目录名。
+ *
+ * 只按 basename 屏蔽：技能自己的 node_modules（一个技能可能上万文件，watch fd
+ * 会顶穿 macOS 的 spawn 上限）与 VCS 元数据。不屏蔽点目录 —— 技能根常常就在
+ * 点目录里（~/.guada/skills、~/.agents/skills）。
+ */
+const SKILL_WATCH_IGNORED_DIRS = new Set(["node_modules", ".git"]);
+
 @Injectable()
 export class SkillWatcherService implements OnModuleDestroy {
   private readonly logger = new Logger(SkillWatcherService.name);
@@ -23,11 +32,25 @@ export class SkillWatcherService implements OnModuleDestroy {
     }
 
     this.logger.log("Starting skills file watcher...");
-    // 不传初始 patterns，所有路径由 addWatch 添加
+    // 不传初始 patterns，所有路径由 addWatch 添加。
+    //
+    // depth/ignored 是硬性约束，不能省：dispatch 只认 <base>/<skill-name>/SKILL.md
+    // 这一种布局，chokidar 默认却会递归到技能目录里的每一个文件。技能自带
+    // node_modules 时（如 motion-template 的 1.6 万个 js/ts），每个文件都占一个
+    // watch fd，进程 fd 数直接顶到 macOS posix_spawn 的 closefrom 上限（实测 >10.2k
+    // 起 child_process.spawn 一律抛 EBADF），表现为「AI 执行任何 shell 都报
+    // Tool execution failed: spawn EBADF」，且与沙盒开关无关。
+    // depth:1 恰好覆盖 base 的直接子目录 + SKILL.md，实测事件（add/change/unlink/
+    // unlinkDir）与原配置完全一致。
     this.watcher = chokidar.watch([], {
       ignoreInitial: true,
       ignorePermissionErrors: true,
       persistent: true,
+      depth: 1,
+      // 按 basename 判断而不是正则：技能根本身常位于点目录下（~/.guada/skills、
+      // ~/.agents/skills），用 /(^|[/\\])\./ 这类点路径正则会把整棵技能树一并忽略，
+      // 热更新静默失效。这里只排除确实不该进的重目录。
+      ignored: (target: string) => SKILL_WATCH_IGNORED_DIRS.has(path.basename(target)),
     });
 
     this.watcher
