@@ -100,7 +100,7 @@ export class MicrocompactService {
       estimateTextTokens: (text) => this.tokenMeter.estimateTextTokens(modelName, text),
     });
     const escalationAvailable = opts.compactionEscalationAvailable !== false;
-    const retainRatio = config.compressionRetainRatio ?? 0.2;
+    const retainRatio = config.compressionRetainRatio ?? 0.16;
     const requiredSavings = escalationAvailable
       ? computeRequiredPruneSavings(beforeTokens, retainRatio)
       : MICROCOMPACT_MIN_TOKEN_SAVINGS;

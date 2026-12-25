@@ -977,13 +977,13 @@ describe('JsonlSessionContext 压缩配置档位', () => {
     await ctx.initialize();
     expect(ctx.getCompressionConfig()).toEqual({
       enabled: true,
-      compressionTriggerRatio: 0.9,
-      compressionRetainRatio: 0.2,
+      compressionTriggerRatio: 0.85,
+      compressionRetainRatio: 0.16,
       summaryMode: 'fast',
     });
   });
 
-  it('旧 summaryMode=disabled → OFF 档（enabled=false）；无配置 → 默认档（激进）', async () => {
+  it('旧 summaryMode=disabled → OFF 档（enabled=false）；无配置 → 默认档（统一策略）', async () => {
     const legacy = createContext(sessionWithMemory({ summaryMode: 'disabled' }));
     await legacy.ctx.initialize();
     expect(legacy.ctx.getCompressionConfig()).toMatchObject({
@@ -995,8 +995,8 @@ describe('JsonlSessionContext 压缩配置档位', () => {
     await fallback.ctx.initialize();
     expect(fallback.ctx.getCompressionConfig()).toMatchObject({
       enabled: true,
-      compressionTriggerRatio: 0.9,
-      compressionRetainRatio: 0.2,
+      compressionTriggerRatio: 0.85,
+      compressionRetainRatio: 0.16,
       summaryMode: 'fast',
     });
   });

@@ -31,6 +31,11 @@ export interface CompactionConfig {
   compressionTriggerRatio?: number;
   /** 压缩保留尾预算（默认 0.2；遮蔽区之外原样保留） */
   compressionRetainRatio?: number;
+  /**
+   * 摘要输出上限覆盖（max_tokens）。思考与正文共用同一上限，缺省 32768，
+   * 并按摘要模型声明的 maxOutputTokens 与 64K 上限收敛（见 resolveSummaryMaxOutputTokens）。
+   */
+  compressionSummaryTokens?: number;
   /** 兼容遗留：旧"目标线"不再承担验收/保留语义，仅保留字段防配置破坏 */
   compressionTargetRatio?: number;
   summaryMode?: SummaryMode;

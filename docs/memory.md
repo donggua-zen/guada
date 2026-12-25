@@ -79,17 +79,17 @@ covers: backend-ts/src/modules/plugins/builtins/memory.plugin.ts, backend-ts/src
 
 ## 压缩前影子轮次（**当前禁用**）
 
-> **当前状态：禁用。** 档位预设（`compression-tiers.ts`）两档的 `summaryMode` 已指向 `FAST`
+> **当前状态：禁用。** 档位预设（`compression-tiers.ts`）的 `summaryMode` 已指向 `FAST`
 > （`SummaryMode.DEFAULT` 亦重指 `FAST`），因此 `MemorySyncService` 不会被触发——压缩照常摘要，
 > 但不再有压缩前的强制记忆整理。禁用的理由是它会在摘要前串行插入最多 5 轮 LLM 调用（拉长压缩耗时），
 > 且交互不入库、不发 SSE，只能靠 `compression.jsonl` 审计。
 >
 > 本节描述的实现**全部保留在仓中休眠**（服务、工具范围锁、路径牢笼、日志、spec 均未删除）。
-> **重新启用 = 把 `compression-tiers.ts` 两档改回 `SummaryMode.MEMORY_SYNC`**（并同步更新
+> **重新启用 = 把 `compression-tiers.ts` 的预设置回 `SummaryMode.MEMORY_SYNC`**（并同步更新
 > 用户可见文案与本文档的"当前禁用"标注）。子代理跳过逻辑（见下）在启用时依然生效。
 
 `MemorySyncService` 订阅 `compaction.before`，在 `summaryMode === 'memory_sync'` 时（启用后由
-`conservative` / `aggressive` 两档产生）于二级摘要**之前**静默跑一轮记忆维护：
+压缩档位产生）于二级摘要**之前**静默跑一轮记忆维护：
 
 - **子智能体会话跳过**：子代理的定位是短任务，一次 run 的记忆产出无人再读（隔离目录在 run 结束后
   成为孤儿），强制整理只烧 token 没有收益。隔离本身不解除——子代理的索引注入与文件工具仍指向
@@ -128,7 +128,7 @@ covers: backend-ts/src/modules/plugins/builtins/memory.plugin.ts, backend-ts/src
 |--------|-----|------|
 | 插件（全局） | `plugins_config.memory` | 记忆能力包总开关（默认开） |
 | 智能体 | `settings.plugins.memory.toolkits_deny: ["memory"]` | 关掉索引注入（工具包级） |
-| 智能体 | `settings.memory.compressionTier` | `off` → 不压缩；`conservative` / `aggressive` → 压缩并摘要（**两档当前都不跑影子轮次**，见上） |
+| 智能体 | `settings.memory.compressionTier` | `off` → 不自动压缩（手动 `/compact` 与超窗恢复仍会执行，且直接丢弃早期历史、无摘要）；`aggressive`（旧 `conservative` 读时并入）→ 压缩并摘要（**当前不跑影子轮次**，见上） |
 | 会话 | `settings.memory` | **不生效**：`filterAndMergeSessionSettings` 恒被智能体值覆盖（DTO 仅声明契约） |
 
 硬限制（200 行 / 25KB 硬、150 行 / 20KB 软、影子轮 5 轮）无配置项，改 `memory-path.util.ts` 常量。

@@ -10,7 +10,13 @@
  * 会话（Session 等价物）只暴露数据，不含任何压缩语义。
  */
 import { Injectable, Logger } from "@nestjs/common";
-import { CompressionEngine, SummaryMode, resolveSummaryInputBudgetTokens } from "./compression-engine";
+import {
+  CompressionEngine,
+  SummaryMode,
+  resolveSummaryInputBudgetTokens,
+  resolveSummaryMaxOutputTokens,
+  SUMMARY_MAX_OUTPUT_TOKENS_DEFAULT,
+} from "./compression-engine";
 import type { SummaryDegradation } from "./compression-engine";
 import { LLMSummaryProvider } from "./llm-summary.provider";
 import { LLMService } from "../../llm-core/llm.service";
@@ -43,7 +49,7 @@ export interface CompressOptions {
   reason?: 'auto' | 'manual' | 'overflow';
   /**
    * 主请求前缀缓存是否仍可复用（由协调器按"模型是否刚切换"判定）。
-   * false/缺省 → 摘要走序列化拼接分支（跳过思考、截断工具结果），不再假装能命中前缀缓存。
+   * false/缺省 → 摘要走序列化拼接分支（历史思考块不入文本、截断工具结果），不再假装能命中前缀缓存。
    */
   useStablePrefix?: boolean;
   /**
@@ -103,7 +109,7 @@ export class CompactionService {
     const window = ds.getEffectiveContextWindow();
     const ratio = total / window;
     const config = ds.getCompressionConfig();
-    const triggerRatio = config.compressionTriggerRatio ?? 0.8;
+    const triggerRatio = config.compressionTriggerRatio ?? 0.85;
     const thresholdTokens = resolveCompactionThresholdTokens(window, triggerRatio);
     this.logger.debug(
       `Token stats: ${total}/${window} (${(ratio * 100).toFixed(1)}%), trigger at ${triggerRatio}`,
@@ -163,8 +169,8 @@ export class CompactionService {
     this.logCompactAccountDiagnostics(measurement, {
       currentTokens,
       window,
-      triggerRatio: config.compressionTriggerRatio ?? 0.8,
-      retainRatio: config.compressionRetainRatio ?? 0.2,
+      triggerRatio: config.compressionTriggerRatio ?? 0.85,
+      retainRatio: config.compressionRetainRatio ?? 0.16,
     });
 
     // resolveSummaryMode 在会话侧合并解析（session > agent > 全局），此处归一
@@ -185,6 +191,7 @@ export class CompactionService {
             ds,
             opts.abortSignal,
             opts.useStablePrefix ?? true,
+            config.compressionSummaryTokens,
           );
     this.throwIfCancelled(opts.abortSignal);
 
@@ -196,8 +203,8 @@ export class CompactionService {
       // 统一 measurement：totalTokens 判阈值/预算，nodes 选边界，envelopeTokens 供 raw 摘要前缀
       measurement,
       contextWindow: window,
-      triggerRatio: config.compressionTriggerRatio ?? 0.8,
-      retainRatio: config.compressionRetainRatio ?? 0.2,
+      triggerRatio: config.compressionTriggerRatio ?? 0.85,
+      retainRatio: config.compressionRetainRatio ?? 0.16,
       // 摘要输入硬上限（摘要模型窗口 − 输出预留 − 安全余量）：超窗会话据此抬高保留量
       summaryInputBudgetTokens: summaryRuntime?.summaryInputBudgetTokens,
       // 摘要输入形态（raw=前缀缓存分支 / serialized=拼接分支）：预算循环按实际形态估算
@@ -227,7 +234,7 @@ export class CompactionService {
             await this.eventBus.parallel(HOOKS.BEFORE_COMPACTION, payload);
           }
         : undefined,
-      maxSummaryTokens: 2000,
+      maxSummaryTokens: summaryRuntime?.maxSummaryTokens ?? SUMMARY_MAX_OUTPUT_TOKENS_DEFAULT,
     });
     this.logger.log(
       `[compaction] done: compacted=${result.compacted}, shadowed=${result.shadowedCount}`,
@@ -306,6 +313,7 @@ export class CompactionService {
   /**
    * 构建摘要运行环境：
    * - provider：摘要模型 = SK_MOD_COMPRESS_MODEL 配置优先，回退会话当前模型
+   * - maxSummaryTokens：摘要输出上限（思考与正文共用；缺省 32K，按模型 maxOutputTokens clamp）
    * - summaryInputBudgetTokens：摘要输入硬上限（按**摘要模型窗口**计算；超窗会话据此抬高保留量）
    * - summaryInputFormat：raw（前缀缓存可复用）/ serialized（模型刚切换或专用压缩模型）
    *
@@ -316,8 +324,10 @@ export class CompactionService {
     ds: CompactionDataSource,
     abortSignal: AbortSignal | undefined,
     useStablePrefix: boolean,
+    compressionSummaryTokens?: number,
   ): Promise<{
     provider?: LLMSummaryProvider;
+    maxSummaryTokens?: number;
     summaryInputBudgetTokens?: number;
     summaryInputFormat?: 'raw' | 'serialized';
   }> {
@@ -340,14 +350,22 @@ export class CompactionService {
         ` systemChars=${system.length} tools=${tools.length} toolsJsonChars=${JSON.stringify(tools).length}`,
     );
 
-    // 摘要输入硬预算：摘要模型窗口 − 输出预留（2000）− 安全余量 max(8K, 5%)。
+    // 摘要输出上限：思考与正文共用同一 max_tokens（2000 会被思考吃光 → 空正文）。
+    // 缺省 32K，按摘要模型声明的 maxOutputTokens 与 64K 上限收敛。
+    const maxSummaryTokens = resolveSummaryMaxOutputTokens(
+      compressionSummaryTokens,
+      model.config?.maxOutputTokens,
+    );
+    // 摘要输入硬预算：摘要模型窗口 − 输出预留（摘要输出上限）− 安全余量 max(8K, 5%)。
     // 用**摘要模型自身**的窗口（专用压缩模型可能与会话模型不同）；网关计数差异由重试阶梯兜底。
     const summaryInputBudgetTokens = resolveSummaryInputBudgetTokens(
       model.config?.contextWindow,
+      maxSummaryTokens,
     );
     this.logger.log(
       `[compact.diag.budget] modelWindow=${model.config?.contextWindow ?? 128000}` +
         ` summaryInputBudgetTokens=${summaryInputBudgetTokens}` +
+        ` maxSummaryTokens=${maxSummaryTokens}` +
         ` mode=${summaryInputFormat} dedicated=${dedicated}`,
     );
 
@@ -360,7 +378,7 @@ export class CompactionService {
         thinkingEfforts: model.thinkingEfforts,
       },
       {
-        maxSummaryTokens: 2000,
+        maxSummaryTokens,
         abortSignal,
         // 仅前缀缓存可复用时携带主请求前缀；序列化分支由 provider 组装单条 user 消息
         ...(usePrefix
@@ -375,6 +393,7 @@ export class CompactionService {
         overrideModel: dedicated,
         // 复用主请求构建器：thinkingEffort/temperature/modelCapabilities 与主请求同源
         // → 前缀缓存最大命中（思考模式不一致会导致缓存失效）
+        // 注：序列化分支会在 provider 内清掉 system/tools/thinkingEffort（无前缀可保）。
         // 注：生产注入的 ds 为 JsonlSessionContext（同时 implements ISessionContext + CompactionDataSource），
         // 运行时安全；此处仅类型窄化（builder 需 ISessionContext 的多个读取方法）。
         buildParams: (messages) =>
@@ -382,7 +401,7 @@ export class CompactionService {
             messages,
             purpose: 'compaction',
             stream: true,
-            maxTokens: 2000,
+            maxTokens: maxSummaryTokens,
             // 摘要输入已是序列化文本：不把 tool-result.images 展开成图片消息，
             // 避免图片 token 挤占摘要预算（图片以 [image ...] 文本标记保留语义）
             deriveToolResultImages: false,
@@ -393,7 +412,7 @@ export class CompactionService {
           : undefined,
       },
     );
-    return { provider, summaryInputBudgetTokens, summaryInputFormat };
+    return { provider, maxSummaryTokens, summaryInputBudgetTokens, summaryInputFormat };
   }
 
   /** 压缩模型解析：SK_MOD_COMPRESS_MODEL 配置优先，回退会话模型；dedicated=是否指向不同模型 */

@@ -219,7 +219,7 @@ export class CompactionCoordinatorService {
 
     const ds = context as unknown as CompactionDataSource;
     const config = ds.getCompressionConfig();
-    const triggerRatio = config.compressionTriggerRatio ?? 0.8;
+    const triggerRatio = config.compressionTriggerRatio ?? 0.85;
     const overWindow = usedTokens > effectiveWindow;
     const willAutoCompact =
       config.enabled !== false &&

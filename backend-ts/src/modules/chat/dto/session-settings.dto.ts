@@ -8,6 +8,7 @@ import { Type } from "class-transformer";
  */
 class MemorySettingsDto {
   @IsOptional()
+  // 兼容旧值 conservative（运行时会并入统一策略）；新写入只应为 off / aggressive
   @IsIn(["off", "conservative", "aggressive"])
   compressionTier?: string;
 }

@@ -503,7 +503,18 @@ export interface CompactionResultData {
  */
 export interface CompactionErrorData {
   /** 稳定错误分类（前端据此映射 i18n；未知分类降级为原文展示） */
-  errorKind: 'rate_limited' | 'network_error' | 'timeout' | 'request_error' | 'unknown';
+  errorKind:
+    | 'rate_limited'
+    | 'network_error'
+    | 'timeout'
+    | 'request_error'
+    /** 摘要输出预算打满（思考与正文共用 max_tokens），半截检查点已拒绝落库 */
+    | 'summary_truncated'
+    /** 上游产出了 token 但没有正文（如只有思考） */
+    | 'summary_empty'
+    /** 上游没有给出任何输出（无 usage / completionTokens=0，瞬时类） */
+    | 'summary_upstream_empty'
+    | 'unknown';
   /** 上游错误原文（截断，避免整页 HTML 撑大事件日志） */
   error: string;
   /** 触发来源：自动压力 / 用户手动 / 溢出恢复 */

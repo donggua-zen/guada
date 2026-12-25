@@ -85,5 +85,5 @@ export function resolveCompactionThresholdTokens(
   effectiveContextWindow: number,
   triggerRatio: number | undefined,
 ): number {
-  return Math.max(0, Math.floor(effectiveContextWindow * (triggerRatio ?? 0.8)));
+  return Math.max(0, Math.floor(effectiveContextWindow * (triggerRatio ?? 0.85)));
 }

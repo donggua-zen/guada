@@ -246,6 +246,9 @@ const COMPRESSION_ERROR_KEYS: Record<string, string> = {
   network_error: "chat.turn.compressionFailedReason.networkError",
   timeout: "chat.turn.compressionFailedReason.timeout",
   request_error: "chat.turn.compressionFailedReason.requestError",
+  summary_truncated: "chat.turn.compressionFailedReason.summaryTruncated",
+  summary_empty: "chat.turn.compressionFailedReason.summaryEmpty",
+  summary_upstream_empty: "chat.turn.compressionFailedReason.summaryUpstreamEmpty",
   unknown: "chat.turn.compressionFailedReason.unknown",
 };
 

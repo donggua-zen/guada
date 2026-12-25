@@ -1808,11 +1808,20 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
    */
   private async buildCompactionConfig(memory: any): Promise<CompactionConfig> {
     const preset = COMPRESSION_TIER_PRESETS[resolveCompressionTier(memory)];
+    // 摘要输出上限可选覆盖（无 UI，智能体 settings.memory 直填）：非法值不参与，回退默认解析
+    const summaryTokensRaw = memory?.compressionSummaryTokens;
+    const compressionSummaryTokens =
+      typeof summaryTokensRaw === 'number' &&
+      Number.isFinite(summaryTokensRaw) &&
+      summaryTokensRaw > 0
+        ? Math.floor(summaryTokensRaw)
+        : undefined;
 
     return {
       enabled: preset.enabled,
       compressionTriggerRatio: preset.triggerRatio,
       compressionRetainRatio: preset.retainRatio,
+      ...(compressionSummaryTokens === undefined ? {} : { compressionSummaryTokens }),
       summaryMode: preset.summaryMode,
     };
   }

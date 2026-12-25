@@ -176,6 +176,29 @@ describe('CompactionService', () => {
       expect(disabled.contextStats).toEqual(stats);
     });
 
+    it('关闭自动压缩只旁路自动路径：force（手动/超窗恢复）仍执行，且无摘要直接丢弃', async () => {
+      const { service, engine } = createService();
+      const dsOff = createDataSource({
+        getTokenCount: jest.fn(async () => 900),
+        getCompressionConfig: jest.fn(() => ({
+          enabled: false,
+          compressionTriggerRatio: 0.85,
+          compressionRetainRatio: 0.16,
+          summaryMode: SummaryMode.DISABLED,
+        })),
+      });
+      await service.compress(dsOff, { force: true, reason: 'manual' });
+      // 关闭档下没有摘要 provider（summaryMode=DISABLED）→ 引擎按"丢弃"处理，不生成摘要
+      expect(engine.execute).toHaveBeenCalledWith(
+        's1',
+        expect.objectContaining({
+          force: true,
+          summaryProvider: undefined,
+          summaryMode: SummaryMode.DISABLED,
+        }),
+      );
+    });
+
     it('完整编排：pre_compact → 引擎(messages=history) → refresh → memory.compacted（无 DB 写入）', async () => {
       const { service, engine, eventBus } = createService();
       const ds = createDataSource({ getTokenCount: jest.fn(async () => 900) }); // > target 500
@@ -213,14 +236,15 @@ describe('CompactionService', () => {
       );
     });
 
-    it('摘要输入硬预算：按摘要模型窗口计算传给引擎（窗口缺省 128000 → 118000）；trigger 透传', async () => {
+    it('摘要输入硬预算：按摘要模型窗口计算传给引擎（窗口缺省 128000 → 87232）；trigger 透传', async () => {
       const { service, engine } = createService();
       const ds = createDataSource({ getTokenCount: jest.fn(async () => 900) });
       await service.compress(ds, { force: true, reason: 'manual' });
       expect(engine.execute).toHaveBeenCalledWith(
         's1',
         expect.objectContaining({
-          summaryInputBudgetTokens: 118_000, // 128000 − 2000 − max(8000, 6400)
+          summaryInputBudgetTokens: 87_232, // 128000 − 32768 − max(8000, 6400)
+          maxSummaryTokens: 32_768,
           summaryInputFormat: 'raw', // 无专用模型且默认假定前缀可复用
           trigger: 'manual',
         }),
@@ -240,9 +264,48 @@ describe('CompactionService', () => {
       expect(engine.execute).toHaveBeenCalledWith(
         's1',
         expect.objectContaining({
-          summaryInputBudgetTokens: 948_000, // 1M − 2000 − 50000
+          summaryInputBudgetTokens: 917_232, // 1M − 32768 − 50000
+          maxSummaryTokens: 32_768,
           summaryInputFormat: 'serialized', // 专用压缩模型没有主请求前缀可复用
         }),
+      );
+    });
+
+    it('摘要输出上限：按模型 maxOutputTokens 收敛（8192）', async () => {
+      const { service, settingsStorage, modelRepository, engine } = createService();
+      settingsStorage.getSettingValue.mockResolvedValueOnce('custom_id');
+      modelRepository.findModel.mockReturnValueOnce({
+        modelName: 'small-output-model',
+        provider: { provider: 'deepseek' },
+        config: { contextWindow: 1_000_000, maxOutputTokens: 8_192 },
+      });
+      const ds = createDataSource({ getTokenCount: jest.fn(async () => 900) });
+      await service.compress(ds, { force: true, reason: 'manual' });
+      expect(engine.execute).toHaveBeenCalledWith(
+        's1',
+        expect.objectContaining({
+          maxSummaryTokens: 8_192,
+          summaryInputBudgetTokens: 941_808, // 1M − 8192 − 50000
+        }),
+      );
+    });
+
+    it('摘要输出上限：compressionSummaryTokens 覆盖默认值', async () => {
+      const { service, engine } = createService();
+      const ds = createDataSource({
+        getTokenCount: jest.fn(async () => 900),
+        getCompressionConfig: jest.fn(() => ({
+          enabled: true,
+          compressionTriggerRatio: 0.8,
+          compressionRetainRatio: 0.4,
+          compressionSummaryTokens: 12_000,
+          summaryMode: SummaryMode.MEMORY_SYNC,
+        })),
+      });
+      await service.compress(ds, { force: true, reason: 'manual' });
+      expect(engine.execute).toHaveBeenCalledWith(
+        's1',
+        expect.objectContaining({ maxSummaryTokens: 12_000 }),
       );
     });
 

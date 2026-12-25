@@ -6,7 +6,8 @@
  * - 前缀缓存可复用时（同模型、上一次主请求即当前模型）走 KV 缓存友好模式：
  *   `[...prelude, ...被压缩区域消息, 指令]` + 相同的工具定义，命中 warm prefix cache；
  *   模型刚切换 / 使用专用压缩模型时前缀缓存已失效，改走"序列化单 user 消息"分支
- *   （跳过思考、截断工具结果、图片/文件只留标记），显著缩小摘要请求。
+ *   （历史思考块不入文本、截断工具结果、图片/文件只留标记），显著缩小摘要请求；
+ *   该分支不指定思考档位——请求不携带 reasoning 字段，由摘要模型自身默认行为决定。
  * - 流式传输 + BlockAssembler 累积，拿 usage/finishReason
  * - 增量合并旧 <compacted-summary> 检查点（从历史 compaction 事件提取）
  */
@@ -15,7 +16,6 @@ import { randomUUID } from 'crypto';
 import { LLMService } from '../../llm-core/llm.service';
 import {
   acceptsImageInput,
-  resolveThinkingEffort,
 } from '../../llm-core/utils/model-config.helper';
 import { resolveEffectiveInputCapabilities } from '../../llm-core/utils/model-capabilities.util';
 import type { RuntimeProviderConfig } from '../../llm-core/utils/provider-runtime.util';
@@ -27,6 +27,22 @@ import type {
 } from '../../tools/interfaces/tool-provider.interface';
 import type { LLMCompletionParams } from '../../llm-core/types/llm.types';
 import type { SummaryInput, SummaryProvider, SummaryResult } from './compression-engine';
+import { resolveSummaryMaxOutputTokens } from './compression-engine';
+import {
+  SummaryEmptyError,
+  SummaryMaxTokensError,
+  SummaryUpstreamEmptyError,
+} from './summary-errors';
+import {
+  classifyError,
+  computeBackoffDelay,
+  computeRetryDelayMs,
+  isContextWindowExceeded,
+  isPayloadTooLarge,
+  isUserAbort,
+  normalizeTransportError,
+  retrySleep,
+} from '../../llm-core/utils/retry-on-error.util';
 import { serializeSummaryMessages } from './summary-serializer';
 import {
   beginStep,
@@ -45,7 +61,7 @@ export interface SummaryModelRef {
 }
 
 export interface LLMSummaryProviderOptions {
-  /** 摘要输出 token 上限（默认 2000） */
+  /** 摘要输出 token 上限（缺省 32768；思考与正文共用同一 max_tokens） */
   maxSummaryTokens?: number;
   abortSignal?: AbortSignal;
   /**
@@ -65,7 +81,8 @@ export interface LLMSummaryProviderOptions {
   buildParams?: (messages: Message[]) => LLMCompletionParams;
   /**
    * 摘要模型与会话模型不同（专用压缩模型）：buildParams 产出的是主请求模型/供应商，
-   * 必须用摘要模型自身覆盖 model/provider/thinkingEffort/能力，否则摘要请求会发错端点。
+   * 必须用摘要模型自身覆盖 model/provider/能力/温度（思考档位清空，由摘要模型默认决定），
+   * 否则摘要请求会发错端点。
    */
   overrideModel?: boolean;
   /**
@@ -125,6 +142,14 @@ export const COMPACTION_INSTRUCTION = [
   '- Output the checkpoint text directly, without any preamble, explanation, or meta-commentary.',
 ].join('\n');
 
+/** 单次摘要调用结果（含是否命中输出上限） */
+interface SummaryAttemptResult {
+  summary: string;
+  usage?: SummaryResult['usage'];
+  finishReason?: string;
+  truncated: boolean;
+}
+
 export class LLMSummaryProvider implements SummaryProvider {
   private readonly logger = new Logger(LLMSummaryProvider.name);
 
@@ -151,7 +176,7 @@ export class LLMSummaryProvider implements SummaryProvider {
       serializedText,
       input.instructions,
     );
-    const maxSummaryTokens = this.options.maxSummaryTokens ?? 2000;
+    const maxSummaryTokens = resolveSummaryMaxOutputTokens(this.options.maxSummaryTokens);
 
     this.logger.debug(
       `[summary] generating (model=${this.model.modelName}, shadowed=${input.shadowed.length} msgs, maxTokens=${maxSummaryTokens}, mode=${this.options.prefix ? 'prefixed' : 'serialized'})`,
@@ -195,8 +220,9 @@ export class LLMSummaryProvider implements SummaryProvider {
         //（摘要指令自包含；也避免把主模型的工具 schema 发给专用压缩模型）。
         params.system = requestMessages.system;
         params.tools = requestMessages.tools;
-        // 无缓存可保：摘要调用不需要思考模式（与手工组装分支一致）。
-        params.thinkingEffort = resolveThinkingEffort(this.model, 'none');
+        // 摘要不替模型决定思考档位：显式清除主请求档位，请求不携带 reasoning 字段，
+        // 由摘要模型自身的默认行为决定（不继承会话选择，也不强制关闭）。
+        params.thinkingEffort = undefined;
       }
       if (this.options.overrideModel) {
         // 专用压缩模型：buildParams 的 model/provider/能力来自会话主模型，必须用摘要模型覆盖，
@@ -210,7 +236,8 @@ export class LLMSummaryProvider implements SummaryProvider {
           supportsAudioInput: mediaCaps.supportsAudioInput,
           supportsPdfInput: mediaCaps.supportsPdfInput,
         };
-        params.thinkingEffort = resolveThinkingEffort(this.model, 'none');
+        // 专用压缩模型的档位同样不继承会话：清空后由该模型自身默认行为决定
+        params.thinkingEffort = undefined;
         params.temperature = this.model.config?.temperature ?? 0.4;
       }
       params.maxTokens = maxSummaryTokens;
@@ -222,7 +249,7 @@ export class LLMSummaryProvider implements SummaryProvider {
         ...(requestMessages.tools === undefined ? {} : { tools: requestMessages.tools }),
         temperature: 0.4,
         maxTokens: maxSummaryTokens,
-        thinkingEffort: resolveThinkingEffort(this.model, 'none'),
+        // 不指定思考档位：不携带 reasoning 字段，由摘要模型自身的默认行为决定
         stream: true,
         providerConfig: this.model.provider,
         abortSignal: this.options.abortSignal,
@@ -231,10 +258,12 @@ export class LLMSummaryProvider implements SummaryProvider {
       };
     }
 
-    // 流式调用（单次调用语义）。仅对"空文本"做一次重试：
-    // 实测同一请求曾返回 2000 token / finish_reason=length 但无文本（21:39），
-    // 同参数下一次请求成功（21:53）——属于瞬时失败，直接抛错会把原始 400 暴露给用户。
-    // 轨迹：一个 step 括号覆盖整个重试序列（attemptIndex = 成功尝试序号，0 起）。
+    // 摘要调用：失败按类型分派，不再对同一请求盲重试（预算打满时同参重试注定再空）。
+    // - 输出预算打满（finish=length / completionTokens≥max）→ 半截检查点不可用，直接抛；
+    // - 有输出 token 但无正文（如仅思考）→ 参数问题，直接抛；
+    // - 上游什么都没给（无 usage / completionTokens=0，中转吞请求）→ 瞬时类，退避后重试一次；
+    // - 可重试传输错误（超时/限流/网络/流截断）→ 退避重试；超窗/413/用户中止 → 原样抛出。
+    // 轨迹：一个 step 括号覆盖整组尝试（attemptIndex = 成功尝试序号，0 起）。
     const stepHandle = this.options.stepWriter
       ? await beginStep(this.options.stepWriter, {
           turnId: null,
@@ -245,64 +274,146 @@ export class LLMSummaryProvider implements SummaryProvider {
           requestId: randomUUID(),
         })
       : null;
-    const MAX_EMPTY_SUMMARY_ATTEMPTS = 2;
+    const MAX_SUMMARY_ATTEMPTS = 3;
+    const MAX_UPSTREAM_EMPTY_ATTEMPTS = 2;
     let summary = '';
     let usage: SummaryResult['usage'] | undefined;
     let finishReason: string | undefined;
-    let successAttempt = 0;
+    let attempts = 0;
     try {
-      for (let attempt = 1; attempt <= MAX_EMPTY_SUMMARY_ATTEMPTS; attempt += 1) {
-        const stream = (await this.llmService.completions(
-          params,
-        )) as AsyncGenerator<StreamChunk>;
-        const assembler = new BlockAssembler();
-        for await (const chunk of stream) {
-          assembler.push(chunk);
+      for (;;) {
+        attempts += 1;
+        let result: SummaryAttemptResult;
+        try {
+          result = await this.runSummaryOnce(params, maxSummaryTokens);
+        } catch (error) {
+          if (
+            isUserAbort(error) ||
+            params.abortSignal?.aborted ||
+            isContextWindowExceeded(error) ||
+            isPayloadTooLarge(error)
+          ) {
+            throw error;
+          }
+          const normalized = normalizeTransportError(error);
+          const retryType = classifyError(normalized);
+          if (!retryType || attempts >= MAX_SUMMARY_ATTEMPTS) throw error;
+          const delayMs = computeRetryDelayMs(attempts - 1, normalized);
+          this.logger.warn(
+            `[summary] attempt ${attempts}/${MAX_SUMMARY_ATTEMPTS} transport failure (${retryType})` +
+              `; retrying in ${delayMs}ms: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          await retrySleep(delayMs, params.abortSignal);
+          continue;
         }
-        const snapshot = assembler.snapshot();
-        usage = snapshot.usage;
-        finishReason = snapshot.finishReason;
-        summary = snapshot.blocks
-          .filter(
-            (b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text',
-          )
-          .map((b) => b.text)
-          .join('')
-          .trim();
-        if (summary) {
-          successAttempt = attempt - 1;
+        usage = result.usage;
+        finishReason = result.finishReason;
+        if (result.truncated) {
+          throw new SummaryMaxTokensError(
+            `finishReason=${result.finishReason ?? 'unknown'}` +
+              ` completionTokens=${result.usage?.completionTokens ?? 'none'}` +
+              ` maxTokens=${maxSummaryTokens}`,
+          );
+        }
+        if (result.summary) {
+          summary = result.summary;
           break;
         }
+        // 无正文：区分「上游什么都没给」（瞬时）与「给了 token 但没有正文」（持久）
+        const emptyError =
+          result.usage === undefined || (result.usage.completionTokens ?? 0) <= 0
+            ? new SummaryUpstreamEmptyError(
+                `finishReason=${result.finishReason ?? 'unknown'} usage=none`,
+              )
+            : new SummaryEmptyError(
+                `finishReason=${result.finishReason ?? 'unknown'}` +
+                  ` completionTokens=${result.usage.completionTokens}` +
+                  ` maxTokens=${maxSummaryTokens}`,
+              );
         this.logger.warn(
-          `[summary] empty content (attempt ${attempt}/${MAX_EMPTY_SUMMARY_ATTEMPTS})` +
-            `, finishReason=${(snapshot as any).finishReason ?? 'unknown'}; retrying`,
+          `[summary] attempt ${attempts}/${MAX_SUMMARY_ATTEMPTS} produced no text: code=${emptyError.code}` +
+            ` finishReason=${result.finishReason ?? 'unknown'}` +
+            ` usage=${this.formatSummaryUsage(result.usage)}`,
         );
-      }
-      if (!summary) {
-        throw new Error('LLM summary provider returned empty content');
+        if (
+          emptyError instanceof SummaryUpstreamEmptyError &&
+          attempts < MAX_UPSTREAM_EMPTY_ATTEMPTS
+        ) {
+          const delayMs = computeBackoffDelay(attempts - 1);
+          await retrySleep(delayMs, params.abortSignal);
+          continue;
+        }
+        throw emptyError;
       }
       // 摘要调用成功：记录 provider 侧 usage（口径对照的地面真值；缺失即代表 provider 不返回）
       this.logger.log(
-        `[compact.diag.summary.result] summaryChars=${summary.length} usage=${
-          usage === undefined
-            ? 'none'
-            : JSON.stringify({
-                promptTokens: (usage as any).promptTokens,
-                completionTokens: (usage as any).completionTokens,
-                cachedTokens: (usage as any).cachedTokens,
-              })
-        }`,
+        `[compact.diag.summary.result] ok=true summaryChars=${summary.length} attempts=${attempts}` +
+          ` usage=${this.formatSummaryUsage(usage)}`,
       );
       await stepHandle?.end({
-        attemptIndex: successAttempt,
+        attemptIndex: attempts - 1,
         ...(usage === undefined ? {} : { usage }),
         ...(finishReason === undefined ? {} : { finishReason }),
       });
       return { summary, ...(usage === undefined ? {} : { usage }) };
     } catch (error) {
-      await stepHandle?.end({ error: toStepErrorInfo(error) });
+      // 失败也打 usage：output_tokens 是否打满，是判定「预算耗尽 / 上游吞请求」的唯一铁证
+      this.logger.error(
+        `[compact.diag.summary.result] ok=false code=${
+          (error instanceof Error ? (error as { code?: string }).code : undefined) ?? 'unknown'
+        } finishReason=${finishReason ?? 'unknown'} attempts=${attempts}` +
+          ` usage=${this.formatSummaryUsage(usage)}` +
+          ` error=${error instanceof Error ? error.message : String(error)}`,
+      );
+      await stepHandle?.end({
+        attemptIndex: Math.max(0, attempts - 1),
+        error: toStepErrorInfo(error),
+      });
       throw error;
     }
+  }
+
+  /** 单次流式摘要调用：只取回结果并标注是否命中输出上限（不做任何重试）。 */
+  private async runSummaryOnce(
+    params: LLMCompletionParams,
+    maxSummaryTokens: number,
+  ): Promise<SummaryAttemptResult> {
+    const stream = (await this.llmService.completions(
+      params,
+    )) as AsyncGenerator<StreamChunk>;
+    const assembler = new BlockAssembler();
+    for await (const chunk of stream) {
+      assembler.push(chunk);
+    }
+    const snapshot = assembler.snapshot();
+    const summary = snapshot.blocks
+      .filter(
+        (b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text',
+      )
+      .map((b) => b.text)
+      .join('')
+      .trim();
+    const usage = snapshot.usage;
+    const finishReason = snapshot.finishReason;
+    const hitOutputCap =
+      usage !== undefined && usage.completionTokens >= maxSummaryTokens;
+    return {
+      summary,
+      ...(usage === undefined ? {} : { usage }),
+      ...(finishReason === undefined ? {} : { finishReason }),
+      truncated: finishReason === 'length' || hitOutputCap,
+    };
+  }
+
+  /** usage 日志统一形状（失败路径同样打印，避免"空内容"再次成为无证据的结论）。 */
+  private formatSummaryUsage(usage: SummaryResult['usage'] | undefined): string {
+    if (usage === undefined) return 'none';
+    return JSON.stringify({
+      promptTokens: usage.promptTokens,
+      completionTokens: usage.completionTokens,
+      reasoningTokens: usage.reasoningTokens,
+      cachedTokens: usage.cachedTokens,
+    });
   }
 
   /**

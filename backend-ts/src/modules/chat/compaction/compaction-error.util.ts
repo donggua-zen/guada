@@ -28,6 +28,14 @@ function errorName(error: unknown): string {
 
 function classifyError(error: unknown): ErrorKind {
   const name = errorName(error);
+  // 摘要调用自己的稳定码优先（跨 instanceof 边界也可靠）：截断 / 只有思考 / 上游空响应
+  const code =
+    typeof error === 'object' && error !== null
+      ? (error as { code?: unknown }).code
+      : undefined;
+  if (code === 'SUMMARY_MAX_TOKENS') return 'summary_truncated';
+  if (code === 'SUMMARY_EMPTY') return 'summary_empty';
+  if (code === 'SUMMARY_UPSTREAM_EMPTY') return 'summary_upstream_empty';
   if (error instanceof UpstreamRateLimitError || name === 'UpstreamRateLimitError') {
     return 'rate_limited';
   }

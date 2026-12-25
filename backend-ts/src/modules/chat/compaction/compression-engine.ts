@@ -35,8 +35,37 @@ import { resolveCompactionThresholdTokens } from './window-budget';
 /** 压缩时保留的最近消息条数下限（token 预算过小时强制保留） */
 export const MIN_RETAINED_MESSAGES = 3;
 
-/** 摘要输出预留：预算从摘要模型窗口里先扣掉这部分（与 provider 的 maxSummaryTokens=2000 对齐） */
-export const SUMMARY_OUTPUT_RESERVE_TOKENS = 2_000;
+/**
+ * 摘要输出预算（max_tokens）：思考与正文共用同一上限（Responses 与 chat completions 都如此），
+ * 预算太小会被思考吃光 → 正文为空。默认 32K，按模型 maxOutputTokens 与 64K 上限收敛。
+ */
+export const SUMMARY_MAX_OUTPUT_TOKENS_DEFAULT = 32_768;
+export const SUMMARY_MAX_OUTPUT_TOKENS_CEILING = 65_536;
+export const SUMMARY_MAX_OUTPUT_TOKENS_FLOOR = 4_096;
+
+function positiveFinite(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : undefined;
+}
+
+/**
+ * 摘要输出上限解析：显式覆盖 > 默认 32K；上限 64K 且不超过模型声明的 maxOutputTokens；
+ * 下限 4K（模型上限更小时以模型上限为准）。
+ */
+export function resolveSummaryMaxOutputTokens(
+  requested?: number,
+  modelMaxOutputTokens?: number,
+): number {
+  const modelMax = positiveFinite(modelMaxOutputTokens);
+  const ceiling = Math.min(
+    SUMMARY_MAX_OUTPUT_TOKENS_CEILING,
+    modelMax ?? SUMMARY_MAX_OUTPUT_TOKENS_CEILING,
+  );
+  const floor = Math.min(SUMMARY_MAX_OUTPUT_TOKENS_FLOOR, ceiling);
+  const desired = positiveFinite(requested) ?? SUMMARY_MAX_OUTPUT_TOKENS_DEFAULT;
+  return Math.max(floor, Math.min(ceiling, desired));
+}
 /** 摘要输入安全余量：max(固定值, 窗口比例)——覆盖估算漂移与端点计数差异 */
 export const SUMMARY_INPUT_SAFETY_MARGIN_TOKENS = 8_000;
 export const SUMMARY_INPUT_SAFETY_MARGIN_RATIO = 0.05;
@@ -58,10 +87,13 @@ const MAX_SUMMARY_INPUT_LOOP_ATTEMPTS =
 export const SUMMARY_TRUNCATION_MARKER = '[earlier conversation truncated for compaction retry]';
 
 /**
- * 摘要输入硬预算：摘要模型窗口 − 输出预留 − 安全余量。
+ * 摘要输入硬预算：摘要模型窗口 − 输出预留（摘要输出上限）− 安全余量。
  * 缺省窗口 128000 与 calcEffectiveContextWindow 的兜底一致；调用方（CompactionService）负责喂窗口。
  */
-export function resolveSummaryInputBudgetTokens(modelWindowTokens: number | undefined): number {
+export function resolveSummaryInputBudgetTokens(
+  modelWindowTokens: number | undefined,
+  summaryMaxOutputTokens: number = SUMMARY_MAX_OUTPUT_TOKENS_DEFAULT,
+): number {
   const window =
     modelWindowTokens !== undefined && Number.isFinite(modelWindowTokens) && modelWindowTokens > 0
       ? Math.floor(modelWindowTokens)
@@ -70,7 +102,8 @@ export function resolveSummaryInputBudgetTokens(modelWindowTokens: number | unde
     SUMMARY_INPUT_SAFETY_MARGIN_TOKENS,
     Math.floor(window * SUMMARY_INPUT_SAFETY_MARGIN_RATIO),
   );
-  return Math.max(0, window - SUMMARY_OUTPUT_RESERVE_TOKENS - margin);
+  const reserve = positiveFinite(summaryMaxOutputTokens) ?? SUMMARY_MAX_OUTPUT_TOKENS_DEFAULT;
+  return Math.max(0, window - reserve - margin);
 }
 
 /** 保留预算状态（含可行性；旧口径 ratioBudget 自此只作下界） */
@@ -86,7 +119,7 @@ interface RetainBudgetState {
  * 由"摘要输入硬预算"推导保留量：
  * 摘要请求 = 前缀 + 遮蔽区 + 指令；total = 前缀 + 视图。
  * - ① 遮蔽区要装得下：prefix + (view − retained) + instruction ≤ budget ⟹ retained ≥ total + instruction − budget
- * - ② 压完的主请求要装得下：prefix + summary(≤2000) + retained ≤ 模型窗口（保守取 ≤ budget − prefix − instruction）
+ * - ② 压完的主请求要装得下：prefix + summary(≤摘要输出上限) + retained ≤ 模型窗口（保守取 ≤ budget − prefix − instruction）
  * budget 缺省（无 provider / DISABLED / 旧调用方）时退化为纯比率口径，行为与改造前一致。
  */
 function computeRetainBudget(input: {
@@ -384,7 +417,7 @@ export interface CompressionOptions {
   perMessageTokens?: readonly number[];
   summaryProvider?: SummaryProvider;
   summaryMode?: SummaryMode;
-  /** 摘要输出 token 上限（默认 2000） */
+  /** 摘要输出 token 上限（缺省 32768；调用方应传 resolveSummaryMaxOutputTokens 解析值） */
   maxSummaryTokens?: number;
   /** 收敛重压次数（摘要不小于被遮蔽内容时，默认 1） */
   compactionRetries?: number;
@@ -511,7 +544,7 @@ export class CompressionEngine {
     options: CompressionOptions,
   ): Promise<CompressionResult> {
     const { messages } = options;
-    const triggerRatio = options.triggerRatio ?? 0.8;
+    const triggerRatio = options.triggerRatio ?? 0.85;
     const modelName = options.modelName || 'gpt-4o';
     this.throwIfCancelled(options);
 
@@ -563,7 +596,7 @@ export class CompressionEngine {
     // ③ 保留预算：比率预算只作下界，摘要输入硬预算（摘要模型窗口驱动）决定实际取值。
     //    超窗会话（实际远大于有效窗口）靠 minRetain 抬高保留量，确保"前缀+遮蔽区+指令"装得下；
     //    maxRetain 反向约束保留尾，避免压完的主请求再次超窗。
-    const retainRatio = options.retainRatio ?? 0.2;
+    const retainRatio = options.retainRatio ?? 0.16;
     const summaryInputFormat = options.summaryInputFormat ?? 'raw';
     let effectiveBudget = options.summaryInputBudgetTokens;
     // 附加指令（/compact <instructions>）也要占摘要输入预算：按实际文本估算，
@@ -853,6 +886,7 @@ export class CompressionEngine {
           const tightened = this.tightenSummaryInputBudget(
             effectiveBudget,
             parseProviderContextLimit(error),
+            options.maxSummaryTokens,
           );
           if (tightened !== undefined && retryAttempts < MAX_SUMMARY_INPUT_RETRIES) {
             const nextState = computeRetainBudget({
@@ -1063,14 +1097,16 @@ export class CompressionEngine {
   private tightenSummaryInputBudget(
     current: number | undefined,
     parsedLimit: number | undefined,
+    summaryMaxOutputTokens?: number,
   ): number | undefined {
+    const reserve = positiveFinite(summaryMaxOutputTokens) ?? SUMMARY_MAX_OUTPUT_TOKENS_DEFAULT;
     const cap =
       parsedLimit === undefined
         ? undefined
         : Math.max(
             0,
             parsedLimit -
-              SUMMARY_OUTPUT_RESERVE_TOKENS -
+              reserve -
               Math.max(
                 SUMMARY_INPUT_SAFETY_MARGIN_TOKENS,
                 Math.floor(parsedLimit * SUMMARY_INPUT_SAFETY_MARGIN_RATIO),

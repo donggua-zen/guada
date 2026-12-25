@@ -284,6 +284,9 @@
       networkError: 'Context compaction failed · Network connection error',
       timeout: 'Context compaction failed · Request timed out',
       requestError: 'Context compaction failed · Model request rejected',
+      summaryTruncated: 'Context compaction failed · Summary hit the output cap (incomplete, discarded)',
+      summaryEmpty: 'Context compaction failed · Model returned no summary text',
+      summaryUpstreamEmpty: 'Context compaction failed · Model service returned no content',
       unknown: 'Context compaction failed',
     },
     // EventCard.vue compression result card (micro-compaction / no-op runs)

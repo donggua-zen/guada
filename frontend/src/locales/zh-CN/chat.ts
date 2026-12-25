@@ -284,6 +284,9 @@ export default {
       networkError: '上下文压缩失败 · 网络连接失败',
       timeout: '上下文压缩失败 · 请求超时',
       requestError: '上下文压缩失败 · 模型服务请求被拒绝',
+      summaryTruncated: '上下文压缩失败 · 摘要达到输出上限（未完成，已丢弃）',
+      summaryEmpty: '上下文压缩失败 · 模型未返回摘要正文',
+      summaryUpstreamEmpty: '上下文压缩失败 · 模型服务未返回任何内容',
       unknown: '上下文压缩失败',
     },
     // EventCard.vue 压缩结果卡（微压缩/空跑：说明本次做了什么）

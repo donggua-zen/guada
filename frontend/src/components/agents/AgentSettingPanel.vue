@@ -439,7 +439,11 @@ import {
   parsePluginConfig,
   splitUnrendered,
 } from '../../utils/agentPluginConfig'
-import { DEFAULT_COMPRESSION_TIER, COMPRESSION_TIER_OPTIONS } from '@/constants'
+import {
+  DEFAULT_COMPRESSION_TIER,
+  COMPRESSION_TIER_OPTIONS,
+  normalizeCompressionTier,
+} from '@/constants'
 import { useFormValidation } from '@/composables/useFormValidation'
 
 const { t } = useI18n()
@@ -836,9 +840,10 @@ watch(() => props.data, (newVal, oldVal) => {
   agentForm.systemPrompt = newVal.settings?.systemPrompt || '';
   agentForm.memoryType = newVal.settings?.memoryType || 'sliding_window';
 
-  // 从 memory 分组加载压缩档位（旧自由比例/摘要模式读时映射：disabled→off，其余→默认档）
+  // 从 memory 分组加载压缩档位（旧"保守"档并入统一策略；旧 summaryMode=disabled → 关闭）
   const memoryConfig = newVal.settings?.memory || {};
-  agentForm.compressionTier = memoryConfig.compressionTier
+  agentForm.compressionTier =
+    normalizeCompressionTier(memoryConfig.compressionTier)
     ?? (memoryConfig.summaryMode === 'disabled' ? 'off' : undefined)
     ?? DEFAULT_COMPRESSION_TIER;
   // 加载智能体插件设置（新格式：工具包粒度，仅消费 __strategy/__default/toolkits_*）

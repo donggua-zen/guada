@@ -196,7 +196,15 @@ export interface CompressionErrorEvent {
   /** 已落库 compaction/error 的 seq（真实失败才有；live 与 replay 卡片按它去重） */
   seq?: number;
   /** 稳定错误分类（前端 i18n 白名单；未知分类降级为原文展示） */
-  errorKind?: "rate_limited" | "network_error" | "timeout" | "request_error" | "unknown";
+  errorKind?:
+    | "rate_limited"
+    | "network_error"
+    | "timeout"
+    | "request_error"
+    | "summary_truncated"
+    | "summary_empty"
+    | "summary_upstream_empty"
+    | "unknown";
   /** 触发来源（自动压力 / 手动 / 溢出恢复） */
   trigger?: "auto" | "manual" | "overflow";
   /** 压缩层级（本地微压缩 / LLM 摘要压缩） */

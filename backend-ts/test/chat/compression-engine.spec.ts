@@ -262,10 +262,12 @@ describe('CompressionEngine', () => {
       const provider = { generate: jest.fn(async () => ({ summary: 'summary' })) };
       // 20 条消息 ≈ 50 tokens，window=80 → 保留预算 = min(80,50)×0.2 = 10 tokens → 保留尾 ~4 条、
       // 遮蔽 ~16 条，远大于 MIN_RETAINED_MESSAGES=3 地板（旧 force 行为会把整个会话压到只剩 3~4 条）
+      // 显式指定 retainRatio：本用例验证 force 语义，不绑定档位默认值
       const big = makeMessages(20);
       const result = await engine.execute('s1', {
         messages: big,
         contextWindow: 80,
+        retainRatio: 0.2,
         force: true,
         summaryProvider: provider,
         dataSource: ds as any,
@@ -878,10 +880,39 @@ describe('LLMSummaryProvider', () => {
     })();
   }
 
-  /** 复现实测：有 usage/finish=length，但没有 text 块 → 摘要为空 */
+  /** 复现实测：有 usage/finish=length，但没有 text 块 → 输出预算打满 */
   function emptyStreamMock(): AsyncGenerator<any> {
     return (async function* () {
       yield { type: 'usage', usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 } };
+      yield { type: 'finish', finishReason: 'length' };
+    })();
+  }
+
+  /** 有 usage、无正文、finish=stop：上游给了 token 但没有正文（持久类） */
+  function noTextStreamMock(completionTokens: number): AsyncGenerator<any> {
+    return (async function* () {
+      yield {
+        type: 'usage',
+        usage: { promptTokens: 10, completionTokens, totalTokens: 10 + completionTokens },
+      };
+      yield { type: 'finish', finishReason: 'stop' };
+    })();
+  }
+
+  /** 无 usage、无正文、finish=stop：上游什么都没给（瞬时类） */
+  function silentEmptyStreamMock(): AsyncGenerator<any> {
+    return (async function* () {
+      yield { type: 'finish', finishReason: 'stop' };
+    })();
+  }
+
+  /** 有正文但 finish=length：半截检查点，必须判死 */
+  function truncatedTextStreamMock(text: string): AsyncGenerator<any> {
+    return (async function* () {
+      yield { type: 'block_start', blockType: 'text', contentId: 'b1' };
+      yield { type: 'text_delta', text };
+      yield { type: 'block_end', blockType: 'text', block: { type: 'text', text } };
+      yield { type: 'usage', usage: { promptTokens: 10, completionTokens: 2000, totalTokens: 2010 } };
       yield { type: 'finish', finishReason: 'length' };
     })();
   }
@@ -912,6 +943,8 @@ describe('LLMSummaryProvider', () => {
     expect(result.usage?.totalTokens).toBe(15);
     const call = llmService.completions.mock.calls[0][0];
     expect(call.stream).toBe(true);
+    // 手工组装分支同样不指定思考档位（不携带 reasoning 字段）
+    expect(call.thinkingEffort).toBeUndefined();
     const prompt = call.messages[0].content[0].text as string;
     expect(prompt).toContain('旧检查点');
     expect(prompt).toContain('<compacted-summary>');
@@ -1030,10 +1063,10 @@ it('buildParams 复用：摘要请求参数与主请求同源，system/tools/max
   expect(call.system).toBe('sys');
   expect(call.tools).toHaveLength(1);
   expect(call.tools[0].name).toBe('shell');
-  expect(call.maxTokens).toBe(2000);
+  expect(call.maxTokens).toBe(32_768);
 });
 
-  it('序列化分支：即使注入 buildParams 也不携带主请求 system/tools，思考模式降级', async () => {
+  it('序列化分支：即使注入 buildParams 也不携带主请求 system/tools，也不继承思考档位', async () => {
     const { LLMSummaryProvider } = await import('../../src/modules/chat/compaction/llm-summary.provider');
     const llmService = { completions: jest.fn(async () => streamMock('x')) } as any;
     const buildParams = jest.fn((messages: any[]) => ({
@@ -1068,7 +1101,8 @@ it('buildParams 复用：摘要请求参数与主请求同源，system/tools/max
     expect(call.model).toBe('main-model');
     expect(call.system).toBeUndefined();
     expect(call.tools).toBeUndefined();
-    expect(call.thinkingEffort).not.toBe('high');
+    // 不继承主请求档位、也不强制关闭：请求不带 reasoning 字段，由模型自身默认决定
+    expect(call.thinkingEffort).toBeUndefined();
     expect(call.messages).toHaveLength(1);
   });
 
@@ -1113,16 +1147,63 @@ it('buildParams 复用：摘要请求参数与主请求同源，system/tools/max
       supportsAudioInput: false,
       supportsPdfInput: false,
     });
-    expect(call.thinkingEffort).toBe('none');
+    expect(call.thinkingEffort).toBeUndefined();
     expect(call.temperature).toBe(0.2);
   });
 
-  it('空摘要重试：第一次无文本、第二次成功（对齐 21:39/21:53 实测）', async () => {
+  it('截断（finish=length）→ SUMMARY_MAX_TOKENS，且不重试', async () => {
     const { LLMSummaryProvider } = await import('../../src/modules/chat/compaction/llm-summary.provider');
+    const llmService = {
+      completions: jest.fn(async () => emptyStreamMock()),
+    } as any;
+    const provider = new LLMSummaryProvider(llmService, {
+      modelName: 'gpt-4o',
+      provider: { id: 'test', type: 'openai', protocol: 'openai' },
+    });
+    await expect(
+      provider.generate({ allMessages: [], shadowed: [makeMessages(1)[0]] }),
+    ).rejects.toMatchObject({ code: 'SUMMARY_MAX_TOKENS' });
+    expect(llmService.completions).toHaveBeenCalledTimes(1);
+  });
+
+  it('截断（completionTokens 打满上限且 finish=stop）→ SUMMARY_MAX_TOKENS，不重试', async () => {
+    const { LLMSummaryProvider } = await import('../../src/modules/chat/compaction/llm-summary.provider');
+    const llmService = { completions: jest.fn(async () => noTextStreamMock(8_192)) } as any;
+    const provider = new LLMSummaryProvider(
+      llmService,
+      { modelName: 'gpt-4o', provider: { id: 'test', type: 'openai', protocol: 'openai' } },
+      { maxSummaryTokens: 8_192 },
+    );
+    await expect(
+      provider.generate({ allMessages: [], shadowed: [makeMessages(1)[0]] }),
+    ).rejects.toMatchObject({ code: 'SUMMARY_MAX_TOKENS' });
+    expect(llmService.completions).toHaveBeenCalledTimes(1);
+  });
+
+  it('有正文但 finish=length（半截检查点）→ 仍判 SUMMARY_MAX_TOKENS，不落库', async () => {
+    const { LLMSummaryProvider } = await import('../../src/modules/chat/compaction/llm-summary.provider');
+    const llmService = {
+      completions: jest.fn(async () => truncatedTextStreamMock('## Primary Request and Intent\n- 半截')),
+    } as any;
+    const provider = new LLMSummaryProvider(llmService, {
+      modelName: 'gpt-4o',
+      provider: { id: 'test', type: 'openai', protocol: 'openai' },
+    });
+    await expect(
+      provider.generate({ allMessages: [], shadowed: [makeMessages(1)[0]] }),
+    ).rejects.toMatchObject({ code: 'SUMMARY_MAX_TOKENS' });
+    expect(llmService.completions).toHaveBeenCalledTimes(1);
+  });
+
+  it('上游空响应（无 usage）→ 退避重试一次后成功', async () => {
+    const { LLMSummaryProvider } = await import('../../src/modules/chat/compaction/llm-summary.provider');
+    // 退避用真实 timer 会拖慢用例；只验证「会重试」，等待本身由 retrySleep 单测覆盖
+    const retryUtil = await import('../../src/modules/llm-core/utils/retry-on-error.util');
+    const sleepSpy = jest.spyOn(retryUtil, 'retrySleep').mockResolvedValue();
     const llmService = {
       completions: jest
         .fn()
-        .mockResolvedValueOnce(emptyStreamMock())
+        .mockResolvedValueOnce(silentEmptyStreamMock())
         .mockResolvedValueOnce(streamMock('retry ok')),
     } as any;
     const provider = new LLMSummaryProvider(llmService, {
@@ -1135,15 +1216,17 @@ it('buildParams 复用：摘要请求参数与主请求同源，system/tools/max
     });
     expect(result.summary).toBe('retry ok');
     expect(llmService.completions).toHaveBeenCalledTimes(2);
+    expect(sleepSpy).toHaveBeenCalledTimes(1);
+    sleepSpy.mockRestore();
   });
 
-  it('空摘要重试：两次都空才抛错', async () => {
+  it('连续两次上游空响应 → SUMMARY_UPSTREAM_EMPTY（共 2 次调用）', async () => {
     const { LLMSummaryProvider } = await import('../../src/modules/chat/compaction/llm-summary.provider');
     const llmService = {
       completions: jest
         .fn()
-        .mockResolvedValueOnce(emptyStreamMock())
-        .mockResolvedValueOnce(emptyStreamMock()),
+        .mockResolvedValueOnce(silentEmptyStreamMock())
+        .mockResolvedValueOnce(silentEmptyStreamMock()),
     } as any;
     const provider = new LLMSummaryProvider(llmService, {
       modelName: 'gpt-4o',
@@ -1151,8 +1234,65 @@ it('buildParams 复用：摘要请求参数与主请求同源，system/tools/max
     });
     await expect(
       provider.generate({ allMessages: [], shadowed: [makeMessages(1)[0]] }),
-    ).rejects.toThrow(/empty content/);
+    ).rejects.toMatchObject({ code: 'SUMMARY_UPSTREAM_EMPTY' });
     expect(llmService.completions).toHaveBeenCalledTimes(2);
+  });
+
+  it('只有思考没有正文（有 usage 未打满）→ SUMMARY_EMPTY，不重试', async () => {
+    const { LLMSummaryProvider } = await import('../../src/modules/chat/compaction/llm-summary.provider');
+    const llmService = { completions: jest.fn(async () => noTextStreamMock(300)) } as any;
+    const provider = new LLMSummaryProvider(llmService, {
+      modelName: 'gpt-4o',
+      provider: { id: 'test', type: 'openai', protocol: 'openai' },
+    });
+    await expect(
+      provider.generate({ allMessages: [], shadowed: [makeMessages(1)[0]] }),
+    ).rejects.toMatchObject({ code: 'SUMMARY_EMPTY' });
+    expect(llmService.completions).toHaveBeenCalledTimes(1);
+  });
+
+  it('可重试传输错误（429）→ 退避重试后成功', async () => {
+    const { LLMSummaryProvider } = await import('../../src/modules/chat/compaction/llm-summary.provider');
+    const { UpstreamRateLimitError } = await import('../../src/modules/llm-core/utils/upstream-errors');
+    const retryUtil = await import('../../src/modules/llm-core/utils/retry-on-error.util');
+    const sleepSpy = jest.spyOn(retryUtil, 'retrySleep').mockResolvedValue();
+    const llmService = {
+      completions: jest
+        .fn()
+        .mockRejectedValueOnce(new UpstreamRateLimitError('429 rate limited'))
+        .mockResolvedValueOnce(streamMock('after retry')),
+    } as any;
+    const provider = new LLMSummaryProvider(llmService, {
+      modelName: 'gpt-4o',
+      provider: { id: 'test', type: 'openai', protocol: 'openai' },
+    });
+    const result = await provider.generate({
+      allMessages: [],
+      shadowed: [makeMessages(1)[0]],
+    });
+    expect(result.summary).toBe('after retry');
+    expect(llmService.completions).toHaveBeenCalledTimes(2);
+    expect(sleepSpy).toHaveBeenCalledTimes(1);
+    sleepSpy.mockRestore();
+  });
+
+  it('上下文超窗错误不重试（交给引擎收紧预算重发）', async () => {
+    const { LLMSummaryProvider } = await import('../../src/modules/chat/compaction/llm-summary.provider');
+    const { UpstreamRequestError } = await import('../../src/modules/llm-core/utils/upstream-errors');
+    const error = new UpstreamRequestError(
+      '400 Input exceeds the context limit (1048568 tokens). Please shorten the input.',
+      undefined,
+      400,
+    );
+    const llmService = { completions: jest.fn(async () => Promise.reject(error)) } as any;
+    const provider = new LLMSummaryProvider(llmService, {
+      modelName: 'gpt-4o',
+      provider: { id: 'test', type: 'openai', protocol: 'openai' },
+    });
+    await expect(
+      provider.generate({ allMessages: [], shadowed: [makeMessages(1)[0]] }),
+    ).rejects.toBe(error);
+    expect(llmService.completions).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1365,13 +1505,32 @@ describe('CompressionEngine — 摘要输入硬预算与超窗恢复阶梯', () 
     };
   }
 
-  it('resolveSummaryInputBudgetTokens：窗口 − 输出预留 − max(8K, 5%)；缺省窗口 128000', async () => {
+  it('resolveSummaryInputBudgetTokens：窗口 − 摘要输出上限 − max(8K, 5%)；缺省窗口 128000', async () => {
     const { resolveSummaryInputBudgetTokens } = await import(
       '../../src/modules/chat/compaction/compression-engine'
     );
-    expect(resolveSummaryInputBudgetTokens(1_000_000)).toBe(948_000);
-    expect(resolveSummaryInputBudgetTokens(128_000)).toBe(118_000);
-    expect(resolveSummaryInputBudgetTokens(undefined)).toBe(118_000);
+    // 默认摘要输出上限 32768：1M − 32768 − 50000；128K − 32768 − 8000
+    expect(resolveSummaryInputBudgetTokens(1_000_000)).toBe(917_232);
+    expect(resolveSummaryInputBudgetTokens(128_000)).toBe(87_232);
+    expect(resolveSummaryInputBudgetTokens(undefined)).toBe(87_232);
+    // 显式输出上限（模型 maxOutputTokens 较小时）：1M − 8192 − 50000
+    expect(resolveSummaryInputBudgetTokens(1_000_000, 8_192)).toBe(941_808);
+  });
+
+  it('resolveSummaryMaxOutputTokens：默认 32K，按模型上限与 64K 天花板收敛', async () => {
+    const { resolveSummaryMaxOutputTokens } = await import(
+      '../../src/modules/chat/compaction/compression-engine'
+    );
+    expect(resolveSummaryMaxOutputTokens()).toBe(32_768);
+    expect(resolveSummaryMaxOutputTokens(undefined, 8_192)).toBe(8_192);
+    // 模型上限很大也不超过 64K 天花板；显式请求超天花板同样收敛
+    expect(resolveSummaryMaxOutputTokens(undefined, 1_000_000)).toBe(32_768);
+    expect(resolveSummaryMaxOutputTokens(100_000, 1_000_000)).toBe(65_536);
+    expect(resolveSummaryMaxOutputTokens(12_000)).toBe(12_000);
+    // 低于下限的显式请求抬到 4096
+    expect(resolveSummaryMaxOutputTokens(2_000)).toBe(4_096);
+    // 模型上限低于下限：以模型上限为准，不越界
+    expect(resolveSummaryMaxOutputTokens(undefined, 2_048)).toBe(2_048);
   });
 
   it('预算下界：比率预算不足时抬高保留量，保证 遮蔽区+前缀+指令 ≤ 预算', async () => {

@@ -229,6 +229,9 @@ export type CompactionErrorKind =
   | "network_error"
   | "timeout"
   | "request_error"
+  | "summary_truncated"
+  | "summary_empty"
+  | "summary_upstream_empty"
   | "unknown";
 export type CompactionErrorTrigger = "auto" | "manual" | "overflow";
 export type CompactionErrorTier = "micro" | "llm";
