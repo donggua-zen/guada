@@ -131,11 +131,22 @@ function initScrollObservers() {
     // 内容尺寸变化兜底（图片加载、流式正文、展开折叠等异步高度变化）：
     // 宽度判定与贴底动作都在状态机内——宽高都从 ResizeObserver 条目拿，
     // 回调里不读布局，避免每帧插入强制布局。
+    //
+    // 同时观察滚动容器自身：视口变高时内容高度不变、内容观察器不回调，但底部已被推走
+    // （拖大聊天区/面板折叠 → 掉贴底且按钮不出现）。两个目标都观察，回调逐条分派——
+    // 不能只取最后一条，否则两类变化落在同一批里时有一类会被丢掉。
     resizeObserver.value = new ResizeObserver((entries) => {
-        const entry = entries[entries.length - 1];
-        if (entry) handleContentResize(entry);
+        for (const entry of entries) {
+            if (entry.target === scrollElement.value) {
+                if (props.autoScroll === undefined) continue;
+                scrollAnchor.handleViewportResize();
+                continue;
+            }
+            handleContentResize(entry);
+        }
     });
     resizeObserver.value.observe(contentEl);
+    if (scrollElement.value) resizeObserver.value.observe(scrollElement.value);
 }
 
 watchEffect(() => {
@@ -174,6 +185,8 @@ defineExpose({
         if (behavior === 'smooth') scrollAnchor.scrollToBottomSmooth();
         else scrollAnchor.scrollToBottomImmediate();
     },
+    /** 布局替换（事件卡就地换状态等）后的显式补底：仅跟随态生效，不抢用户上滚的阅读位置。 */
+    refreshBottomAnchor: () => scrollAnchor.refreshBottomAnchor(),
     /** 立即写入 scrollTop（会话恢复用），内部完成记账。 */
     applyScrollTop: (top: number) => {
         const el = scrollElement.value;

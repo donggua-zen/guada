@@ -488,9 +488,21 @@ describe("StreamProjector 折叠器", () => {
     expect(evtTurns[0].messages[0].metadata.compressing).toBe(true);
   });
 
-  it("compaction_summary 替换'压缩中'占位为结果卡（仅一张压缩卡）", () => {
+  /**
+   * 卡片身份：**一次运行一张卡**，状态就地迁移。
+   *
+   * 旧实现"摘掉占位 → 插一张结果卡"是两次提交：尾部内容先变矮再变高，贴底状态机
+   * 两次重设 scrollTop，消息区就抖两次（"压缩完毕后页面往上滚一点"）。
+   * 就地改 metadata 时 bundle / 块 id 都不变，Vue 原地 patch 同一个节点。
+   */
+  it("compaction_summary 复用同一张卡（就地换状态，卡 id 不变）", () => {
     foldEvents(store as any, "s1", turnPage("T1", "你好", "回答"));
     applyLiveChunk(store as any, "s1", { type: "compression_start" } as any);
+    const eventTurnOf = () => store.state.turns.filter((t: any) => t.kind === "event");
+    const before = eventTurnOf();
+    expect(before).toHaveLength(1);
+    const cardId = before[0].messages[0].messageId;
+
     applyLiveChunk(store as any, "s1", {
       type: "compaction_summary",
       shadowedEndId: "m_01ARZ3NDEKTSV4RRFFQ69G5FAW",
@@ -498,10 +510,105 @@ describe("StreamProjector 折叠器", () => {
       summary: "已优化对话历史",
       messageId: "c_01ARZ3NDEKTSV4RRFFQ69G5FAX",
     } as any);
-    const evtTurns = store.state.turns.filter((t: any) => t.kind === "event");
-    expect(evtTurns.length).toBe(1);
-    expect(evtTurns[0].metadata.compressing).toBeUndefined();
-    expect(evtTurns[0].messages[0].metadata.compactInfo.summary).toBe("已优化对话历史");
+
+    const after = eventTurnOf();
+    expect(after).toHaveLength(1);
+    // 卡身份不变 = DOM 原地 patch，布局不产生"摘卡 + 插卡"
+    expect(after[0].messages[0].messageId).toBe(cardId);
+    expect(after[0].metadata.compressing).toBeUndefined();
+    // 三处 metadata 都要同步：外壳（独立 event 回合）/ 束 / 束内首块（回合内卡走块 metadata）
+    expect(after[0].metadata.compactInfo.summary).toBe("已优化对话历史");
+    expect(after[0].messages[0].metadata.compactInfo.summary).toBe("已优化对话历史");
+    expect(after[0].messages[0].blocks[0].metadata.compactInfo.summary).toBe("已优化对话历史");
+  });
+
+  it("compression_end（摘要路径）就地收口为『已压缩 · 折叠 N 条』，摘卡留给下一次运行", () => {
+    foldEvents(store as any, "s1", turnPage("T1", "你好", "回答"));
+    applyLiveChunk(store as any, "s1", { type: "compression_start" } as any);
+    applyLiveChunk(store as any, "s1", {
+      type: "compression_end",
+      compacted: true,
+      shadowedCount: 3,
+    } as any);
+
+    const turn = store.state.turns.find((t: any) => t.kind === "event");
+    expect(turn).toBeTruthy();
+    expect(turn.metadata.compressing).toBeUndefined();
+    expect(turn.metadata.compactInfo.shadowedCount).toBe(3);
+    const cardId = turn.messages[0].messageId;
+
+    // 随后的摘要帧只富化同一张卡：卡数、卡 id 都不变
+    applyLiveChunk(store as any, "s1", {
+      type: "compaction_summary",
+      shadowedCount: 3,
+      summary: "摘要",
+      messageId: "c_01ARZ3NDEKTSV4RRFFQ69G5FAX",
+    } as any);
+    const after = store.state.turns.filter((t: any) => t.kind === "event");
+    expect(after).toHaveLength(1);
+    expect(after[0].messages[0].messageId).toBe(cardId);
+    expect(after[0].metadata.compactInfo.summary).toBe("摘要");
+  });
+
+  it("compression_end（compacted 但无遮蔽）：同样收口，不会永远停在『正在压缩』", () => {
+    foldEvents(store as any, "s1", turnPage("T1", "你好", "回答"));
+    applyLiveChunk(store as any, "s1", { type: "compression_start" } as any);
+    // 这种运行后端不会再发 compaction_summary（shadowedCount=0）
+    applyLiveChunk(store as any, "s1", {
+      type: "compression_end",
+      compacted: true,
+      shadowedCount: 0,
+    } as any);
+
+    const turn = store.state.turns.find((t: any) => t.kind === "event");
+    expect(turn.metadata.compressing).toBeUndefined();
+    expect(turn.metadata.compactInfo.shadowedCount).toBe(0);
+  });
+
+  it("实时摘要帧 + 事件页重放同一 summaryMessageId：仍只有一张卡", () => {
+    foldEvents(store as any, "s1", turnPage("T1", "你好", "回答"));
+    applyLiveChunk(store as any, "s1", { type: "compression_start" } as any);
+    applyLiveChunk(store as any, "s1", {
+      type: "compaction_summary",
+      shadowedCount: 1,
+      summary: "摘要",
+      messageId: "sum_1",
+    } as any);
+    // 补拉/重放：落库事件再折一遍
+    applyLiveChunk(store as any, "s1", {
+      type: "compaction/summary",
+      seq: 9,
+      data: { shadowedCount: 1, summary: "摘要", summaryMessageId: "sum_1" },
+    } as any);
+
+    const cards = store.state.turns
+      .flatMap((t: any) => t.messages ?? [])
+      .filter((m: any) => m.metadata?.compactInfo);
+    expect(cards).toHaveLength(1);
+    expect(cards[0].metadata.compactInfo.summaryMessageId).toBe("sum_1");
+  });
+
+  it("compression_error 有 seq：把运行中的卡就地迁移成失败卡（一张卡，不新建）", () => {
+    foldEvents(store as any, "s1", turnPage("T1", "你好", "回答"));
+    applyLiveChunk(store as any, "s1", { type: "compression_start" } as any);
+    const before = store.state.turns.find((t: any) => t.kind === "event");
+    const cardId = before.messages[0].messageId;
+
+    applyLiveChunk(store as any, "s1", {
+      type: "compression_error",
+      seq: 9,
+      errorKind: "rate_limited",
+      error: "429 inference exceeds tpm/rpm limit",
+      trigger: "manual",
+      tier: "llm",
+    } as any);
+
+    const cards = store.state.turns
+      .flatMap((t: any) => t.messages ?? [])
+      .filter((m: any) => m.metadata?.eventType === "compaction-error");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].messageId).toBe(cardId);
+    expect(before.metadata.eventType).toBe("compaction-error");
   });
 
   it("compression_error：移除'压缩中'占位（无 seq 的取消帧不插卡）", () => {

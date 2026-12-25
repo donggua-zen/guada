@@ -899,6 +899,31 @@ function handleUserScroll() {
   }
 }
 
+/**
+ * 压缩卡就地换状态后的显式补底。
+ *
+ * 压缩卡（"压缩中" → "已压缩"/裁剪结果/失败）是同一张卡原地改 metadata，但它仍可能
+ * 让内容高度变一次（如失败卡多出错误详情）。而贴底只在内容 ResizeObserver 回调里发生
+ * ——帧被推迟/合并（长任务、窗口遮挡、收尾后没有新内容再撑高）时就会漏掉这一次补底，
+ * 视图停在离底几十像素，且 following 仍为 true、连「回到底部」胶囊都不出现。
+ *
+ * 这里用会话级代数（compactionCardEpoch）在 patch 前登记布局滚动（让 patch 期间浏览器
+ * clamp 产生的 scroll 事件归 layout，不被判成用户上滚），patch 后显式补一次底。
+ * 非跟随态一律不动作——用户滚动权优先，不能被卡片更新抢回底部。
+ */
+watch(
+  () => sessionStore.peekCompactionCardEpoch(currentSessionId.value),
+  (epoch, prev) => {
+    if (!epoch || epoch === prev) return
+    if (!isFollowingScroll.value) return
+    scrollContainerRef.value?.markLayoutScroll?.()
+    nextTick(() => {
+      if (!isFollowingScroll.value) return
+      scrollContainerRef.value?.refreshBottomAnchor?.()
+    })
+  },
+)
+
 /** 到顶：按分页游标拉取更早一页（在途标记与游标判定留在本组件）。 */
 function handleNearTop() {
   if (isLoading.value || showSkeleton.value || applyingScrollRestore || pendingScrollRestore || activeHistoryLoad) return;

@@ -184,3 +184,29 @@
 
 - 拖拽期间离屏回合的冻结高度来自拖拽前的宽度，`scrollHeight` 会低估；滚动条滑块在拖拽中略长、松手后恢复。不影响视口底部位置，也不产生跳动。
 - 「拖大聊天视口使全部内容可见时按钮残留」仍是 §十一 记录的另一场景（与视口高度有关，不是宽度重排），本次不改。
+
+## 十三、修复记录：压缩收尾把视图顶离底部（一次运行一张卡）
+
+**日期**：2026-12-25
+
+**现象**：每次上下文压缩完毕，消息区往上"滚一点"；失败路径更明显。多数时候最终停在离底 20~50px，且因为 `following` 仍是 `true`，「回到底部」胶囊不出现——没法一键点回去。
+
+**根因有两层**：
+
+1. **同一张卡被拆成两次提交**。`compression_end`（`compacted === true`）让前端 `removeCompactionPlaceholders` 摘掉「正在压缩」占位，`compaction_summary` 再 push 一张结果卡。实测（开发实例回放）：`scrollHeight` 7237 → 7264 → 7237 → 7264，即"变高 27 → 变矮 27 → 再变高 27"。贴底状态机每次高度变化都重设 `scrollTop = scrollHeight`，于是消息区被拖着抖两次；净高度为 0，但用户看到的就是"压缩完毕后往上跳一下"。
+2. **补底只押在内容 ResizeObserver 上**。`handleContentResize` 是唯一会 `scrollTop = scrollHeight` 的地方，而 RO 回调要在渲染帧里投递。帧被推迟/合并（长任务、窗口被遮挡、收尾后没有新内容再撑高一次）时这次补底根本不发生：关掉帧投递的无头环境里可稳定复现 `offBottom = 27~77`，强制出一帧后立刻回到 0。
+
+**修法**：
+
+1. **卡片身份**（`services/modules/streamProjector.ts`）：一次压缩运行只有一张卡，状态就地迁移。`updateCompactionCard` 按 `compactionRunKey`（`summaryMessageId` / `error:<seq>` / `result:<seq>`）→ 运行中占位 → `compactInfo.summaryMessageId` → `compactInfo.awaitingSummary` 的顺序认卡，命中就原地合并 metadata（**三处同步**：独立 event 回合的 `turn.metadata`、`bundle.metadata`、束内首块的 `metadata`——回合内卡由 `messageUtils.toEventBundle` 读块 metadata），不新建 bundle、不改卡片 id。`compression_end` 只把占位收口成「已压缩 · 折叠 N 条」（带 `awaitingSummary`），`compaction_summary` 再富化同一张卡。占位 chip 与结果 chip 同高 → 成功路径**零高度变化**。取消（无 seq）仍整卡摘除。
+2. **补底兜底**：`useScrollAnchor.refreshBottomAnchor()`（仅跟随态）由 `ScrollContainer` 暴露；store 新增 `compactionCardEpoch`（投影器只在 `mode === 'live'` 自增），`ChatPanel` 在 patch 前 `markLayoutScroll()`（覆盖 clamp 产生的 scroll 事件，避免被判成用户上滚）、`nextTick` 后显式补一次底。
+3. 顺带补上同一类缺口：`ScrollContainer` 的 RO 同时观察**容器自身**，回调改为逐 entry 分派。视口变矮（聊天区被压小）跟随态补贴；视口变大把内容钳到底时恢复跟随（§十一 的按钮残留）。
+
+**验证**：
+
+- `streamProjector.test.ts` 新增 5 条（就地复用同一张卡 / end 收口 / 无遮蔽收口 / 实时+重放同一 summaryMessageId 不重复 / 失败卡就地迁移）。
+- `useScrollAnchor.test.ts` 新增 3 条（RO 帧丢失时 `refreshBottomAnchor` 补底、非跟随态不抢位置、视口变矮补底）。
+- `ChatPanel.sessionLoading.test.ts`：压缩卡代数自增 → 跟随态补一次底，非跟随态不写。
+- 开发实例真机回放（长列表贴底，逐步记录）：`before → start → end → summary` 四步 `offBottom` 恒为 0，卡片数恒为 1、卡 id 不变，`scrollHeight` 只在插入占位时变一次；失败卡与取消路径同样一张卡、就地迁移/摘除。
+
+**教训**：卡片是"事件的状态"，不是"每个事件各一张卡"。凡是在时间线尾部做"先摘后插"的替换，都要问一句：这个中间态会不会被贴底/滚动锚定看见。

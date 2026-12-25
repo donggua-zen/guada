@@ -286,6 +286,12 @@ export interface SessionState {
     turns: Turn[]  // 回合外壳列表（后端 getTurns 直连，渲染用）
     isStreaming: boolean
     isCompressing: boolean
+    /**
+     * 压缩卡状态代数：投影器每次就地迁移压缩卡（占位 → 已压缩/裁剪结果/失败）后自增。
+     * 消费方（ChatPanel）据此在 patch 后显式补一次底——贴底不再只押在 ResizeObserver 上。
+     * 仅实时帧自增，不持久化。
+     */
+    compactionCardEpoch?: number
     /** 统一流状态(发送中/运行中/结束),取代分散的 isStreaming + sidebar.working */
     streamStatus: StreamStatus
     /**

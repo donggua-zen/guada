@@ -31,6 +31,7 @@ import type {
   CompactionErrorKind,
   CompactionErrorTier,
   CompactionErrorTrigger,
+  SummaryDegradation,
   WireMessage,
 } from "@/types/stream/event-chunk.types";
 import type { PendingAsk, SessionProjectionPatch, SessionState } from "@/types/session";
@@ -68,6 +69,11 @@ export interface ProjectorSessionStore {
   getSessionState(sessionId: string): ProjectorSessionState;
   setSessionIsCompressing(sessionId: string, compressing: boolean): void;
   sessionIsCompressing(sessionId: string): boolean;
+  /**
+   * 压缩卡就地迁移后自增（仅实时帧）。宿主据此在 patch 后显式补一次底，
+   * 避免"贴底只押在 ResizeObserver 回调上"。可选：轻量测试替身可省略。
+   */
+  bumpCompactionCardEpoch?(sessionId: string): void;
   /** 入队 / 覆盖同 requestId（幂等） */
   upsertSessionPendingAsk(sessionId: string, ask: PendingAsk): void;
   /** 出队：只摘对应那一个（ask_resolved 按 requestId） */
@@ -985,17 +991,15 @@ function applyDomainEvent(
       return;
     }
     case "compaction/error": {
-      upsertCompactionErrorCard(sessionStore, sessionId, {
+      applyCompactionErrorCard(sessionStore, sessionId, {
         seq: ev.seq,
         ...ev.data,
-      }, ctx);
+      }, mode === "live", ctx);
       return;
     }
     case "compaction/result": {
-      // 压缩运行结果（一次运行一条）：按 seq 在原位重建结果卡。
-      // 位置与实时一致——这里的游标就是该事件落库时的回合，插入点即当时的尾部。
-      upsertCompressResultPlaceholder(sessionStore, sessionId, {
-        type: "compression_end",
+      // 压缩运行结果（一次运行一条）：按 seq 在原位重建/收口那张卡（与实时同一套身份规则）。
+      applyCompactionResultCard(sessionStore, sessionId, {
         seq: ev.seq,
         reason: ev.data.reason,
         tier: ev.data.tier,
@@ -1004,7 +1008,7 @@ function applyDomainEvent(
         compacted: ev.data.compacted,
         skipReason: ev.data.skipReason,
         degraded: ev.data.degraded,
-      } as Extract<ProjectorChunk, { type: "compression_end" }>, ctx);
+      }, mode === "live", ctx);
       return;
     }
     case "tool_image/prune": {
@@ -1228,248 +1232,347 @@ function removeCompactionPlaceholders(
 }
 
 /**
- * 插入"压缩中"占位卡（幂等：已存在则跳过，防重复事件/重连重放重复插入）。
- * 落位规则与结果卡一致：有宿主回合（in-turn，自动压缩）→ 嵌入宿主回合；
- * 否则（手动压缩维护流）→ 列表末尾独立事件回合。
+ * 压缩卡：**一次运行一张卡**，状态就地迁移（压缩中 → 已压缩 / 裁剪结果 / 失败）。
+ *
+ * 为什么必须就地改而不是"摘掉旧卡、插一张新卡"：后者会让尾部内容先变矮、再变高，
+ * 贴底状态机（useScrollAnchor）在每次高度变化后都会重设 scrollTop，消息区就被带着
+ * 抖两次——表现为"每次压缩完毕页面往上滚一点"。就地改 metadata 时 bundle 与块 id
+ * 都不变，Vue 原地 patch 同一个 DOM 节点；占位 chip 与结果 chip 同构同高，
+ * 成功路径的高度变化因此是 0。
+ *
+ * 同一张卡怎么认（身份优先级）：
+ * - `metadata.compactionRunKey`：本次运行的稳定键（summaryMessageId / `error:<seq>` / `result:<seq>`），
+ *   实时帧与落库事件回放共用它去重；
+ * - `metadata.compactInfo.summaryMessageId`：摘要卡自带的运行键（历史卡兼容）；
+ * - `compressing === true`：还在跑的那张卡；
+ * - `compactInfo.awaitingSummary === true`：compression_end 已收口、摘要帧还没到的卡。
  */
-function upsertCompressingPlaceholder(
-  sessionStore: ProjectorSessionStore,
-  sessionId: string,
-  ctx: FoldContext = LIVE_CONTEXT,
-): void {
-  const turns = sessionStore.getTurns(sessionId) || [];
-  const isCompressingBundle = (m: MessageBundle) =>
-    m.role === "event" && m.metadata?.eventType === "compaction" && m.metadata?.compressing;
-  for (const t of turns) {
-    if (t.kind === "event" && t.metadata?.eventType === "compaction" && t.metadata?.compressing) return;
-    if (Array.isArray(t.messages) && t.messages.some(isCompressingBundle)) return;
-  }
-  const now = new Date().toISOString();
-  const messageId = `__compressing_${Date.now()}`;
-  const metadata = { eventType: "compaction", compressing: true };
-  const eventBundle: MessageBundle = {
-    messageId,
-    role: "event",
-    metadata,
-    blocks: [
-      {
-        id: messageId,
-        role: "event",
-        messageId,
-        content: "",
-        reasoningContent: null,
-        additionalKwargs: [],
-        metadata,
-        createdAt: now,
-        updatedAt: now,
-        thinkingStartedAt: null,
-        thinkingDurationMs: null,
-        state: { isStreaming: false, isThinking: false },
-      },
-    ],
-  };
-  const currentTurnId = ctx.getCurrentTurn(sessionId);
-  const hostTurn = currentTurnId ? turns.find((t) => t.id === currentTurnId) : undefined;
-  if (hostTurn) {
-    if (!Array.isArray(hostTurn.messages)) hostTurn.messages = [];
-    hostTurn.messages.push(eventBundle);
-  } else {
-    turns.push({
-      id: eventBundle.messageId,
-      kind: "event",
-      metadata,
-      visible: true,
-      messages: [eventBundle],
-    });
-  }
+interface CompactionCardPatch {
+  /** 运行键（精确匹配同一张卡） */
+  runKey?: string;
+  /** 额外按 messageId 精确命中（落库 seq 键 / 历史卡 id） */
+  matchIds?: string[];
+  /** 目标 metadata 顶层字段；值为 undefined 表示删除该字段（如清掉 compressing） */
+  metadata: Record<string, unknown>;
+  /** 新建卡时使用的 messageId（实时与回放共用同一个幂等键） */
+  newMessageId?: string;
+  /** 新建卡的块正文（摘要卡用） */
+  content?: string;
+  /** 允许复用"压缩中"占位卡（实时收尾的常态） */
+  reuseRunning?: boolean;
+  /** 允许复用"已收口、等摘要富化"的卡 */
+  reuseAwaitingSummary?: boolean;
+  /** 实时帧才通知宿主补底；回放（foldEvents）不产生滚动副作用 */
+  live?: boolean;
 }
 
-/**
- * 就地替换为"压缩结果"卡（纯裁剪/空跑路径）。
- *
- * 这类运行没有 compaction_summary（无遮蔽/摘要），若只摘掉"压缩中"占位则整次压缩一闪而过、
- * 用户看不出做了什么。此处保留一张常驻结果卡（只保留最近一次；下次压缩开始/结束再替换），
- * 展示裁剪条数与未压缩原因；摘要路径不用它（compaction_summary 原位放摘要卡）。
- */
-/**
- * 压缩结果卡：**每次运行各插一张**，落在"这一刻的尾部"。
- *
- * 位置语义：微压缩在每次请求前（PRE_STEP）评估，卡片插入时就是它真实发生的时刻，
- * 之后的消息继续追加在它后面——因此它停在原位，不会随工作推进被搬到末尾。
- * （旧实现每次 `removeCompactionPlaceholders('result')` 后重新 push 到尾部，
- *  长回合里反复触发就表现为"卡片一路跳到最后"。）
- *
- * 幂等：卡片 id 用 `compaction/result` 的 seq（回放与实时帧共用同一个键），
- * 刷新重放与 live 帧重合时不会重复插入。落库失败（无 seq）时才退回时间戳 id。
- *
- * 摘要路径不经过这里：compacted=true 由 compaction_summary 原位放摘要卡。
- */
-function upsertCompressResultPlaceholder(
-  sessionStore: ProjectorSessionStore,
-  sessionId: string,
-  chunk: Extract<ProjectorChunk, { type: "compression_end" }>,
-  ctx: FoldContext = LIVE_CONTEXT,
-): void {
-  const turns = sessionStore.getTurns(sessionId) || [];
-  const currentTurnId = ctx.getCurrentTurn(sessionId);
-  const hostTurn = currentTurnId ? turns.find((t) => t.id === currentTurnId) : undefined;
-
-  // 只摘掉"压缩中"占位（结果卡是历史记录，不再删除）
-  removeCompactionPlaceholders(sessionStore, sessionId);
-
-  const messageId =
-    chunk.seq === undefined
-      ? `__compress_result_${Date.now()}`
-      : `__compress_result_${chunk.seq}`;
-
-  // 幂等：同一次运行已建过卡（回放 + 实时帧重合）→ 不再插入
-  for (const t of turns) {
-    if (t.messages?.some((m) => m.messageId === messageId)) return;
-  }
-
-  const now = new Date().toISOString();
-  const metadata = {
-    eventType: "compaction",
-    compressResult: {
-      reason: chunk.reason ?? "auto",
-      tier: chunk.tier ?? "llm",
-      pruneEvents: chunk.pruneEvents ?? 0,
-      thinkingStrippedCount: chunk.thinkingStrippedCount ?? 0,
-      compacted: chunk.compacted === true,
-      skipReason: chunk.skipReason,
-      degraded: chunk.degraded,
-    },
-  };
-  const eventBundle: MessageBundle = {
-    messageId,
-    role: "event",
-    metadata,
-    blocks: [
-      {
-        id: messageId,
-        role: "event",
-        messageId,
-        content: "",
-        reasoningContent: null,
-        additionalKwargs: [],
-        metadata,
-        createdAt: now,
-        updatedAt: now,
-        thinkingStartedAt: null,
-        thinkingDurationMs: null,
-        state: { isStreaming: false, isThinking: false },
-      },
-    ],
-  };
-  if (hostTurn) {
-    if (!Array.isArray(hostTurn.messages)) hostTurn.messages = [];
-    hostTurn.messages.push(eventBundle);
-  } else {
-    turns.push({
-      id: eventBundle.messageId,
-      kind: "event",
-      metadata,
-      visible: true,
-      messages: [eventBundle],
-    });
-  }
+interface CompactionCardHit {
+  turn: Turn;
+  bundle: MessageBundle;
 }
 
-
-/**
- * 压缩失败 → 时间线事件卡。
- *
- * persisted domain event（compaction/error）与 live wire event（compression_error）
- * 共用本 helper；messageId 用落库 seq 去重。对话流内只保留最近一张失败卡
- * （每次失败仍各自落库，审计不丢），避免连续限流时刷屏。
- */
-function upsertCompactionErrorCard(
-  sessionStore: ProjectorSessionStore,
-  sessionId: string,
-  payload: {
-    seq: number;
-    errorKind: CompactionErrorKind;
-    error: string;
-    trigger: CompactionErrorTrigger;
-    tier: CompactionErrorTier;
-    status?: number;
-    retryAfterMs?: number;
-  },
-  ctx: FoldContext = LIVE_CONTEXT,
-): void {
-  const turns = sessionStore.getTurns(sessionId) || [];
-  const messageId = `__compaction_error_${payload.seq}`;
-  // 同 seq 已存在（SSE 补发 / replay 与 live 重合）→ 直接返回
+/** 找本次运行的那张卡：精确身份优先，其次复用运行中/等摘要的卡（取最后一处）。 */
+function findCompactionCard(
+  turns: Turn[],
+  patch: CompactionCardPatch,
+): CompactionCardHit | null {
+  const keys = [
+    ...(patch.runKey === undefined ? [] : [patch.runKey]),
+    ...(patch.matchIds ?? []),
+  ];
+  let loose: CompactionCardHit | null = null;
   for (const turn of turns) {
-    if (Array.isArray(turn.messages) && turn.messages.some((m) => m.messageId === messageId)) {
-      return;
+    if (!Array.isArray(turn.messages)) continue;
+    for (const bundle of turn.messages) {
+      if (!bundle || bundle.role !== "event") continue;
+      const metadata = (bundle.metadata ?? {}) as Record<string, unknown>;
+      const runKey = metadata.compactionRunKey;
+      const summaryId = (metadata.compactInfo as { summaryMessageId?: string } | undefined)
+        ?.summaryMessageId;
+      const exact =
+        (typeof runKey === "string" && keys.includes(runKey)) ||
+        (typeof summaryId === "string" && keys.includes(summaryId)) ||
+        keys.includes(bundle.messageId);
+      if (exact) return { turn, bundle };
+      const running = metadata.eventType === "compaction" && metadata.compressing === true;
+      const awaiting =
+        metadata.eventType === "compaction" &&
+        (metadata.compactInfo as { awaitingSummary?: boolean } | undefined)?.awaitingSummary === true;
+      if ((running && patch.reuseRunning) || (awaiting && patch.reuseAwaitingSummary)) {
+        loose = { turn, bundle };
+      }
     }
   }
-  // 只保留最近一张：独立 event 回合整体移除，回合内束逐条摘除
+  return loose;
+}
+
+/** 就地合并卡的三处 metadata：束、束内首块、独立事件回合外壳（三处都有渲染方在读）。 */
+function applyCompactionCardMetadata(
+  turn: Turn,
+  bundle: MessageBundle,
+  patch: Record<string, unknown>,
+): void {
+  const next: Record<string, unknown> = { ...(bundle.metadata ?? {}) };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+  }
+  bundle.metadata = next;
+  // 回合内的卡由 TurnItem → messageUtils.toEventBundle(块) 组装，读的是块 metadata
+  const block = Array.isArray(bundle.blocks) ? bundle.blocks[0] : undefined;
+  if (block) block.metadata = { ...next };
+  // 独立 event 回合由 ChatPanel 直接把 turn 喂给 EventCard，外壳 metadata 同步
+  if (turn.kind === "event") turn.metadata = { ...next };
+}
+
+/**
+ * 新建卡。落位规则：有宿主回合（in-turn，自动压缩）→ 嵌入宿主回合尾部；
+ * 否则（手动压缩维护流）→ 列表末尾独立事件回合。
+ */
+function insertCompactionCard(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  patch: CompactionCardPatch,
+  ctx: FoldContext,
+): void {
+  const turns = sessionStore.getTurns(sessionId) || [];
+  const messageId = patch.newMessageId ?? `__compacting_${Date.now()}`;
+  const metadata: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(patch.metadata)) {
+    if (value !== undefined) metadata[key] = value;
+  }
+  const now = new Date().toISOString();
+  const eventBundle: MessageBundle = {
+    messageId,
+    role: "event",
+    metadata,
+    blocks: [
+      {
+        id: messageId,
+        role: "event",
+        messageId,
+        content: patch.content ?? "",
+        reasoningContent: null,
+        additionalKwargs: [],
+        metadata,
+        createdAt: now,
+        updatedAt: now,
+        thinkingStartedAt: null,
+        thinkingDurationMs: null,
+        state: { isStreaming: false, isThinking: false },
+      },
+    ],
+  };
+  const currentTurnId = ctx.getCurrentTurn(sessionId);
+  const hostTurn = currentTurnId ? turns.find((t) => t.id === currentTurnId) : undefined;
+  if (hostTurn) {
+    if (!Array.isArray(hostTurn.messages)) hostTurn.messages = [];
+    hostTurn.messages.push(eventBundle);
+    return;
+  }
+  turns.push({
+    id: eventBundle.messageId,
+    kind: "event",
+    metadata,
+    visible: true,
+    messages: [eventBundle],
+  });
+}
+
+/** 统一入口：命中就地迁移，未命中才新建；实时帧额外通知宿主重新贴底。 */
+function updateCompactionCard(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  patch: CompactionCardPatch,
+  ctx: FoldContext = LIVE_CONTEXT,
+): void {
+  const turns = sessionStore.getTurns(sessionId) || [];
+  const hit = findCompactionCard(turns, patch);
+  if (hit) applyCompactionCardMetadata(hit.turn, hit.bundle, patch.metadata);
+  else insertCompactionCard(sessionStore, sessionId, patch, ctx);
+  if (patch.live) sessionStore.bumpCompactionCardEpoch?.(sessionId);
+}
+
+/** 压缩开始：插入"压缩中"占位卡（已存在运行中的卡则复用，防重连重放重复插入）。 */
+function applyCompactionStartCard(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  live: boolean,
+  ctx: FoldContext = LIVE_CONTEXT,
+): void {
+  updateCompactionCard(sessionStore, sessionId, {
+    metadata: { eventType: "compaction", compressing: true },
+    newMessageId: `__compressing_${Date.now()}`,
+    reuseRunning: true,
+    live,
+  }, ctx);
+}
+
+/** 只保留最近一张失败卡：摘掉更早的那些（同一帧一次提交，高度只变一次）。 */
+function removeEarlierCompactionErrorCards(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  keepMessageId: string,
+): void {
+  const turns = sessionStore.getTurns(sessionId) || [];
   for (let ti = turns.length - 1; ti >= 0; ti--) {
     const turn = turns[ti];
     if (turn.kind === "event" && turn.metadata?.eventType === "compaction-error") {
-      turns.splice(ti, 1);
+      if (turn.messages?.[0]?.messageId !== keepMessageId) turns.splice(ti, 1);
       continue;
     }
     if (!Array.isArray(turn.messages)) continue;
     for (let i = turn.messages.length - 1; i >= 0; i--) {
-      if (turn.messages[i].metadata?.eventType === "compaction-error") {
-        turn.messages.splice(i, 1);
-      }
+      const m = turn.messages[i];
+      if (m.messageId === keepMessageId) continue;
+      if (m.metadata?.eventType === "compaction-error") turn.messages.splice(i, 1);
     }
   }
+}
 
-  const now = new Date().toISOString();
-  const metadata = {
-    eventType: "compaction-error",
-    compactionError: {
-      seq: payload.seq,
-      errorKind: payload.errorKind,
-      error: payload.error,
-      trigger: payload.trigger,
-      tier: payload.tier,
-      ...(payload.status !== undefined ? { status: payload.status } : {}),
-      ...(payload.retryAfterMs !== undefined ? { retryAfterMs: payload.retryAfterMs } : {}),
-    },
-  };
-  const eventBundle: MessageBundle = {
-    messageId,
-    role: "event",
-    metadata,
-    blocks: [
-      {
-        id: messageId,
-        role: "event",
-        messageId,
-        content: payload.error,
-        reasoningContent: null,
-        additionalKwargs: [],
-        metadata,
-        createdAt: now,
-        updatedAt: now,
-        thinkingStartedAt: null,
-        thinkingDurationMs: null,
-        state: { isStreaming: false, isThinking: false },
+interface CompactionErrorPayload {
+  seq: number;
+  errorKind: CompactionErrorKind;
+  error: string;
+  trigger: CompactionErrorTrigger;
+  tier: CompactionErrorTier;
+  status?: number;
+  retryAfterMs?: number;
+}
+
+/** 压缩失败：把运行中的那张卡就地迁移成失败卡（没有就新建），只留最近一张。 */
+function applyCompactionErrorCard(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  payload: CompactionErrorPayload,
+  live: boolean,
+  ctx: FoldContext = LIVE_CONTEXT,
+): void {
+  const messageId = `__compaction_error_${payload.seq}`;
+  removeEarlierCompactionErrorCards(sessionStore, sessionId, messageId);
+  updateCompactionCard(sessionStore, sessionId, {
+    runKey: `error:${payload.seq}`,
+    matchIds: [messageId],
+    metadata: {
+      eventType: "compaction-error",
+      compactionRunKey: `error:${payload.seq}`,
+      compressing: undefined,
+      compactInfo: undefined,
+      compressResult: undefined,
+      compactionError: {
+        seq: payload.seq,
+        errorKind: payload.errorKind,
+        error: payload.error,
+        trigger: payload.trigger,
+        tier: payload.tier,
+        ...(payload.status !== undefined ? { status: payload.status } : {}),
+        ...(payload.retryAfterMs !== undefined
+          ? { retryAfterMs: payload.retryAfterMs }
+          : {}),
       },
-    ],
-  };
-  const currentTurnId = ctx.getCurrentTurn(sessionId);
-  const hostTurn = currentTurnId
-    ? turns.find((t) => t.id === currentTurnId)
-    : undefined;
-  if (hostTurn) {
-    if (!Array.isArray(hostTurn.messages)) hostTurn.messages = [];
-    hostTurn.messages.push(eventBundle);
-  } else {
-    turns.push({
-      id: eventBundle.messageId,
-      kind: "event",
-      metadata,
-      visible: true,
-      messages: [eventBundle],
-    });
-  }
+    },
+    newMessageId: messageId,
+    content: payload.error,
+    reuseRunning: true,
+    live,
+  }, ctx);
+}
+
+interface CompactionResultPayload {
+  seq?: number;
+  reason?: string;
+  tier?: string;
+  pruneEvents?: number;
+  thinkingStrippedCount?: number;
+  compacted?: boolean;
+  skipReason?: string;
+  /** 事件页的落库负载是宽松字典（`Record<string, unknown>`），实时帧是 SummaryDegradation */
+  degraded?: SummaryDegradation | Record<string, unknown>;
+}
+
+/** 纯裁剪/空跑结果：把运行中的那张卡就地迁移成结果卡（不再摘卡再插卡）。 */
+function applyCompactionResultCard(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  payload: CompactionResultPayload,
+  live: boolean,
+  ctx: FoldContext = LIVE_CONTEXT,
+): void {
+  const messageId =
+    payload.seq === undefined
+      ? `__compress_result_${Date.now()}`
+      : `__compress_result_${payload.seq}`;
+  updateCompactionCard(sessionStore, sessionId, {
+    runKey: payload.seq === undefined ? undefined : `result:${payload.seq}`,
+    matchIds: [messageId],
+    metadata: {
+      eventType: "compaction",
+      compactionRunKey: payload.seq === undefined ? undefined : `result:${payload.seq}`,
+      compressing: undefined,
+      compactInfo: undefined,
+      compressResult: {
+        reason: payload.reason ?? "auto",
+        tier: payload.tier ?? "llm",
+        pruneEvents: payload.pruneEvents ?? 0,
+        thinkingStrippedCount: payload.thinkingStrippedCount ?? 0,
+        compacted: payload.compacted === true,
+        skipReason: payload.skipReason,
+        degraded: payload.degraded,
+      },
+    },
+    newMessageId: messageId,
+    reuseRunning: true,
+    live,
+  }, ctx);
+}
+
+interface CompactionSummaryPayload {
+  messageId?: string;
+  shadowedEndId?: string;
+  shadowedCount?: number;
+  shadowedMessageIds?: string[];
+  summary?: string;
+  degraded?: SummaryDegradation;
+}
+
+/**
+ * 摘要卡（收尾的主路径）：先就地收口运行中的卡（或等摘要的卡）成"已压缩"，
+ * 再补全摘要字段。占位 chip 与结果 chip 同构同高 → 成功路径零高度变化。
+ */
+function applyCompactionSummaryCard(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  payload: CompactionSummaryPayload,
+  live: boolean,
+  ctx: FoldContext = LIVE_CONTEXT,
+): void {
+  const runKey = payload.messageId;
+  // 没有 summaryMessageId 的调用来自 compression_end：卡先收口成"已压缩"，摘要帧会随后
+  // 富化同一张卡，用 awaitingSummary 标记它（重放永远走不到这里——该状态不落库）。
+  const awaitingSummary = runKey === undefined ? true : undefined;
+  updateCompactionCard(sessionStore, sessionId, {
+    runKey,
+    matchIds: runKey === undefined ? undefined : [runKey],
+    metadata: {
+      eventType: "compaction",
+      compactionRunKey: runKey,
+      compressing: undefined,
+      compactInfo: {
+        shadowedEndId: payload.shadowedEndId,
+        shadowedCount: payload.shadowedCount,
+        shadowedMessageIds: payload.shadowedMessageIds,
+        summary: payload.summary ?? "",
+        summaryMessageId: runKey,
+        degraded: payload.degraded,
+        awaitingSummary,
+      },
+    },
+    newMessageId: runKey ?? `__compact_${Date.now()}`,
+    content: payload.summary ?? "",
+    reuseRunning: true,
+    reuseAwaitingSummary: true,
+    live,
+  }, ctx);
 }
 
 /**
@@ -1715,15 +1818,15 @@ function applyChunkToStore(
     // 不再清历史"压缩结果"卡：结果卡是"每次运行一条"的时间线记录，清掉就等于
     // 让历史压缩痕迹消失（旧实现"只保留最近一次"会把它一路搬到回合末尾）。
     sessionStore.setSessionIsCompressing(sessionId, true);
-    upsertCompressingPlaceholder(sessionStore, sessionId, ctx);
+    applyCompactionStartCard(sessionStore, sessionId, mode === "live", ctx);
     return;
   }
   if (chunk.type === "compression_error") {
     sessionStore.setSessionIsCompressing(sessionId, false);
-    removeCompactionPlaceholders(sessionStore, sessionId);
-    // 真实失败带已落库 seq → 生成持久卡片；取消/旧后端无 seq，只保留瞬态 toast。
+    // 真实失败带已落库 seq → 把运行中的那张卡就地迁移成失败卡（没有就新建）；
+    // 取消/旧后端无 seq → 本次运行不成立，整卡摘除（只剩瞬态 toast）。
     if (typeof chunk.seq === "number") {
-      upsertCompactionErrorCard(sessionStore, sessionId, {
+      applyCompactionErrorCard(sessionStore, sessionId, {
         seq: chunk.seq,
         errorKind: chunk.errorKind ?? "unknown",
         error: chunk.error || chunk.message || "",
@@ -1733,25 +1836,40 @@ function applyChunkToStore(
         ...(chunk.retryAfterMs !== undefined
           ? { retryAfterMs: chunk.retryAfterMs }
           : {}),
-      }, ctx);
+      }, mode === "live", ctx);
+    } else {
+      removeCompactionPlaceholders(sessionStore, sessionId);
     }
     return;
   }
   if (chunk.type === "compression_end") {
     // 压缩运行结束（compacted 与纯裁剪都发）：复位 + 压缩后占用 → 环形指示器即时更新。
-    // 摘要路径：摘"压缩中"占位，随后 compaction_summary 原位放摘要卡；
-    // 纯裁剪/空跑路径：就地换成"压缩结果"卡（裁剪条数 + 未压缩原因），避免整次压缩一闪而过。
+    // 卡片的收口原则：**就地换状态，绝不"摘旧卡 + 插新卡"**（那会让尾部高度先减后增，
+    // 贴底视图跟着抖两次）。摘要路径在这里先收口成"已压缩 · 折叠 N 条"，
+    // 随后的 compaction_summary 只补全摘要字段（同一个 DOM 节点，高度不变）。
     sessionStore.setSessionIsCompressing(sessionId, false);
     if (chunk.contextStats) {
       ctx.updateTokenStats(sessionId, chunk.contextStats);
     }
     if (chunk.compacted === true) {
-      removeCompactionPlaceholders(sessionStore, sessionId);
+      applyCompactionSummaryCard(sessionStore, sessionId, {
+        shadowedCount: chunk.shadowedCount,
+        degraded: chunk.degraded,
+      }, mode === "live", ctx);
     } else if (
       chunk.pruneEvents !== undefined ||
       chunk.skipReason !== undefined
     ) {
-      upsertCompressResultPlaceholder(sessionStore, sessionId, chunk, ctx);
+      applyCompactionResultCard(sessionStore, sessionId, {
+        seq: chunk.seq,
+        reason: chunk.reason,
+        tier: chunk.tier,
+        pruneEvents: chunk.pruneEvents,
+        thinkingStrippedCount: chunk.thinkingStrippedCount,
+        compacted: chunk.compacted,
+        skipReason: chunk.skipReason,
+        degraded: chunk.degraded,
+      }, mode === "live", ctx);
     } else {
       // 旧后端（无结果字段）：维持原行为，只摘占位
       removeCompactionPlaceholders(sessionStore, sessionId);
@@ -1759,8 +1877,9 @@ function applyChunkToStore(
     return;
   }
   if (chunk.type === "compaction_summary") {
-    // 压缩完成（live 或事件页）：标记"已压缩"消息 + 生成压缩占位（原位渲染，不移除消息块）。
-    // in-turn（折叠期有宿主回合）→ 当前回合内一条 event 块；out-of-turn → 独立 kind:'event' 回合。
+    // 压缩完成（live 或事件页）：标记"已压缩"消息 + 收口压缩卡（不新建卡、不移除消息块）。
+    // 卡片身份由 summaryMessageId 决定：运行中的占位卡 / 已收口等摘要的卡 / 回放建的同 id 卡
+    // 都命中同一张，edit-in-place → 成功路径零高度变化。
     sessionStore.setSessionIsCompressing(sessionId, false);
     // 压缩事件自身携带压缩后占用 → 环形指示器即时更新（无需 REST）
     if (chunk.contextStats) {
@@ -1768,9 +1887,16 @@ function applyChunkToStore(
     }
     const turns = sessionStore.getTurns(sessionId) || [];
 
-    // 1. 只移除"压缩中"占位。**不删旧摘要卡**：摘要卡同样要"每次运行留一张"，
-    //    否则只剩最新一次，用户看不出历史什么时候压缩过（与结果卡同一语义）。
-    removeCompactionPlaceholders(sessionStore, sessionId);
+    // 1. 卡收口（就地改；命中优先级见 updateCompactionCard）。**不删旧摘要卡**：
+    //    摘要卡同样要"每次运行留一张"，否则只剩最新一次，用户看不出历史什么时候压缩过。
+    applyCompactionSummaryCard(sessionStore, sessionId, {
+      messageId: chunk.messageId,
+      shadowedEndId: chunk.shadowedEndId,
+      shadowedCount: chunk.shadowedCount,
+      shadowedMessageIds: chunk.shadowedMessageIds,
+      summary: chunk.summary,
+      degraded: chunk.degraded,
+    }, mode === "live", ctx);
 
     // 2. 标记被遮蔽消息为已压缩（不物理移除）：新格式按分界点 id（messageId <= shadowedEndId，
     //    有序 ULID 比较，c_ 检查点前缀恒 ≤ m_ 消息）；旧格式按 shadowedMessageIds 清单（防御回退）。
@@ -1790,69 +1916,6 @@ function applyChunkToStore(
             : false;
         if (shadowed) m.metadata = { ...(m.metadata || {}), compacted: true };
       }
-    }
-
-    // 3. 生成占位事件消息束（role='event'；EventCard 从 bundle.metadata 读取）
-    const now = new Date().toISOString();
-    const compactInfo = {
-      shadowedEndId: chunk.shadowedEndId,
-      shadowedCount: chunk.shadowedCount,
-      shadowedMessageIds: chunk.shadowedMessageIds,
-      summary: chunk.summary ?? "",
-      degraded: chunk.degraded,
-    };
-    const eventBundle: MessageBundle = {
-      messageId: chunk.messageId || `__compact_${Date.now()}`,
-      role: "event",
-      metadata: {
-        eventType: "compaction",
-        compactInfo,
-      },
-      blocks: [
-        {
-          id: chunk.messageId || `__compact_${Date.now()}`,
-          role: "event",
-          messageId: chunk.messageId || `__compact_${Date.now()}`,
-          content: chunk.summary ?? "",
-          reasoningContent: null,
-          additionalKwargs: [],
-          metadata: {
-            eventType: "compaction",
-            compactInfo,
-          },
-          createdAt: now,
-          updatedAt: now,
-          thinkingStartedAt: null,
-          thinkingDurationMs: null,
-          state: { isStreaming: false, isThinking: false },
-        },
-      ],
-    };
-    // 幂等：同一次运行的摘要卡已存在（回放 + 实时帧重合）→ 不重复插入。
-    // id 用 summaryMessageId（每次运行唯一的摘要消息 id），实时与回放共用同一键。
-    if (
-      turns.some((t) => t.messages?.some((m) => m.messageId === eventBundle.messageId))
-    ) {
-      return;
-    }
-
-    const hostTurn = ctx.getCurrentTurn(sessionId)
-      ? turns.find((t) => t.id === ctx.getCurrentTurn(sessionId))
-      : undefined;
-    if (hostTurn) {
-      if (!Array.isArray(hostTurn.messages)) hostTurn.messages = [];
-      hostTurn.messages.push(eventBundle);
-    } else {
-      turns.push({
-        id: eventBundle.messageId,
-        kind: "event",
-        metadata: {
-          eventType: "compaction",
-          compactInfo,
-        },
-        visible: true,
-        messages: [eventBundle],
-      });
     }
     return;
   }

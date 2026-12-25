@@ -602,3 +602,72 @@ describe('handleScroll：无输入滚动回退为 user', () => {
     expect(onUserScroll).toHaveBeenCalledTimes(1)
   })
 })
+
+// ── 布局替换/视口变化后的显式补底 ──────────────────────────────
+//
+// 背景：贴底只在内容 ResizeObserver 回调里发生，而回调要在渲染帧里投递。帧被推迟或
+// 合并（长任务、窗口遮挡、事件卡就地换状态后没有新内容再撑高）时补底就不发生——
+// 用户停在离底几十像素，following 仍是 true，连「回到底部」胶囊都不出现。
+// 宿主（ChatPanel）在压缩卡状态迁移后调 refreshBottomAnchor 兜底。
+
+describe('refreshBottomAnchor / handleViewportResize：不依赖 RO 帧的补底', () => {
+  it('跟随态下把被推走的底部补回来（模拟 RO 回调迟到/丢失）', () => {
+    const el = makeScrollElement({ viewportHeight: 500, contentHeight: 1000, scrollTop: 500 })
+    const anchor = useScrollAnchor()
+    anchor.attach(el as unknown as HTMLElement)
+
+    // 内容变高但这一帧没有 RO 回调：底部被推走 60px
+    el.scrollHeight = 1060
+    expect(distanceOf(el)).toBe(60)
+
+    anchor.refreshBottomAnchor()
+
+    expect(Math.abs(distanceOf(el))).toBeLessThanOrEqual(1)
+    expect(anchor.following.value).toBe(true)
+  })
+
+  it('非跟随态不抢用户阅读位置', () => {
+    const el = makeScrollElement({ viewportHeight: 500, contentHeight: 3000, scrollTop: 500 })
+    const anchor = useScrollAnchor()
+    anchor.attach(el as unknown as HTMLElement)
+    anchor.setFollowing(false)
+
+    el.scrollHeight = 3060
+    anchor.refreshBottomAnchor()
+    anchor.handleViewportResize()
+
+    expect(el.scrollTop).toBe(500)
+    expect(anchor.following.value).toBe(false)
+  })
+
+  it('视口变矮：内容高度不变也要补底——聊天区被压小不该掉贴底', () => {
+    const el = makeScrollElement({ viewportHeight: 500, contentHeight: 1200, scrollTop: 700 })
+    const anchor = useScrollAnchor()
+    anchor.attach(el as unknown as HTMLElement)
+    expect(distanceOf(el)).toBe(0)
+
+    // 视口变矮 200px：可滚动范围变大、scrollTop 不变，底部被推出视野
+    el.clientHeight = 300
+    expect(distanceOf(el)).toBe(200)
+
+    anchor.handleViewportResize()
+
+    expect(Math.abs(distanceOf(el))).toBeLessThanOrEqual(1)
+  })
+
+  it('视口变大把内容钳到底：恢复跟随（§十一 的按钮残留）', () => {
+    const el = makeScrollElement({ viewportHeight: 500, contentHeight: 1200, scrollTop: 400 })
+    const anchor = useScrollAnchor()
+    anchor.attach(el as unknown as HTMLElement)
+    anchor.setFollowing(false)
+    expect(anchor.following.value).toBe(false)
+
+    // 视口变高到能装下全部内容：浏览器把 scrollTop 钳到新的最大值（0）
+    el.clientHeight = 1200
+    el.scrollTop = el.scrollTop
+
+    anchor.handleViewportResize()
+
+    expect(anchor.following.value).toBe(true)
+  })
+})

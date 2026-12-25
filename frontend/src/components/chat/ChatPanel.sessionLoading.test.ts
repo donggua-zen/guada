@@ -140,6 +140,7 @@ vi.mock('@/components/ui', async () => {
         isFollowing: () => following,
         applyScrollTop: (value: number) => { root.value!.scrollTop = value },
         scrollToBottomProgrammatic: bottom, immediateScrollToBottom: bottom, smoothScrollToBottom: bottom,
+        refreshBottomAnchor: bottom,
       })
       return () => h('div', { ref: root, 'data-testid': 'scroll-root' }, slots.default?.())
     },
@@ -197,6 +198,8 @@ interface SessionState {
   pageCursor: number | null
   turnsHasMore: boolean
   appliedSeq?: number
+  /** 压缩卡就地迁移代数（ChatPanel 据此在 patch 后显式补底） */
+  compactionCardEpoch?: number
 }
 
 function makeStore() {
@@ -213,6 +216,12 @@ function makeStore() {
     resetAppliedSeq: (id: string, seq?: number) => { getSessionState(id).appliedSeq = seq },
     sessionIsStreaming: () => false, sessionIsCompressing: () => false,
     setSessionIsCompressing: vi.fn(), setSessionPlanEnabled: vi.fn(), sessionPlanEnabled: () => false,
+    bumpCompactionCardEpoch: (id: string) => {
+      const state = getSessionState(id)
+      state.compactionCardEpoch = (state.compactionCardEpoch ?? 0) + 1
+    },
+    peekCompactionCardEpoch: (id: string | null | undefined) =>
+      (id ? getSessionState(id).compactionCardEpoch : 0) ?? 0,
     sessionPendingAskQueue: () => [], getMessageQueue: () => [],
     queuePauseReason: () => null, queuePromotionId: () => null,
     clearSessionPendingAsks: vi.fn(), refreshPlans: vi.fn(),
@@ -448,6 +457,34 @@ describe('ChatPanel 会话加载与滚动恢复', () => {
     expect(fixture.scrollWrites.length).toBeGreaterThan(0)
     expect(fixture.scrollWrites.every(write => write.skeletonVisible)).toBe(true)
     expect(fixture.scrollWrites[fixture.scrollWrites.length - 1]?.turnIds).toContain('a2')
+  })
+
+  /**
+   * 压缩卡就地换状态后的显式补底。
+   *
+   * 卡片迁移是"布局替换"：贴底不能只押在内容 ResizeObserver 的下一帧回调上
+   * （帧被推迟/合并时补底不发生，视图停在离底几十像素且胶囊不出现）。
+   * 跟随态必须在代数自增后补一次；非跟随态一律不动作。
+   */
+  it('压缩卡代数自增：跟随态补一次底，非跟随态不抢阅读位置', async () => {
+    cache('A', 'cached-A', true)
+    open('A')
+    await settle()
+    fixture.scrollWrites.length = 0
+
+    fixture.store.bumpCompactionCardEpoch('A')
+    await settle()
+    expect(fixture.scrollWrites).toHaveLength(1)
+    expect(fixture.scrollWrites[0]?.top).toBe(3600)
+
+    // 用户上滚（終止跟随）后再自增：不得把人拽回底部
+    const scroll = wrapper!.findComponent({ name: 'ScrollContainer' })
+    scroll.vm.setFollowing(false)
+    await settle()
+    fixture.scrollWrites.length = 0
+    fixture.store.bumpCompactionCardEpoch('A')
+    await settle()
+    expect(fixture.scrollWrites).toEqual([])
   })
 
   it('A→B→A：旧 snapshot 即使忽略 abort 后迟到，也不能改 loaded、分页或重放滚动', async () => {

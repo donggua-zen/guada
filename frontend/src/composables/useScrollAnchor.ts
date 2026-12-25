@@ -441,6 +441,38 @@ export function useScrollAnchor(options: ScrollAnchorOptions = {}) {
     options.onContentResize?.(entry)
   }
 
+  /**
+   * 布局替换后的显式补底（不依赖 ResizeObserver 的下一帧回调）。
+   *
+   * 为什么需要：贴底只在内容 ResizeObserver 回调里发生，而回调要在渲染帧里投递。
+   * 帧被推迟/合并（长任务、窗口被遮挡、事件卡就地换状态后没有新内容再撑高一次）时，
+   * 这次补底就不发生——用户停在离底几十像素处，而 following 仍是 true、
+   * 「回到底部」胶囊不出现，等于没法点回去。宿主在压缩卡状态迁移后调本方法兜底。
+   */
+  function refreshBottomAnchor(): void {
+    if (!following.value) return;
+    scrollToBottomImmediate();
+  }
+
+  /**
+   * 容器自身尺寸变化（视口变高/变矮）。
+   *
+   * 视口变矮：可滚动范围变大、scrollTop 不变 → 底部被推出视野，而内容高度没变、
+   * 内容观察器不会回调；跟随态必须在这里补贴一次，否则表现为「聊天区被压小后掉贴底」。
+   *
+   * 视口变高：浏览器会把 scrollTop 钳回新的最大值（几何上仍在底部），但 following
+   * 可能仍是 false → 「回到底部」按钮残留（docs §十一 的已知残留）。落点已在底部时
+   * 恢复跟随：离底阅读的前提已经消失。
+   */
+  function handleViewportResize(): void {
+    if (following.value) {
+      scrollToBottomImmediate();
+      return;
+    }
+    const metrics = getScrollMetrics();
+    if (metrics && isAtBottom(metrics)) commitFollowing(true);
+  }
+
   /** scroll 事件入口。分类规则见文件头注释：只有真实用户输入能改变 following。 */
   function handleScroll(): void {
     const element = scrollElementRef.value
@@ -599,6 +631,8 @@ export function useScrollAnchor(options: ScrollAnchorOptions = {}) {
     detach,
     handleScroll,
     handleContentResize,
+    handleViewportResize,
+    refreshBottomAnchor,
     markLayoutScroll,
     scrollToBottomImmediate,
     scrollToBottomSmooth,

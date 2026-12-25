@@ -855,6 +855,25 @@ export const useSessionStore = defineStore('session', () => {
         getSessionState(sessionId).isCompressing = isCompressing
     }
 
+    /**
+     * 压缩卡状态代数：投影器每次就地改压缩卡（占位 → 已压缩/裁剪结果/失败）后自增。
+     *
+     * 为什么需要它：卡的状态迁移是"布局替换"——贴底与否不该只押在 ResizeObserver 的
+     * 下一帧回调上（帧被推迟/合并时补底不发生，视图会停在离底几十像素）。ChatPanel 监听
+     * 这个计数，在 patch 后显式补一次底（仅 following 时生效）。
+     * 只在实时帧自增；历史重放（foldEvents）整棵树重提交，不需要滚动副作用。
+     */
+    const bumpCompactionCardEpoch = (sessionId: string): void => {
+        const state = getSessionState(sessionId)
+        state.compactionCardEpoch = (state.compactionCardEpoch ?? 0) + 1
+    }
+
+    /** 纯读压缩卡代数（不创建缓存、不续期）——watcher source 专用。 */
+    const peekCompactionCardEpoch = (sessionId: string | null | undefined): number => {
+        if (!sessionId) return 0
+        return sessions.value.get(sessionId)?.compactionCardEpoch ?? 0
+    }
+
     // ─── 会话级统一交互卡队列（审批/询问共用，sessionId 唯一锚点，不挂回合）───
     //
     // 一个助手消息里的多个工具调用是并发执行的，每个都可能触发审批 → 队列（按 requestId 入队）。
@@ -1279,6 +1298,8 @@ export const useSessionStore = defineStore('session', () => {
         peekStreamStatus,
         sessionIsCompressing,
         setSessionIsCompressing,
+        bumpCompactionCardEpoch,
+        peekCompactionCardEpoch,
         sessionPendingAsk,
         sessionPendingAskQueue,
         upsertSessionPendingAsk,
