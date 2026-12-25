@@ -261,6 +261,7 @@ pnpm run dev
 | 生产环境部署（反向代理、HTTPS、备份） | [docs/PRODUCTION_DEPLOYMENT.md](docs/PRODUCTION_DEPLOYMENT.md) |
 | 源码开发与 Electron 调试 | [QUICK_START.md](QUICK_START.md) |
 | 移动端远程控制（局域网 / 公网 relay 代理 / SSH 隧道） | [docs/mobile-access.md](docs/mobile-access.md) |
+| Android 原生客户端协议（REST / 事件 WS / 鉴权 / 附件 / 语音 / 更新） | [docs/android-native-protocol.md](docs/android-native-protocol.md) |
 | Windows 桌面操作（Computer Use） | [docs/COMPUTER_USE.md](docs/COMPUTER_USE.md) |
 | 脚本化浏览器自动化（`browser_run`） | [docs/browser-script.md](docs/browser-script.md) |
 | 故障排查 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |

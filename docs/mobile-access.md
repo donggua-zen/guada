@@ -115,7 +115,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dis
 
 - **已连接**：隧道建立，可扫码访问；**连接中/失败**：自动指数退避重连（1s → 30s），错误原因显示在设置页。
 - 桌面端断开/休眠/断网后，relay 立即将路由标记离线，访问返回 503 离线提示页；同一 `clientId` 重连会立即顶掉旧连接。
-- **多客户端共用同一个 relay**：不同桌面端同时在线时，打开 relay 根地址会显示客户端选择页；二维码/地址里带 `?__relay_client=<route>`，首次打开会写入选择 Cookie。浏览器同一时间选中一个客户端，切换请刷新页面。原生客户端可给每个服务器保存 route，并给 REST/健康请求带 `X-Guada-Relay-Client`、WebSocket 追加 `__relay_client` query；具体见 [Android 适配指导](mobile-access-android-adaptation.md)。
+- **多客户端共用同一个 relay**：不同桌面端同时在线时，打开 relay 根地址会显示客户端选择页；二维码/地址里带 `?__relay_client=<route>`，首次打开会写入选择 Cookie。浏览器同一时间选中一个客户端，切换请刷新页面。原生客户端可给每个服务器保存 route，并给 REST/健康请求带 `X-Guada-Relay-Client`、WebSocket 追加 `__relay_client` query；具体见 [Android 适配指导](mobile-access-android-adaptation.md)，通用接口契约见 [Android 原生客户端协议](android-native-protocol.md)。
 - **route 稳定性**：route 由桌面端本地随机 installationId + 数据目录 key + relay 实例共同派生；同一设备同数据目录重连/重启/升级后保持不变；删除本地 `relay-identity.json`、迁移数据目录、relay 数据目录丢失会得到新 route。
 - **Cookie 隔离**：relay 把每个客户端的后端 Cookie 按 route 前缀化，切换客户端不需要重新登录；但同一浏览器内 localStorage（主题/布局等 UI 偏好）仍共享。
 - relay 侧可做访问日志、离线页、请求体上限、IP 白名单、按 IP 限流等基础后处理；现有手机端登录仍由 GuaDa 访问密码 + HttpOnly Cookie 保护。

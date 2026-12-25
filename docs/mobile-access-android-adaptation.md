@@ -1,6 +1,7 @@
 # Android 客户端适配指导：relay 多客户端路由
 
 > 本文只描述 Android 客户端（`../guada/android`）后续接入 relay 多客户端所需的改造，不包含本次已实施的代码修改。
+> 通用原生接口契约（REST / 事件 WS / 鉴权 / 附件 / 语音 / 官网更新）见 [Android 原生客户端协议](android-native-protocol.md)。
 > 当前 relay 已支持：同一端口多个桌面端在线、浏览器通过选择页/Cookie 切换、原生客户端通过 Header/Query 指定路由、后端 Cookie 按客户端隔离。
 
 ## 背景
