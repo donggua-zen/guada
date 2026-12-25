@@ -116,7 +116,7 @@ Whether you're a **content creator** writing scripts and chasing trends, a **pro
 | **🤖 Agent** | ReAct multi-turn autonomous loop + Sub-Agent hierarchical delegation, session locks, streaming, interruption and overwrite regeneration | [→ Details](docs/agent-engine.md) |
 | **👥 Sub-Agent System** | Independent config for role/model/tools/MCP/Skills; complex tasks auto-decompose → delegate → collect results | [→ Details](docs/sub-agent.md) |
 | **🧭 Workflow Orchestration** | Type `/workflow` to start multi-sub-agent orchestration: the model writes a script that schedules sub-agents in parallel/stages and summarizes results | [→ Design doc](docs/workflow-subagent-plan.md) |
-| **📱 Mobile Remote Control** | Phone/tablet browser takes over the full desktop Web UI: chat, approvals, terminal, files, sessions; LAN QR or public SSH reverse tunnel, with auto-reconnect after screen lock/network loss | [→ Details](docs/mobile-access.md) |
+| **📱 Mobile Remote Control** | Phone/tablet browser takes over the full desktop Web UI: chat, approvals, terminal, files, sessions; LAN QR or public relay proxy (legacy SSH tunnel deprecated but kept), with auto-reconnect after screen lock/network loss | [→ Details](docs/mobile-access.md) |
 | **🖥️ Computer Use (Windows)** | Agent captures the screen, clicks, types, and operates windows; off by default, actions require approval, Windows x64 only | [→ Details](docs/COMPUTER_USE.md) |
 | **🔌 Plugin System** | Core features are pluginized (browser/file/search/scheduler/Computer Use, etc.), PluginBase lifecycle + hot-swap, toolkit-level permission filtering | — |
 | **📚 Knowledge Base (RAG)** | Semantic + keyword hybrid retrieval, Agent self-service multi-round search and write, **40+ file formats** (incl. OCR) | [→ Details](docs/knowledge-base.md) |
@@ -146,13 +146,13 @@ Whether you're a **content creator** writing scripts and chasing trends, a **pro
 Two ways to connect:
 
 - **LAN**: put your phone and computer on the same Wi-Fi, enable LAN access in **Settings → Mobile Access**, restart the app, then scan the QR code.
-- **Public network**: your computer connects out to your own server over SSH and opens an `ssh -R` reverse tunnel — no public IP, router port forwarding, or DDNS required. Binding the remote side to `127.0.0.1` and fronting it with nginx is the safest setup; binding to `0.0.0.0` requires `GatewayPorts clientspecified` in sshd.
+- **Public network**: deploy the standalone relay proxy (`../guada/guada-relay`, a single Go binary) on your own server and let the desktop app connect out over WSS — no SSH forwarding or port mapping needed. The legacy SSH reverse tunnel is deprecated but still supported. See [docs/mobile-access.md](docs/mobile-access.md).
 
 Mobile-specific handling:
 
 - Drawer sidebar, single-column chat, and full-screen workspace keep touch interaction comfortable;
 - SSE reconnects automatically after screen lock, backgrounding, or network changes; when the page becomes visible again it reconciles session state and reloads history instead of getting stuck in "streaming";
-- A password is mandatory: access cannot be enabled without one; while public access is on, passwords must be 12+ characters with letters, digits, and symbols; SSH passwords are encrypted at rest with AES-256-GCM, and host keys use TOFU.
+- A password is mandatory: access cannot be enabled without one; while public access is on, passwords must be 12+ characters with letters, digits, and symbols; credentials (relay token / SSH password) are encrypted at rest with AES-256-GCM.
 
 **Scope**: this is "operate the GuaDa workstation remotely from your phone", not screen mirroring or a remote desktop — there is no live screen stream. To let the Agent operate a Windows desktop directly (screen capture, click, type, switch windows), use **Computer Use**: off by default, mouse/keyboard actions require approval, Windows x64 only.
 
@@ -253,7 +253,7 @@ pnpm run dev
 | Electron packaging & installation | [docs/ELECTRON_DEPLOYMENT.md](docs/ELECTRON_DEPLOYMENT.md) |
 | Production deployment (reverse proxy, HTTPS, backup) | [docs/PRODUCTION_DEPLOYMENT.md](docs/PRODUCTION_DEPLOYMENT.md) |
 | Source development & Electron debugging | [QUICK_START.md](QUICK_START.md) |
-| Mobile remote control (LAN / public SSH tunnel) | [docs/mobile-access.md](docs/mobile-access.md) |
+| Mobile remote control (LAN / public relay proxy / SSH tunnel) | [docs/mobile-access.md](docs/mobile-access.md) |
 | Windows desktop automation (Computer Use) | [docs/COMPUTER_USE.md](docs/COMPUTER_USE.md) |
 | Scripted browser automation (`browser_run`) | [docs/browser-script.md](docs/browser-script.md) |
 | Troubleshooting | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
@@ -271,7 +271,7 @@ pnpm run dev
 | Layer | Responsibility | Core Components |
 |------|------|----------|
 | **Frontend Entry** | User interaction | Vue 3, Electron (embedded Chromium), phone/tablet browser (mobile web), QQ/WeCom/Feishu/Discord/WeChat Bot |
-| **Entry Layer** | Routing & protocol conversion | REST + SSE API, Bot Gateway, Bridge (named pipe ↔ Electron), Mobile Access (LAN / SSH reverse tunnel), SPA hosting |
+| **Entry Layer** | Routing & protocol conversion | REST + SSE API, Bot Gateway, Bridge (named pipe ↔ Electron), Mobile Access (LAN / relay proxy / SSH reverse tunnel), SPA hosting |
 | **Core Service Layer** | Agent engine + Sub-Agent + Plugins + RAG + Skills + LLM adapters | Agent Engine (ReAct loop), Sub-Agent Manager, Workflow, Plugin System, Skills Framework, Context Compression, RAG, MCP, Scheduled Tasks, Shell Sandbox/Command Policy, Computer Use, Remote Workspace (SSH / Docker containers / WSL distros), LLM Adapters |
 | **Data Layer** | Persistent storage | JSONL event log + local SQLite (`_meta.db` / `kb.db`), sqlite-vec + FTS5, file system |
 
@@ -295,7 +295,7 @@ ai_chat/
 │   │   │   ├── skills/          # ⭐ Skills framework (files-as-skills, hot-reload)
 │   │   │   ├── knowledge-base/  # ⭐ Knowledge base (RAG, chunking, vectorization, OCR)
 │   │   │   ├── llm-core/        # LLM adapter layer (OpenAI / Anthropic / Gemini protocols)
-│   │   │   ├── mobile-access/   # ⭐ Mobile access (LAN + SSH reverse tunnel)
+│   │   │   ├── mobile-access/   # ⭐ Mobile access (LAN + relay proxy + legacy SSH tunnel)
 │   │   │   ├── bot-gateway/     # Bot gateway (QQ/WeCom/Feishu/Discord/WeChat)
 │   │   │   ├── scheduler/       # Scheduled tasks (Cron / one-shot, session isolation)
 │   │   │   ├── terminal/        # Interactive terminal (PTY over WebSocket)
@@ -328,13 +328,13 @@ ai_chat/
 ## ❓ FAQ
 
 **Can my phone control the computer?**
-Yes. Open the desktop GuaDa Web UI in a phone/tablet browser to chat, approve tool calls, run terminal commands, and read/write files over LAN or a public SSH tunnel. It is not screen mirroring or a remote desktop; to let the Agent operate a Windows desktop directly, use Computer Use.
+Yes. Open the desktop GuaDa Web UI in a phone/tablet browser to chat, approve tool calls, run terminal commands, and read/write files over LAN or a public relay proxy (legacy SSH tunnel kept for compatibility). It is not screen mirroring or a remote desktop; to let the Agent operate a Windows desktop directly, use Computer Use.
 
 **The LAN address doesn't open on my phone.**
 Make sure both devices are on the same Wi-Fi and the computer firewall allows the port; restart the app after toggling LAN access; if there are multiple network adapters, pick the IP your phone can actually reach.
 
 **Is public access safe?**
-Public access uses a reverse SSH tunnel to your own server, not a third-party relay. A password is mandatory, and public mode requires a strong one; binding the remote side to `127.0.0.1` and fronting it with nginx HTTPS and rate limiting is recommended. External devices get the same permissions as the desktop, so only enable it on a trusted server.
+Public access uses your self-hosted relay proxy (or the legacy reverse SSH tunnel), not a third-party relay. A password is mandatory, and public mode requires a strong one; use HTTPS and enable rate limiting / IP allowlists on the relay. External devices get the same permissions as the desktop, so only enable it on a trusted server.
 
 **The 8787 port is already in use after Docker deployment.**
 Change the port mapping in `docker-compose.yml` to a free host port on the left (keep Nginx's port 80 in the container on the right), for example `"8788:80"`, then run `docker compose up -d` again.

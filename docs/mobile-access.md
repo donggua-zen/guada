@@ -5,7 +5,7 @@ verified-at: 5938d26c
 covers: backend-ts/src/modules/mobile-access/
 ---
 
-# 移动访问（局域网 / 公网 SSH 隧道）
+# 移动访问（局域网 / 公网 relay 代理 / 旧 SSH 隧道）
 
 移动访问让手机、平板等设备通过浏览器远程控制本机 GuaDa（对话、文件、终端等）。
 入口在 **设置 → 移动访问**，以及侧边栏用户中心旁的手机图标（远程控制弹窗）。
@@ -57,7 +57,73 @@ covers: backend-ts/src/modules/mobile-access/
 - 关闭方式（排障用，通常不需要）：环境变量 `HTTP_COMPRESSION=off`（只关 HTTP）、
   `WS_DEFLATE=off`（只关 WebSocket）、`WS_DEFLATE_LEVEL=0..9`（调档，默认 4）。
 
-## 公网访问（SSH 反向隧道）
+## 公网访问（relay 代理服务，推荐）
+
+relay 是独立的公网代理服务（独立目录 `../guada/guada-relay`，Go 单二进制，约 10MB），
+桌面端主动通过 WSS 连入，**无需 SSH 端口转发、GatewayPorts、Node 或 Docker**，也不占用
+服务器端口资源；断线后在线状态立即释放，不再出现旧端口迟迟无法回收的问题。
+
+### 服务器部署
+
+在公网 Linux 服务器上执行一行命令（自动下载预编译二进制并安装，**无需编译**）：
+
+```bash
+# 无域名：明文 8787（云安全组/防火墙放行该端口）
+curl -fsSL https://ai.dingd.cn/plugins/guada-relay/install.sh | sudo bash -s -- --addr :8787
+
+# 有域名：内置 ACME 自动 HTTPS（域名解析到服务器且 80/443 可用）
+curl -fsSL https://ai.dingd.cn/plugins/guada-relay/install.sh | sudo bash -s -- --domain relay.example.com --acme-email you@example.com
+```
+
+执行结束会打印桌面端要填的 relay 服务地址与接入令牌。桌面端「配置服务器」弹窗里也会显示同一行部署命令并可一键复制，并可直接打开官网参数文档：<https://ai.dingd.cn/plugins/guada-relay/guide.html>。
+
+安装脚本默认开启**自动更新**：relay 每天检查 Gitee Release，等到空闲窗口（没有进行中的请求、WebSocket 静默一段时间）才下载、校验并替换二进制，systemd 自动拉起新版本；持续繁忙会延后。可用 `--no-auto-update` 关闭，或手动执行 `guada-relay update`。
+安装脚本会查询 Gitee Release 检测最新版本并从 Gitee 下载预编译二进制（`zhendongdong/guada-relay`）；备用脚本地址：`https://gitee.com/zhendongdong/guada-relay/raw/main/scripts/install-relay.sh`。
+
+手动部署（在 `../guada/guada-relay` 目录从源码构建，仅开发者使用）：
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/guada-relay-linux-amd64 ./cmd/guada-relay
+./scripts/install-relay.sh --binary ./dist/guada-relay-linux-amd64 --addr :8787
+```
+
+安装脚本会把二进制与数据放到独立目录（root 为 `/opt/guada-relay`，普通用户为
+`~/.guada-relay`），注册独立的 `guada-relay.service`，不改动宿主已有服务，并自动创建
+首个客户端、打印桌面端需要填写的 relay 地址与接入令牌。卸载：`/opt/guada-relay/bin/guada-relay` 对应目录的 `install-relay.sh --uninstall` 或 `curl -fsSL https://ai.dingd.cn/plugins/guada-relay/install.sh | sudo bash -s -- --uninstall`。
+
+令牌管理（在服务器上）：
+
+```bash
+/opt/guada-relay/bin/guada-relay client add --id desktop [--name "我的电脑"] --data-dir /opt/guada-relay/data
+/opt/guada-relay/bin/guada-relay client list --data-dir /opt/guada-relay/data
+/opt/guada-relay/bin/guada-relay client rotate --id desktop --data-dir /opt/guada-relay/data   # 旧令牌立即失效
+/opt/guada-relay/bin/guada-relay client remove --id desktop --data-dir /opt/guada-relay/data
+```
+
+健康检查：`GET /__relay/health`。更多部署方式（Docker、systemd、环境变量表）见
+`../guada/guada-relay/README.md`。
+
+### 桌面端配置
+
+设置 → 移动访问 → 公网访问 → 公网接入方式选择「代理服务」：
+
+| 字段 | 说明 |
+| --- | --- |
+| relay 服务地址 | `https://relay.example.com`（或 `http://<ip>:8787`、`wss://...`）；桌面端自动连接 `/__relay/tunnel` |
+| 接入令牌 | 服务器 `guada-relay client add` 输出的 `<clientId>.<secret>`，只显示一次；AES-256-GCM 加密落盘、只写不读 |
+| 自定义公网地址 | 可选；留空使用 relay 连接成功后下发的公网地址 |
+
+- **已连接**：隧道建立，可扫码访问；**连接中/失败**：自动指数退避重连（1s → 30s），错误原因显示在设置页。
+- 桌面端断开/休眠/断网后，relay 立即将路由标记离线，访问返回 503 离线提示页；同一 `clientId` 重连会立即顶掉旧连接。
+- **多客户端共用同一个 relay**：不同桌面端同时在线时，打开 relay 根地址会显示客户端选择页；二维码/地址里带 `?__relay_client=<route>`，首次打开会写入选择 Cookie。浏览器同一时间选中一个客户端，切换请刷新页面。原生客户端可给每个服务器保存 route，并给 REST/健康请求带 `X-Guada-Relay-Client`、WebSocket 追加 `__relay_client` query；具体见 [Android 适配指导](mobile-access-android-adaptation.md)。
+- **route 稳定性**：route 由桌面端本地随机 installationId + 数据目录 key + relay 实例共同派生；同一设备同数据目录重连/重启/升级后保持不变；删除本地 `relay-identity.json`、迁移数据目录、relay 数据目录丢失会得到新 route。
+- **Cookie 隔离**：relay 把每个客户端的后端 Cookie 按 route 前缀化，切换客户端不需要重新登录；但同一浏览器内 localStorage（主题/布局等 UI 偏好）仍共享。
+- relay 侧可做访问日志、离线页、请求体上限、IP 白名单、按 IP 限流等基础后处理；现有手机端登录仍由 GuaDa 访问密码 + HttpOnly Cookie 保护。
+- 转发保留原始 `Host` 并传递 `X-Forwarded-Proto` 等头；桌面端后端在 relay 模式下以 `TRUST_PROXY=loopback` 启动，仅信任本机隧道客户端。
+
+## SSH 反向隧道（已弃用，保留兼容）
+
+> 旧版公网方式，保留用于已有配置；新用户请使用上方 **relay 代理服务**。
 
 本机主动连接你自己的公网服务器，建立 `ssh -R` 反向隧道，无需公网 IP、路由器端口
 转发或 DDNS。服务器只需运行 sshd。
@@ -191,6 +257,8 @@ socat 需要自行安装（`apt install socat` / `yum install socat`），并同
 
 ## 已知限制
 
-- 公网地址仅支持**根路径**部署；如通过 nginx 子路径转发，需自行改写资源路径。
-- 尚未实现登录限速/防爆破；公网暴露时建议在服务器侧加 nginx 限流或仅开放可信来源。
+- 同一浏览器同一时间只能选中一个 relay 客户端（通过选择页/Cookie 切换，需整页刷新）；不同客户端共享 localStorage 的 UI 偏好，登录 Cookie 已隔离。
+- 同源 Cookie 路由不是浏览器安全边界；各桌面端仍依赖自己的访问密码。需要更强隔离时后续可改用子域名（有域名场景）。
+- 应用仍是**根路径部署**（Vite base、Router、API/WS 路径、SPA base href、Cookie Path 均固定为 `/`），本方案不引入 URL 路径前缀。
+- 尚未实现登录限速/防爆破；公网暴露时建议在 relay 侧开启 `--rate-limit-rpm` / `--allowed-ips`，或在反向代理侧加限流。
 - 多网卡（含虚拟网卡）会展示多个局域网地址，请选择手机实际可达的那个。

@@ -15,20 +15,24 @@ import {
   type AuthProviderPort,
 } from "../auth/providers/auth-provider.port";
 import { BridgeClient } from "../bridge/bridge-client";
-import { encryptSecret } from "../remote-workspace/secret-crypto.util";
+import { decryptSecret, encryptSecret } from "../remote-workspace/secret-crypto.util";
 import { SshTunnelService } from "./ssh-tunnel.service";
+import { RelayTunnelService } from "./relay/relay-tunnel.service";
+import { normalizeRelayServerUrl, parseRelayToken } from "./relay/relay-protocol";
 import {
   MOBILE_ACCESS_SETTINGS_GROUP,
-  buildPublicAccessUrl,
+  buildMobileAccessPublicUrl,
   normalizeMobileAccessConfig,
   type MobileAccessConfig,
   type MobileAccessConfigInput,
+  type MobileAccessPublicMode,
+  type MobileAccessRelayConfig,
   type MobileAccessStatus,
   type MobileAccessSshConfig,
 } from "./mobile-access.types";
 
 /**
- * 移动访问：局域网 + 公网（SSH 反向隧道）两类入口的统一配置与状态中心。
+ * 移动访问：局域网 + 公网（relay 代理服务 / 旧 SSH 反向隧道）的统一配置与状态中心。
  *
  * 安全约束（产品要求）：
  * - 任一入口开启前必须有登录保护（本地账户 = 已设置访问密码；外部登录方式天然满足）；
@@ -43,6 +47,7 @@ export class MobileAccessService implements OnModuleInit {
     private readonly storage: SettingsStorage,
     @Inject(AUTH_PROVIDER_PORT) private readonly authProvider: AuthProviderPort,
     private readonly tunnel: SshTunnelService,
+    private readonly relayTunnel: RelayTunnelService,
     private readonly httpAdapterHost: HttpAdapterHost,
     // BridgeModule 是全局模块；Web 部署（无 Electron 宿主）下 bridge 不会连接
     @Optional() private readonly bridgeClient?: BridgeClient,
@@ -63,7 +68,7 @@ export class MobileAccessService implements OnModuleInit {
         return;
       }
       // 密码强度只在设置/修改密码时用明文校验一次；启动期不再对存量密码做二次判断
-      await this.tunnel.apply(config);
+      await Promise.all([this.tunnel.apply(config), this.relayTunnel.apply(config)]);
       this.watchHostResume();
     } catch (err: any) {
       this.logger.warn(`初始化移动访问失败: ${err?.message || err}`);
@@ -71,10 +76,10 @@ export class MobileAccessService implements OnModuleInit {
   }
 
   /**
-   * 宿主唤醒自愈：系统休眠时本进程被冻结，醒来后旧 SSH 连接大概率已死、
+   * 宿主唤醒自愈：系统休眠时本进程被冻结，醒来后旧连接大概率已死、
    * 但 close/error 事件可能迟到甚至不来。宿主侧 Bridge 断线重连成功
    * （Electron 唤醒后会自动重连）即「系统已唤醒」的可靠信号，此时强制
-   * 重建一次隧道，不用等 bind 失败再退避。
+   * 重建一次隧道，不用等心跳/退避。
    */
   private watchHostResume(): void {
     if (!this.bridgeClient) return;
@@ -83,7 +88,7 @@ export class MobileAccessService implements OnModuleInit {
         const config = await this.getConfig();
         if (!config.publicEnabled) return;
         this.logger.log("检测到宿主重连（系统唤醒），强制重建公网隧道");
-        await this.tunnel.restart(config);
+        await this.activeTunnel(config).restart(config);
       })();
     });
   }
@@ -131,7 +136,7 @@ export class MobileAccessService implements OnModuleInit {
     this.validatePublicConfig(next);
 
     await this.storage.updateSettings(MOBILE_ACCESS_SETTINGS_GROUP, next);
-    await this.tunnel.apply(next);
+    await Promise.all([this.tunnel.apply(next), this.relayTunnel.apply(next)]);
 
     const lanActive = this.isLanActive();
     return {
@@ -152,7 +157,7 @@ export class MobileAccessService implements OnModuleInit {
     const port = this.getPort();
     const lanActive = this.isLanActive();
     const webPort = this.getWebPort();
-    const tunnel = this.tunnel.getSnapshot();
+    const tunnel = this.activeTunnel(config).getSnapshot();
     const lanUrls: string[] = [];
     if (config.lanEnabled && lanActive && webPort) {
       for (const address of this.listLanIpv4()) {
@@ -170,8 +175,11 @@ export class MobileAccessService implements OnModuleInit {
       },
       public: {
         enabled: config.publicEnabled,
+        mode: config.publicMode,
         status: tunnel.status,
-        url: config.publicEnabled ? tunnel.url ?? buildPublicAccessUrl(config.ssh) : null,
+        url: config.publicEnabled
+          ? tunnel.url ?? buildMobileAccessPublicUrl(config)
+          : null,
         lastError: tunnel.lastError,
       },
     };
@@ -185,19 +193,49 @@ export class MobileAccessService implements OnModuleInit {
     if (!(await this.authProvider.isAuthRequired())) {
       throw new BadRequestException("请先设置访问密码");
     }
-    await this.tunnel.restart(config);
+    await this.activeTunnel(config).restart(config);
     return { success: true };
+  }
+
+  /** 测试 relay 地址与接入令牌（用当前输入值，不读取保存配置；令牌留空则用已保存密文） */
+  async testRelay(input: { serverUrl?: string; token?: string }) {
+    const current = await this.getConfig();
+    const serverUrl = (input.serverUrl ?? current.relay.serverUrl).trim();
+    const token =
+      typeof input.token === "string" && input.token.trim()
+        ? input.token.trim()
+        : decryptSecret(current.relay.tokenEnc);
+    if (!serverUrl) {
+      throw new BadRequestException("请填写 relay 服务地址");
+    }
+    if (!token) {
+      throw new BadRequestException("请填写 relay 接入令牌");
+    }
+    if (!(await this.authProvider.isAuthRequired())) {
+      throw new BadRequestException("请先在「账户安全」中设置访问密码");
+    }
+    return RelayTunnelService.testConnection(serverUrl, token);
   }
 
   // ── 内部实现 ──
 
+  private activeTunnel(config: MobileAccessConfig): SshTunnelService | RelayTunnelService {
+    return config.publicMode === "relay" ? this.relayTunnel : this.tunnel;
+  }
+
   private sanitize(config: MobileAccessConfig) {
     const { passwordEnc, ...ssh } = config.ssh;
+    const { tokenEnc, ...relay } = config.relay;
     return {
       lanEnabled: config.lanEnabled,
       publicEnabled: config.publicEnabled,
+      publicMode: config.publicMode,
       hasPassword: !!passwordEnc,
       ssh,
+      relay: {
+        ...relay,
+        hasToken: !!tokenEnc,
+      },
     };
   }
 
@@ -208,7 +246,9 @@ export class MobileAccessService implements OnModuleInit {
     const next: MobileAccessConfig = {
       lanEnabled: input.lanEnabled ?? current.lanEnabled,
       publicEnabled: input.publicEnabled ?? current.publicEnabled,
+      publicMode: this.resolvePublicMode(current.publicMode, input.publicMode),
       ssh: { ...current.ssh },
+      relay: { ...current.relay },
     };
     const sshInput = input.ssh;
     if (sshInput) {
@@ -238,7 +278,42 @@ export class MobileAccessService implements OnModuleInit {
         next.ssh.hostFingerprint = "";
       }
     }
+
+    const relayInput = input.relay;
+    if (relayInput) {
+      this.assignRelayString(next.relay, "serverUrl", relayInput.serverUrl);
+      this.assignRelayString(next.relay, "publicUrl", relayInput.publicUrl);
+      if (relayInput.clearToken) {
+        next.relay.tokenEnc = "";
+      } else if (typeof relayInput.token === "string" && relayInput.token.trim()) {
+        const token = relayInput.token.trim();
+        if (!parseRelayToken(token)) {
+          throw new BadRequestException(
+            "relay 接入令牌格式不正确（应为 <clientId>.<secret>，由 relay client add 生成）",
+          );
+        }
+        next.relay.tokenEnc = encryptSecret(token);
+      }
+    }
     return next;
+  }
+
+  private resolvePublicMode(
+    current: MobileAccessPublicMode,
+    input: MobileAccessPublicMode | undefined,
+  ): MobileAccessPublicMode {
+    if (input === "relay" || input === "ssh") return input;
+    return current;
+  }
+
+  private assignRelayString<K extends keyof MobileAccessRelayConfig>(
+    target: MobileAccessRelayConfig,
+    key: K,
+    value: unknown,
+  ): void {
+    if (typeof value === "string") {
+      (target[key] as unknown) = value.trim();
+    }
   }
 
   private assignString<K extends keyof MobileAccessSshConfig>(
@@ -266,6 +341,24 @@ export class MobileAccessService implements OnModuleInit {
 
   private validatePublicConfig(config: MobileAccessConfig): void {
     if (!config.publicEnabled) return;
+    if (config.publicMode === "relay") {
+      const relay = config.relay;
+      if (!relay.serverUrl) {
+        throw new BadRequestException("relay 模式需要填写 relay 服务地址");
+      }
+      if (!normalizeRelayServerUrl(relay.serverUrl)) {
+        throw new BadRequestException(
+          "relay 服务地址格式不正确（需以 https://、http://、wss:// 或 ws:// 开头）",
+        );
+      }
+      if (!relay.tokenEnc) {
+        throw new BadRequestException("请填写 relay 接入令牌（由 relay client add 生成）");
+      }
+      if (relay.publicUrl && !/^https?:\/\//i.test(relay.publicUrl)) {
+        throw new BadRequestException("自定义公网地址必须以 http:// 或 https:// 开头");
+      }
+      return;
+    }
     const ssh = config.ssh;
     if (!ssh.host) throw new BadRequestException("公网访问需要填写 SSH 服务器地址");
     if (!ssh.username) throw new BadRequestException("公网访问需要填写 SSH 用户名");

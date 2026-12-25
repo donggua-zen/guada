@@ -115,7 +115,7 @@ GuaDa 是一个**本地优先**的开源 AI 工作站——它不只是聊天框
 | **🤖 智能体（Agent）** | ReAct 多轮自治循环 + 子 Agent 分层委派，支持会话锁、流式输出、中断与重答覆盖 | [→ 详情](docs/agent-engine.md) |
 | **👥 子 Agent 系统** | 角色/模型/工具/MCP/Skills 独立配置，复杂任务自动拆解 → 委派执行 → 结果归集 | [→ 详情](docs/sub-agent.md) |
 | **🧭 工作流编排** | 输入 `/workflow` 显式发起多子代理编排：模型现场生成脚本，按阶段并行/串行调度并汇总结果 | [→ 设计文档](docs/workflow-subagent-plan.md) |
-| **📱 移动端远程控制** | 手机/平板浏览器接管桌面端完整 Web UI：对话、审批、终端、文件、会话；局域网扫码或公网 SSH 反向隧道，息屏/断网自动重连 | [→ 详情](docs/mobile-access.md) |
+| **📱 移动端远程控制** | 手机/平板浏览器接管桌面端完整 Web UI：对话、审批、终端、文件、会话；局域网扫码或公网 relay 代理（旧 SSH 隧道已弃用保留），息屏/断网自动重连 | [→ 详情](docs/mobile-access.md) |
 | **🖥️ Computer Use（Windows / macOS）** | Agent 截屏、点击、输入、操作窗口；`computer_run` 脚本化驱动，完整 API 走 `computer-use` 技能；默认关闭，动作需审批，支持 Windows x64 / macOS Apple Silicon | [→ 详情](docs/COMPUTER_USE.md) |
 | **🔌 插件系统** | 核心功能插件化（浏览器/文件/搜索/定时任务/Computer Use 等），PluginBase 生命周期 + 热插拔即时生效，工具包级权限过滤 | — |
 | **📚 知识库 (RAG)** | 语义 + 关键词双混合检索，Agent 自助多轮搜索与写入，支持 **40+ 文件格式**（含 OCR） | [→ 详情](docs/knowledge-base.md) |
@@ -145,13 +145,13 @@ GuaDa 是一个**本地优先**的开源 AI 工作站——它不只是聊天框
 两种连法：
 
 - **局域网**：手机和电脑连同一个 Wi-Fi，在「设置 → 移动访问」开启局域网访问，重启应用后扫码打开。
-- **公网**：本机主动 SSH 连到你自己的服务器，建立 `ssh -R` 反向隧道；不需要公网 IP、路由器端口映射或 DDNS。远端监听 `127.0.0.1` 配合 nginx 最稳；绑 `0.0.0.0` 需要 sshd 开启 `GatewayPorts clientspecified`。
+- **公网**：推荐在自有服务器部署独立 relay 代理（`../guada/guada-relay`，Go 单二进制），桌面端主动 WSS 连入，无需 SSH 转发或端口映射；旧版 SSH 反向隧道已弃用但保留兼容。详见 [docs/mobile-access.md](docs/mobile-access.md)。
 
 移动端专门处理了这些细节：
 
 - 侧栏抽屉、聊天单列、工作区全屏，触屏操作不挤；
 - 息屏、切后台或断网后 SSE 自动重连；恢复可见时校准会话状态并重拉历史，不会卡在「流式中」；
-- 强制访问密码：未设密码不能开启；公网期间要求 12 位以上、字母/数字/符号三类齐全；SSH 密码 AES-256-GCM 加密落盘，主机指纹 TOFU。
+- 强制访问密码：未设密码不能开启；公网期间要求 12 位以上、字母/数字/符号三类齐全；凭据（relay 令牌/SSH 密码）AES-256-GCM 加密落盘。
 
 **边界**：这是「手机远程操作 GuaDa 工作台」，不是投屏或远程桌面，没有实时屏幕流。要让 Agent 直接操作本机桌面（截屏、点击、输入、切换窗口），用 **Computer Use**：默认关闭，鼠标键盘动作默认需要审批，支持 Windows x64 与 macOS Apple Silicon。
 
@@ -260,7 +260,7 @@ pnpm run dev
 | Electron 桌面端打包与安装 | [docs/ELECTRON_DEPLOYMENT.md](docs/ELECTRON_DEPLOYMENT.md) |
 | 生产环境部署（反向代理、HTTPS、备份） | [docs/PRODUCTION_DEPLOYMENT.md](docs/PRODUCTION_DEPLOYMENT.md) |
 | 源码开发与 Electron 调试 | [QUICK_START.md](QUICK_START.md) |
-| 移动端远程控制（局域网 / 公网 SSH 隧道） | [docs/mobile-access.md](docs/mobile-access.md) |
+| 移动端远程控制（局域网 / 公网 relay 代理 / SSH 隧道） | [docs/mobile-access.md](docs/mobile-access.md) |
 | Windows 桌面操作（Computer Use） | [docs/COMPUTER_USE.md](docs/COMPUTER_USE.md) |
 | 脚本化浏览器自动化（`browser_run`） | [docs/browser-script.md](docs/browser-script.md) |
 | 故障排查 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
@@ -278,7 +278,7 @@ pnpm run dev
 | 层级 | 职责 | 核心组件 |
 |------|------|----------|
 | **前端入口** | 用户交互 | Vue 3、Electron（内嵌 Chromium）、手机/平板浏览器（移动端 Web）、QQ/企微/飞书/Discord/微信 Bot |
-| **入口层** | 路由与协议转换 | REST + SSE API、Bot Gateway、Bridge（命名管道 ↔ Electron）、移动访问（局域网 / SSH 反向隧道）、SPA 托管 |
+| **入口层** | 路由与协议转换 | REST + SSE API、Bot Gateway、Bridge（命名管道 ↔ Electron）、移动访问（局域网 / relay 代理 / SSH 反向隧道）、SPA 托管 |
 | **核心服务层** | Agent 引擎 + 子 Agent + 插件 + RAG + Skills + LLM 适配 | Agent Engine（ReAct 循环）、Sub-Agent Manager、Workflow、插件系统、Skills 框架、上下文压缩、RAG、MCP、定时任务、Shell 沙箱/命令策略、Computer Use、远程工作区（SSH / Docker 容器 / WSL 发行版）、LLM 适配器 |
 | **数据层** | 持久化存储 | JSONL 事件日志 + 本地 SQLite（`_meta.db` / `kb.db`）、sqlite-vec + FTS5、文件系统 |
 
@@ -302,7 +302,7 @@ ai_chat/
 │   │   │   ├── skills/          # ⭐ Skills 技能框架（文件即技能、热更新）
 │   │   │   ├── knowledge-base/  # ⭐ 知识库（RAG、分块、向量化、OCR）
 │   │   │   ├── llm-core/        # LLM 适配层（OpenAI / Anthropic / Gemini 协议）
-│   │   │   ├── mobile-access/   # ⭐ 移动访问（局域网 + SSH 反向隧道）
+│   │   │   ├── mobile-access/   # ⭐ 移动访问（局域网 + relay 代理 + 旧 SSH 隧道）
 │   │   │   ├── bot-gateway/     # 机器人网关（QQ/企微/飞书/Discord/微信）
 │   │   │   ├── scheduler/       # 定时任务（Cron / 一次性、会话隔离）
 │   │   │   ├── terminal/        # 交互式终端（PTY over WebSocket）
@@ -335,13 +335,13 @@ ai_chat/
 ## ❓ 常见问题
 
 **手机能控制电脑吗？**
-能。手机/平板浏览器打开桌面端 GuaDa 的 Web UI，可以对话、审批工具调用、执行终端命令、读写文件；局域网扫码或公网 SSH 隧道都行。它不是投屏/远程桌面；如果要让 Agent 直接操作 Windows 桌面，用 Computer Use。
+能。手机/平板浏览器打开桌面端 GuaDa 的 Web UI，可以对话、审批工具调用、执行终端命令、读写文件；局域网扫码或公网 relay 代理都行（旧 SSH 隧道保留兼容）。它不是投屏/远程桌面；如果要让 Agent 直接操作 Windows 桌面，用 Computer Use。
 
 **手机打不开局域网地址？**
 确认手机和电脑在同一 Wi-Fi、电脑防火墙放行对应端口；开启/关闭局域网访问后需要重启应用；多网卡时选手机实际可达的那个 IP。
 
 **公网访问安全吗？**
-公网走你自己的 SSH 服务器反向隧道，不经过第三方中继。开启前必须设置访问密码，公网期间要求强密码；建议远端只监听 `127.0.0.1` 并配合 nginx HTTPS 与限流。外部设备登录后拥有与桌面端相同的权限，请只在可信服务器上开启。
+公网推荐走你自建的 relay 代理服务（或旧版 SSH 反向隧道），不经过第三方中继。开启前必须设置访问密码，公网期间要求强密码；relay 建议使用 HTTPS 并开启限流/IP 白名单。外部设备登录后拥有与桌面端相同的权限，请只在可信服务器上开启。
 
 **Docker 部署后 8787 端口被占用怎么办？**
 改 `docker-compose.yml` 里的端口映射，把左侧宿主机端口换成空闲端口（右侧保持容器内 Nginx 的 80），例如 `"8788:80"`，再 `docker compose up -d` 重启。

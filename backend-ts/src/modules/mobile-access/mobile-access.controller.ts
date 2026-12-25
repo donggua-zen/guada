@@ -24,6 +24,12 @@ export class MobileAccessController {
     return this.mobileAccess.getStatus();
   }
 
+  /** 测试 relay 地址与接入令牌（不落盘、不影响当前隧道） */
+  @Post("relay/test")
+  async testRelay(@Body() body: { serverUrl?: string; token?: string }) {
+    return this.mobileAccess.testRelay(body || {});
+  }
+
   /** 手动重连公网隧道（配置修正后无需重启应用） */
   @Post("tunnel/reconnect")
   async reconnectTunnel() {

@@ -50,9 +50,9 @@ export class SshTunnelService implements OnModuleDestroy {
     await this.stop();
   }
 
-  /** 按最新配置收敛隧道：公网关闭则停，配置未变则不动，变化则重连 */
+  /** 按最新配置收敛隧道：非 SSH 模式/公网关闭则停，配置未变则不动，变化则重连 */
   async apply(config: MobileAccessConfig): Promise<void> {
-    if (!config.publicEnabled) {
+    if (!config.publicEnabled || config.publicMode !== "ssh") {
       await this.stop();
       return;
     }
@@ -64,7 +64,7 @@ export class SshTunnelService implements OnModuleDestroy {
   /** 强制重连（配置保存后或用户点击重连） */
   async restart(config: MobileAccessConfig): Promise<void> {
     await this.stop();
-    if (!config.publicEnabled) return;
+    if (!config.publicEnabled || config.publicMode !== "ssh") return;
     this.stopped = false;
     this.permanentFailure = false;
     this.ssh = config.ssh;

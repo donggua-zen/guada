@@ -215,6 +215,8 @@ const ACCOUNT_FILE = "account.json";
 interface MobileAccessBootConfig {
   lanEnabled: boolean;
   publicEnabled: boolean;
+  /** 公网模式：relay（独立代理服务）/ ssh（旧反向隧道）；旧配置缺省时按是否填过 SSH 主机判断 */
+  publicMode: "relay" | "ssh";
 }
 
 function readMobileAccessConfig(): MobileAccessBootConfig {
@@ -223,9 +225,16 @@ function readMobileAccessConfig(): MobileAccessBootConfig {
     const raw = JSON.parse(
       fs.readFileSync(path.join(dataHome, MOBILE_ACCESS_FILE), "utf8"),
     );
+    const publicMode: "relay" | "ssh" =
+      raw?.publicMode === "relay" || raw?.publicMode === "ssh"
+        ? raw.publicMode
+        : raw?.ssh?.host
+          ? "ssh"
+          : "relay";
     return {
       lanEnabled: raw?.lanEnabled === true,
       publicEnabled: raw?.publicEnabled === true,
+      publicMode,
     };
   } catch {
     // 新文件不存在：尝试迁移旧版开关
@@ -238,6 +247,7 @@ function readMobileAccessConfig(): MobileAccessBootConfig {
       const migrated: MobileAccessBootConfig = {
         lanEnabled: legacy.enabled,
         publicEnabled: false,
+        publicMode: "relay",
       };
       fs.writeFileSync(
         path.join(dataHome, MOBILE_ACCESS_FILE),
@@ -250,7 +260,7 @@ function readMobileAccessConfig(): MobileAccessBootConfig {
   } catch {
     // 旧文件也不存在：按缺省（关闭）走
   }
-  return { lanEnabled: false, publicEnabled: false };
+  return { lanEnabled: false, publicEnabled: false, publicMode: "relay" };
 }
 
 /** 读取账户是否已设密码（account.json 的 passwordHash 非空） */
@@ -274,7 +284,11 @@ function enforceMobileAccessPasswordGate(): boolean {
   if ((!config.lanEnabled && !config.publicEnabled) || isAccessPasswordSet()) {
     return false;
   }
-  const disabled: MobileAccessBootConfig = { lanEnabled: false, publicEnabled: false };
+  const disabled: MobileAccessBootConfig = {
+    lanEnabled: false,
+    publicEnabled: false,
+    publicMode: config.publicMode,
+  };
   try {
     fs.writeFileSync(
       path.join(detectDataPath(), MOBILE_ACCESS_FILE),
@@ -1312,6 +1326,11 @@ async function startBackend(): Promise<void> {
           // 局域网/公网访问都能享受热重载；后端不再 serve 编译产物。
           // dev + USE_STATIC_FRONTEND：退回 dist 模式。
           LISTEN_HOST: mobileAccess.lanEnabled ? "0.0.0.0" : "127.0.0.1",
+          // relay 模式经隧道客户端（127.0.0.1）转发并携带 X-Forwarded-Proto，
+          // 信任回环代理以便后端正确判断 https / Secure Cookie。
+          ...(mobileAccess.publicEnabled && mobileAccess.publicMode === "relay"
+            ? { TRUST_PROXY: process.env.TRUST_PROXY || "loopback" }
+            : {}),
           ...(useViteDevServer
             ? ({
                 MOBILE_WEB_HOST: "127.0.0.1",
@@ -1423,6 +1442,11 @@ async function startBackend(): Promise<void> {
           // 后端 serve 打包前端（asar 内路径，后端已从 asar 读 node_modules，
           // 读静态文件同样可行）。公网模式走 127.0.0.1 + SSH 反向隧道，不对外监听。
           LISTEN_HOST: mobileAccess.lanEnabled ? "0.0.0.0" : "127.0.0.1",
+          // relay 模式经隧道客户端（127.0.0.1）转发并携带 X-Forwarded-Proto，
+          // 信任回环代理以便后端正确判断 https / Secure Cookie。
+          ...(mobileAccess.publicEnabled && mobileAccess.publicMode === "relay"
+            ? { TRUST_PROXY: process.env.TRUST_PROXY || "loopback" }
+            : {}),
           ...(mobileAccess.lanEnabled || mobileAccess.publicEnabled
             ? ({
                 FRONTEND_DIST_DIR: path.join(
