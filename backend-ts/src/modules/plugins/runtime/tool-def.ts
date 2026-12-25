@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 import { flattenJsonSchema } from "../toolkit/toolkit";
+import { sanitizeAnyOfKeywords } from "../toolkit/schema-union.util";
 import type { ToolHandlerDef } from "../types/plugin.types";
 
 /** 递归移除旧式 parameters 里属性上的布尔 required 标记（如 required:false）。 */
@@ -45,11 +46,11 @@ export function normalizeLegacyToolParameters(
     if (marker !== false) required.push(key);
     properties[key] = stripLegacyRequiredMarkers(value);
   }
-  return {
+  return sanitizeAnyOfKeywords({
     type: "object",
     properties,
     ...(required.length > 0 ? { required } : {}),
-  };
+  });
 }
 
 export function buildToolHandlerDef(def: any): ToolHandlerDef {
@@ -68,7 +69,7 @@ export function buildToolHandlerDef(def: any): ToolHandlerDef {
     for (const [key, val] of Object.entries(rawProps)) {
       const clean = flattenJsonSchema(val, 1, defs);
       if (!clean.description) clean.description = key;
-      if (!clean.type && !clean.anyOf) clean.type = "string";
+      if (!clean.type && !clean.oneOf) clean.type = "string";
       properties[key] = clean;
     }
 

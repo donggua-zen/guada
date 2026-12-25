@@ -65,6 +65,28 @@ describe("legacy tool parameters schema", () => {
     expect(JSON.stringify(tool.parameters)).not.toContain('"required":false');
   });
 
+  it("collapses anyOf in legacy parameters while keeping oneOf passthrough", () => {
+    const schema = normalizeLegacyToolParameters({
+      query: {
+        anyOf: [
+          { type: "string", description: "按文本查" },
+          { type: "number", description: "按编号查" },
+        ],
+      },
+      choose: { oneOf: [{ type: "string" }, { type: "number" }] },
+    });
+
+    expect(schema.properties.query).toEqual({
+      type: ["string", "number"],
+    });
+    expect((schema.properties.choose as any).oneOf).toEqual([
+      { type: "string" },
+      { type: "number" },
+    ]);
+    expect(schema.required).toEqual(["query", "choose"]);
+    expect(JSON.stringify(schema)).not.toContain('"anyOf"');
+  });
+
   it("returns empty object schema when parameters are absent", () => {
     expect(normalizeLegacyToolParameters(undefined)).toEqual({
       type: "object",

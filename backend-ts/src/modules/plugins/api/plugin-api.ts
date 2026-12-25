@@ -30,6 +30,7 @@ import type { WorkSource } from "../../work/work.types";
 import { PluginRegistry } from "../registry/plugin-registry";
 import { PluginAgentRegistry } from "../registry/plugin-agent.registry";
 import { Toolkit, flattenJsonSchema } from "../toolkit/toolkit";
+import { sanitizeAnyOfKeywords } from "../toolkit/schema-union.util";
 import { normalizeLegacyToolParameters } from "../runtime/tool-def";
 import { z } from "zod";
 import {
@@ -551,7 +552,7 @@ export class PluginApiImpl implements PluginApi {
         // 避免「工具包正确、顶层工具失真」的分裂行为。
         const clean = flattenJsonSchema(val, 1, defs);
         if (!clean.description) clean.description = key;
-        if (!clean.type && !clean.anyOf) clean.type = "string";
+        if (!clean.type && !clean.oneOf) clean.type = "string";
         properties[key] = clean;
       }
 
@@ -667,7 +668,10 @@ export class PluginApiImpl implements PluginApi {
 
   registerRawTool(def: ToolHandlerDef): void {
     if (!this._toolDefs.find((x) => x.name === def.name)) {
-      this._toolDefs.push(def);
+      this._toolDefs.push({
+        ...def,
+        parameters: sanitizeAnyOfKeywords(def.parameters),
+      });
     }
   }
 

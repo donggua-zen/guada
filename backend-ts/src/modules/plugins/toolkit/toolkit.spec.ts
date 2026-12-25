@@ -152,3 +152,207 @@ describe("Toolkit.registerTool：schema 展平", () => {
     expect(tool.argsCountUnit).toBe("%askUser.display.questionsUnit%");
   });
 });
+
+/**
+ * 联合类型收敛契约。
+ *
+ * 部分上游不接受函数定义里的 anyOf：zod 的 z.union()/.nullable() 产物必须在
+ * 生成侧降级；oneOf（z.xor / discriminatedUnion）保留透传。
+ */
+const expectNoAnyOf = (node: any): void => {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    node.forEach(expectNoAnyOf);
+    return;
+  }
+  expect(node.anyOf).toBeUndefined();
+  Object.values(node).forEach(expectNoAnyOf);
+};
+
+describe("Toolkit.registerTool：anyOf 收敛 / oneOf 透传", () => {
+  it("nullable 标量保留 null（type 数组）", () => {
+    const tool = makeTool(
+      z.object({ q: z.string().nullable().describe("查询词") }),
+    );
+
+    expect(tool.parameters.properties.q).toEqual({
+      type: ["string", "null"],
+      description: "查询词",
+    });
+    expectNoAnyOf(tool.parameters);
+  });
+
+  it("nullable 对象保留完整结构", () => {
+    const tool = makeTool(
+      z.object({ filter: z.object({ a: z.string() }).nullable() }),
+    );
+
+    expect(tool.parameters.properties.filter).toEqual({
+      type: ["object", "null"],
+      properties: { a: { type: "string" } },
+      required: ["a"],
+      description: "filter",
+    });
+    expectNoAnyOf(tool.parameters);
+  });
+
+  it("nullable enum 的 enum 合并 null", () => {
+    const tool = makeTool(z.object({ status: z.enum(["a", "b"]).nullable() }));
+
+    expect(tool.parameters.properties.status).toEqual({
+      type: ["string", "null"],
+      enum: ["a", "b", null],
+      description: "status",
+    });
+  });
+
+  it("混合标量联合输出 type 数组", () => {
+    const tool = makeTool(z.object({ v: z.union([z.string(), z.number()]) }));
+
+    expect(tool.parameters.properties.v).toEqual({
+      type: ["string", "number"],
+      description: "v",
+    });
+  });
+
+  it("同类型字面量联合合并为 enum", () => {
+    const tool = makeTool(
+      z.object({ mode: z.union([z.literal("fast"), z.literal("slow")]) }),
+    );
+
+    expect(tool.parameters.properties.mode).toEqual({
+      type: "string",
+      enum: ["fast", "slow"],
+      description: "mode",
+    });
+  });
+
+  it("单个字面量折叠为单值 enum", () => {
+    const tool = makeTool(z.object({ mode: z.literal("on") }));
+
+    expect(tool.parameters.properties.mode).toEqual({
+      type: "string",
+      enum: ["on"],
+      description: "mode",
+    });
+  });
+
+  it("对象联合合并 properties，required 取交集", () => {
+    const tool = makeTool(
+      z.object({
+        target: z.union([
+          z.object({ file: z.string() }),
+          z.object({ url: z.string(), file: z.string().optional() }),
+        ]),
+      }),
+    );
+
+    expect(tool.parameters.properties.target).toEqual({
+      type: "object",
+      properties: {
+        file: { type: "string" },
+        url: { type: "string" },
+      },
+      description: "target",
+    });
+    expectNoAnyOf(tool.parameters);
+  });
+
+  it("数组元素中的联合同样收敛", () => {
+    const tool = makeTool(
+      z.object({ tags: z.array(z.union([z.string(), z.number()])) }),
+    );
+
+    expect(tool.parameters.properties.tags).toEqual({
+      type: "array",
+      items: { type: ["string", "number"] },
+      description: "tags",
+    });
+    expectNoAnyOf(tool.parameters);
+  });
+
+  it("discriminatedUnion 保留 oneOf，且不兜底成 string", () => {
+    const tool = makeTool(
+      z.object({
+        action: z.discriminatedUnion("kind", [
+          z.object({ kind: z.literal("a"), x: z.string() }),
+          z.object({ kind: z.literal("b"), y: z.number() }),
+        ]),
+      }),
+    );
+
+    const action = tool.parameters.properties.action as any;
+    expect(action.type).toBeUndefined();
+    expect(action.description).toBe("action");
+    expect(action.oneOf).toHaveLength(2);
+    expect(action.oneOf[0].properties.kind).toEqual({
+      type: "string",
+      enum: ["a"],
+    });
+    expect(action.oneOf[0].required).toEqual(
+      expect.arrayContaining(["kind", "x"]),
+    );
+    expect(action.oneOf[1].properties.y).toEqual({ type: "number" });
+    // oneOf 分支内部也不能残留 anyOf
+    expectNoAnyOf(tool.parameters);
+  });
+
+  it("z.xor 的 oneOf 原样保留", () => {
+    const tool = makeTool(
+      z.object({ choice: z.xor([z.string(), z.number()]) }),
+    );
+
+    expect(tool.parameters.properties.choice).toEqual({
+      oneOf: [{ type: "string" }, { type: "number" }],
+      description: "choice",
+    });
+  });
+
+  it("深度上限附近的联合仍被收敛，输出全程无 anyOf", () => {
+    const tool = makeTool(
+      z.object({
+        level1: z.array(
+          z.object({
+            level2: z.array(
+              z.object({ level3: z.union([z.string(), z.number()]) }),
+            ),
+          }),
+        ),
+      }),
+    );
+
+    expect(JSON.stringify(tool.parameters)).not.toContain('"anyOf"');
+    expectNoAnyOf(tool.parameters);
+  });
+
+  it("真实插件形态：可空时间戳与 record|string 联合", () => {
+    // scheduler：expires_at 允许传 null 取消过期
+    // personal-assistant：params 允许对象或 JSON 字符串
+    const tool = makeTool(
+      z.object({
+        expires_at: z
+          .string()
+          .nullable()
+          .optional()
+          .describe("New expiry ISO timestamp; pass null to cancel expiry"),
+        params: z
+          .union([z.record(z.string(), z.unknown()), z.string()])
+          .optional()
+          .describe("Action parameters object"),
+      }),
+    );
+
+    expect(tool.parameters.properties.expires_at).toEqual({
+      type: ["string", "null"],
+      description: "New expiry ISO timestamp; pass null to cancel expiry",
+    });
+    // object 优先于标量：参数对象是主用法，字符串形态仍由 zod 运行时接受
+    expect(tool.parameters.properties.params).toEqual({
+      type: "object",
+      properties: {},
+      description: "Action parameters object",
+    });
+    expect(tool.parameters.required).toBeUndefined();
+    expectNoAnyOf(tool.parameters);
+  });
+});

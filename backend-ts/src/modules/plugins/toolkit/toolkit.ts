@@ -8,6 +8,10 @@ import {
   PluginContext,
   PluginSkillDef,
 } from "../types/plugin.types";
+import {
+  collapseAnyOfBranches,
+  sanitizeAnyOfKeywords,
+} from "./schema-union.util";
 
 /**
  * 嵌套 schema 的保留深度上限。
@@ -41,6 +45,8 @@ export function flattenJsonSchema(
   if (node.type) out.type = node.type;
   if (node.description) out.description = node.description;
   if (node.enum) out.enum = node.enum;
+  // const 与 enum 语义等价、但更少上游支持：折叠成单值 enum，顺便让联合分支可合并
+  else if (node.const !== undefined) out.enum = [node.const];
   if (node.default !== undefined) out.default = node.default;
   // 数值/长度/条数约束必须随 schema 下发给模型：此前只留 type/description，
   // 模型看不到 maximum 就写出超限参数，再被运行时 zod.parse 拒绝（grep 的 max_results 就是）。
@@ -53,8 +59,17 @@ export function flattenJsonSchema(
   if (node.maxLength !== undefined) out.maxLength = node.maxLength;
   if (node.minItems !== undefined) out.minItems = node.minItems;
   if (node.maxItems !== undefined) out.maxItems = node.maxItems;
+  // anyOf 是 zod z.union()/.nullable() 的产物，部分上游的 JSON 函数定义不接受；
+  // 这里按确定性规则折叠（null 语义用 type 数组保留）。
   if (Array.isArray(node.anyOf)) {
-    out.anyOf = node.anyOf.map((n: any) => flattenJsonSchema(n, depth + 1, defs));
+    return collapseAnyOfBranches(
+      node.anyOf.map((n: any) => flattenJsonSchema(n, depth + 1, defs)),
+      out,
+    );
+  }
+  // oneOf 保持透传（是否支持由上游决定）；分支内部仍会收敛 anyOf。
+  if (Array.isArray(node.oneOf)) {
+    out.oneOf = node.oneOf.map((n: any) => flattenJsonSchema(n, depth + 1, defs));
   }
 
   const hasChildren = !!(node.items || node.properties);
@@ -144,8 +159,8 @@ export class Toolkit implements ToolKitHandle {
       const clean = flattenJsonSchema(val, 1, defs);
       // 顶层字段缺描述时用字段名兜底：给模型一个最低限度的语义锚点（原有行为）
       if (!clean.description) clean.description = key;
-      // 既无 type 也无复合形状时兜底 string（原有行为）
-      if (!clean.type && !clean.anyOf) clean.type = "string";
+      // 既无 type 也无复合形状时兜底 string（原有行为）；oneOf 字段不能兜底
+      if (!clean.type && !clean.oneOf) clean.type = "string";
       properties[key] = clean;
     }
 
@@ -201,7 +216,11 @@ export class Toolkit implements ToolKitHandle {
   }
 
   registerRawTool(def: ToolHandlerDef): void {
-    const entry = { ...def, toolSet: def.toolSet || this.id };
+    const entry = {
+      ...def,
+      parameters: sanitizeAnyOfKeywords(def.parameters),
+      toolSet: def.toolSet || this.id,
+    };
     if (!this._tools.find((x) => x.name === entry.name)) {
       this._tools.push(entry);
       this.onChange?.();
