@@ -13,8 +13,8 @@
                 class="w-full h-full" />
             </div>
             <div class="flex-1 min-w-0">
-              <div class="font-medium text-sm text-gray-800 dark:text-gray-200 truncate">
-                {{ getModelDisplayName(currentModel.modelName) }}
+              <div class="font-medium text-sm text-gray-800 dark:text-gray-200 truncate" :title="currentModel.modelName">
+                {{ currentModel.modelName }}
               </div>
               <div class="text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1">
                 <span class="truncate">{{ currentModelProviderName }}</span>
@@ -67,8 +67,8 @@
                 :name="getModelDisplayName(model.modelName)" type="assistant" :round="false" class="w-full h-full" />
             </div>
             <div class="flex-1 min-w-0">
-              <div class="font-medium text-sm text-(--gd-color-text) truncate">
-                {{ getModelDisplayName(model.modelName) }}
+              <div class="font-medium text-sm text-(--gd-color-text) truncate" :title="model.modelName">
+                {{ model.modelName }}
               </div>
               <div class="flex items-center gap-1 text-xs text-(--gd-color-text-gray)">
                 <span class="truncate">{{ getModelProviderName(model) }}</span>
@@ -114,11 +114,11 @@
                 :name="getModelDisplayName(model.modelName)" type="assistant" :round="false" class="w-full h-full" />
             </div>
             <div class="flex-1 min-w-0">
-              <div class="font-medium text-sm text-(--gd-color-text) truncate">
-                {{ getModelDisplayName(model.modelName) }}
+              <div class="font-medium text-sm text-(--gd-color-text) truncate" :title="model.modelName">
+                {{ model.modelName }}
               </div>
               <div class="flex items-center gap-1 text-xs text-(--gd-color-text-gray)">
-                <!-- <span class="truncate">{{ provider.name }}</span> -->
+                <span class="truncate">{{ provider.name }}</span>
                 
                   <WrenchScrewdriver24Regular class="w-3 h-3" v-if="model.config?.features?.includes('tools')"  />
                 
