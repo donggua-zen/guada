@@ -96,9 +96,43 @@ const FATAL_NOTIFY_MIN_INTERVAL_MS = 30_000;
  */
 export const SNAPSHOT_TIMEOUT_MS = 60_000;
 
+export type SessionEventsConnectionInvalidationReason =
+  | "closed"
+  | "replaced"
+  | "not_connected"
+  | "send_failed";
+
+/** 只有这一类错误允许快照请求在新连接上重试；服务端拒绝和超时不属于连接失效。 */
+export class SessionEventsConnectionError extends Error {
+  readonly code = "SESSION_EVENTS_CONNECTION_INVALIDATED";
+
+  constructor(readonly reason: SessionEventsConnectionInvalidationReason) {
+    super(`session events connection invalidated: ${reason}`);
+    this.name = "SessionEventsConnectionError";
+  }
+}
+
+/** 用户退出/主动停止连接不是瞬时断线，不能被自动重试重新唤起。 */
+export class SessionEventsDisconnectedError extends Error {
+  readonly code = "SESSION_EVENTS_DISCONNECTED";
+
+  constructor() {
+    super("session events disconnected");
+    this.name = "SessionEventsDisconnectedError";
+  }
+}
+
+export function createSessionSnapshotAbortError(): Error {
+  const error = new Error("session snapshot request aborted");
+  error.name = "AbortError";
+  return error;
+}
+
 export class SessionEventsService {
   private ws: WebSocket | null = null;
   private active = false;
+  /** 初次 connect 前仍可等连接；显式 disconnect 后则立即拒绝等待。 */
+  private explicitlyDisconnected = false;
   /** 握手完成（收到 ready）后才算可接收快照 */
   private ready = false;
   private clientId: string;
@@ -138,15 +172,19 @@ export class SessionEventsService {
     },
   );
 
-  /** 等待中的带内快照（requestId → waiter） */
+  /** 等待中的带内快照（requestId → waiter）；兑现/拒绝统一清理定时器和 abort 监听。 */
   private readonly snapshotWaiters = new Map<
     string,
     {
       resolve: (payload: Record<string, any>) => void;
       reject: (error: Error) => void;
-      timer: ReturnType<typeof setTimeout>;
     }
   >();
+  /** 等待 ready 的请求跨临时重连保留，但显式 disconnect 必须立即结束。 */
+  private readonly connectionWaiters = new Set<{
+    resolve: () => void;
+    reject: (error: Error) => void;
+  }>();
 
   private readonly handleVisibilityChange = (): void => {
     if (typeof document === "undefined") return;
@@ -210,9 +248,15 @@ export class SessionEventsService {
 
   connect(): void {
     this.active = true;
+    this.explicitlyDisconnected = false;
     this.installLifecycleHandlers();
-    // 幂等：重复 connect（HMR/重复挂载）先关闭旧 socket，避免双连接
-    this.closeSocket();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    // 幂等：重复 connect（HMR/重复挂载）先关闭旧 socket，避免双连接。
+    // 快照屏障属于物理连接，不能让旧请求跨到新连接上继续等待。
+    this.closeSocket(new SessionEventsConnectionError("replaced"));
     this.startConnection();
   }
 
@@ -228,38 +272,50 @@ export class SessionEventsService {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    this.closeSocket();
+    this.closeSocket(new SessionEventsConnectionError("replaced"));
     this.reconnectDelayMs = RECONNECT_BASE_DELAY_MS;
     this.startConnection();
   }
 
   disconnect(): void {
     this.active = false;
+    this.explicitlyDisconnected = true;
     this.removeLifecycleHandlers();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    this.closeSocket();
+    const error = new SessionEventsDisconnectedError();
+    this.closeSocket(error);
+    for (const waiter of this.connectionWaiters) {
+      waiter.reject(error);
+    }
     this.lastActivityAt = 0;
     this.hiddenAt = null;
     this.sidebarState = null;
     this.hasBeenReady = false;
     this.deliveredTerminalIds.clear();
-    for (const waiter of this.snapshotWaiters.values()) {
-      clearTimeout(waiter.timer);
-      waiter.reject(new Error("session events disconnected"));
-    }
-    this.snapshotWaiters.clear();
     this.listeners.clear();
     this.sidebarStateListeners.clear();
   }
 
-  private closeSocket(): void {
+  private rejectSnapshotWaiters(error: Error): void {
+    for (const waiter of this.snapshotWaiters.values()) {
+      waiter.reject(error);
+    }
+  }
+
+  private closeSocket(error: Error): void {
     const ws = this.ws;
     this.ws = null;
     this.ready = false;
+    this.rejectSnapshotWaiters(error);
     if (ws) {
+      // 除了回调内的 socket 身份检查，也释放旧连接持有的闭包，晚到的帧不再参与路由。
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
       try {
         ws.close();
       } catch {
@@ -270,6 +326,9 @@ export class SessionEventsService {
 
   private startConnection(): void {
     if (!this.active) return;
+    if (this.ws) {
+      this.closeSocket(new SessionEventsConnectionError("replaced"));
+    }
 
     const url = this.buildSocketUrl();
     // 凭据由浏览器自动携带的会话 Cookie 提供（打包桌面由主进程注入）；
@@ -304,6 +363,8 @@ export class SessionEventsService {
       if (this.ws !== ws) return;
       this.ws = null;
       this.ready = false;
+      // 服务端的 open 屏障随物理连接消失；立即失败，让上层在新连接重发。
+      this.rejectSnapshotWaiters(new SessionEventsConnectionError("closed"));
       // 4401 = 未授权：交由鉴权流程处理，同时按退避重试（会话可能已续期）
       if (event.code === 4401) {
         const now = Date.now();
@@ -342,6 +403,9 @@ export class SessionEventsService {
         console.log("[SessionEvents] WS 连接已建立");
         this.replayWatchSet();
         this.applySidebarState(message.state, "ready", reconnected);
+        for (const waiter of this.connectionWaiters) {
+          waiter.resolve();
+        }
         for (const listener of this.connectListeners) {
           try {
             listener();
@@ -618,72 +682,146 @@ export class SessionEventsService {
 
   /**
    * 带内历史快照：发送 open，等待 snapshot 帧（超时/被 ack 拒绝则 reject）。
+   * open 与 watch 不同，不能吞掉发送失败，否则只会空等整个快照超时。
    */
   requestOpen(
     sessionId: string,
-    options: { requestId: string; turns?: number; beforeSeq?: number },
+    options: {
+      requestId: string;
+      turns?: number;
+      beforeSeq?: number;
+      signal?: AbortSignal;
+    },
     timeoutMs = SNAPSHOT_TIMEOUT_MS,
   ): Promise<Record<string, any>> {
-    const { requestId } = options;
-    const wait = this.waitForSnapshot(requestId, timeoutMs);
+    const { requestId, signal } = options;
+    if (signal?.aborted) {
+      return Promise.reject(createSessionSnapshotAbortError());
+    }
+    if (this.explicitlyDisconnected) {
+      return Promise.reject(new SessionEventsDisconnectedError());
+    }
+    const ws = this.ws;
+    if (!this.isConnected() || !ws) {
+      const error = new SessionEventsConnectionError("not_connected");
+      // OPEN→CLOSING/CLOSED 可能早于 onclose；不能把已失效的连接继续当成可用。
+      // 尚未 ready 的 CONNECTING/OPEN 连接仍交由原握手完成，不主动打断。
+      if (ws && ws.readyState !== WebSocket.CONNECTING && ws.readyState !== WebSocket.OPEN) {
+        this.closeSocket(error);
+        this.scheduleReconnect();
+      }
+      return Promise.reject(error);
+    }
+
+    if (this.snapshotWaiters.has(requestId)) {
+      return Promise.reject(new Error("duplicate session snapshot requestId"));
+    }
+    const wait = this.waitForSnapshot(requestId, timeoutMs, signal);
+    if (signal?.aborted) return wait;
     try {
-      this.send({
+      ws.send(JSON.stringify({
         kind: "open",
         requestId,
         sessionId,
         turns: options.turns,
         beforeSeq: options.beforeSeq,
-      });
-    } catch (error) {
-      this.cancelSnapshotWait(requestId);
-      throw error;
+      }));
+    } catch {
+      // 浏览器可能在 close 事件前同步抛 send 异常；这一代所有快照均已不可信。
+      this.closeSocket(new SessionEventsConnectionError("send_failed"));
+      this.scheduleReconnect();
     }
     return wait;
   }
 
-  waitUntilConnected(timeoutMs = 5_000): Promise<void> {
+  waitUntilConnected(timeoutMs = 5_000, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.reject(createSessionSnapshotAbortError());
+    }
+    if (this.explicitlyDisconnected) {
+      return Promise.reject(new SessionEventsDisconnectedError());
+    }
     if (this.isConnected()) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
       let settled = false;
-      let off = (): void => {};
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        off();
-        reject(new Error("SSE_NOT_CONNECTED"));
-      }, timeoutMs);
-      off = this.onConnected(() => {
-        if (settled) return;
-        settled = true;
+      const cleanup = (): void => {
         clearTimeout(timer);
-        off();
-        resolve();
-      });
+        signal?.removeEventListener("abort", onAbort);
+        this.connectionWaiters.delete(waiter);
+      };
+      const waiter = {
+        resolve: (): void => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve();
+        },
+        reject: (error: Error): void => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        },
+      };
+      const onAbort = (): void => waiter.reject(createSessionSnapshotAbortError());
+      const timer = setTimeout(() => {
+        waiter.reject(new Error("SSE_NOT_CONNECTED"));
+      }, timeoutMs);
+      this.connectionWaiters.add(waiter);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) onAbort();
     });
   }
 
   waitForSnapshot<T = Record<string, any>>(
     requestId: string,
     timeoutMs = SNAPSHOT_TIMEOUT_MS,
+    signal?: AbortSignal,
   ): Promise<T> {
+    if (signal?.aborted) {
+      return Promise.reject(createSessionSnapshotAbortError());
+    }
+    if (this.explicitlyDisconnected) {
+      return Promise.reject(new SessionEventsDisconnectedError());
+    }
+    // 拒绝复用在飞 requestId，既不覆盖旧 waiter，也不让旧响应冒充新的快照。
+    if (this.snapshotWaiters.has(requestId)) {
+      return Promise.reject(new Error("duplicate session snapshot requestId"));
+    }
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      let settled = false;
+      const cleanup = (): void => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         this.snapshotWaiters.delete(requestId);
-        reject(new Error("session snapshot timeout"));
+      };
+      const waiter = {
+        resolve: (payload: Record<string, any>): void => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(payload as T);
+        },
+        reject: (error: Error): void => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        },
+      };
+      const onAbort = (): void => waiter.reject(createSessionSnapshotAbortError());
+      const timer = setTimeout(() => {
+        waiter.reject(new Error("session snapshot timeout"));
       }, timeoutMs);
-      this.snapshotWaiters.set(requestId, {
-        resolve: resolve as (payload: Record<string, any>) => void,
-        reject,
-        timer,
-      });
+      this.snapshotWaiters.set(requestId, waiter);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) onAbort();
     });
   }
 
-  cancelSnapshotWait(requestId: string): void {
-    const waiter = this.snapshotWaiters.get(requestId);
-    if (!waiter) return;
-    clearTimeout(waiter.timer);
-    this.snapshotWaiters.delete(requestId);
+  /** 取消也必须拒绝 promise；仅从 map 删除会让调用方永远挂起。 */
+  cancelSnapshotWait(requestId: string, error = createSessionSnapshotAbortError()): void {
+    this.snapshotWaiters.get(requestId)?.reject(error);
   }
 
   private settleSnapshot(message: any): void {
@@ -691,8 +829,6 @@ export class SessionEventsService {
     if (typeof requestId !== "string") return;
     const waiter = this.snapshotWaiters.get(requestId);
     if (!waiter) return;
-    this.snapshotWaiters.delete(requestId);
-    clearTimeout(waiter.timer);
     const payload = message.payload ?? message;
     const error = payload?.error;
     if (typeof error === "string" && error.length > 0) {
@@ -708,8 +844,6 @@ export class SessionEventsService {
     if (typeof requestId !== "string") return;
     const waiter = this.snapshotWaiters.get(requestId);
     if (!waiter) return;
-    this.snapshotWaiters.delete(requestId);
-    clearTimeout(waiter.timer);
     waiter.reject(new Error(message.reason || "open rejected"));
   }
 }

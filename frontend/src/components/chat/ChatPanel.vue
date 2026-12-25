@@ -2,23 +2,28 @@
   <!-- 消息+输入 区域容器 -->
   <div ref="conversationRef" data-gd-slot="conversation" class="flex-1 overflow-hidden w-full relative">
     <ScrollContainer ref="scrollContainerRef" class="h-full chat-scroll-container transition-opacity duration-300 px-5"
+      :class="{ 'chat-scroll-container--switching': showSkeleton }"
       :auto-scroll="isFollowingScroll" @scroll="handleScroll" @near-top="handleNearTop"
       @following-change="handleFollowingChange" @content-resize="handleContentResizeForScrollRestore"
       @user-scroll="handleUserScroll">
       <!-- 消息行：flex row（消息列 + 避让占位列）；占位在滚动内容右端 = 滚动条左侧 -->
       <div class="scroll-inner">
         <div class="scroll-main">
-          <!-- 初始加载时的骨架屏：仅在消息为空时显示 -->
           <div class="chat-messages chat-column w-full mx-auto pt-5 pb-5 flex-1">
-            <template v-if="showSkeleton">
-              <div class="absolute inset-0 z-1 overflow-hidden">
-                <div class="px-5 chat-column mx-auto h-full flex flex-col py-10 ">
+            <!-- 切换/打开会话的固定占位：同步完成或超时后才揭开；期间滚动条滑块隐藏。 -->
+            <div v-if="showSkeleton" class="session-switch-skeleton absolute inset-0 z-20" aria-hidden="true">
+              <div class="session-switch-skeleton__viewport sticky top-0">
+                <div class="px-5 chat-column mx-auto h-full flex flex-col py-10">
                   <MessageSkeleton :count="2" />
+                  <div v-if="syncTimedOut" class="session-switch-skeleton__status">
+                    <ArrowSync16Regular class="w-4 h-4 animate-spin" />
+                    <span>{{ t('chat.panel.syncingData') }}</span>
+                  </div>
                 </div>
               </div>
-            </template>
-            <template v-else>
-              <template v-if="currentSessionId && activeTurns.length === 0 && currentSession?.agent">
+            </div>
+            <div :class="{ invisible: showSkeleton }" :aria-hidden="showSkeleton ? 'true' : undefined">
+              <template v-if="currentSessionId && activeTurns.length === 0 && currentSession?.agent && !syncInProgress">
                 <!-- 欢迎页 -->
                 <WelcomeScreen :session="currentSession" class="flex-1" />
               </template>
@@ -65,8 +70,9 @@
                     :aria-hidden="isTurnAriaHidden(turn.id)">
                     <EventCard :event="turn" />
                   </div>
-                  <TurnItem v-else :data-turn-id="turn.id" :aria-hidden="isTurnAriaHidden(turn.id)" :class="{ 'opacity-0': showSkeleton, 'opacity-100': !showSkeleton }"
+                  <TurnItem v-else :data-turn-id="turn.id" :aria-hidden="isTurnAriaHidden(turn.id)"
                     :turn="turn" :avatar="userAvater"
+                    :sync-locked="syncInProgress"
                     :agent-name="currentAgentName"
                     :agent-avatar="currentSession?.agent?.avatarUrl || currentSession?.avatarUrl" :is-last="index === visibleTurns.length - 1"
                     :allow-generate="!isStreaming && index === lastUserMessageIndex"
@@ -79,7 +85,7 @@
 
                 <!-- 流式输出状态指示 -->
               </template>
-            </template>
+            </div>
           </div>
           <!-- 输入区域：sticky 底部；放入 scroll-main（消息列统一避让，不再独立占位）。
                只读模式（子代理会话）仍渲染：输入区承载停止按钮（流式时可停），
@@ -149,6 +155,7 @@
                   :disable-side-chat="props.disableSideChat === true"
                   :assistant-mode="props.assistantMode === true"
                   :uploader="chatAttachmentUploader" :send-pending="sendPending"
+                  :sync-locked="syncInProgress"
                   :backdrop="hasWallpaper" @config-change="handleConfigChange" @send="handleSendMessage"
                   @abort="abortResponse">
                   <template #right-actions-before>
@@ -184,6 +191,13 @@
       </div>
     </ScrollContainer>
 
+    <!-- 只有确认超过 5s 上限、先展示内容时才出现；正常同步仍由骨架内的状态文案表达。 -->
+    <div v-if="syncTimedOut && !showSkeleton" class="chat-sync-indicator" data-testid="sync-indicator"
+      role="status" aria-live="polite">
+      <ArrowSync16Regular class="w-3.5 h-3.5 animate-spin" />
+      <span>{{ t('chat.panel.syncingData') }}</span>
+    </div>
+
     <!-- 右侧 aside 槽位（工作区概览）：不随消息滚动；有占位时落在避让空位上，
          默认融入背景（视觉原语 style.css --gd-overview-panel-*）；
          无占位（临时展开）悬浮于消息上方，回退卡片底色保证可读 -->
@@ -215,7 +229,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted, onUpdated, defineAsyncComponent, type VNode, type Directive } from "vue";
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount, onUnmounted, onUpdated, defineAsyncComponent, type VNode, type Directive } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 const { t } = useI18n()
@@ -236,7 +250,10 @@ import { ASSISTANT_SESSION_ID } from "@/constants"
 import {
   SESSION_RESYNC_EVENT,
   clearSessionHistoryStale,
+  emitSessionResyncSettled,
   invalidateSessionHistory,
+  isSessionHistoryStale,
+  type SessionResyncDetail,
 } from "@/utils/sessionResync"
 import {
   foldEvents,
@@ -345,6 +362,57 @@ let expectingNewMessage = false;
 
 /** 发送进行中（等服务端确认）：驱动 ChatInput 的按钮 loading 与防重发 */
 const sendPending = ref(false);
+/** 切换/回前台后的首次补拉事务：严格等它完成再揭盖，超过 5s 先展示内容但继续同步。 */
+const SYNC_TIMEOUT_MS = 5_000;
+const syncInProgress = ref(false);
+const syncTimedOut = ref(false);
+let syncRunToken = 0;
+
+function beginSyncState(): number {
+  const token = ++syncRunToken;
+  syncInProgress.value = true;
+  syncTimedOut.value = false;
+  return token;
+}
+
+function endSyncState(token: number): void {
+  if (token !== syncRunToken) return;
+  syncInProgress.value = false;
+  syncTimedOut.value = false;
+}
+
+function resetSyncState(): void {
+  syncRunToken += 1;
+  syncInProgress.value = false;
+  syncTimedOut.value = false;
+}
+
+/** true = 超过上限（先展示内容，继续后台同步）；false = 本次补拉已收尾。 */
+function waitForSyncOrTimeout(loading: Promise<boolean>): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(true);
+    }, SYNC_TIMEOUT_MS);
+    loading.then(
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(false);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(false);
+      },
+    );
+  });
+}
+
 
 /** 助理「新对话」分段请求进行中：避免菜单/命令重复触发 */
 const startingNewAssistantConversation = ref(false);
@@ -528,14 +596,16 @@ const isFollowingScroll = ref(true);
  * 声明必须在滚动区函数之前：handleFollowingChange 在用户滚动时要清它，
  * 而该函数会在 setup 完成前（ScrollContainer 的事件）就被调用。
  */
-let pendingScrollRestore: { key: string; state: ChatSessionScrollMemoryState } | null = null;
-/**
- * 待恢复位置是否已经写入过至少一次。
- * 内容撑高的 content-resize 可能早于首次写入到达，那时 scrollTop 还是「刚换完内容」
- * 的初始值（通常 0），拿它去判定「是否已到位」会把待恢复误清、永久停在顶部。
- * 因此未应用前一律不判定到位。
- */
-let scrollRestoreApplied = false;
+/** 位置重试只属于创建它的那次打开，不能被 A→B→A 中的旧回调重放。 */
+let pendingScrollRestore: {
+  key: string;
+  state: ChatSessionScrollMemoryState;
+  token: number;
+  attempts: number;
+} | null = null;
+let scrollRestoreRetryTimer: ReturnType<typeof setTimeout> | null = null;
+/** 只有实际挂载并完成首次位置恢复的会话才允许写入滚动记忆。 */
+let displayedSessionId: string | null = null;
 /**
  * 正在执行「会话滚动位置恢复」。
  * 恢复过程会 setFollowing，触发 following-change；该标记让 handleFollowingChange
@@ -597,18 +667,100 @@ watch(scrollContainerRef, (ref) => {
 // 保证 hasMore=true 时恰好返回 N 个有效轮次，因此初始加载只需一次 fold。
 const INITIAL_PAGE_SIZE = 15 // 首次加载轮次
 const MESSAGES_PAGE_SIZE = 15 // 后续每次加载轮次(load-more)
+const MAX_SNAPSHOT_TURNS = 100 // 与后端单页上限对齐；回前台重拉不截短已加载历史
 const isLoadingMore = ref(false)
 const hasMoreMessages = ref(true)
 
-// 骨架屏智能显示控制
+// 切换占位：立即显示并固定在最上层，内容在下方挂载、恢复位置后再揭开。
 const showSkeleton = ref(false)
-let skeletonTimer: ReturnType<typeof setTimeout> | null = null
-let skeletonMinDisplayTimer: ReturnType<typeof setTimeout> | null = null
-let skeletonShowTime: number = 0 // 记录骨架屏开始显示的时间戳
-const SKELETON_MIN_DISPLAY = 500 // 骨架屏最少显示毫秒数
+let skeletonMinTimer: ReturnType<typeof setTimeout> | null = null
+let resolveSkeletonWait: (() => void) | null = null
+let skeletonWaitPromise: Promise<void> | null = null
+let skeletonShownAt = 0
+const SKELETON_MIN_DISPLAY = 200
+/** 首屏刚揭盖后的宽限：后台 tail/首连校准不再盖第二段骨架，避免“已加载后又闪”。 */
+const FIRST_REVEAL_GRACE_MS = 1500
+const revealedAtBySession = new Map<string, number>()
 
-// 会话切换并发守卫：每次 handleSessionChange 递增，await 后检查是否已被新调用取代
+// 会话 ID 相同也不能复用旧调用（A→B→A）；代际与 AbortSignal 同时约束所有 await 边界。
 let sessionChangeToken = 0
+let panelDisposed = false
+interface HistoryLoadDiagnostics {
+  mode?: 'noop' | 'incremental' | 'snapshot';
+  events?: number;
+  applied?: number;
+  iterations?: number;
+  turns?: number;
+  fallbackReason?: string;
+  skeleton?: 'initial' | 'deferred' | 'suppressed' | 'none';
+  fetchMs?: number;
+  applyMs?: number;
+  presentMs?: number;
+  retries?: number;
+}
+interface HistoryLoadContext {
+  sessionId: string;
+  kind: 'open' | 'resync' | 'page' | 'reload';
+  controller: AbortController;
+  isCurrent: () => boolean;
+  startedAt: number;
+  source?: string;
+  reason?: string;
+  sameSessionRefresh?: boolean;
+  diagnostics?: HistoryLoadDiagnostics;
+}
+let activeHistoryLoad: HistoryLoadContext | null = null
+let pendingResyncToken: number | null = null
+let pendingResyncMeta: SessionResyncDetail | null = null
+/** 每次消息树被补拉/快照提交替换就递增，旧呈现不得再复用或揭盖。 */
+let presentationRevision = 0
+let activePresentation: {
+  sessionId: string
+  token: number
+  revision: number
+  promise: Promise<void>
+} | null = null
+
+function isCurrentSessionView(sessionId: string, token: number): boolean {
+  return !panelDisposed && token === sessionChangeToken &&
+    currentSessionId.value === sessionId && effectiveSessionId.value === sessionId
+}
+
+function cancelHistoryLoad() {
+  if (activeHistoryLoad?.kind === 'page') isLoadingMore.value = false
+  activeHistoryLoad?.controller.abort()
+  activeHistoryLoad = null
+}
+
+function beginHistoryLoad(
+  sessionId: string,
+  kind: HistoryLoadContext['kind'],
+  meta: { startedAt?: number; source?: string; reason?: string } = {},
+): HistoryLoadContext {
+  cancelHistoryLoad()
+  const token = sessionChangeToken
+  const controller = new AbortController()
+  const context: HistoryLoadContext = {
+    sessionId,
+    kind,
+    controller,
+    startedAt: meta.startedAt ?? performance.now(),
+    source: meta.source,
+    reason: meta.reason,
+    isCurrent: () => activeHistoryLoad === context && !controller.signal.aborted &&
+      isCurrentSessionView(sessionId, token),
+  }
+  activeHistoryLoad = context
+  return context
+}
+
+function finishHistoryLoad(context: HistoryLoadContext) {
+  if (activeHistoryLoad === context) activeHistoryLoad = null
+}
+
+function throwIfLoadAborted(signal?: AbortSignal) {
+  if (signal?.aborted) throw new DOMException('Session load cancelled', 'AbortError')
+}
 
 
 
@@ -730,7 +882,7 @@ function handleFollowingChange(following: boolean) {
   // 用户重新拿到滚动权就放弃待恢复（别跟用户抢位置）。
   // 但会话恢复自己也会 setFollowing，那不是用户意图——用 applyingScrollRestore
   // 显式排除，不靠调用顺序（否则恢复登记会被自己这一步同步清掉，位置永远停在顶部）。
-  if (!following && pendingScrollRestore && !applyingScrollRestore) {
+  if (!following && !showSkeleton.value && pendingScrollRestore && !applyingScrollRestore) {
     pendingScrollRestore = null;
   }
 }
@@ -742,13 +894,14 @@ function handleFollowingChange(following: boolean) {
  * 都可能被旧记忆重放拽回去。
  */
 function handleUserScroll() {
-  if (pendingScrollRestore && !applyingScrollRestore) {
+  if (!showSkeleton.value && pendingScrollRestore && !applyingScrollRestore) {
     pendingScrollRestore = null;
   }
 }
 
 /** 到顶：按分页游标拉取更早一页（在途标记与游标判定留在本组件）。 */
 function handleNearTop() {
+  if (isLoading.value || showSkeleton.value || applyingScrollRestore || pendingScrollRestore || activeHistoryLoad) return;
   // 懒挂载：先补齐已加载但尚未挂载的回合（小批量 + 锚点补偿），避免把"占位区顶部"误判成历史到顶。
   // 只关心视口上方：有界窗口下视口下方必然有占位，那是正常状态而不是"还没补齐"。
   if (hasUnmountedTurnsAbove.value) {
@@ -809,9 +962,11 @@ function scrollMemoryKeyFor(sessionId: string | null | undefined): string | null
 
 /** 离开会话前保存滚动位置与跟随态（须在容器内容被替换之前调用）。 */
 function captureScrollMemoryForSession(sessionId: string | null) {
-  if (!sessionId) return;
+  // ID 已切换不代表消息已展示：骨架屏/未完成恢复的 0 不能覆盖原来的阅读位置。
+  if (!sessionId || displayedSessionId !== sessionId || currentSessionId.value !== sessionId ||
+      showSkeleton.value || applyingScrollRestore || pendingScrollRestore) return;
   const metrics = scrollContainerRef.value?.getScrollMetrics?.();
-  if (!metrics) return;
+  if (!metrics || metrics.viewportHeight <= 0) return;
   const key = scrollMemoryKeyFor(sessionId);
   if (!key) return;
   // 回合锚点：有界窗口下绝对 scrollTop 会因占位高度估算而失真，恢复以回合为准。
@@ -829,72 +984,54 @@ function captureScrollMemoryForSession(sessionId: string | null) {
   });
 }
 
-/** 会话加载完成后按记忆恢复位置；无记忆（首次打开）保持贴底默认。 */
-async function applyScrollRestoreForSession() {
+/** 仅在本次会话的消息分支挂载后恢复；每个 await 后都重新验证代际。 */
+async function applyScrollRestoreForSession(
+  sessionId: string,
+  token: number,
+  options: { preserveMounted?: boolean } = {},
+) {
   await nextTick();
-  const sessionId = currentSessionId.value;
-  if (!sessionId) return;
+  if (!isCurrentSessionView(sessionId, token)) return;
   const key = scrollMemoryKeyFor(sessionId);
   const container = scrollContainerRef.value;
   if (!key || !container) return;
-  // 上一个会话可能留下未落定的待恢复（用户中途离开）：不清理的话，下面的锚点恢复
-  // 成功后它仍会挂在那里，随后任意一次内容变化都会把位置拉到上一会话的目标。
   pendingScrollRestore = null;
-  scrollRestoreApplied = false;
+  if (scrollRestoreRetryTimer !== null) clearTimeout(scrollRestoreRetryTimer);
+  scrollRestoreRetryTimer = null;
   contentAnchor = null;
+  // 上一会话的 wheel/touch 意图不能取消这一次程序化恢复。
+  container.clearUserScrollIntent?.();
   traceSessionOpen(sessionId, 'scroll:restore-start');
   const state = loadChatSessionScrollMemory(key);
-  if (!state) {
-    traceSessionOpen(sessionId, 'scroll:no-memory-bottom');
-    pendingScrollRestore = null;
-    container.setFollowing(true);
-    container.scrollToBottomProgrammatic('auto');
-    return;
-  }
-  // 贴底记忆直接贴底：内容可能已大幅变化，绝对位置无意义；后续内容撑高由
-  // 状态机的尺寸增长贴底路径继续跟随，无需恢复重试。
-  // 非贴底记忆先取回用户滚动权（读到中间时按钮该出现），再落到记忆位置。
   applyingScrollRestore = true;
-  container.setFollowing(state.wasPinnedToBottom);
-  // setFollowing(true) 在值未变时不发事件，按钮状态需手动收敛一次
-  handleFollowingChange(container.isFollowing());
-  if (state.wasPinnedToBottom) {
-    applyingScrollRestore = false;
-    traceSessionOpen(sessionId, 'scroll:pinned-bottom');
-    container.scrollToBottomProgrammatic('auto');
-    return;
-  }
-  // 待恢复登记放在 setFollowing 之后：handleFollowingChange 里「失去跟随权就放弃
-  // 待恢复」的分支是给用户中途滚动用的，不能把它自己这步 setFollowing 也算进去。
-  // （applyingScrollRestore 已兜住；顺序 + 标记双保险。）
-  scrollRestoreApplied = false;
-  // 有回合锚点：先按锚点开窗挂载，再按真实几何定位（不依赖上方占位的高度估算）。
-  if (state.anchorTurnId) {
-    const list = visibleTurns.value;
-    const idx = list.findIndex((t) => t.id === state.anchorTurnId);
-    if (idx >= 0) {
-      const start = Math.max(0, idx - LAZY_TURNS_INITIAL);
-      const end = Math.min(list.length, idx + LAZY_TURNS_INITIAL + 1);
-      mountedTurnIds.value = new Set(list.slice(start, end).map((t) => t.id));
-      await nextTick();
-      if (restoreScrollToTurnAnchor(state)) {
-        traceSessionOpen(sessionId, 'scroll:anchor-restored', {
-          turnId: state.anchorTurnId,
-          offset: state.anchorOffsetPx ?? 0,
-        });
-        applyingScrollRestore = false;
-        rememberContentAnchor();
-        return;
-      }
+  try {
+    container.setFollowing(state?.wasPinnedToBottom ?? true);
+    handleFollowingChange(container.isFollowing());
+    if (!state || state.wasPinnedToBottom) {
+      traceSessionOpen(sessionId, state ? 'scroll:pinned-bottom' : 'scroll:no-memory-bottom');
+      container.scrollToBottomProgrammatic('auto');
+      return;
     }
+    pendingScrollRestore = { key, state, token, attempts: 0 };
+    if (state.anchorTurnId && visibleTurns.value.some((turn) => turn.id === state.anchorTurnId)) {
+      const windowIds = initialMountedIdsForScrollRestore(visibleTurns.value, state);
+      if (options.preserveMounted) {
+        const valid = new Set(visibleTurns.value.map((turn) => turn.id));
+        mountedTurnIds.value = new Set(
+          [...windowIds, ...mountedTurnIds.value].filter((id) => valid.has(id)),
+        );
+      } else {
+        mountedTurnIds.value = new Set(windowIds);
+      }
+      await nextTick();
+      if (!isCurrentSessionView(sessionId, token)) return;
+    }
+    traceSessionOpen(sessionId, 'scroll:restore-apply', { top: state.scrollTop, height: state.scrollHeight });
+    applyPendingScrollRestore();
+  } finally {
+    // 旧恢复的 finally 不能解除新会话的恢复保护。
+    if (isCurrentSessionView(sessionId, token)) applyingScrollRestore = false;
   }
-  pendingScrollRestore = { key, state };
-  traceSessionOpen(sessionId, 'scroll:restore-apply', {
-    top: state.scrollTop,
-    height: state.scrollHeight,
-  });
-  applyPendingScrollRestore();
-  applyingScrollRestore = false;
 }
 
 /**
@@ -911,29 +1048,62 @@ function restoreScrollToTurnAnchor(state: ChatSessionScrollMemoryState): boolean
   const el = root.querySelector<HTMLElement>(
     `[data-turn-id="${CSS.escape(state.anchorTurnId)}"]`,
   );
-  if (!el) return false;
+  if (!el || el.classList.contains('turn-placeholder')) return false;
   const offset = state.anchorOffsetPx ?? 0;
   const drift = el.getBoundingClientRect().top - root.getBoundingClientRect().top - offset;
   if (Math.abs(drift) > 1) {
     container.markLayoutScroll?.();
     root.scrollTop += drift;
   }
-  scrollRestoreApplied = true;
-  return true;
+  // 元素存在不等于落点已到达（短内容会被浏览器 clamp），后续 resize 继续尝试锚点。
+  return Math.abs(el.getBoundingClientRect().top - root.getBoundingClientRect().top - offset) <= 4;
 }
 
 function applyPendingScrollRestore() {
-  if (!pendingScrollRestore) return;
+  const pending = pendingScrollRestore;
+  if (!pending) return;
+  if (!isCurrentSessionView(pending.key, pending.token)) {
+    pendingScrollRestore = null;
+    return;
+  }
   const container = scrollContainerRef.value;
-  if (!container) return;
-  const metrics = container.getScrollMetrics?.();
-  if (!metrics) return;
-  scrollRestoreApplied = true;
-  container.applyScrollTop(clampScrollTop(pendingScrollRestore.state, metrics));
-  traceSessionOpen(currentSessionId.value, 'scroll:applied', {
-    target: pendingScrollRestore.state.scrollTop,
+  const metrics = container?.getScrollMetrics?.();
+  // 隐藏/折叠的 pane 等可见后的 resize，不拿零尺寸判断恢复完成。
+  if (!container || !metrics || metrics.viewportHeight <= 0) return;
+  pending.attempts += 1;
+  // 重试仍以回合锚点为首选，不能在首帧未挂载后永久退化为不可靠的绝对高度。
+  if (restoreScrollToTurnAnchor(pending.state)) {
+    traceSessionOpen(pending.key, 'scroll:anchor-restored', { turnId: pending.state.anchorTurnId ?? '' });
+    pendingScrollRestore = null;
+    rememberContentAnchor();
+    return;
+  }
+  container.applyScrollTop(clampScrollTop(pending.state, metrics));
+  traceSessionOpen(pending.key, 'scroll:applied', {
+    target: pending.state.scrollTop,
     contentHeight: metrics.contentHeight,
   });
+  const after = container.getScrollMetrics?.();
+  const anchorStillLoaded = pending.state.anchorTurnId &&
+    visibleTurns.value.some((turn) => turn.id === pending.state.anchorTurnId);
+  if (after && !anchorStillLoaded &&
+      (!shouldRetryScrollMemoryRestore(pending.state, after.scrollTop) || !!pending.state.anchorTurnId)) {
+    // 快照裁掉了原锚点/历史范围时，合法的 clamp 也是一次完成，不能永久卡住挂载队列。
+    pendingScrollRestore = null;
+    rememberContentAnchor();
+  }
+  if (pendingScrollRestore === pending) {
+    if (pending.attempts >= 8) {
+      // 折叠/快照截短后原偏移可能不可达；有界收敛，不能永久阻塞懒挂载队列。
+      pendingScrollRestore = null;
+      rememberContentAnchor();
+    } else if (scrollRestoreRetryTimer === null) {
+      scrollRestoreRetryTimer = setTimeout(() => {
+        scrollRestoreRetryTimer = null;
+        if (pendingScrollRestore === pending) applyPendingScrollRestore();
+      }, 50);
+    }
+  }
 }
 
 /**
@@ -957,20 +1127,9 @@ function handleContentResizeForScrollRestore() {
   }
   scheduleAnchorRestore()
   if (!pendingScrollRestore || isFollowingScroll.value) return;
-  // 首次写入之前一律不判定到位：此刻 scrollTop 还是替换内容后的初始值，
-  // 拿它比目标只会把待恢复误清掉（切换会话回来停在顶部就是这个原因）。
-  if (scrollRestoreApplied) {
-    const metrics = scrollContainerRef.value?.getScrollMetrics?.();
-    if (metrics && !shouldRetryScrollMemoryRestore(pendingScrollRestore.state, metrics.scrollTop)) {
-      pendingScrollRestore = null;
-      traceSessionOpen(currentSessionId.value, 'scroll:settled');
-      // 恢复完成后以当前视口重新建立锚点，避免沿用恢复前的旧位置
-      rememberContentAnchor();
-      return;
-    }
-  }
   traceSessionOpen(currentSessionId.value, 'scroll:retry');
   applyPendingScrollRestore();
+  if (!pendingScrollRestore) traceSessionOpen(currentSessionId.value, 'scroll:settled');
 }
 
 // （旧扁平 activeMessages computed 已删：回合制重构后 store 的扁平 messages 数组无人写入，
@@ -980,7 +1139,8 @@ function handleContentResizeForScrollRestore() {
 // 直接消费后端 Turn[]（不再打平为扁平消息再按 parentId 归组）
 const activeTurns = computed(() => {
   const sessionId = currentSessionId.value;
-  return sessionId && !isLoading.value ? sessionStore.getTurns(sessionId) || [] : [];
+  // 已缓存的树先展示、后台校准；isLoading 不再清空列表并把有效位置钳成 0。
+  return sessionId ? sessionStore.getTurns(sessionId) || [] : [];
 });
 
 // 从回合中取用户锚点块（role=user 且为人类输入），渲染与操作均基于该块（二级结构：turn → block）
@@ -1112,29 +1272,41 @@ const hasUnmountedTurnsAbove = computed(() => {
   return first > 0
 })
 
-/** 会话打开（骨架屏隐藏）时初始化挂载窗口：贴底→尾部窗口；非贴底记忆→记忆位置附近的窗口。 */
-function resetLazyMountForOpen() {
+/**
+ * 初始化挂载窗口：贴底→尾部窗口；非贴底记忆→记忆位置附近的窗口。
+ * 同会话补拉刷新保留已有挂载回合与实测高度，只清掉已不存在的 id，避免把
+ * 已显示内容拆回占位再逐批挂载。
+ */
+function resetLazyMountForOpen(options: { preserveExisting?: boolean } = {}) {
   const list = visibleTurns.value
-  prevVisibleTurnIds = list.map((t) => t.id)
-  // 丢弃上一会话残留的分批队列，避免把旧 id 挂进新会话
+  const ids = list.map((t) => t.id)
+  const validIds = new Set(ids)
   clearMountQueue()
-  // 高度缓存按回合 id 命中，跨会话无意义；同时避免长会话切换后无限增长
-  turnHeightCache.clear()
   if (!lazyTurnsEnabled) {
-    mountedTurnIds.value = new Set(prevVisibleTurnIds)
+    mountedTurnIds.value = new Set(ids)
+    prevVisibleTurnIds = ids
     return
   }
   const sessionId = currentSessionId.value
   const key = sessionId ? scrollMemoryKeyFor(sessionId) : null
   const memory = key ? loadChatSessionScrollMemory(key) : null
-  if (memory && memory.wasPinnedToBottom === false) {
-    // 非贴底记忆：只挂载记忆位置附近，不能全量（全量会让还原位置的首次布局与
-    // 长会话整体 DOM 规模绑定，正是本文件要解决的问题）
-    mountedTurnIds.value = new Set(initialMountedIdsForScrollRestore(list, memory))
+  const windowIds =
+    memory && memory.wasPinnedToBottom === false
+      ? initialMountedIdsForScrollRestore(list, memory)
+      : list.slice(Math.max(0, list.length - LAZY_TURNS_INITIAL)).map((t) => t.id)
+  if (options.preserveExisting) {
+    for (const id of [...turnHeightCache.keys()]) {
+      if (!validIds.has(id)) turnHeightCache.delete(id)
+    }
+    const kept = [...mountedTurnIds.value].filter((id) => validIds.has(id))
+    mountedTurnIds.value = new Set([...kept, ...windowIds])
+    prevVisibleTurnIds = ids
     return
   }
-  const start = Math.max(0, list.length - LAZY_TURNS_INITIAL)
-  mountedTurnIds.value = new Set(list.slice(start).map((t) => t.id))
+  // 高度缓存按回合 id 命中，跨会话无意义；同时避免长会话切换后无限增长
+  turnHeightCache.clear()
+  mountedTurnIds.value = new Set(windowIds)
+  prevVisibleTurnIds = ids
 }
 
 /**
@@ -1372,6 +1544,10 @@ let anchorRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
 /** 记录当前视口内第一个回合/占位的屏幕位置。 */
 function rememberContentAnchor() {
+  if (showSkeleton.value || (displayedSessionId !== currentSessionId.value && !applyingScrollRestore)) {
+    contentAnchor = null
+    return
+  }
   const root = scrollContainerRef.value?.getScrollElement?.()
   if (!root) {
     contentAnchor = null
@@ -1466,14 +1642,9 @@ function scheduleMountDrain() {
 
 function drainMountQueue() {
   if (mountQueue.length === 0) return
-  // 骨架屏期间列表未渲染：丢弃队列；骨架隐去后的 resetLazyMountForOpen 会重新扫描。
-  if (showSkeleton.value) {
-    mountQueue = []
-    mountDeferCount = 0
-    return
-  }
-  // 会话恢复未落定：让恢复先完成，避免挂载批次改变可滚动范围。
-  if (pendingScrollRestore || applyingScrollRestore) {
+  // 会话恢复未落定：非骨架期延后（避免改变可滚动范围）；骨架期允许在遮罩下
+  // 先把可见窗口挂完，揭开前不再留在队列里逐批冒出。
+  if (!showSkeleton.value && (pendingScrollRestore || applyingScrollRestore)) {
     if (mountDeferCount >= MOUNT_DEFER_MAX) {
       mountQueue = []
       mountDeferCount = 0
@@ -1484,6 +1655,12 @@ function drainMountQueue() {
     return
   }
   mountDeferCount = 0
+  if (showSkeleton.value) {
+    const all = mountQueue
+    mountQueue = []
+    commitMount(all)
+    return
+  }
   const { chunk, rest } = takeMountChunk(mountQueue, mountedTurnIds.value, MOUNT_BATCH_MAX)
   mountQueue = rest
   if (chunk.length) commitMount(chunk)
@@ -1783,75 +1960,264 @@ const chatInputConfig = computed(() => {
  * SSE 重连后的状态重同步：本地认为仍在流式、但服务端已结束（息屏期间回合跑完）
  * 时，useSessionEvents 会派发该事件，这里强制重载当前会话历史。
  */
-/** 同一会话并发 resync 的代数：新事件取消旧的重试循环 */
-const resyncLoadGeneration = new Map<string, number>()
-
-/** resync 重试间隔：移动端唤醒后事件页坏响应/弱网高发，首次失败不代表会话不可用 */
+/** 重同步与打开共享同一取消域：旧回合/旧会话的重试不能继续发请求。 */
 const RESYNC_RETRY_DELAYS_MS = [500, 1500]
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  throwIfLoadAborted(signal)
+  return new Promise((resolve, reject) => {
+    const cleanup = () => signal?.removeEventListener('abort', onAbort)
+    const timer = setTimeout(() => { cleanup(); resolve() }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      cleanup()
+      reject(new DOMException('Session load cancelled', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function logCatchupSummary(
+  sessionId: string,
+  context: HistoryLoadContext,
+  outcome: 'applied' | 'failed' | 'noop' | 'cancelled',
+  totalOverrideMs?: number,
+): void {
+  if (outcome === 'cancelled') return
+  const d = context.diagnostics ?? {}
+  const mode = d.mode ?? 'noop'
+  const totalMs = totalOverrideMs ?? Math.round(performance.now() - context.startedAt)
+  const parts = [
+    `sid=${sessionId.slice(0, 8)}`,
+    `source=${context.source ?? context.kind}`,
+    `mode=${mode}`,
+    `outcome=${outcome}`,
+    `skeleton=${d.skeleton ?? 'none'}`,
+    `events=${d.events ?? 0}`,
+    `applied=${d.applied ?? 0}`,
+    `iters=${d.iterations ?? 0}`,
+    `turns=${d.turns ?? (sessionStore.getTurns(sessionId)?.length ?? 0)}`,
+  ]
+  if (d.fallbackReason) parts.push(`fallback=${d.fallbackReason}`)
+  if (d.fetchMs != null) parts.push(`fetch=${d.fetchMs}ms`)
+  if (d.applyMs != null) parts.push(`apply=${d.applyMs}ms`)
+  if (d.presentMs != null) parts.push(`present=${d.presentMs}ms`)
+  parts.push(`total=${Math.max(0, totalMs)}ms`)
+  console.info(`[ChatResync] ${parts.join(' ')}`)
 }
 
 async function handleSessionResync(event: Event) {
-  const sessionId = (event as CustomEvent<{ sessionId?: string }>).detail?.sessionId
-  if (!sessionId || sessionId !== effectiveSessionId.value) return
-  const state = sessionStore.getSessionState(sessionId)
-  if (!state) return
+  const detail = (event as CustomEvent<SessionResyncDetail>).detail
+  const sessionId = detail?.sessionId
+  if (sessionId) await resyncSessionHistory(sessionId, detail)
+}
 
-  const generation = (resyncLoadGeneration.get(sessionId) ?? 0) + 1
-  resyncLoadGeneration.set(sessionId, generation)
-
-  // 1) 优先增量：只拉缺失尾部并就地并入现有树（不 fold、不丢滚动深度）。
-  //    水位不可信/缺口过大/应用失败时返回 needs-full-reload，走下方整页重载。
-  if (state.turns?.length) {
-    const incremental = await catchUpIncrementally({
-      store: sessionStore,
-      sessionId,
-      fetchTail: (opts) => apiService.fetchSessionEventsTail(sessionId, opts),
-      hasStreamGap: (sid) => streamEventHub.hasPendingGap(sid),
-    })
-    if (resyncLoadGeneration.get(sessionId) !== generation) return
-    if (incremental.status === "applied") {
-      state.loaded = true
-      clearSessionHistoryStale(sessionId)
-      traceSessionOpen(sessionId, 'panel:incremental-apply', {
-        events: incremental.events?.length ?? 0,
-      })
-      // 上下文占用环形指示器：用本批事件里的锚点即时刷新（无需整页重扫）
-      if (incremental.events?.length) {
-        try {
-          applyContextStatsFromEvents(sessionId, incremental.events)
-        } catch {
-          /* 统计刷新失败不影响内容正确性 */
-        }
-      }
-      return
+async function resyncSessionHistory(sessionId: string, meta?: SessionResyncDetail) {
+  if (!isCurrentSessionView(sessionId, sessionChangeToken)) return
+  if (activeHistoryLoad?.kind === 'open') {
+    // 首屏/open 在途时，自动校验只排队，不 abort open（提前 abort 会让首屏多一轮快照）；
+    // 只有会话清空这类结构性失效必须让旧 open 结果作废。
+    pendingResyncToken = sessionChangeToken
+    pendingResyncMeta = meta ?? { sessionId }
+    if (meta?.source === 'session-cleared') {
+      activeHistoryLoad.controller.abort()
     }
-    // 日志换代（torn 尾截断后 seq 复用 / 清空记录后重建）：旧的去重游标与缺口
-    // 都属于上一代日志——不清掉的话，整页 fold 之后的 replayStreamTailAfterReload 会按
-    // `logSeq >= pageEndSeq` 把旧代次尾部回放进新树；新代次帧也可能被旧游标判成重复。
-    if (incremental.reason === "log-rewound") {
-      streamEventHub.cleanup(sessionId)
-    }
-    console.warn(
-      `[ChatPanel] 增量补拉回退整页重载（${incremental.reason ?? "unknown"}）: ${sessionId} appliedSeq=${sessionStore.getAppliedSeq(sessionId) ?? "-"}`,
-    )
+    return
   }
-
-  // 2) 兜底：绕过 loadMessages 的 loaded 缓存门禁，按服务端最新事件重建消息树
-  state.loaded = false
-  for (let attempt = 0; attempt <= RESYNC_RETRY_DELAYS_MS.length; attempt += 1) {
-    if (attempt > 0) await delay(RESYNC_RETRY_DELAYS_MS[attempt - 1])
-    if (resyncLoadGeneration.get(sessionId) !== generation) return
-    if (effectiveSessionId.value !== sessionId) return
-    try {
-      await loadSession(sessionId, { skipIncremental: true })
-    } catch {
-      // loadSession 主路径自带 toast；这里只负责有界重试
+  if (activeHistoryLoad?.kind === 'resync') {
+    // 已有重同步在途：不取消它；只在本轮结束后仍 dirty 时才补跑，成功则不空转第二轮。
+    pendingResyncToken = sessionChangeToken
+    pendingResyncMeta = meta ?? pendingResyncMeta ?? { sessionId }
+    return
+  }
+  const state = sessionStore.getSessionState(sessionId)
+  const sameSessionRefresh = displayedSessionId === sessionId || showSkeleton.value
+  // 后台补拉不在触发入口盖骨架：同会话已展示时先静默拉取，确认有数据要提交
+  // 才在 beforeApply/快照应用前遮罩；空补拉不再造成“已加载后又闪一下”。
+  // 后台补拉不在触发入口盖骨架：同会话已展示时先静默拉取，确认有数据要提交
+  // 才在 beforeApply/快照应用前遮罩；空补拉不再造成“已加载后又闪一下”。
+  const syncToken = beginSyncState()
+  const context = beginHistoryLoad(sessionId, 'resync', {
+    startedAt: meta?.startedAt ?? performance.now(),
+    source: meta?.source ?? 'resync',
+    reason: meta?.reason,
+  })
+  context.sameSessionRefresh = sameSessionRefresh
+  context.diagnostics = {
+    skeleton: showSkeleton.value ? 'initial' : 'none',
+  }
+  const signal = context.controller.signal
+  let outcome: 'applied' | 'failed' | 'noop' | 'cancelled' = 'failed'
+  let presentStartedAt: number | null = null
+  let suppressSkeleton = false
+  try {
+    if (state.turns?.length) {
+      const catchupStartedAt = performance.now()
+      let applyStartedAt: number | null = null
+      const incremental = await catchUpIncrementally({
+        store: sessionStore,
+        sessionId,
+        fetchTail: (opts) => apiService.fetchSessionEventsTail(sessionId, { ...opts, signal }),
+        hasStreamGap: (sid) => streamEventHub.hasPendingGap(sid),
+        isCurrent: context.isCurrent,
+        markLoaded: true,
+        beforeApply: () => {
+          applyStartedAt = performance.now()
+          // 首屏刚揭盖/静默重试：数据真到提交前才决定是否遮罩，零变化永不闪屏。
+          if (!showSkeleton.value) {
+            const recent = (displayedSessionId === sessionId && isWithinRevealGrace(sessionId)) ||
+              syncTimedOut.value
+            if (recent) {
+              suppressSkeleton = true
+              context.diagnostics = {
+                ...context.diagnostics,
+                skeleton: 'suppressed',
+              }
+            } else {
+              if (displayedSessionId === sessionId) captureScrollMemoryForSession(sessionId)
+              const opened = ensureSkeletonDisplay()
+              suppressSkeleton = !opened
+              context.diagnostics = {
+                ...context.diagnostics,
+                skeleton: opened ? 'deferred' : 'suppressed',
+              }
+            }
+          }
+        },
+      })
+      if (!context.isCurrent() || incremental.status === 'cancelled') {
+        outcome = 'cancelled'
+        return
+      }
+      if (incremental.status === 'applied') {
+        const changed = (incremental.events?.length ?? incremental.stats?.events ?? 0) > 0
+        const totalCatchupMs = performance.now() - catchupStartedAt
+        const applyMs = applyStartedAt != null
+          ? performance.now() - applyStartedAt
+          : undefined
+        const fetchMs = applyStartedAt != null
+          ? Math.max(0, applyStartedAt - catchupStartedAt)
+          : totalCatchupMs
+        const stats = incremental.stats
+        context.diagnostics = {
+          skeleton: context.diagnostics?.skeleton ?? 'none',
+          mode: changed ? 'incremental' : 'noop',
+          events: incremental.events?.length ?? stats?.events ?? 0,
+          applied: stats?.applied ?? incremental.events?.length ?? 0,
+          iterations: stats?.iterations ?? incremental.events?.length ?? 0,
+          turns: stats?.turnsAfter ?? state.turns.length,
+          fetchMs: Math.round(fetchMs),
+          applyMs: applyMs != null ? Math.round(applyMs) : undefined,
+        }
+        clearSessionHistoryStale(sessionId)
+        traceSessionOpen(sessionId, 'panel:incremental-apply', {
+          events: incremental.events?.length ?? 0,
+        })
+        if (incremental.events?.length) {
+          applyContextStatsFromEvents(sessionId, incremental.events)
+        }
+        presentStartedAt = performance.now()
+        if (changed) {
+          presentationRevision += 1
+          await presentSessionMessages(sessionId, sessionChangeToken, {
+            sameSessionRefresh,
+            force: true,
+            allowSkeleton: !suppressSkeleton,
+          })
+          outcome = 'applied'
+        } else {
+          // 空补拉没有改树：没有占位就直接收尾；有占位的按最短展示时间收起。
+          if (showSkeleton.value) {
+            await waitSkeletonMinDisplay()
+            if (!isCurrentSessionView(sessionId, sessionChangeToken)) {
+              outcome = 'cancelled'
+              return
+            }
+            showSkeleton.value = false
+            displayedSessionId = sessionId
+            markSessionRevealed(sessionId)
+            if (!pendingScrollRestore) rememberContentAnchor()
+          }
+          context.diagnostics = {
+            ...context.diagnostics,
+            skeleton: context.diagnostics?.skeleton ?? 'none',
+          }
+          outcome = 'noop'
+        }
+        if (presentStartedAt != null) {
+          context.diagnostics.presentMs = Math.round(performance.now() - presentStartedAt)
+        }
+        return
+      }
+      // 增量不能安全接续 → 回退带内快照（仍然只走 WS）。
+      context.diagnostics = {
+        ...context.diagnostics,
+        mode: 'snapshot',
+        fallbackReason: incremental.reason ?? 'unknown',
+        events: incremental.fetchedEvents ?? incremental.events?.length ?? 0,
+        applied: 0,
+        iterations: 0,
+      }
+      if (incremental.reason === 'log-rewound') streamEventHub.cleanup(sessionId)
+      // 回退原因由本轮 ChatResync 汇总行记录，不再额外打一条重复 warning。
     }
-    if (resyncLoadGeneration.get(sessionId) !== generation) return
-    if (sessionStore.getSessionState(sessionId).loaded === true) return
+    state.loaded = false
+    for (let attempt = 0; attempt <= RESYNC_RETRY_DELAYS_MS.length; attempt += 1) {
+      if (attempt > 0) await delay(RESYNC_RETRY_DELAYS_MS[attempt - 1], signal)
+      if (!context.isCurrent()) {
+        outcome = 'cancelled'
+        return
+      }
+      context.diagnostics = {
+        ...context.diagnostics,
+        mode: 'snapshot',
+        retries: attempt,
+      }
+      if (await loadSession(sessionId, { skipIncremental: true, context })) {
+        outcome = 'applied'
+        return
+      }
+    }
+    outcome = 'failed'
+  } catch (error) {
+    if (context.isCurrent()) {
+      console.warn('[ChatPanel] 会话重同步失败:', error)
+      outcome = 'failed'
+    } else {
+      outcome = 'cancelled'
+    }
+  } finally {
+    finishHistoryLoad(context)
+    // 失败后不能永远停在骨架：恢复显示旧缓存/空态；成功路径已由 present 揭开。
+    if (!panelDisposed && isCurrentSessionView(sessionId, sessionChangeToken) && showSkeleton.value) {
+      presentStartedAt = performance.now()
+      await presentSessionMessages(sessionId, sessionChangeToken, {
+        sameSessionRefresh,
+        force: true,
+      })
+      context.diagnostics = {
+        ...context.diagnostics,
+        presentMs: Math.round(performance.now() - presentStartedAt),
+      }
+    }
+    if (!panelDisposed && isCurrentSessionView(sessionId, sessionChangeToken)) {
+      logCatchupSummary(sessionId, context, outcome)
+      emitSessionResyncSettled(sessionId, outcome)
+    }
+    // 本轮期间又收到失效通知：只有本轮失败/仍 dirty 才合并补跑，已成功则直接结束。
+    if (
+      !panelDisposed &&
+      pendingResyncToken === sessionChangeToken &&
+      isCurrentSessionView(sessionId, sessionChangeToken)
+    ) {
+      const pendingMeta = pendingResyncMeta
+      pendingResyncToken = null
+      pendingResyncMeta = null
+      if (isSessionHistoryStale(sessionId) || state.loaded !== true) {
+        void resyncSessionHistory(sessionId, pendingMeta ?? undefined)
+      }
+    }
+    endSyncState(syncToken)
   }
 }
 
@@ -1866,11 +2232,27 @@ onMounted(() => {
 // 查询与 WeakSet 判断都很轻（挂载上限 24 个回合），可随更新直接跑。
 onUpdated(observeAriaTurns);
 
+onBeforeUnmount(() => {
+  captureScrollMemoryForSession(currentSessionId.value)
+  panelDisposed = true
+  resetSyncState()
+  sessionChangeToken += 1
+  cancelHistoryLoad()
+  cancelSkeletonWait()
+  activePresentation = null
+  if (scrollRestoreRetryTimer !== null) clearTimeout(scrollRestoreRetryTimer)
+  scrollRestoreRetryTimer = null
+  pendingResyncToken = null
+  pendingResyncMeta = null
+  pendingScrollRestore = null
+  applyingScrollRestore = false
+  displayedSessionId = null
+})
+
 onUnmounted(() => {
   syncWatchedSession(null)
   window.removeEventListener(SESSION_RESYNC_EVENT, handleSessionResync)
-  resyncLoadGeneration.clear()
-  clearSkeletonTimers();
+  cancelSkeletonWait();
   chatResizeObserver?.disconnect();
   chatResizeObserver = null;
   ariaObserver?.disconnect();
@@ -2049,13 +2431,13 @@ async function rebaseContextRing(sessionId: string): Promise<void> {
 }
 
 // 监听器
-watch(() => props.session?.id || props.sessionId, async (newSessionId: string | undefined, oldSessionId: string | undefined) => {
-  const newId = newSessionId ?? props.sessionId ?? null;
-  const effectiveOldId = oldSessionId ?? null;
-  traceSessionOpen(newId, 'panel:watch-fired', { old: effectiveOldId ?? 'none' });
-  captureScrollMemoryForSession(effectiveOldId);
-  await handleSessionChange(newId, effectiveOldId);
-  await applyScrollRestoreForSession();
+watch(effectiveSessionId, async (newSessionId, oldSessionId) => {
+  const newId = newSessionId || null;
+  const oldId = oldSessionId || null;
+  traceSessionOpen(newId, 'panel:watch-fired', { old: oldId ?? 'none' });
+  captureScrollMemoryForSession(oldId);
+  // 位置恢复归属于 handleSessionChange 内的同一代际，旧 watcher 不再无条件继续执行。
+  await handleSessionChange(newId, oldId);
 }, { immediate: true });
 
 /**
@@ -2098,12 +2480,14 @@ watch(() => isStreaming.value, async (newVal, oldVal) => {
   */
 async function loadSession(
   sessionId: string,
-  options: { skipIncremental?: boolean } = {},
-) {
-  await loadMessages(sessionId, {
+  options: { skipIncremental?: boolean; context?: HistoryLoadContext } = {},
+): Promise<boolean> {
+  const loaded = await loadMessages(sessionId, {
     isInitial: true,
     skipIncremental: options.skipIncremental,
+    context: options.context,
   });
+  if (!loaded || (options.context && !options.context.isCurrent())) return false;
   traceSessionOpen(sessionId, 'panel:load-messages-done');
   // 上下文占用：逆向扫描事件日志最后一个锚点（turn/finish / compaction/end 等）填充环形指示器。
   // 无锚点 → 显示 0，绝不访问 token-stats（唯一 REST 入口 = 记忆弹窗打开时按需拉取 breakdown）。
@@ -2117,6 +2501,7 @@ async function loadSession(
   }
   // 锚点存的是写入当时的窗口：其后若调过 Token 上限 / 换过模型，分母按当前设置重算
   void rebaseContextRing(sessionId);
+  return true;
 }
 
 /**
@@ -2129,13 +2514,15 @@ const EVENTS_PAGE_RETRY_DELAYS_MS = [300, 800]
 
 async function fetchEventsPageValidated(
   sessionId: string,
-  options: { beforeSeq?: number; turns: number },
+  options: { beforeSeq?: number; turns: number; signal?: AbortSignal },
 ): Promise<Awaited<ReturnType<typeof apiService.fetchSessionEvents>>> {
   for (let attempt = 0; ; attempt += 1) {
+    throwIfLoadAborted(options.signal);
     if (attempt > 0) {
-      await delay(EVENTS_PAGE_RETRY_DELAYS_MS[attempt - 1] ?? 800);
+      await delay(EVENTS_PAGE_RETRY_DELAYS_MS[attempt - 1] ?? 800, options.signal);
     }
     const page = await apiService.fetchSessionEvents(sessionId, options);
+    throwIfLoadAborted(options.signal);
     if (page && Array.isArray(page.events)) return page;
     const summary = describeInvalidEventsPage(page);
     console.error("事件页格式异常:", summary);
@@ -2170,159 +2557,258 @@ async function loadMessages(
   options: {
     isInitial?: boolean;
     beforeSeq?: number;
-    /** resync 已确认需要整页时不要在这里重复尝试增量 */
     skipIncremental?: boolean;
+    context?: HistoryLoadContext;
   } = {},
-) {
+): Promise<boolean> {
+  // 对外暴露的迟到调用没有权力取消当前会话的有效请求。
+  if (!isCurrentSessionView(sessionId, sessionChangeToken)) return false;
   const isInitial = options.isInitial ?? true;
-
-  // 缓存门禁:有缓存(loaded)直接用——live 事件本就直接应用到缓存,无缓存一律拉历史
-  // (与是否流式无关;树为空时 fold 重建无物可丢),拉取后按 seq 补齐本地暂存再建缓存。
-  // (旧版曾按 isStreaming 短路不拉历史,导致"流式中打开无缓存会话"永远空白,已移除)
-  if (isInitial) {
-    const sessionState = sessionStore.getSessionState(sessionId);
-    traceSessionOpen(sessionId, 'panel:cache-gate', {
-      loaded: sessionState.loaded === true ? 1 : 0,
-      turns: sessionState.turns?.length ?? 0,
-      events: sessionState.eventLog?.length ?? 0,
-    });
-    if (sessionState.loaded === true) {
-      // 恢复本会话自己的分页状态(组件级单例 ref 会残留上一个会话的值)
-      hasMoreMessages.value = sessionState.turnsHasMore ?? true;
-      traceSessionOpen(sessionId, 'panel:cache-hit');
-      return;
-    }
+  // 重同步优先级高于上滚分页：load-more 不能取消在途 resync（否则 loaded 被置 false 后无人重拉）。
+  if (!isInitial && activeHistoryLoad?.kind === 'resync') {
+    isLoadingMore.value = false;
+    return false;
   }
-
-  // 切回已缓存会话：loaded 被 unwatch 置 false，但树和水位还在。
-  // 先按 appliedSeq 补尾部；连续则就地应用，不重建、不发 WS open。
-  if (isInitial && !options.skipIncremental) {
-    const openState = sessionStore.getSessionState(sessionId);
-    const appliedSeq = sessionStore.getAppliedSeq(sessionId);
-    if ((openState.turns?.length ?? 0) > 0 && appliedSeq !== undefined) {
-      try {
+  const context = options.context ?? beginHistoryLoad(sessionId, isInitial ? 'reload' : 'page');
+  const signal = context.controller.signal;
+  try {
+    if (!context.isCurrent()) return false;
+    const sessionState = sessionStore.getSessionState(sessionId);
+    if (isInitial) {
+      traceSessionOpen(sessionId, 'panel:cache-gate', {
+        loaded: sessionState.loaded === true ? 1 : 0,
+        turns: sessionState.turns?.length ?? 0,
+        events: sessionState.eventLog?.length ?? 0,
+      });
+      if (sessionState.loaded === true) {
+        hasMoreMessages.value = sessionState.turnsHasMore ?? true;
+        traceSessionOpen(sessionId, 'panel:cache-hit');
+        context.diagnostics = {
+          ...context.diagnostics,
+          mode: 'noop',
+          events: 0,
+          applied: 0,
+          iterations: 0,
+          turns: sessionState.turns.length,
+        }
+        return true;
+      }
+      // 缓存展示不等待这次补拉，但应用结果必须仍属于当前打开代际。
+      if (!options.skipIncremental && sessionState.turns.length > 0 &&
+          sessionStore.getAppliedSeq(sessionId) !== undefined) {
+        const catchupStartedAt = performance.now();
+        let applyStartedAt: number | null = null;
         const incremental = await catchUpIncrementally({
           store: sessionStore,
           sessionId,
-          fetchTail: (opts) => apiService.fetchSessionEventsTail(sessionId, opts),
+          fetchTail: (opts) => apiService.fetchSessionEventsTail(sessionId, { ...opts, signal }),
           hasStreamGap: (sid) => streamEventHub.hasPendingGap(sid),
+          isCurrent: context.isCurrent,
+          markLoaded: true,
+          beforeApply: () => {
+            applyStartedAt = performance.now();
+          },
         });
-        if (incremental.status === "applied") {
-          openState.loaded = true;
+        if (!context.isCurrent() || incremental.status === 'cancelled') return false;
+        if (incremental.status === 'applied') {
+          const changed = (incremental.events?.length ?? incremental.stats?.events ?? 0) > 0
+          const stats = incremental.stats
+          const applyMs = applyStartedAt != null
+            ? performance.now() - applyStartedAt
+            : performance.now() - catchupStartedAt
+          const fetchMs = applyStartedAt != null
+            ? Math.max(0, applyStartedAt - catchupStartedAt)
+            : performance.now() - catchupStartedAt
+          context.diagnostics = {
+            ...context.diagnostics,
+            mode: changed ? 'incremental' : 'noop',
+            events: incremental.events?.length ?? stats?.events ?? 0,
+            applied: stats?.applied ?? incremental.events?.length ?? 0,
+            iterations: stats?.iterations ?? incremental.events?.length ?? 0,
+            turns: stats?.turnsAfter ?? sessionState.turns.length,
+            fetchMs: Math.round(fetchMs),
+            applyMs: Math.round(applyMs),
+          }
           clearSessionHistoryStale(sessionId);
-          hasMoreMessages.value = openState.turnsHasMore ?? true;
-          traceSessionOpen(sessionId, "panel:open-incremental-apply", {
-            events: incremental.events?.length ?? 0,
-          });
-          return;
+          hasMoreMessages.value = sessionState.turnsHasMore ?? true;
+          traceSessionOpen(sessionId, 'panel:open-incremental-apply', { events: incremental.events?.length ?? 0 });
+          if (incremental.events?.length) applyContextStatsFromEvents(sessionId, incremental.events)
+          if (changed) {
+            const withinGrace =
+              displayedSessionId === sessionId && isWithinRevealGrace(sessionId)
+            const suppressSkeleton = withinGrace || syncTimedOut.value
+            if (!showSkeleton.value) {
+              if (!suppressSkeleton) {
+                if (displayedSessionId === sessionId) captureScrollMemoryForSession(sessionId)
+                const opened = ensureSkeletonDisplay()
+                context.diagnostics = {
+                  ...context.diagnostics,
+                  skeleton: opened ? 'deferred' : 'suppressed',
+                }
+              } else {
+                context.diagnostics = {
+                  ...context.diagnostics,
+                  skeleton: 'suppressed',
+                }
+              }
+            } else {
+              context.diagnostics = {
+                ...context.diagnostics,
+                skeleton: 'initial',
+              }
+            }
+            presentationRevision += 1
+            const presentStartedAt = performance.now()
+            await presentSessionMessages(sessionId, sessionChangeToken, {
+              sameSessionRefresh: true,
+              force: true,
+              allowSkeleton: !suppressSkeleton,
+            })
+            context.diagnostics.presentMs = Math.round(performance.now() - presentStartedAt)
+          }
+          return true;
         }
-        if (incremental.reason === "log-rewound") {
-          streamEventHub.cleanup(sessionId);
+        context.diagnostics = {
+          ...context.diagnostics,
+          mode: 'snapshot',
+          fallbackReason: incremental.reason ?? 'unknown',
+          events: incremental.fetchedEvents ?? incremental.events?.length ?? 0,
         }
-        console.warn(
-          `[ChatPanel] 打开缓存会话回退整页重载（${incremental.reason ?? "unknown"}）: ${sessionId} appliedSeq=${appliedSeq}`,
-        );
-      } catch (error) {
-        console.warn(
-          `[ChatPanel] 打开缓存会话增量补拉失败，回退整页: ${sessionId}`,
-          error,
-        );
+        if (incremental.reason === 'log-rewound') streamEventHub.cleanup(sessionId);
+        // 回退原因由 ChatResync 汇总行记录。
       }
-    }
-  }
 
-  if (!isInitial) {
-    isLoadingMore.value = true;
-  }
-
-  try {
-    const sessionState = sessionStore.getSessionState(sessionId);
-    // 记录 load-more 前的滚动位置（内容高度），rebuild 后恢复
-    const scrollElement = scrollContainerRef.value?.getScrollElement?.();
-    const oldScrollHeight = !isInitial ? scrollElement?.scrollHeight || 0 : 0;
-
-    // 打开 / 强制重拉：唯一路径是带内快照（HTTP 触发，快照帧与后续事件走同一条 SSE）。
-    // 读页期间产生的帧由服务端按连接积压、快照先落地再按序排空——客户端不再
-    // 需要邮箱/stash 去兜"读页期间的竞态"，这两套机制已删除。
-    // SSE 是基础设施：未连接时 requestSessionSnapshot 会先短暂等待建连；
-    // 失败直接抛给外层 catch（保留 loaded=false，由 resync/重开重试），没有 HTTP 降级。
-    if (isInitial) {
       const snapshotSpan = perfStart('replay.snapshot');
-      const snapshot = await apiService.requestSessionSnapshot(sessionId, {
-        turns: INITIAL_PAGE_SIZE,
-      });
-      if (snapshot.error) throw new Error(snapshot.error);
-      const { appliedTail } = applySessionSnapshot(
-        sessionStore,
-        sessionId,
-        snapshot,
-      );
-      snapshotSpan?.end({ events: snapshot.events.length, tail: appliedTail });
-      traceSessionOpen(sessionId, 'panel:snapshot-apply', {
-        events: snapshot.events.length,
-        tail: appliedTail,
-      });
-      hasMoreMessages.value = snapshot.hasMore;
-      // 诊断：页语义保证 hasMore=true 时应有 N 个有效轮次
-      if (
-        snapshot.hasMore &&
-        sessionStore.getSessionState(sessionId).turns.length < INITIAL_PAGE_SIZE
-      ) {
-        console.warn(
-          `[ChatPanel] 初始快照轮次不足: session=${sessionId} turns=${
-            sessionStore.getSessionState(sessionId).turns.length
-          }/${INITIAL_PAGE_SIZE} hasMore=${snapshot.hasMore}`,
+      const snapshotFetchStartedAt = performance.now();
+      let applied = false;
+      try {
+        // 回前台全量重拉保留当前已加载深度，避免把用户已展开的历史截回 15 轮。
+        const snapshotTurns = Math.min(
+          MAX_SNAPSHOT_TURNS,
+          Math.max(INITIAL_PAGE_SIZE, sessionState.turns.length),
         );
+        const snapshot = await apiService.requestSessionSnapshot(sessionId, {
+          turns: snapshotTurns,
+          signal,
+        });
+        if (!context.isCurrent()) return false;
+        if (snapshot.error) throw new Error(snapshot.error);
+        context.diagnostics = {
+          ...context.diagnostics,
+          mode: 'snapshot',
+          events: snapshot.events.length,
+          fetchMs: Math.round(performance.now() - snapshotFetchStartedAt),
+        };
+        // 有缓存打开时首个呈现可能仍在骨架期：作废旧呈现，直接在同一个骨架里
+        // 应用快照再揭开，避免“揭开缓存→再盖一次骨架→再重建”的双轮闪现。
+        const opening = activePresentation;
+        const openingSameSession =
+          opening?.sessionId === sessionId && opening.token === sessionChangeToken;
+        if (openingSameSession) presentationRevision += 1;
+        // 已展示过旧内容时先保存真实阅读位置并盖上固定占位，恢复完成后才揭开。
+        const wasDisplayed = displayedSessionId === sessionId && !showSkeleton.value;
+        const withinRevealGrace =
+          wasDisplayed && (isWithinRevealGrace(sessionId) || syncTimedOut.value);
+        if (wasDisplayed) {
+          captureScrollMemoryForSession(sessionId);
+          if (!withinRevealGrace) {
+            startSkeletonDisplay();
+            context.diagnostics = {
+              ...context.diagnostics,
+              skeleton: 'deferred',
+            };
+          } else {
+            context.diagnostics = {
+              ...context.diagnostics,
+              skeleton: 'suppressed',
+            };
+          }
+        }
+        contentAnchor = null;
+        presentationRevision += 1;
+        const applyStartedAt = performance.now();
+        const { appliedTail, stats: snapshotStats } = applySessionSnapshot(
+          sessionStore,
+          sessionId,
+          snapshot,
+        );
+        context.diagnostics = {
+          ...context.diagnostics,
+          events: snapshot.events.length,
+          applied: snapshotStats?.applied ?? snapshot.events.length + appliedTail,
+          iterations: snapshotStats?.iterations ?? snapshot.events.length + appliedTail,
+          turns: snapshotStats?.turnsAfter ?? sessionState.turns.length,
+          applyMs: Math.round(performance.now() - applyStartedAt),
+        };
+        applied = true;
+        hasMoreMessages.value = snapshot.hasMore;
+        traceSessionOpen(sessionId, 'panel:snapshot-apply', { events: snapshot.events.length, tail: appliedTail });
+        if (snapshot.hasMore && sessionState.turns.length < snapshotTurns) {
+          console.warn(`[ChatPanel] 初始快照轮次不足: session=${sessionId} turns=${sessionState.turns.length}/${snapshotTurns} hasMore=true`);
+        }
+        streamEventHub.clearStreamGap(sessionId);
+        clearSessionHistoryStale(sessionId);
+        const presentStartedAt = performance.now();
+        await presentSessionMessages(sessionId, sessionChangeToken, {
+          sameSessionRefresh:
+            wasDisplayed || openingSameSession || context.sameSessionRefresh === true,
+          force: true,
+          allowSkeleton: !withinRevealGrace,
+        });
+        context.diagnostics = {
+          ...context.diagnostics,
+          presentMs: Math.round(performance.now() - presentStartedAt),
+        };
+        if (!context.isCurrent()) return false;
+        return true;
+      } finally {
+        // 失败/取消也记账，不能让 60s 等待从性能报告里消失。
+        snapshotSpan?.end({ applied: applied ? 1 : 0, cancelled: context.isCurrent() ? 0 : 1 });
       }
-      // 整页重建成功 = 内容已按服务端权威快照重建，补发缺口/待重拉标记随之消解
-      streamEventHub.clearStreamGap(sessionId);
-      clearSessionHistoryStale(sessionId);
-      return;
     }
 
-    // 上滚加载更早历史：读的是 beforeSeq 之前的旧区间，新事件只追加在日志头部，
-    // 不会落进旧页；compaction/turn_delete 是追加型事件，已在 eventLog 里参与 re-fold。
-    // 无竞态，直接走事件页 HTTP。
+    isLoadingMore.value = true;
+    const scrollElement = scrollContainerRef.value?.getScrollElement?.();
+    const oldScrollHeight = scrollElement?.scrollHeight ?? 0;
+    const oldScrollTop = scrollElement?.scrollTop ?? 0;
     const fetchSpan = perfStart('replay.fetch');
     const page = await fetchEventsPageValidated(sessionId, {
       beforeSeq: options.beforeSeq,
       turns: MESSAGES_PAGE_SIZE,
+      signal,
     });
     fetchSpan?.end({ initial: 0, events: page.events.length });
-
-    // 事件数组：load-more 前插（live 终态事件已由 live 应用路径追加进 eventLog）
-    const prevLog = sessionState.eventLog || [];
-    sessionState.eventLog = [...page.events, ...prevLog];
-
-    // 折叠：清树后全量重建（eventLog 含 live 终态事件，re-fold 天然保留实时尾部）
-    foldEvents(sessionStore, sessionId, sessionState.eventLog, 'load-more');
-
-    // 分页游标：下一页 = 页首前一 seq（null = 无更早内容）
-    sessionState.pageCursor = page.nextBeforeSeq;
-
+    if (!context.isCurrent()) return false;
+    const nextEventLog = [...page.events, ...(sessionState.eventLog || [])];
+    // 一次草稿折叠 + 单次 commit：eventLog/分页/turns 同批生效，避免逐事件写响应式树。
+    foldEvents(sessionStore, sessionId, nextEventLog, 'load-more', {
+      eventLog: nextEventLog,
+      patch: {
+        pageCursor: page.nextBeforeSeq,
+        turnsHasMore: page.hasMore,
+        lastUpdated: Date.now(),
+      },
+    });
     hasMoreMessages.value = page.hasMore;
-    // 分页游标状态按会话记忆(切会话回来时恢复)
-    sessionState.turnsHasMore = page.hasMore;
-
     if (page.events.length > 0) {
-      // 恢复滚动位置，避免跳到顶部（rebuild 替换整树，需补偿高度差）
-      nextTick(() => {
-        const el = scrollContainerRef.value?.getScrollElement?.();
-        const newScrollHeight = el?.scrollHeight || 0;
-        const heightDiff = newScrollHeight - oldScrollHeight;
-        if (el && heightDiff > 0) {
-          // 程序化补偿，必须先声明为布局滚动：否则 scroll 事件会被判成
-          // 「未经登记的上滚」而解除跟随（用户本来贴在底部读历史）。
-          scrollContainerRef.value?.markLayoutScroll?.();
-          el.scrollTop = heightDiff;
-        }
-      });
+      await nextTick();
+      if (!context.isCurrent()) return false;
+      const el = scrollContainerRef.value?.getScrollElement?.();
+      if (el) {
+        scrollContainerRef.value?.markLayoutScroll?.();
+        // 不能只写高度差：请求期间用户可能还停在距顶部非零的位置。
+        el.scrollTop = oldScrollTop + el.scrollHeight - oldScrollHeight;
+      }
     }
+    return true;
   } catch (error) {
+    if (!context.isCurrent() || signal.aborted) return false;
     console.error('加载消息失败:', error);
     notify.error('加载消息失败', getErrorMessage(error));
+    return false;
   } finally {
-    isLoadingMore.value = false;
+    if (context.isCurrent()) isLoadingMore.value = false;
+    if (!options.context) finishHistoryLoad(context);
   }
 }
 
@@ -2340,142 +2826,302 @@ async function loadMoreMessages(sessionId: string, beforeSeq: number) {
 /**
  * 清理骨架屏定时器
  */
-function clearSkeletonTimers() {
-  if (skeletonTimer) {
-    clearTimeout(skeletonTimer)
-    skeletonTimer = null
-  }
-  if (skeletonMinDisplayTimer) {
-    clearTimeout(skeletonMinDisplayTimer)
-    skeletonMinDisplayTimer = null
-  }
+function cancelSkeletonWait() {
+  if (skeletonMinTimer !== null) clearTimeout(skeletonMinTimer)
+  skeletonMinTimer = null
+  const resolve = resolveSkeletonWait
+  resolveSkeletonWait = null
+  skeletonWaitPromise = null
+  resolve?.()
 }
 
-/**
- * 启动骨架屏延迟显示逻辑
- * 200ms 内加载完成则不显示，超过 200ms 则显示且至少保持 500ms
- */
-function startSkeletonDelay() {
-  clearSkeletonTimers()
+/** 切换会话立即回到固定占位，不能等消息渲染后才发现滚动位置不对。 */
+function startSkeletonDisplay() {
+  cancelSkeletonWait()
   showSkeleton.value = true
-  skeletonShowTime = Date.now() // 记录开始显示的时间戳
+  skeletonShownAt = Date.now()
 }
+
+/** 补拉/重建需要遮住消息区时复用当前占位，不重置已显示的计时。 */
+function ensureSkeletonDisplay(): boolean {
+  if (showSkeleton.value) return true
+  const sessionId = displayedSessionId ?? currentSessionId.value
+  if (sessionId && isWithinRevealGrace(sessionId)) return false
+  cancelSkeletonWait()
+  showSkeleton.value = true
+  skeletonShownAt = Date.now()
+  return true
+}
+
+function isWithinRevealGrace(sessionId: string): boolean {
+  const revealedAt = revealedAtBySession.get(sessionId)
+  return !!revealedAt && Date.now() - revealedAt < FIRST_REVEAL_GRACE_MS
+}
+
+function markSessionRevealed(sessionId: string): void {
+  revealedAtBySession.set(sessionId, Date.now())
+}
+
+/** 保证占位动画可辨认，避免缓存快路径一闪而过；取消时由调用方 token 拦截。 */
+function waitSkeletonMinDisplay(): Promise<void> {
+  if (skeletonWaitPromise) return skeletonWaitPromise
+  const remaining = Math.max(SKELETON_MIN_DISPLAY - (Date.now() - skeletonShownAt), 0)
+  if (remaining === 0) return Promise.resolve()
+  skeletonWaitPromise = new Promise((resolve) => {
+    resolveSkeletonWait = resolve
+    skeletonMinTimer = setTimeout(() => {
+      skeletonMinTimer = null
+      resolveSkeletonWait = null
+      skeletonWaitPromise = null
+      resolve()
+    }, remaining)
+  })
+  return skeletonWaitPromise
+}
+
+watch(showSkeleton, (visible) => {
+  const sessionId = currentSessionId.value
+  if (visible) contentAnchor = null
+  traceSessionOpen(sessionId, visible ? 'panel:list-unmount-start' : 'panel:skeleton-hidden')
+})
 
 /**
- * 结束骨架屏显示（遵守最少显示时长）
- * 从开始显示时计时，确保至少显示 500ms
+ * 消息始终在骨架屏下挂载；补拉数据、DOM patch、视口挂载与滚动恢复全部完成后再揭开。
+ * 这样骨架期不会去掉内容，也看不到中间位置/分批挂载造成的跳动。
  */
-function stopSkeletonDisplay() {
-  if (skeletonTimer) {
-    clearTimeout(skeletonTimer)
-    skeletonTimer = null
+function presentSessionMessages(
+  sessionId: string,
+  token: number,
+  options: { sameSessionRefresh?: boolean; force?: boolean; allowSkeleton?: boolean } = {},
+): Promise<void> {
+  if (!isCurrentSessionView(sessionId, token)) return Promise.resolve()
+  const revision = presentationRevision
+  if (
+    activePresentation?.sessionId === sessionId &&
+    activePresentation.token === token &&
+    activePresentation.revision === revision
+  ) {
+    return activePresentation.promise
   }
-
-  if (!showSkeleton.value) {
-    // 骨架屏未显示，直接保持隐藏
-    return
+  if (!options.force && displayedSessionId === sessionId && !showSkeleton.value) {
+    return Promise.resolve()
   }
-
-  const elapsed = Date.now() - skeletonShowTime
-  const remaining = Math.max(SKELETON_MIN_DISPLAY - elapsed, 100)
-  traceSessionOpen(currentSessionId.value, 'panel:skeleton-hide-scheduled', { elapsed, remaining })
-  // 还未满 500ms，延迟剩余时间后再隐藏
-  skeletonMinDisplayTimer = setTimeout(() => {
-    showSkeleton.value = false
-    skeletonMinDisplayTimer = null
-  }, remaining)
-
+  if (!showSkeleton.value && options.allowSkeleton !== false) {
+    ensureSkeletonDisplay()
+  }
+  const sameSessionRefresh =
+    options.sameSessionRefresh ??
+    (displayedSessionId === sessionId || activePresentation?.sessionId === sessionId)
+  let promise!: Promise<void>
+  promise = runSessionPresentation(sessionId, token, revision, sameSessionRefresh).finally(() => {
+    if (activePresentation?.promise === promise) activePresentation = null
+  })
+  activePresentation = { sessionId, token, revision, promise }
+  return promise
 }
 
-// 骨架屏隐藏 = 消息列表开始挂载（模板 v-if/v-else 互斥，列表此时才创建）。
-// 骨架屏出现 = 旧列表开始卸载。两个方向都测，切换慢时先分清是卸旧还是挂新。
-// nextTick 定位 flush 完成，双 rAF 定位首次绘制——这段就是用户感知的「打开耗时」。
-watch(showSkeleton, (visible, prevVisible) => {
-  if (visible && !prevVisible) {
-    // 旧会话列表开始卸载：清掉旧锚点，避免高度变化时跨会话校正
-    contentAnchor = null
-    const sessionId = currentSessionId.value
-    traceSessionOpen(sessionId, 'panel:list-unmount-start')
-    const unmountSpan = perfStart('session.listUnmount')
-    nextTick(() => {
-      traceSessionOpen(sessionId, 'panel:list-unmounted')
-      unmountSpan?.end()
-    })
-    return
+function flushMountQueueNow(): string[] {
+  const queued = mountQueue
+  mountQueue = []
+  mountDeferCount = 0
+  if (mountDrainTimer !== null) {
+    clearTimeout(mountDrainTimer)
+    mountDrainTimer = null
   }
-  if (visible || !prevVisible) return
-  // 骨架屏隐藏前确定本轮初始挂载窗口（懒挂载）
-  resetLazyMountForOpen()
-  const sessionId = currentSessionId.value
-  traceSessionOpen(sessionId, 'panel:skeleton-hidden', {
-    turns: activeTurns.value.length,
-    visibleTurns: visibleTurns.value.length,
+  return queued
+}
+
+function collectVisiblePlaceholderIds(margin = 800): string[] {
+  const root = scrollContainerRef.value?.getScrollElement?.()
+  if (!root) return []
+  const rootRect = root.getBoundingClientRect()
+  const ids: string[] = []
+  for (const [id, el] of lazyPlaceholderEls) {
+    if (mountedTurnIds.value.has(id)) continue
+    const rect = el.getBoundingClientRect()
+    if (rect.bottom < rootRect.top - margin || rect.top > rootRect.bottom + margin) continue
+    ids.push(id)
+  }
+  return ids
+}
+
+/** 骨架遮罩下一次性补齐视口附近回合，避免揭开后再按 2 个/批慢慢替换占位。 */
+async function settleVisibleMountsForPresentation(
+  sessionId: string,
+  token: number,
+  maxRounds = 3,
+): Promise<number> {
+  if (!lazyTurnsEnabled) return 0
+  let mounted = 0
+  for (let round = 0; round < maxRounds; round += 1) {
+    if (!isCurrentSessionView(sessionId, token)) return mounted
+    const queued = flushMountQueueNow()
+    const visible = collectVisiblePlaceholderIds()
+    const ids = Array.from(new Set([...queued, ...visible]))
+      .filter((id) => !mountedTurnIds.value.has(id))
+    if (ids.length === 0) break
+    commitMount(ids)
+    mounted += ids.length
+    await nextTick()
+  }
+  return mounted
+}
+
+function waitForScrollRestoreSettled(
+  sessionId: string,
+  token: number,
+  timeoutMs = 600,
+): Promise<void> {
+  if (!pendingScrollRestore || pendingScrollRestore.key !== sessionId) {
+    return Promise.resolve()
+  }
+  return new Promise((resolve) => {
+    const startedAt = Date.now()
+    const check = () => {
+      if (!isCurrentSessionView(sessionId, token)) {
+        resolve()
+        return
+      }
+      if (!pendingScrollRestore || pendingScrollRestore.key !== sessionId) {
+        resolve()
+        return
+      }
+      if (Date.now() - startedAt >= timeoutMs) {
+        // 有界放弃：不能再把旧恢复留到揭盖后重试，否则用户仍会看到位置跳动。
+        pendingScrollRestore = null
+        if (scrollRestoreRetryTimer !== null) {
+          clearTimeout(scrollRestoreRetryTimer)
+          scrollRestoreRetryTimer = null
+        }
+        traceSessionOpen(sessionId, 'scroll:restore-timeout')
+        resolve()
+        return
+      }
+      setTimeout(check, 16)
+    }
+    check()
+  })
+}
+
+async function runSessionPresentation(
+  sessionId: string,
+  token: number,
+  revision: number,
+  sameSessionRefresh: boolean,
+) {
+  const isCurrent = () =>
+    isCurrentSessionView(sessionId, token) && revision === presentationRevision
+  const skeletonActive = showSkeleton.value
+  resetLazyMountForOpen({ preserveExisting: sameSessionRefresh })
+  const mountSpan = perfStart('session.listMount')
+  await nextTick()
+  if (!isCurrent()) return
+  traceSessionOpen(sessionId, 'panel:list-patched', {
+    turns: visibleTurns.value.length,
     mounted: mountedTurnIds.value.size,
   })
-  // 挂载耗时以 nextTick（patch 完成）为准，后台标签页 rAF 暂停也不会丢账；
-  // 首次绘制单独记 session.listPainted（double rAF，250ms 兜底）。
-  const mountSpan = perfStart('session.listMount')
+  await settleVisibleMountsForPresentation(sessionId, token)
+  if (!isCurrent()) return
+  mountSpan?.end({ turns: visibleTurns.value.length, mounted: mountedTurnIds.value.size })
+  await applyScrollRestoreForSession(sessionId, token, { preserveMounted: sameSessionRefresh })
+  if (!isCurrent()) return
+  await waitForScrollRestoreSettled(sessionId, token, 600)
+  if (!isCurrent()) return
+  // 恢复后视口可能换到锚点位置；仍在骨架下补挂该位置附近的回合。
+  await settleVisibleMountsForPresentation(sessionId, token, 2)
+  if (!isCurrent()) return
+  if (skeletonActive) {
+    await waitSkeletonMinDisplay()
+    if (!isCurrent()) return
+  }
+  await settleVisibleMountsForPresentation(sessionId, token, 1)
+  if (!isCurrent()) return
+  const leftover = flushMountQueueNow()
+  if (leftover.length) {
+    commitMount(leftover)
+    await nextTick()
+    if (!isCurrent()) return
+  }
+  await nextTick()
+  if (!isCurrent()) return
+  // 同一次提交里去掉占位、展示已完成折叠/挂载/恢复的内容；静默呈现不触碰骨架。
   const paintedSpan = perfStart('session.listPainted')
-  nextTick(() => {
-    traceSessionOpen(sessionId, 'panel:list-patched', {
-      turns: activeTurns.value.length,
-      visibleTurns: visibleTurns.value.length,
-      mounted: mountedTurnIds.value.size,
-    })
-    mountSpan?.end({ turns: visibleTurns.value.length, mounted: mountedTurnIds.value.size })
-    // 几何兜底：Observer 被后台节流/HMR 未生效时，至少把视口附近的占位补挂上
-    mountVisiblePlaceholders()
-    // 会话滚动恢复未完成时先不建锚点，等 restore settle 后再记
-    if (!pendingScrollRestore) rememberContentAnchor()
-    setTimeout(() => {
-      mountVisiblePlaceholders()
-      if (!pendingScrollRestore) rememberContentAnchor()
-    }, 300)
-    let painted = false
-    const finishPaint = () => {
-      if (painted) return
-      painted = true
-      traceSessionOpen(sessionId, 'panel:list-painted')
-      paintedSpan?.end({ turns: visibleTurns.value.length })
-      endSessionOpenTrace(sessionId)
-    }
-    requestAnimationFrame(() => requestAnimationFrame(finishPaint))
-    setTimeout(finishPaint, 250)
-  })
-})
+  if (skeletonActive) showSkeleton.value = false
+  displayedSessionId = sessionId
+  markSessionRevealed(sessionId)
+  if (!pendingScrollRestore) rememberContentAnchor()
+  let painted = false
+  const finishPaint = () => {
+    if (painted) return
+    painted = true
+    paintedSpan?.end({ turns: visibleTurns.value.length })
+    if (!isCurrentSessionView(sessionId, token) || revision !== presentationRevision) return
+    traceSessionOpen(sessionId, 'panel:list-painted')
+    endSessionOpenTrace(sessionId)
+  }
+  requestAnimationFrame(() => requestAnimationFrame(finishPaint))
+  setTimeout(finishPaint, 250)
+}
 
 async function handleSessionChange(newSessionId: string | null, oldSessionId: string | null) {
   if (newSessionId === oldSessionId) return;
-  // 订阅切换先于加载：快照读页期间的 live 帧也要能送达本 pane
+  const token = ++sessionChangeToken;
+  resetSyncState()
+  presentationRevision += 1
+  cancelHistoryLoad();
+  cancelSkeletonWait();
+  activePresentation = null;
+  clearMountQueue();
+  if (anchorRefreshTimer !== null) clearTimeout(anchorRefreshTimer);
+  if (visibleCheckTimer !== null) clearTimeout(visibleCheckTimer);
+  if (turnWindowIdleTimer !== null) clearTimeout(turnWindowIdleTimer);
+  anchorRefreshTimer = visibleCheckTimer = turnWindowIdleTimer = null;
+  if (scrollRestoreRetryTimer !== null) clearTimeout(scrollRestoreRetryTimer);
+  scrollRestoreRetryTimer = null;
+  pendingResyncToken = null;
+  pendingResyncMeta = null;
+  displayedSessionId = null;
+  pendingScrollRestore = null;
+  applyingScrollRestore = false;
+  contentAnchor = null;
+  isLoadingMore.value = false;
+  scrollContainerRef.value?.clearUserScrollIntent?.();
+  // 先使旧加载失效再释放订阅，迟到结果就不能把 unwatch 后的 loaded 重新置 true。
   syncWatchedSession(newSessionId);
-
   resetTitleFlag();
-  // 接收唯一链路是 useSessionEvents 的 streamEventHub.subscribeAll（常驻、按 sessionId 路由），
-  // 本组件不直接消费全局流事件——多实例（中央 + 侧边栏子代理）并存时互不干扰。
-  if (newSessionId === null) {
-    currentSessionId.value = null;
+  currentSessionId.value = newSessionId;
+  if (!newSessionId) {
+    showSkeleton.value = false;
+    isLoading.value = false;
     return;
   }
-  const token = ++sessionChangeToken;
+  const context = beginHistoryLoad(newSessionId, 'open');
+  const state = sessionStore.getSessionState(newSessionId);
+  hasMoreMessages.value = state.turnsHasMore ?? true;
   isLoading.value = true;
-  startSkeletonDelay();
+  resetLazyMountForOpen();
+  // 不论有无缓存都立即回到固定占位：切换先遮住，等补拉事务完成或超时再展示。
+  startSkeletonDisplay();
+  context.diagnostics = { ...context.diagnostics, skeleton: 'initial' };
   traceSessionOpen(newSessionId, 'panel:start');
+  const syncToken = state.loaded !== true ? beginSyncState() : null;
   try {
-    currentSessionId.value = newSessionId;
-    // 打开会话:直接拉历史快照(事件页 endSeq 作为已应用水位)。
-    // StreamEventHub 常驻收事件,无需 startBuffering——消费方按 (baseSeq, chunkSeq) 去重。
-    await loadSession(newSessionId);
-    if (token !== sessionChangeToken) return;
+    const loading = loadSession(newSessionId, { context });
+    if (syncToken !== null) {
+      const timedOut = await waitForSyncOrTimeout(loading);
+      if (timedOut && isCurrentSessionView(newSessionId, token)) {
+        // 上限内没完成：先展示现有缓存/空态，但同步状态保持到 loading 收尾。
+        syncTimedOut.value = true;
+        await presentSessionMessages(newSessionId, token, { force: true });
+        if (!isCurrentSessionView(newSessionId, token)) return;
+      }
+    }
+    const loaded = await loading;
+    if (!context.isCurrent() || !loaded) return;
     traceSessionOpen(newSessionId, 'panel:load-done');
-
-    // 队列补拉：后端队列在会话打开时可能与本地投影不同步（后台消费/刷新），
-    // 以服务端快照为准；不再由前端触发发送。
     void refreshQueue(newSessionId);
-
     nextTick(() => {
-      if (token !== sessionChangeToken) return;
-      if (!currentSession.value)
-        return;
+      if (!isCurrentSessionView(newSessionId, token) || !currentSession.value) return;
       if (inputMessage.value?.isWaiting) {
         sessionStore.patchSessionSettings(currentSession.value.id, {
           referencedKbs: inputMessage.value.knowledgeBaseIds,
@@ -2484,14 +3130,36 @@ async function handleSessionChange(newSessionId: string | null, oldSessionId: st
       }
     });
   } catch (error) {
-    if (token !== sessionChangeToken) return;
+    if (!context.isCurrent()) return;
     console.error('加载会话失败:', error);
     notify.error('加载会话失败', getErrorMessage(error));
   } finally {
-    if (token !== sessionChangeToken) return;
-    isLoading.value = false;
-    traceSessionOpen(newSessionId, 'panel:loading-false');
-    stopSkeletonDisplay();
+    finishHistoryLoad(context);
+    if (syncToken !== null) endSyncState(syncToken);
+    if (isCurrentSessionView(newSessionId, token)) {
+      isLoading.value = false;
+      traceSessionOpen(newSessionId, 'panel:loading-false');
+      // 冷打开被重同步接管时，由重同步负责收口；其余情况在这里等待/收口首次呈现。
+      if (pendingResyncToken !== token) {
+        await presentSessionMessages(newSessionId, token);
+        if (isCurrentSessionView(newSessionId, token) && context.diagnostics?.mode) {
+          logCatchupSummary(
+            newSessionId,
+            context,
+            context.diagnostics.mode === 'noop' ? 'noop' : 'applied',
+          );
+        }
+      }
+      if (isCurrentSessionView(newSessionId, token) && pendingResyncToken === token) {
+        const pendingMeta = pendingResyncMeta
+        pendingResyncToken = null;
+        pendingResyncMeta = null;
+        // open 已成功 → pending 只是自动校验，不再重开一轮快照；仍 dirty 才补跑。
+        if (isSessionHistoryStale(newSessionId) || state.loaded !== true) {
+          void resyncSessionHistory(newSessionId, pendingMeta ?? undefined);
+        }
+      }
+    }
   }
 }
 
@@ -2516,6 +3184,7 @@ function abortResponse() {
 }
 
 async function deleteTurnMessage(turn: Turn) {
+  if (syncInProgress.value) return;
   try {
     if (
       await confirm(
@@ -2546,6 +3215,7 @@ async function deleteTurnMessage(turn: Turn) {
 const branchingTurnId = ref<string | null>(null);
 
 async function branchFromTurn(turn: Turn) {
+  if (syncInProgress.value) return;
   if (props.disableBranch) return;
   if (!currentSessionId.value || !turn?.id) return;
   const confirmed = await confirm(
@@ -2898,7 +3568,7 @@ async function sendChatMessage(options: {
 async function handleSendMessage(payload?: InputMessageState) {
   // 只读模式（子代理会话）防御性拦截：发送按钮已禁用、Enter 已拦，
   // 此处兜住队列回填/isWaiting 自动发送等旁路。
-  if (props.readonly) return;
+  if (props.readonly || syncInProgress.value) return;
   const data = payload;
   if (!data || (!data.content?.trim() && !data.files.length)) return;
 
@@ -3146,6 +3816,7 @@ async function handleSendNow(id: string) {
  * enterEditMode 直接用 turn.id 作为被编辑回合外壳 id。
  */
 function generateResponse(turn: Turn) {
+  if (syncInProgress.value) return;
   const user = (turn?.messages || []).find(
     (m) => m.role === "user" && !isHiddenBlock(m),
   );
@@ -3160,6 +3831,7 @@ function generateResponse(turn: Turn) {
  * replaceTurnId = turn.id 触发后端 turn/delete 旧轮次 + 新建回合。
  */
 function regenerateResponse(turn: Turn) {
+  if (syncInProgress.value) return;
   const session = currentSession.value;
   if (session && !session.modelId && !session.agent?.modelId) {
     toast.warning(t('chat.panel.modelRequired'));
@@ -3221,7 +3893,7 @@ function regenerateResponse(turn: Turn) {
  * 先让缓存门禁失效，再走带内快照整页重载；live 事件照常由常驻链路接管。
  */
 async function reloadHistory(sessionId = currentSessionId.value) {
-  if (!sessionId) return
+  if (!sessionId || !isCurrentSessionView(sessionId, sessionChangeToken)) return
   invalidateSessionHistory(sessionStore, sessionId)
   await loadMessages(sessionId, { isInitial: true, skipIncremental: true })
 }
@@ -3329,6 +4001,48 @@ async function scrollToMessage(messageId: string) {
   transform: translateZ(0);
   contain: layout style paint;
   transition: opacity 0.3s ease;
+}
+
+/* 切换占位固定盖在消息区上方；底层内容先挂载并写回 scrollTop，但滑块在揭开前不可见。 */
+.chat-scroll-container--switching {
+  scrollbar-color: transparent transparent;
+}
+.chat-scroll-container--switching::-webkit-scrollbar-thumb,
+.chat-scroll-container--switching.is-scrolling::-webkit-scrollbar-thumb,
+.chat-scroll-container--switching.is-hovering::-webkit-scrollbar-thumb {
+  background-color: transparent !important;
+  transition: none;
+}
+.session-switch-skeleton {
+  pointer-events: auto;
+  user-select: none;
+}
+.session-switch-skeleton__status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 18px;
+  color: var(--gd-color-text-subtle);
+  font-size: 12px;
+}
+.chat-sync-indicator {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--gd-color-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--gd-color-surface) 88%, transparent);
+  backdrop-filter: blur(10px);
+  color: var(--gd-color-text-subtle);
+  font-size: 12px;
+  pointer-events: none;
+  transform: translateX(-50%);
 }
 
 /* 懒挂载占位：只占高度，不创建组件树；进入视口附近后替换为 TurnItem。

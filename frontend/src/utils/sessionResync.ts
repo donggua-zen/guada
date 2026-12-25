@@ -7,9 +7,25 @@
  * 未挂载时 loaded=false 也会让下次打开绕过缓存门禁。
  */
 export const SESSION_RESYNC_EVENT = "guada:session-resync";
+/** ChatPanel 一轮重同步收尾后广播，供回前台探针延后校准（避免与增量批次互相打断）。 */
+export const SESSION_RESYNC_SETTLED_EVENT = "guada:session-resync-settled";
 
-export interface SessionResyncDetail {
+export interface SessionResyncMeta {
+  /** 触发来源说明（如 visible / reconnect / watchdog / replayed-terminal）。 */
+  reason?: string;
+  source?: string;
+  /** 触发时刻（performance.now），用于统计“切换到显示”总耗时。 */
+  startedAt?: number;
+  hiddenMs?: number;
+}
+
+export interface SessionResyncDetail extends SessionResyncMeta {
   sessionId: string;
+}
+
+export interface SessionResyncSettledDetail {
+  sessionId: string;
+  outcome: "applied" | "failed" | "cancelled" | "noop";
 }
 
 /** 历史已失效、等待/正在重拉的会话（ChatPage/useSessionEvents 写入，ChatPanel 加载成功后清除） */
@@ -20,11 +36,26 @@ interface StaleHistoryStore {
   getSessionState(sessionId: string): { loaded?: boolean };
 }
 
-export function emitSessionResync(sessionId: string): void {
+export function emitSessionResync(
+  sessionId: string,
+  meta: SessionResyncMeta = {},
+): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(
     new CustomEvent<SessionResyncDetail>(SESSION_RESYNC_EVENT, {
-      detail: { sessionId },
+      detail: { sessionId, ...meta },
+    }),
+  );
+}
+
+export function emitSessionResyncSettled(
+  sessionId: string,
+  outcome: SessionResyncSettledDetail["outcome"],
+): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent<SessionResyncSettledDetail>(SESSION_RESYNC_SETTLED_EVENT, {
+      detail: { sessionId, outcome },
     }),
   );
 }
@@ -44,9 +75,10 @@ export function invalidateSessionHistory(
 export function markSessionHistoryStale(
   store: StaleHistoryStore,
   sessionId: string,
+  meta?: SessionResyncMeta,
 ): void {
   invalidateSessionHistory(store, sessionId);
-  emitSessionResync(sessionId);
+  emitSessionResync(sessionId, meta);
 }
 
 export function isSessionHistoryStale(sessionId: string): boolean {

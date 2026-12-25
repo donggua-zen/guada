@@ -5,7 +5,7 @@
  * 尺寸契约（与预览页验证过的规则一致）：
  * - 单图：按图片原始尺寸显示（`--md-image-width` 由 load 事件写入），最多占正文一半宽；
  * - 长图：按最大显示高度反推宽度，容器随比例收窄，不撑满一屏；
- * - 小图（≤240×160）：保持原尺寸、隐藏说明文字，避免 96px 卡片把文案挤成三行；
+ * - 小图（≤240×160）：保持原尺寸，避免 96px 卡片被放大；
  * - 连续多图：窄屏单列 / 宽屏两列，缩略图统一高度并裁切。
  */
 
@@ -119,30 +119,6 @@
   color: var(--gd-color-primary);
 }
 
-.markdown-image-card__caption {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  border-top: 1px solid var(--gd-color-border);
-  font: 12px/18px var(--gd-font-sans);
-  color: var(--gd-color-text-gray);
-}
-
-.markdown-image-card__caption > span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.markdown-image-card__file {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--gd-color-text-gray);
-  opacity: 0.8;
-}
-
 .markdown-image-card__expand {
   display: none;
   position: absolute;
@@ -238,11 +214,7 @@
   display: none;
 }
 
-.markdown-image-card[data-md-image-state='blocked'] .markdown-image-card__caption {
-  border-top-style: dashed;
-}
-
-/* ── 小图：原尺寸、窄卡片、无说明条 ── */
+/* ── 小图：原尺寸、窄卡片 ── */
 .markdown-image-card[data-md-image-small='true'] {
   margin: 8px 0 12px;
   border-radius: 8px;
@@ -250,10 +222,6 @@
 
 .markdown-image-card[data-md-image-small='true'] .markdown-image-card__body {
   min-height: 0;
-}
-
-.markdown-image-card[data-md-image-small='true'] .markdown-image-card__caption {
-  display: none;
 }
 
 .markdown-image-card[data-md-image-small='true'] .markdown-image-card__expand {
@@ -321,10 +289,6 @@
   width: 100%;
   height: 100%;
   object-fit: contain;
-}
-
-.md-image-gallery .markdown-image-card__caption {
-  display: none;
 }
 
 .md-image-gallery .markdown-image-card[data-md-image-small='true'] {

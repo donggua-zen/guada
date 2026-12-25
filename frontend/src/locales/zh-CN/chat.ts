@@ -132,6 +132,7 @@ export default {
   // ── 面板 ──
   panel: {
     loadingHistory: '加载历史消息...',
+    syncingData: '正在同步数据…',
     noMoreMessages: '没有更多消息了',
     editingMessage: '正在编辑消息',
     memoryManagement: '记忆管理',

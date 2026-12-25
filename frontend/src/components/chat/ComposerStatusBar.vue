@@ -192,12 +192,12 @@
                 </div>
               </div>
 
-              <!-- 子代理：专属头像（与胶囊子代理段同款，只静态展示身份，不挂运行动画）
-                   + 名称 + 已运行时长 + 停止 -->
+              <!-- 子代理：专属头像（与胶囊子代理段同款，running 时挂眨眼/左顾右盼动画，
+                   stopping 后眼睛停下）+ 名称 + 已运行时长 + 停止 -->
               <div v-for="s in subagentJobs" :key="s.id" v-tooltip:bottom="tip(s.label)" class="csb-task"
                 :class="{ 'csb-task--clickable': !!openSubAgent }" @click="handleOpenSubAgent(s)">
                 <span class="csb-task-badge csb-task-badge--subagent">
-                  <SubAgentFace />
+                  <SubAgentFace :running="s.status === 'running'" />
                 </span>
                 <div class="csb-task-body">
                   <span class="csb-task-title">{{ s.label }}</span>
@@ -812,8 +812,7 @@ function handleActivateBrowser(windowId: string): void {
   color: var(--gd-color-text-subtle);
 }
 /* 子代理身份块：头像的身份色变量由对话流侧 .subagent-block 下发，面板不在那个子树里，
-   这里补一份与胶囊子代理段相同的取值（跟随主题主色）。
-   面板里的头像只静态表达身份（不传 running → 不眨眼/不左右看），不跟胶囊抢运行态。 */
+   这里补一份与胶囊子代理段相同的取值（跟随主题主色）。 */
 .csb-task-badge--subagent {
   --sa-identity-face: var(--gd-color-primary);
 }

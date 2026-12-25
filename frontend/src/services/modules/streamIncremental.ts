@@ -33,7 +33,12 @@
  *   `resetAppliedSeq` 显式复位。
  */
 import { applyEventsIncremental } from "./streamProjector";
-import type { ProjectorChunk, ProjectorSessionStore } from "./streamProjector";
+import type {
+  ProjectionStats,
+  ProjectorChunk,
+  ProjectorSessionStore,
+} from "./streamProjector";
+import type { SessionProjectionPatch } from "@/types/session";
 import type { Turn } from "@/types/message";
 
 /** 后端增量批（GET /sessions/:id/events/tail 响应） */
@@ -50,11 +55,15 @@ export interface CatchUpStore extends ProjectorSessionStore {
 }
 
 export interface CatchUpResult {
-  status: "applied" | "needs-full-reload";
+  status: "applied" | "needs-full-reload" | "cancelled";
   /** status === "applied" 时本批应用的事件（供调用方刷上下文统计等） */
   events?: ProjectorChunk[];
   /** 回退原因（日志/诊断用） */
   reason?: string;
+  /** 已拿到 batch 时的事件数（含回退分支；未拿到 batch 时缺省） */
+  fetchedEvents?: number;
+  /** 批处理统计：applied 分支为投影结果；回退分支尽量带 turnsBefore 供上层日志 */
+  stats?: ProjectionStats;
 }
 
 /** 单批上限：与后端 MAX_TAIL_EVENTS_DEFAULT 对齐 */
@@ -96,6 +105,16 @@ function hasEventSeqs(events: ProjectorChunk[]): boolean {
   return events.every((e) => isFiniteNumber((e as { seq?: unknown }).seq));
 }
 
+/** 空批已追平时只写 loaded（无投影可提交）；真实 store 走单次 commit，测试替身直写字段 */
+function markSessionLoaded(store: CatchUpStore, sessionId: string): void {
+  const patch: SessionProjectionPatch = { loaded: true };
+  if (typeof store.commitSessionProjection === "function") {
+    store.commitSessionProjection(sessionId, patch);
+    return;
+  }
+  store.getSessionState(sessionId).loaded = true;
+}
+
 /**
  * 尝试增量补拉。
  *
@@ -108,24 +127,60 @@ export async function catchUpIncrementally(args: {
   limit?: number;
   /** 连接补发是否覆盖本地游标（hub 缺口标记）；缺省视为无缺口 */
   hasStreamGap?: (sessionId: string) => boolean;
+  /** 请求所属加载作用域是否仍有效；缺省视为有效，过期时不应用或回退 */
+  isCurrent?: () => boolean;
+  /** 真正应用非空批前同步调用（commit 之前；供调用方盖占位）；取消/空批/回退不调用 */
+  beforeApply?: () => void;
+  /** true 时 loaded:true 与投影同一次 commit（空批已追平则单独提交 loaded） */
+  markLoaded?: boolean;
 }): Promise<CatchUpResult> {
-  const { store, sessionId, fetchTail, hasStreamGap } = args;
+  const {
+    store,
+    sessionId,
+    fetchTail,
+    hasStreamGap,
+    isCurrent = () => true,
+    beforeApply,
+    markLoaded,
+  } = args;
   const limit = args.limit ?? INCREMENTAL_TAIL_LIMIT;
+
+  /** 已拿到 batch 时的事件数（events 不是数组时无法计数 → undefined） */
+  const fetchedOf = (b: EventsTailBatch | undefined): number | undefined =>
+    b && Array.isArray(b.events) ? b.events.length : undefined;
+  /** 回退整页重拉：尽量带上 fetchedEvents / turnsBefore 供上层日志诊断 */
+  const fullReload = (reason: string, fetched?: number): CatchUpResult => {
+    const before = store.getTurns(sessionId)?.length ?? 0;
+    return {
+      status: "needs-full-reload",
+      reason,
+      ...(fetched !== undefined ? { fetchedEvents: fetched } : {}),
+      stats: {
+        events: fetched ?? 0,
+        applied: 0,
+        iterations: 0,
+        turnsBefore: before,
+        turnsAfter: before,
+      },
+    };
+  };
+
+  if (!isCurrent()) return { status: "cancelled" };
 
   // 补发起点越过了本地游标 → 水位不可信，只能整页重拉
   if (hasStreamGap?.(sessionId)) {
-    return { status: "needs-full-reload", reason: "stream-gap" };
+    return fullReload("stream-gap");
   }
 
   const appliedSeq = store.getAppliedSeq(sessionId);
   if (appliedSeq === undefined) {
-    return { status: "needs-full-reload", reason: "no-watermark" };
+    return fullReload("no-watermark");
   }
 
   const turns = store.getTurns(sessionId) ?? [];
   const open = openTurns(turns);
   if (open.length > 1) {
-    return { status: "needs-full-reload", reason: "multiple-open-turns" };
+    return fullReload("multiple-open-turns");
   }
   // 拉取前快照未闭合回合集合：拉取期间 live 帧可能把当前回合收尾并开启新回合，
   // 批次归因（"唯一未闭合回合"）随即过期（见下方守卫）。
@@ -134,25 +189,30 @@ export async function catchUpIncrementally(args: {
   // 取批 + 结构校验。空批但日志尾超前时重试一次（并发追加/索引读不完整）。
   let batch: EventsTailBatch | undefined;
   for (let attempt = 0; attempt < TAIL_FETCH_ATTEMPTS; attempt += 1) {
+    // 首次请求与空批重试都必须仍属于当前加载作用域。
+    if (!isCurrent()) return { status: "cancelled" };
     try {
       batch = await fetchTail({ afterSeq: appliedSeq, limit });
     } catch {
-      return { status: "needs-full-reload", reason: "fetch-failed" };
+      // 切换会话会中止在途请求；取消不是需要全量回退的网络失败。
+      if (!isCurrent()) return { status: "cancelled" };
+      return fullReload("fetch-failed");
     }
+    if (!isCurrent()) return { status: "cancelled" };
 
     // 拉取期间 connected 帧才把缺口标记立起来（onopen 先于补发首帧到达）→ 再查一次
     if (hasStreamGap?.(sessionId)) {
-      return { status: "needs-full-reload", reason: "stream-gap" };
+      return fullReload("stream-gap", fetchedOf(batch));
     }
 
     if (!Array.isArray(batch?.events)) {
-      return { status: "needs-full-reload", reason: "bad-response" };
+      return fullReload("bad-response");
     }
     if (!isFiniteNumber(batch.endSeq) || !isFiniteNumber(batch.tailSeq)) {
-      return { status: "needs-full-reload", reason: "bad-response" };
+      return fullReload("bad-response", batch.events.length);
     }
     if (!hasEventSeqs(batch.events)) {
-      return { status: "needs-full-reload", reason: "bad-response" };
+      return fullReload("bad-response", batch.events.length);
     }
 
     // 日志回绕/换代：日志尾退到本地水位之前（截断修复后 seq 复用、清空后重建），
@@ -161,23 +221,38 @@ export async function catchUpIncrementally(args: {
       batch.tailSeq < appliedSeq ||
       (batch.events.length > 0 && batch.endSeq > batch.tailSeq)
     ) {
-      return { status: "needs-full-reload", reason: "log-rewound" };
+      return fullReload("log-rewound", batch.events.length);
     }
 
     if (batch.hasMoreAfter) {
       // 缺口超过单批：整页重拉更可预测（也避免多轮追补期间的并发写入交错）
-      return { status: "needs-full-reload", reason: "gap-too-large" };
+      return fullReload("gap-too-large", batch.events.length);
     }
 
     if (batch.events.length > 0) break;
 
     // 空批：tailSeq === appliedSeq 才是真追平。tail 超前说明本次没读到缺口，
     // 先重试；仍空则说明读路径覆盖不到（如陈旧索引静默截断）→ 整页重拉。
-    if (batch.tailSeq === appliedSeq) return { status: "applied", events: [] };
+    if (batch.tailSeq === appliedSeq) {
+      if (markLoaded) markSessionLoaded(store, sessionId);
+      const before = store.getTurns(sessionId)?.length ?? 0;
+      return {
+        status: "applied",
+        events: [],
+        fetchedEvents: 0,
+        stats: {
+          events: 0,
+          applied: 0,
+          iterations: 0,
+          turnsBefore: before,
+          turnsAfter: before,
+        },
+      };
+    }
   }
 
   if (!batch || batch.events.length === 0) {
-    return { status: "needs-full-reload", reason: "read-gap" };
+    return fullReload("read-gap", batch ? batch.events.length : undefined);
   }
 
   // 拉取期间回合集合变化（live turn_end/turn_start 先于 HTTP 返回）：批次的归因前提
@@ -185,20 +260,20 @@ export async function catchUpIncrementally(args: {
   // eventLog，下一次 load-more re-fold 会按错误顺序折叠。只能整页重拉。
   const openAfterFetch = openTurns(store.getTurns(sessionId) ?? []);
   if (openAfterFetch.map((t) => t.id).join("\u0000") !== openTurnIdsBeforeFetch) {
-    return { status: "needs-full-reload", reason: "turn-changed-during-fetch" };
+    return fullReload("turn-changed-during-fetch", batch.events.length);
   }
 
   const firstSeq = (batch.events[0] as { seq: number }).seq;
   // 接缝：批首必须紧接本地水位，否则中间有本地从未应用的事件
   if (firstSeq !== appliedSeq + 1) {
-    return { status: "needs-full-reload", reason: "seq-gap" };
+    return fullReload("seq-gap", batch.events.length);
   }
   // 批内连续：持久层 seq 按日志位置连续（缺口在冷加载时即抛损坏），跳号说明读残缺
   for (let i = 1; i < batch.events.length; i += 1) {
     const prev = (batch.events[i - 1] as { seq: number }).seq;
     const curr = (batch.events[i] as { seq: number }).seq;
     if (curr !== prev + 1) {
-      return { status: "needs-full-reload", reason: "seq-gap-in-batch" };
+      return fullReload("seq-gap-in-batch", batch.events.length);
     }
   }
 
@@ -210,7 +285,7 @@ export async function catchUpIncrementally(args: {
   let startTurnId: string | undefined;
   if (!firstSetsCursor) {
     if (open.length !== 1) {
-      return { status: "needs-full-reload", reason: "cant-seed-turn-cursor" };
+      return fullReload("cant-seed-turn-cursor", batch.events.length);
     }
     const openTurnId = open[0].id;
     // 播种的前提是批首事件确实属于这个未闭合回合。领域消息事件不带 turnId，
@@ -224,23 +299,33 @@ export async function catchUpIncrementally(args: {
       (firstBoundary.type === "turn/finish" &&
         eventTurnId(firstBoundary) === openTurnId);
     if (!startsInOpenTurn) {
-      return {
-        status: "needs-full-reload",
-        reason: "batch-starts-before-open-turn",
-      };
+      return fullReload("batch-starts-before-open-turn", batch.events.length);
     }
     startTurnId = openTurnId;
   }
 
-  try {
-    applyEventsIncremental(store, sessionId, batch.events, { startTurnId });
-  } catch {
-    return { status: "needs-full-reload", reason: "apply-failed" };
-  }
+  if (!isCurrent()) return { status: "cancelled" };
 
-  store.setAppliedSeq(
-    sessionId,
-    batch.endSeq >= batch.tailSeq ? batch.tailSeq : batch.endSeq,
-  );
-  return { status: "applied", events: batch.events };
+  // 水位目标（endSeq/tailSeq 的 min 规则）与投影一起进同一次 commit，不再单独 setAppliedSeq
+  const targetAppliedSeq =
+    batch.endSeq >= batch.tailSeq ? batch.tailSeq : batch.endSeq;
+  const patch: SessionProjectionPatch | undefined = markLoaded
+    ? { loaded: true }
+    : undefined;
+  try {
+    beforeApply?.();
+    const stats = applyEventsIncremental(store, sessionId, batch.events, {
+      startTurnId,
+      appliedSeq: { mode: "max", value: targetAppliedSeq },
+      ...(patch ? { patch } : {}),
+    });
+    return {
+      status: "applied",
+      events: batch.events,
+      fetchedEvents: batch.events.length,
+      stats,
+    };
+  } catch {
+    return fullReload("apply-failed", batch.events.length);
+  }
 }

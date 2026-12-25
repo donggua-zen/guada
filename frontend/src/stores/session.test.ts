@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
+import { watch, toRaw, isReactive } from "vue";
 import { useSessionStore, UNGROUPED_ID } from "./session";
 import { resolveProjectBucketId } from "@/utils/projectGroupBucket";
 import type { UserQueueSnapshot } from "@/types/session";
@@ -1065,5 +1066,163 @@ describe("sessionStore 侧栏快照剪除", () => {
     expect(store.sessionsMap.get("a")?.pinned).toBe(true);
     expect(store.sessionsMap.get("b")?.pinned).toBe(false);
     expect(store.sessionsMap.get("c")?.pinned).toBe(false);
+  });
+});
+
+describe("sessionStore commitSessionProjection 单次提交", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it("plain 草稿一次提交：turns/eventLog 各只触发一次 watch，读回为响应式且 raw 身份不变", () => {
+    const store = useSessionStore();
+    store.getSessionState("s1");
+    const plainTurn = {
+      id: "t1",
+      kind: "turn",
+      metadata: {},
+      visible: true,
+      messages: [],
+    };
+    const plainLog = [{ type: "turn/start", seq: 1 }];
+    let turnsTriggers = 0;
+    let logTriggers = 0;
+    const stopTurns = watch(
+      () => store.getSessionState("s1").turns,
+      () => { turnsTriggers += 1; },
+      { flush: "sync", deep: true },
+    );
+    const stopLog = watch(
+      () => store.getSessionState("s1").eventLog,
+      () => { logTriggers += 1; },
+      { flush: "sync", deep: true },
+    );
+
+    store.commitSessionProjection("s1", {
+      turns: [plainTurn as any],
+      eventLog: plainLog as any,
+    });
+    stopTurns();
+    stopLog();
+
+    expect(turnsTriggers).toBe(1);
+    expect(logTriggers).toBe(1);
+    const readTurns = store.getTurns("s1");
+    expect(isReactive(readTurns)).toBe(true);
+    expect(isReactive(store.getSessionState("s1").turns[0])).toBe(true);
+    // 提交的是普通草稿对象：读回是响应式代理，raw 身份仍是原草稿
+    expect(toRaw(store.getSessionState("s1").turns[0])).toBe(plainTurn);
+    expect(toRaw(readTurns[0])).toBe(plainTurn);
+    expect(store.getSessionState("s1").eventLog).toHaveLength(1);
+  });
+
+  it("appliedSeq 的 max / reset 语义与 setAppliedSeq / resetAppliedSeq 一致", () => {
+    const store = useSessionStore();
+    store.setAppliedSeq("s1", 10);
+
+    store.commitSessionProjection("s1", { appliedSeq: { mode: "max", value: 7 } });
+    expect(store.getAppliedSeq("s1")).toBe(10); // max：不回退
+    store.commitSessionProjection("s1", { appliedSeq: { mode: "max", value: 12 } });
+    expect(store.getAppliedSeq("s1")).toBe(12);
+    store.commitSessionProjection("s1", { appliedSeq: { mode: "max", value: -1 } });
+    store.commitSessionProjection("s1", { appliedSeq: { mode: "max", value: Number.NaN } });
+    expect(store.getAppliedSeq("s1")).toBe(12); // 非法值忽略
+
+    store.commitSessionProjection("s1", { appliedSeq: { mode: "reset", value: 4 } });
+    expect(store.getAppliedSeq("s1")).toBe(4); // reset：可下调
+    store.commitSessionProjection("s1", { appliedSeq: { mode: "reset", value: 80 } });
+    expect(store.getAppliedSeq("s1")).toBe(80); // reset：可上调
+    store.commitSessionProjection("s1", { appliedSeq: { mode: "reset", value: -1 } });
+    expect(store.getAppliedSeq("s1")).toBeUndefined(); // 空日志页尾 → 清空水位
+    store.setAppliedSeq("s1", 8);
+    store.commitSessionProjection("s1", { appliedSeq: { mode: "reset" } });
+    expect(store.getAppliedSeq("s1")).toBeUndefined();
+  });
+
+  it("按 'in' 区分清空/未提供：缺省键保持原值，显式 undefined 才清空", () => {
+    const store = useSessionStore();
+    store.upsertSessionPendingAsk("s1", {
+      requestId: "r1",
+      kind: "ask",
+      questions: [],
+    });
+    store.upsertSubAgentLink("s1", "c1", { subSessionId: "sub-1" });
+    const pendingRef = store.getSessionState("s1").pendingAsks;
+    const linksRef = store.getSessionState("s1").subAgentLinks;
+
+    // 只提交 turns：未提供的 pendingAsks / subAgentLinks 不动（同一引用）
+    store.commitSessionProjection("s1", { turns: [] });
+    expect(store.getSessionState("s1").pendingAsks).toBe(pendingRef);
+    expect(store.getSessionState("s1").subAgentLinks).toBe(linksRef);
+
+    // 显式 undefined → 清空
+    store.commitSessionProjection("s1", {
+      pendingAsks: undefined,
+      subAgentLinks: undefined,
+    });
+    expect(store.getSessionState("s1").pendingAsks).toBeUndefined();
+    expect(store.getSessionState("s1").subAgentLinks).toBeUndefined();
+  });
+
+  it("planEnabled 同步 sessionsMap 的 Session.settings（事实源）", () => {
+    const store = useSessionStore();
+    store.setSession({
+      id: "s1",
+      title: "S",
+      settings: {},
+      createdAt: "",
+      updatedAt: "",
+    } as any);
+
+    store.commitSessionProjection("s1", { planEnabled: true });
+    expect(store.getSessionState("s1").planEnabled).toBe(true);
+    expect(store.getSession("s1")!.settings.planEnabled).toBe(true);
+
+    store.commitSessionProjection("s1", { planEnabled: false });
+    expect(store.getSessionState("s1").planEnabled).toBe(false);
+    expect(store.getSession("s1")!.settings.planEnabled).toBe(false);
+  });
+
+  it("loaded/turnsHasMore/pageCursor/isCompressing 一次写入；lastUpdated 仅显式提供时更新", () => {
+    const store = useSessionStore();
+    const state = store.getSessionState("s1");
+    const initialLastUpdated = state.lastUpdated;
+
+    store.commitSessionProjection("s1", { loaded: true });
+    expect(store.getSessionState("s1").loaded).toBe(true);
+    expect(store.getSessionState("s1").lastUpdated).toBe(initialLastUpdated);
+
+    store.commitSessionProjection("s1", {
+      turnsHasMore: false,
+      pageCursor: null,
+      isCompressing: true,
+      lastUpdated: 123456,
+    });
+    const after = store.getSessionState("s1");
+    expect(after.turnsHasMore).toBe(false);
+    expect(after.pageCursor).toBeNull();
+    expect(after.isCompressing).toBe(true);
+    expect(after.lastUpdated).toBe(123456);
+  });
+
+  it("turns 单次数组赋值：整数组替换而非逐次 splice（watch 只触发一次）", () => {
+    const store = useSessionStore();
+    store.getSessionState("s1");
+    let triggers = 0;
+    const stop = watch(
+      () => store.getSessionState("s1").turns,
+      () => { triggers += 1; },
+      { flush: "sync", deep: true },
+    );
+    const rawTurns = [
+      { id: "t1", kind: "turn", metadata: {}, visible: true, messages: [] },
+      { id: "t2", kind: "turn", metadata: {}, visible: true, messages: [] },
+    ];
+    store.commitSessionProjection("s1", { turns: rawTurns as any });
+    stop();
+
+    expect(triggers).toBe(1);
+    expect(store.getTurns("s1")).toHaveLength(2);
+    expect(toRaw(store.getTurns("s1"))).toBe(rawTurns);
   });
 });

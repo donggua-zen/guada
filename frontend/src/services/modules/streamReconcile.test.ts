@@ -11,7 +11,7 @@ import {
 /**
  * 流停止统一校准：
  * - 服务端确认已停止 → isStreaming/侧栏 working/streamStatus/回合瞬态/待答卡一次收敛
- * - 历史失效（loaded=false）并派发强制重拉；重复校准不重复派发
+ * - 历史失效（loaded=false）并派发强制重拉；重复显式校准仍重新派发，供上层合并/重试
  * - 详情快照的 running→stopped 转换（含 RTT 内开新回合的 epoch 守卫）
  */
 
@@ -71,7 +71,7 @@ describe("reconcileStoppedStream", () => {
     expect(resyncs).toEqual(["s1"]);
   });
 
-  it("closeReason 非 completed → 失败态；重复校准不重复派发重拉", () => {
+  it("closeReason 非 completed → 失败态；stale 已存在时显式再次校准仍会重新派发（供失败后重试）", () => {
     const store = useSessionStore();
     store.setSessionIsStreaming("s2", true);
     store.getSessionState("s2").loaded = true;
@@ -80,7 +80,20 @@ describe("reconcileStoppedStream", () => {
     reconcileStoppedStream(store, "s2", "error");
 
     expect(store.peekStreamStatus("s2")).toBe("error");
-    expect(resyncs).toEqual(["s2"]);
+    expect(resyncs).toEqual(["s2", "s2"]);
+  });
+
+  it("补拉已补齐时只收敛流状态、不重复标脏派发（invalidateHistory=false）", () => {
+    const store = useSessionStore();
+    store.setSessionIsStreaming("s4", true);
+    store.getSessionState("s4").loaded = true;
+
+    reconcileStoppedStream(store, "s4", null, { invalidateHistory: false });
+
+    expect(store.sessionIsStreaming("s4")).toBe(false);
+    expect(store.peekStreamStatus("s4")).toBe("completed");
+    expect(store.getSessionState("s4").loaded).toBe(true);
+    expect(resyncs).toEqual([]);
   });
 
   it("加载成功后清除标记，下一次校准可再次派发", () => {

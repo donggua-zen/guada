@@ -6,7 +6,7 @@
  * 服务端权威判定"已停止"时，必须一次性把瞬态收敛干净，并让历史失效触发强制重拉
  * （带内快照含事件页与在飞尾部 = 整页刷新等价）。
  */
-import { isSessionHistoryStale, markSessionHistoryStale } from "@/utils/sessionResync";
+import { markSessionHistoryStale } from "@/utils/sessionResync";
 import { resetTurnTransientState } from "./streamProjector";
 import type { StreamStatus } from "@/types/session";
 import type { Turn } from "@/types/message";
@@ -29,13 +29,15 @@ function resolveStoppedStatus(closeReason?: string | null): "completed" | "error
 /**
  * 服务端确认流已停止 → 收敛全部本地瞬态并失效历史（触发一次强制重拉）。
  *
- * 幂等：重复调用只会重复写同样的终态；历史重拉信号在"已待重拉"时不重复派发
- * （加载成功会清除标记，失败保留标记供下次触发点重试）。
+ * 每次都重新标脏并派发：这里的“失效”是让当前/下次触发点尝试补拉，不能因为
+ * stale 已存在就吞掉通知——上一次 resync 可能已经失败并保留了 stale，
+ * 需要靠后续 onConnected/可见性/watchdog 再次触发。并发请求由接收方合并。
  */
 export function reconcileStoppedStream(
   store: StreamReconcileStore,
   sessionId: string,
   closeReason?: string | null,
+  options: { invalidateHistory?: boolean; source?: string } = {},
 ): void {
   store.syncStreamingState(sessionId, false);
   store.setStreamStatus(sessionId, resolveStoppedStatus(closeReason));
@@ -43,8 +45,12 @@ export function reconcileStoppedStream(
     resetTurnTransientState(turn);
   }
   store.clearSessionPendingAsks(sessionId);
-  if (!isSessionHistoryStale(sessionId)) {
-    markSessionHistoryStale(store, sessionId);
+  // 已由刚完成的 resync 补齐历史时只需收敛流状态，不再立刻重复标脏触发下一轮。
+  if (options.invalidateHistory !== false) {
+    markSessionHistoryStale(store, sessionId, {
+      source: options.source ?? "reconcile",
+      reason: options.source,
+    });
   }
 }
 

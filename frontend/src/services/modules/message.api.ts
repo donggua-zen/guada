@@ -193,7 +193,7 @@ export interface MessageApi {
    */
   fetchSessionEvents(
     sessionId: string,
-    options?: { beforeSeq?: number; turns?: number },
+    options?: { beforeSeq?: number; turns?: number; signal?: AbortSignal },
   ): Promise<{
     events: DomainEvent[];
     endSeq: number;
@@ -206,7 +206,7 @@ export interface MessageApi {
    */
   fetchSessionEventsTail(
     sessionId: string,
-    options: { afterSeq: number; limit?: number },
+    options: { afterSeq: number; limit?: number; signal?: AbortSignal },
   ): Promise<{
     events: DomainEvent[];
     endSeq: number;
@@ -252,7 +252,7 @@ export const messageApi: MessageApi = {
   async fetchSessionEvents(
     this: ApiContext,
     sessionId: string,
-    options?: { beforeSeq?: number; turns?: number },
+    options?: { beforeSeq?: number; turns?: number; signal?: AbortSignal },
   ) {
     const params = new URLSearchParams();
     if (options?.beforeSeq !== undefined)
@@ -268,13 +268,13 @@ export const messageApi: MessageApi = {
       endSeq: number;
       nextBeforeSeq: number | null;
       hasMore: boolean;
-    }>(url);
+    }>(url, { signal: options?.signal });
   },
 
   async fetchSessionEventsTail(
     this: ApiContext,
     sessionId: string,
-    options: { afterSeq: number; limit?: number },
+    options: { afterSeq: number; limit?: number; signal?: AbortSignal },
   ) {
     const params = new URLSearchParams();
     params.append("afterSeq", options.afterSeq.toString());
@@ -284,7 +284,9 @@ export const messageApi: MessageApi = {
       endSeq: number;
       tailSeq: number;
       hasMoreAfter: boolean;
-    }>(`/sessions/${sessionId}/events/tail?${params.toString()}`);
+    }>(`/sessions/${sessionId}/events/tail?${params.toString()}`, {
+      signal: options.signal,
+    });
   },
 
   async importMessages(this: ApiContext, sessionId: string, messages: Array<Record<string, unknown>>) {

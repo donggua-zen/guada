@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const hoisted = vi.hoisted(() => ({ sockets: [] as any[] }));
 
 class MockWebSocket {
+  static CONNECTING = 0;
   static OPEN = 1;
   static CLOSED = 3;
   readyState = 0;
@@ -29,9 +30,13 @@ class MockWebSocket {
   }
 
   close() {
+    this.drop(1000);
+  }
+
+  drop(code = 1006) {
     this.closed = true;
     this.readyState = MockWebSocket.CLOSED;
-    this.onclose?.({ code: 1000 });
+    this.onclose?.({ code });
   }
 
   // 测试驱动
@@ -73,7 +78,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-import { SessionEventsService } from "./SessionEventsService";
+import {
+  SessionEventsConnectionError,
+  SessionEventsDisconnectedError,
+  SessionEventsService,
+  SNAPSHOT_TIMEOUT_MS,
+} from "./SessionEventsService";
+import { requestSessionSnapshotWithRetry } from "./sessionSnapshotRequest";
 
 function lastSocket() {
   return hoisted.sockets[hoisted.sockets.length - 1];
@@ -481,6 +492,290 @@ describe("SessionEventsService（WebSocket）快照等待器", () => {
     await expect(wait).rejects.toThrow("disconnected");
   });
 
+  it("unexpected close 立即拒绝这一代所有快照，不等 60s", async () => {
+    const service = readyService();
+    const first = service.requestOpen("s1", { requestId: "req-1" }).catch((error) => error);
+    const second = service.requestOpen("s2", { requestId: "req-2" }).catch((error) => error);
+
+    lastSocket().drop();
+
+    for (const error of await Promise.all([first, second])) {
+      expect(error).toBeInstanceOf(SessionEventsConnectionError);
+      expect(error).toMatchObject({
+        code: "SESSION_EVENTS_CONNECTION_INVALIDATED",
+        reason: "closed",
+      });
+    }
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    expect(hoisted.sockets).toHaveLength(1); // 尚未走到 2s 重连，更没有推进到快照超时
+    service.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["connect", "reconnect"] as const)("%s 换代立即拒绝旧请求，旧 socket 晚帧不影响新请求", async (method) => {
+    const service = readyService();
+    const oldSocket = lastSocket();
+    const lateMessage = oldSocket.onmessage;
+    const lateClose = oldSocket.onclose;
+    const oldWait = service.requestOpen("s1", { requestId: "same-id" }).catch((error) => error);
+
+    if (method === "connect") service.connect();
+    else service.reconnect("test replacement");
+
+    expect(await oldWait).toMatchObject({ reason: "replaced" });
+    expect(oldSocket.closed).toBe(true);
+    lastSocket().ready();
+    const delivered = vi.fn();
+    const nextWait = service.requestOpen("s1", { requestId: "same-id" }).then(delivered);
+    lateMessage?.({ data: JSON.stringify({
+      kind: "snapshot",
+      requestId: "same-id",
+      payload: { endSeq: 1 },
+    }) });
+    lateClose?.({ code: 1006 });
+    await Promise.resolve();
+    expect(delivered).not.toHaveBeenCalled();
+    expect(service.isConnected()).toBe(true);
+    lastSocket().push({
+      kind: "snapshot",
+      requestId: "same-id",
+      payload: { endSeq: 2 },
+    });
+    await nextWait;
+    expect(delivered).toHaveBeenCalledExactlyOnceWith({ endSeq: 2 });
+    service.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("主动 connect 清掉旧退避 timer，避免新连接又被后台 timer 换代", () => {
+    const service = readyService();
+    lastSocket().drop();
+    service.connect();
+    const replacement = lastSocket();
+    replacement.ready();
+    vi.advanceTimersByTime(2_000);
+    expect(hoisted.sockets).toHaveLength(2);
+    expect(service.isConnected()).toBe(true);
+    service.disconnect();
+  });
+
+  it("disconnect 是非重试错误，并清掉快照的 timer 与 abort 监听", async () => {
+    const service = readyService();
+    const controller = new AbortController();
+    const remove = vi.spyOn(controller.signal, "removeEventListener");
+    const result = service.requestOpen("s1", {
+      requestId: "req-1",
+      signal: controller.signal,
+    }).catch((error) => error);
+    service.disconnect();
+    const error = await result;
+    expect(error).toBeInstanceOf(SessionEventsDisconnectedError);
+    expect(error).not.toBeInstanceOf(SessionEventsConnectionError);
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(service.requestOpen("s1", { requestId: "req-2" }))
+      .rejects.toBeInstanceOf(SessionEventsDisconnectedError);
+    expect(hoisted.sockets).toHaveLength(1);
+  });
+
+  it("open send 抛错立即拒绝这一代所有 waiter 并安排重连，不走静默 send", async () => {
+    const service = readyService();
+    const socket = lastSocket();
+    const first = service.requestOpen("s1", { requestId: "req-1" }).catch((error) => error);
+    vi.spyOn(socket, "send").mockImplementation(() => {
+      throw new Error("socket send failed");
+    });
+    const second = service.requestOpen("s1", { requestId: "req-2" }).catch((error) => error);
+    for (const error of await Promise.all([first, second])) {
+      expect(error).toBeInstanceOf(SessionEventsConnectionError);
+      expect(error).toMatchObject({ reason: "send_failed" });
+    }
+    expect(socket.closed).toBe(true);
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    vi.advanceTimersByTime(2_000);
+    expect(hoisted.sockets).toHaveLength(2);
+    service.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["no_socket", "connecting", "before_ready", "closed_before_onclose"])("%s 时 open 立即失败且不留快照 waiter", async (phase) => {
+    const service = createService();
+    if (phase !== "no_socket") service.connect();
+    if (phase === "before_ready") lastSocket().open();
+    if (phase === "closed_before_onclose") {
+      lastSocket().ready();
+      lastSocket().readyState = MockWebSocket.CLOSED;
+    }
+    await expect(service.requestOpen("s1", { requestId: "req-1" }))
+      .rejects.toMatchObject({ reason: "not_connected" });
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    expect(lastSocket()?.sent.some((message: any) => message.kind === "open") ?? false).toBe(false);
+    service.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([false, true])("预先 abort（ready=%s）不发送、不注册 timer/监听器", async (ready) => {
+    const service = createService();
+    service.connect();
+    if (ready) lastSocket().ready();
+    const controller = new AbortController();
+    controller.abort(new Error("custom abort reason"));
+    const add = vi.spyOn(controller.signal, "addEventListener");
+    const timers = vi.getTimerCount();
+    await expect(service.requestOpen("s1", {
+      requestId: "req-1",
+      signal: controller.signal,
+    })).rejects.toMatchObject({ name: "AbortError" });
+    await expect(service.waitUntilConnected(5_000, controller.signal))
+      .rejects.toMatchObject({ name: "AbortError" });
+    await expect(service.waitForSnapshot("req-2", 60_000, controller.signal))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(add).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(timers);
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    expect((service as any).connectionWaiters.size).toBe(0);
+    expect(lastSocket().sent.some((message: any) => message.kind === "open")).toBe(false);
+    service.disconnect();
+  });
+
+  it("等待快照期间 abort 拒绝并清理；signal 不进入 WS 帧，晚帧无效", async () => {
+    const service = readyService();
+    const controller = new AbortController();
+    const remove = vi.spyOn(controller.signal, "removeEventListener");
+    const timers = vi.getTimerCount();
+    const result = service.requestOpen("s1", {
+      requestId: "req-1",
+      signal: controller.signal,
+    }).catch((error) => error);
+    expect(lastSocket().sent.find((message: any) => message.kind === "open")).not.toHaveProperty("signal");
+    expect(vi.getTimerCount()).toBe(timers + 1);
+    controller.abort();
+    expect(await result).toMatchObject({ name: "AbortError" });
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+    expect(vi.getTimerCount()).toBe(timers);
+    lastSocket().push({ kind: "snapshot", requestId: "req-1", payload: { endSeq: 99 } });
+    lastSocket().push({ kind: "ack", requestId: "req-1", ok: false });
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    service.disconnect();
+  });
+
+  it.each(["snapshot", "server_error", "ack", "timeout"])("%s 结束也清掉快照 timer/abort 监听", async (outcome) => {
+    const service = readyService();
+    const controller = new AbortController();
+    const remove = vi.spyOn(controller.signal, "removeEventListener");
+    const timers = vi.getTimerCount();
+    const result = service.requestOpen("s1", {
+      requestId: "req-1",
+      signal: controller.signal,
+    }, 1_000).catch((error) => error);
+    if (outcome === "snapshot") {
+      lastSocket().push({ kind: "snapshot", requestId: "req-1", payload: { endSeq: 8 } });
+    } else if (outcome === "server_error") {
+      lastSocket().push({ kind: "snapshot", requestId: "req-1", payload: { error: "disk boom" } });
+    } else if (outcome === "ack") {
+      lastSocket().push({ kind: "ack", requestId: "req-1", ok: false, reason: "rejected" });
+    } else {
+      vi.advanceTimersByTime(1_000);
+    }
+    const value = await result;
+    if (outcome === "snapshot") expect(value).toEqual({ endSeq: 8 });
+    else {
+      expect(value).toBeInstanceOf(Error);
+      expect(value).not.toBeInstanceOf(SessionEventsConnectionError);
+    }
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+    expect(vi.getTimerCount()).toBe(timers);
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    service.disconnect();
+  });
+
+  it("保留 60s 快照超时，不能用缩短 timeout 掩盖旧连接悬挂", async () => {
+    const service = readyService();
+    const result = service.requestOpen("s1", { requestId: "req-1" }).catch((error) => error);
+    vi.advanceTimersByTime(SNAPSHOT_TIMEOUT_MS - 1);
+    expect((service as any).snapshotWaiters.size).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(await result).toMatchObject({ message: "session snapshot timeout" });
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    service.disconnect();
+  });
+
+  it("显式取消 waiter 拒绝 AbortError，而不是只删除 map 留下悬挂 promise", async () => {
+    const service = readyService();
+    const timers = vi.getTimerCount();
+    const result = service.waitForSnapshot("req-1").catch((error) => error);
+    service.cancelSnapshotWait("req-1");
+    expect(await result).toMatchObject({ name: "AbortError" });
+    expect(vi.getTimerCount()).toBe(timers);
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    service.disconnect();
+  });
+
+  it("重复 requestId 拒绝新请求，不覆盖旧 waiter 或重复发送 open", async () => {
+    const service = readyService();
+    const first = service.requestOpen("s1", { requestId: "req-1" });
+    await expect(service.requestOpen("s1", { requestId: "req-1" }))
+      .rejects.toThrow("duplicate session snapshot requestId");
+    await expect(service.waitForSnapshot("req-1"))
+      .rejects.toThrow("duplicate session snapshot requestId");
+    expect(lastSocket().sent.filter((message: any) => message.kind === "open")).toHaveLength(1);
+    lastSocket().push({ kind: "snapshot", requestId: "req-1", payload: { endSeq: 2 } });
+    await expect(first).resolves.toEqual({ endSeq: 2 });
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    service.disconnect();
+  });
+
+  it("waitUntilConnected 在 connect 前也可等待，兼容子组件先挂载", async () => {
+    const service = createService();
+    const wait = service.waitUntilConnected();
+    service.connect();
+    lastSocket().ready();
+    await expect(wait).resolves.toBeUndefined();
+    expect((service as any).connectionWaiters.size).toBe(0);
+    service.disconnect();
+  });
+
+  it("等待 ready 期间 abort 清理 timer/监听器；后续 ready 不会唤醒旧请求", async () => {
+    const service = createService();
+    service.connect();
+    const controller = new AbortController();
+    const remove = vi.spyOn(controller.signal, "removeEventListener");
+    const timers = vi.getTimerCount();
+    const result = service.waitUntilConnected(5_000, controller.signal).catch((error) => error);
+    expect((service as any).connectionWaiters.size).toBe(1);
+    controller.abort();
+    expect(await result).toMatchObject({ name: "AbortError" });
+    expect(vi.getTimerCount()).toBe(timers);
+    expect((service as any).connectionWaiters.size).toBe(0);
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+    lastSocket().ready();
+    service.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["ready", "timeout", "disconnect"])("等待 ready 的 %s 结局均清理 timer/监听器", async (outcome) => {
+    const service = createService();
+    service.connect();
+    const controller = new AbortController();
+    const remove = vi.spyOn(controller.signal, "removeEventListener");
+    const timers = vi.getTimerCount();
+    const result = service.waitUntilConnected(1_000, controller.signal).catch((error) => error);
+    if (outcome === "ready") lastSocket().ready();
+    else if (outcome === "timeout") vi.advanceTimersByTime(1_000);
+    else service.disconnect();
+    const value = await result;
+    if (outcome === "ready") expect(value).toBeUndefined();
+    else if (outcome === "disconnect") expect(value).toBeInstanceOf(SessionEventsDisconnectedError);
+    else expect(value).toMatchObject({ message: "SSE_NOT_CONNECTED" });
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+    expect((service as any).connectionWaiters.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(outcome === "disconnect" ? 0 : timers);
+    service.disconnect();
+    await expect(service.waitUntilConnected()).rejects.toBeInstanceOf(SessionEventsDisconnectedError);
+  });
+
   it("workspace 事件只分发给 workspace 监听器", () => {
     const service = readyService();
     const listener = vi.fn();
@@ -493,5 +788,84 @@ describe("SessionEventsService（WebSocket）快照等待器", () => {
       expect.objectContaining({ path: "a.ts" }),
     );
     service.disconnect();
+  });
+});
+
+describe("快照请求跨真实运输层重连", () => {
+  it("断线立即释放旧 waiter，等新 ready 后新 requestId 重试一次并成功", async () => {
+    const service = createService();
+    service.connect();
+    const first = lastSocket();
+    first.ready();
+    const result = requestSessionSnapshotWithRetry(service, "s1", { turns: 15 });
+    await vi.advanceTimersByTimeAsync(0);
+    const firstOpen = first.sent.find((message: any) => message.kind === "open");
+    expect(firstOpen).toBeDefined();
+    first.drop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    expect((service as any).connectionWaiters.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const second = lastSocket();
+    second.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second.sent.some((message: any) => message.kind === "open")).toBe(false);
+    second.ready();
+    await vi.advanceTimersByTimeAsync(0);
+    const secondOpen = second.sent.find((message: any) => message.kind === "open");
+    expect(secondOpen.requestId).not.toBe(firstOpen.requestId);
+    expect(secondOpen).toMatchObject({ sessionId: "s1", turns: 15 });
+    second.push({ kind: "snapshot", requestId: secondOpen.requestId, payload: { endSeq: 7 } });
+    await expect(result).resolves.toEqual({ endSeq: 7 });
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    expect((service as any).connectionWaiters.size).toBe(0);
+    service.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("第二代再断线就停止，不在第三代继续重试快照", async () => {
+    const service = createService();
+    service.connect();
+    lastSocket().ready();
+    const result = requestSessionSnapshotWithRetry(service, "s1").catch((error) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    lastSocket().drop();
+    await vi.advanceTimersByTimeAsync(2_000);
+    const second = lastSocket();
+    second.ready();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second.sent.filter((message: any) => message.kind === "open")).toHaveLength(1);
+    second.drop();
+    expect(await result).toMatchObject({ reason: "closed" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    lastSocket().ready();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lastSocket().sent.some((message: any) => message.kind === "open")).toBe(false);
+    expect((service as any).snapshotWaiters.size).toBe(0);
+    expect((service as any).connectionWaiters.size).toBe(0);
+    service.disconnect();
+  });
+
+  it("切走取消重连等待；即使新连接随后 ready 也不再发 open", async () => {
+    const service = createService();
+    service.connect();
+    lastSocket().ready();
+    const controller = new AbortController();
+    const result = requestSessionSnapshotWithRetry(service, "s1", {
+      signal: controller.signal,
+    }).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    lastSocket().drop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect((service as any).connectionWaiters.size).toBe(1);
+    controller.abort();
+    expect(await result).toMatchObject({ name: "AbortError" });
+    expect((service as any).connectionWaiters.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(2_000);
+    lastSocket().ready();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lastSocket().sent.some((message: any) => message.kind === "open")).toBe(false);
+    service.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

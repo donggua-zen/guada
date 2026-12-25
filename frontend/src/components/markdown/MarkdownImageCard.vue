@@ -109,7 +109,7 @@ function onLoad(event: Event) {
   const img = event.target as HTMLImageElement
   state.value = 'ready'
   // 按真实尺寸写入 --md-image-width / --md-gallery-width / data-md-image-small。
-  // 这段布局规则（单图最多半宽、长图收窄、小图隐藏说明）全在 markdown-images.css 里，
+  // 这段布局规则（单图最多半宽、长图收窄、小图保持原尺寸）全在 markdown-images.css 里，
   // 漏掉它就会出现「图片撑满整行」——必须复用旧实现的同一份计算，不能在这里重写一遍。
   const card = (event.currentTarget as HTMLElement | null)?.closest<HTMLElement>('.markdown-image-card')
   if (card && img.naturalWidth) {
@@ -192,10 +192,6 @@ watch(() => props.url, () => { void load() })
         </span>
         <span class="markdown-image-card__expand" aria-hidden="true">↗</span>
       </template>
-    </span>
-    <span class="markdown-image-card__caption">
-      <span>{{ label }}</span>
-      <span class="markdown-image-card__file">{{ plan.fileName }}</span>
     </span>
   </span>
 </template>

@@ -56,6 +56,7 @@
         </div>
         <!-- 用户操作按钮：协调者消息不是人类输入，不提供复制/重新生成/删除/分支 -->
         <MessageActions v-if="!isCoordinatorTurn" :is-assistant="false" :is-last="false" :allow-generate="allowGenerate"
+          :sync-locked="syncLocked"
           :time-full="userTime.full" :time-friendly="userTime.firendly"
           @copy="emit('copy', userView)" @generate="emit('generate', props.turn)"
           @delete="emit('delete', props.turn)" />
@@ -172,7 +173,7 @@
          控制条（复制/再生/编辑/删除/时间）不依赖 assistant 消息存在，流结束即显示；
          仅复制按钮与 assistant 消息相关（无消息时复制空内容即可）。 -->
     <MessageActions v-if="!streamingState.isStreaming" :is-assistant="true" :is-last="isLast"
-      :allow-generate="false" :time-full="assistantTime.full" :time-friendly="assistantTime.firendly"
+      :allow-generate="false" :sync-locked="syncLocked" :time-full="assistantTime.full" :time-friendly="assistantTime.firendly"
       :duration-ms="durationMs" :token-usage="tokenUsage" @copy="emit('copy', activeBlock)"
       @regenerate="emit('regenerate', props.turn)"
       @delete="emit('delete', props.turn)" @branch="emit('branch', props.turn)"
@@ -251,6 +252,8 @@ const props = defineProps<{
   branching?: boolean;
   /** 有任意分支进行中（全部分支按钮禁用，防并发 fork） */
   branchDisabled?: boolean;
+  /** 会话历史正在同步：禁用到消息操作的入口 */
+  syncLocked?: boolean;
 }>();
 
 const emit = defineEmits<{

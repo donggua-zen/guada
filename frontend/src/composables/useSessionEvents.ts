@@ -25,7 +25,12 @@ import {
 } from "@/services/modules/streamProjector";
 import { reconcileStoppedStream } from "@/services/modules/streamReconcile";
 import { toast } from '@/components/ui/toastService';
-import { markSessionHistoryStale } from "@/utils/sessionResync";
+import {
+  SESSION_RESYNC_SETTLED_EVENT,
+  isSessionHistoryStale,
+  markSessionHistoryStale,
+  type SessionResyncSettledDetail,
+} from "@/utils/sessionResync";
 import type { UserQueueSnapshot } from "@/types/session";
 
 export function useSessionEvents() {
@@ -87,9 +92,7 @@ export function useSessionEvents() {
   const STREAM_SILENCE_PROBE_AFTER_MS = 60_000;
   /** 同一会话两次探测的最小间隔（长思考静默期间不至于每 10s 打一次 status 接口） */
   const STREAM_PROBE_MIN_INTERVAL_MS = 60_000;
-  /** 页面隐藏超过该时长再回前台 → 强制重拉当前会话（与 SessionEventsService 重连阈值一致） */
-  const RESUME_RELOAD_AFTER_HIDDEN_MS = 15_000;
-  /** 同一会话两次强制重拉的最小间隔（visibility + onConnected 双触发去抖） */
+  /** 同一会话空闲状态下的校验去抖；失败/标脏会话必须允许重试，不受此门限。 */
   const FORCE_RELOAD_MIN_INTERVAL_MS = 5_000;
 
   let streamWatchdogTimer: ReturnType<typeof setInterval> | null = null;
@@ -108,31 +111,53 @@ export function useSessionEvents() {
   }
 
   /**
-   * 回前台/真实重连后强制重拉当前会话历史（整页刷新等价）。
+   * 回前台/真实重连后校验当前会话历史。
    *
-   * 后台期间回合可能已结束：终态帧只在完成那一刻广播一次、stopStream 随即删补发缓冲，
-   * 唯一完整源是持久化事件页。这里不做"判停"前置——重拉路径走带内快照，尾部随快照下发
-   * （见 loadMessages），流式中也安全；只在本地仍有未闭合回合/自认流式时触发，
-   * 空闲会话不产生额外请求。
+   * 回前台不再以“隐藏≥15s”或本地仍标记 streaming 为前提：移动端在 15s 内就可能
+   * 挂起连接/丢帧，甚至根本没收到 running 帧。有缓存树时允许一次增量尾部校验；
+   * 正常空闲会话 5s 去抖，失败/标脏会话可立即重试，直到加载成功清除标记。
    */
-  function forceReloadCurrentSession(reason: string): void {
+  function forceReloadCurrentSession(
+    reason: string,
+    options: {
+      allowResumeCheck?: boolean;
+      source?: string;
+      startedAt?: number;
+      hiddenMs?: number;
+    } = {},
+  ): boolean {
     const sessionId = currentSessionId.value;
-    if (!sessionId) return;
-    // 有树即值得重拉：loaded=false 也可能是上一次重拉失败（下次触发点必须能继续重试）
-    if (!hasCachedTurns(sessionStore, sessionId)) return; // 无缓存树：正常打开/加载会拉
-    if (!sessionStore.sessionIsStreaming(sessionId) && !hasOpenTurn(sessionId)) {
-      return;
-    }
+    if (!sessionId) return false;
+    if (!hasCachedTurns(sessionStore, sessionId)) return false;
+    const state = sessionStore.getSessionState(sessionId);
+    const dirty =
+      isSessionHistoryStale(sessionId) || state.loaded !== true;
+    const active =
+      sessionStore.sessionIsStreaming(sessionId) || hasOpenTurn(sessionId);
+    if (!dirty && !active && !options.allowResumeCheck) return false;
     const now = Date.now();
-    if (now - (lastForceReloadAt.get(sessionId) ?? 0) < FORCE_RELOAD_MIN_INTERVAL_MS) {
-      return;
+    if (
+      !dirty &&
+      now - (lastForceReloadAt.get(sessionId) ?? 0) < FORCE_RELOAD_MIN_INTERVAL_MS
+    ) {
+      return false;
     }
     lastForceReloadAt.set(sessionId, now);
     console.log(`[SessionEvents] 强制重拉会话历史（${reason}）: ${sessionId}`);
-    markSessionHistoryStale(sessionStore, sessionId);
+    // 即使 stale 仍在也要重新派发：首次 resync 可能已失败，下一触发点必须能再试。
+    markSessionHistoryStale(sessionStore, sessionId, {
+      reason,
+      source: options.source,
+      startedAt: options.startedAt ?? performance.now(),
+      hiddenMs: options.hiddenMs,
+    });
+    return true;
   }
 
-  async function probeStreamingSession(sessionId: string): Promise<void> {
+  async function probeStreamingSession(
+    sessionId: string,
+    options: { invalidateHistory?: boolean } = {},
+  ): Promise<void> {
     // 触发时刻的本地状态才是"是否需要校准"的依据：await 之后它可能已被详情快照
     // 写回 false（那正是需要校准的场景），不能拿它当异步门控。
     if (!sessionStore.sessionIsStreaming(sessionId)) return;
@@ -152,17 +177,30 @@ export function useSessionEvents() {
       } catch {
         // status 仍是权威的运行态；详情暂时不可用时按 completed 收敛。
       }
-      reconcileStoppedStream(sessionStore, sessionId, closeReason);
+      reconcileStoppedStream(sessionStore, sessionId, closeReason, {
+        invalidateHistory: options.invalidateHistory !== false,
+        source: options.invalidateHistory === false ? "probe-settled" : "probe",
+      });
     } catch {
       /* 探测失败静默：下一个触发点（重连/切前台/watchdog）再试 */
     }
   }
 
-  /** 对本地所有 running 会话校准（重连/切回前台触发，覆盖侧栏 working 残留） */
-  function resyncStreamingSessions(): void {
+  /** 对本地所有 running 会话校准（重连/切回前台触发，覆盖侧栏 working 残留）。 */
+  function resyncStreamingSessions(skipSessionId?: string): void {
     for (const sid of sessionStore.streamingSessionIds()) {
+      if (sid === skipSessionId) continue;
       void probeStreamingSession(sid);
     }
+  }
+
+  /** 一轮历史补拉 settled 后，再校准当前会话的流状态（不重复标脏）。 */
+  function handleSessionResyncSettled(event: Event): void {
+    const detail = (event as CustomEvent<SessionResyncSettledDetail>).detail;
+    const sid = detail?.sessionId;
+    if (!sid || sid !== currentSessionId.value || document.hidden) return;
+    if (detail.outcome === "failed" || detail.outcome === "cancelled") return;
+    void probeStreamingSession(sid, { invalidateHistory: false });
   }
 
   /**
@@ -193,7 +231,7 @@ export function useSessionEvents() {
       });
   }
 
-  /** watchdog：前台时段轮询，本地 running 且长时间无流帧 → 探测服务端状态 */
+  /** watchdog：前台时段轮询；running 探测 + 失败/标脏会话的自动补拉重试 */
   function startStreamWatchdog() {
     if (streamWatchdogTimer) return;
     streamWatchdogTimer = setInterval(() => {
@@ -208,6 +246,24 @@ export function useSessionEvents() {
           continue;
         }
         void probeStreamingSession(sid);
+      }
+      // 本地 running 已被校准清掉，但历史仍 loaded=false/stale 时，不再依赖
+      // isStreaming/hadOpenTurn 触发；可见 watchdog 周期重试，成功后自然停止。
+      const current = currentSessionId.value;
+      if (current && hasCachedTurns(sessionStore, current)) {
+        const state = sessionStore.getSessionState(current);
+        const dirty =
+          state.loaded !== true || isSessionHistoryStale(current);
+        if (
+          dirty &&
+          now - (lastForceReloadAt.get(current) ?? 0) >= STREAM_WATCHDOG_INTERVAL_MS
+        ) {
+          forceReloadCurrentSession("watchdog: pending history retry", {
+            allowResumeCheck: true,
+            source: "watchdog",
+            startedAt: performance.now(),
+          });
+        }
       }
     }, STREAM_WATCHDOG_INTERVAL_MS);
   }
@@ -255,31 +311,61 @@ export function useSessionEvents() {
     windowFocused.value = false;
   }
 
+  /** 前台恢复统一入口：校验当前会话历史 + 校准本地 running 会话。 */
+  function resumeForegroundWork(
+    reason: string,
+    meta: { source: string; startedAt: number; hiddenMs?: number },
+  ): void {
+    clearCurrentSessionUnread();
+    const dispatched = forceReloadCurrentSession(reason, {
+      allowResumeCheck: true,
+      source: meta.source,
+      startedAt: meta.startedAt,
+      hiddenMs: meta.hiddenMs,
+    });
+    // 当前会话已进入 resync 时跳过同轮探针：避免探针先复位未闭合回合，
+    // 导致增量校验 turn-changed-during-fetch 被迫回退整页。
+    resyncStreamingSessions(dispatched ? currentSessionId.value : undefined);
+  }
+
   function handleVisibilityChange() {
     windowHidden.value = document.hidden;
     if (document.hidden) {
       hiddenAt = Date.now();
       return;
     }
+    const startedAt = performance.now();
     const hiddenFor = hiddenAt ? Date.now() - hiddenAt : 0;
     hiddenAt = null;
-    // 回到前台：当前会话视为已读（只清当前，其他会话保留）。
-    clearCurrentSessionUnread();
-    // 隐藏够久（连接可能已假死、事件可能已丢）→ 强制重拉当前会话历史；
-    // 短时间切换不动，仍由 live/SSE 补发接管。
-    if (hiddenFor >= RESUME_RELOAD_AFTER_HIDDEN_MS) {
-      forceReloadCurrentSession(
-        `visible after ${Math.round(hiddenFor / 1000)}s hidden`,
-      );
-    }
-    // 切回前台即校准：覆盖"连接假活"（socket 看似 OPEN 实际半开，既不会触发
-    // onConnected 重连补拉，也可能未达 15s 强制重建阈值）——先探测原状态再收敛。
-    resyncStreamingSessions();
+    // 不再用 15s / 本地 streaming 作为历史校验门限：移动端可能在更短时间内
+    // 挂起 Socket 或漏收 running；有缓存树就做一次轻量尾部校验（5s 去抖）。
+    resumeForegroundWork(
+      `visible after ${Math.round(hiddenFor / 1000)}s hidden`,
+      { source: "visible", startedAt, hiddenMs: hiddenFor },
+    );
+  }
+
+  function handlePageShow(event: Event): void {
+    if (document.hidden || !(event as PageTransitionEvent).persisted) return;
+    windowHidden.value = false;
+    resumeForegroundWork("pageshow restored from bfcache", {
+      source: "pageshow",
+      startedAt: performance.now(),
+    });
+  }
+
+  function handleOnline(): void {
+    if (document.hidden) return;
+    resumeForegroundWork("network online", {
+      source: "online",
+      startedAt: performance.now(),
+    });
   }
 
   function init() {
     // 初始可见性（后台启动/最小化启动时直接进隐藏态，避免误判为"正在看"）
     windowHidden.value = document.hidden === true;
+    if (document.hidden === true) hiddenAt = Date.now();
     // 初始聚焦：后台启动/焦点不在本窗口时同样视为"没在看"
     windowFocused.value =
       typeof document.hasFocus === "function" ? document.hasFocus() : true;
@@ -290,6 +376,9 @@ export function useSessionEvents() {
     unsubscribers.push(stopRouteWatch);
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("pageshow", handlePageShow);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener(SESSION_RESYNC_SETTLED_EVENT, handleSessionResyncSettled);
     window.addEventListener("focus", handleWindowFocus);
     window.addEventListener("blur", handleWindowBlur);
 
@@ -399,9 +488,14 @@ export function useSessionEvents() {
         }
 
         resyncStreamingSessions();
-        // 真实重连（非首次建连）：后台/断网期间可能整段事件丢失，强制重拉当前会话。
-        if (!firstConnect) {
-          forceReloadCurrentSession("stream reconnect");
+        // 后台隐藏时不启动历史补拉；首连不做主动历史校验，但仍允许重试当前 dirty
+        // 会话（例如首屏 open 已失败）；open 在途时 ChatPanel 会合并而不是抢占。
+        if (!document.hidden) {
+          forceReloadCurrentSession("stream reconnect", {
+            allowResumeCheck: !firstConnect,
+            source: firstConnect ? "first-connect" : "reconnect",
+            startedAt: performance.now(),
+          });
         }
       }) ?? (() => {}),
     );
@@ -485,7 +579,11 @@ export function useSessionEvents() {
         streamEventHub.cleanup(sessionId);
         // 标脏：当前会话立即触发 resync（树为空 → 直接整页重拉）；
         // 非当前会话 loaded=false，下次打开绕过缓存门禁重拉。
-        markSessionHistoryStale(sessionStore, sessionId);
+        markSessionHistoryStale(sessionStore, sessionId, {
+          source: "session-cleared",
+          reason: "session cleared",
+          startedAt: performance.now(),
+        });
       }),
     );
 
@@ -579,7 +677,11 @@ export function useSessionEvents() {
         streamEventHub.noteCatchupPositions(positions);
         const sid = currentSessionId.value;
         if (sid && streamEventHub.hasPendingGap(sid)) {
-          markSessionHistoryStale(sessionStore, sid);
+          markSessionHistoryStale(sessionStore, sid, {
+            source: "catchup-gap",
+            reason: "stream catch-up gap",
+            startedAt: performance.now(),
+          });
         }
       }),
     );
@@ -612,17 +714,26 @@ export function useSessionEvents() {
 
         // 终态 + 本地仍有未闭合回合 = 终态到达但内容帧缺失（后台/断线期间完成，
         // 或连接补发重放的终态）。此时除了复位瞬态，还必须校准并失效历史触发整页重拉。
-        // 不用 isStreaming 判据：正常实时终态到达时它仍为 true，会误触发重拉。
-        const hadOpenTurn = status !== "running" && hasOpenTurn(sessionId);
+        // 正常实时终态不能用 isStreaming 判据（到达时仍为 true，会误重拉）。
+        // 重连补发的墓碑(replayed)则说明该回合在断线/后台期间结束：即使本地回合态
+        // 已被其他路径复位，只要仍有缓存树就必须失效历史，避免旧内容一直留在缓存。
+        const replayedTerminal =
+          status !== "running" && payload?.replayed === true;
+        const shouldInvalidateHistory = status !== "running" && (
+          hasOpenTurn(sessionId) ||
+          (replayedTerminal && hasCachedTurns(sessionStore, sessionId))
+        );
 
         // 回合级瞬态兜底复位（必须在 isSubOrBot return 之前）：流终止(completed/user_cancel/error)时,
         // 即使 turn_end 事件因连接中断丢失,也确保回合不卡在"正在流式中"。会话级 isStreaming
         // 已在上面统一复位(输入框恢复),子代理/bot 的回合级瞬态若不在此一并复位,
         // 其 TurnItem 会与输入框状态脱节——永久显示流式中、动画不消失。
         if (status !== "running") {
-          if (hadOpenTurn) {
+          if (shouldInvalidateHistory) {
             // 统一校准：瞬态/侧栏/待答卡 + 历史失效（ChatPanel 立即强制重拉）
-            reconcileStoppedStream(sessionStore, sessionId, status);
+            reconcileStoppedStream(sessionStore, sessionId, status, {
+              source: replayedTerminal ? "replayed-terminal" : "stream-terminal",
+            });
           } else {
             resetSessionTurnsTransientState(sessionStore, sessionId);
             // 会话级交互卡兜底：流已终止 → 不可能仍有等待中的 ask（ask 阻塞期间流保持 running），
@@ -710,6 +821,9 @@ export function useSessionEvents() {
 
   function cleanup() {
     document.removeEventListener("visibilitychange", handleVisibilityChange);
+    window.removeEventListener("pageshow", handlePageShow);
+    window.removeEventListener("online", handleOnline);
+    window.removeEventListener(SESSION_RESYNC_SETTLED_EVENT, handleSessionResyncSettled);
     window.removeEventListener("focus", handleWindowFocus);
     window.removeEventListener("blur", handleWindowBlur);
     if (streamWatchdogTimer) {

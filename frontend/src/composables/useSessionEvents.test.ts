@@ -115,7 +115,11 @@ vi.mock("vue-router", () => ({
 import { useSessionEvents } from "./useSessionEvents";
 import { apiService } from "@/services/ApiService";
 import { toast } from "@/components/ui/toastService";
-import { SESSION_RESYNC_EVENT, clearSessionHistoryStale } from "@/utils/sessionResync";
+import {
+  SESSION_RESYNC_EVENT,
+  SESSION_RESYNC_SETTLED_EVENT,
+  clearSessionHistoryStale,
+} from "@/utils/sessionResync";
 import type { UserQueueSnapshot } from "@/types/session";
 import type { Turn } from "@/types/message";
 
@@ -762,7 +766,7 @@ describe("useSessionEvents 统一订阅器", () => {
     expect(resyncs).toEqual(["s1"]);
   });
 
-  it("重放终态 + 无未闭合回合(已收敛) → 只写状态，不触发重拉", () => {
+  it("重放终态 + 无未闭合回合但仍有缓存树 → 仍校准并标脏（避免旧内容被缓存门禁复用）", () => {
     useSessionEvents().init();
     const store = useSessionStore();
 
@@ -785,8 +789,8 @@ describe("useSessionEvents 统一订阅器", () => {
     off();
 
     expect(store.sessionIsStreaming("s1")).toBe(false);
-    expect(store.getSessionState("s1").loaded).toBe(true);
-    expect(resyncs).toEqual([]);
+    expect(store.getSessionState("s1").loaded).toBe(false);
+    expect(resyncs).toEqual(["s1"]);
   });
 
   it("running 事件不清交互卡:ask 阻塞期间流保持 running", () => {
@@ -1563,6 +1567,156 @@ describe("useSessionEvents 统一订阅器", () => {
       off();
 
       expect(store.getSessionState("s1").loaded).toBe(false);
+      expect(resyncs).toEqual(["s1"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("回前台:本地已无 running/未闭合回合，也会校验有缓存会话（不依赖 15s 或 streaming 标记）", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+    store.setTurns("s1", [
+      { id: "t1", state: { isWorking: false }, messages: [] } as unknown as Turn,
+    ]);
+    store.getSessionState("s1").loaded = true;
+
+    const resyncs: string[] = [];
+    const off = trackSessionResync(resyncs);
+    (document as any).hidden = false;
+    for (const cb of visibilityHandlers) cb();
+    off();
+
+    expect(store.sessionIsStreaming("s1")).toBe(false);
+    expect(store.getSessionState("s1").loaded).toBe(false);
+    expect(resyncs).toEqual(["s1"]);
+  });
+
+  it("首次补拉失败保留 stale 后，可见重连仍能再次派发", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+    store.setTurns("s1", [
+      { id: "t1", state: { isWorking: false }, messages: [] } as unknown as Turn,
+    ]);
+    store.getSessionState("s1").loaded = true;
+
+    const resyncs: string[] = [];
+    const off = trackSessionResync(resyncs);
+    (document as any).hidden = false;
+    for (const cb of visibilityHandlers) cb();
+    expect(resyncs).toEqual(["s1"]);
+    expect(store.getSessionState("s1").loaded).toBe(false);
+
+    // 模拟首轮 resync 失败后 stale 仍保留、isStreaming/回合态均已清掉
+    for (const cb of connectHandlers) cb();
+    off();
+
+    expect(resyncs).toEqual(["s1", "s1"]);
+  });
+
+  it("回前台补拉后延后探测当前会话：不在补拉在途时并发探测，settled 后校准不重复派发", async () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+    const turn = {
+      id: "t1",
+      state: { isWorking: true },
+      messages: [],
+    } as unknown as Turn;
+    store.setTurns("s1", [turn]);
+    store.getSessionState("s1").loaded = true;
+    store.setSessionIsStreaming("s1", true);
+
+    const resyncs: string[] = [];
+    const off = trackSessionResync(resyncs);
+    (document as any).hidden = false;
+    for (const cb of visibilityHandlers) cb();
+
+    // 当前会话已进入 resync：本轮跳过探针，避免复位回合打断增量校验
+    expect(resyncs).toEqual(["s1"]);
+    expect(apiService.getStreamStatus).not.toHaveBeenCalled();
+
+    window.dispatchEvent(
+      new CustomEvent(SESSION_RESYNC_SETTLED_EVENT, {
+        detail: { sessionId: "s1", outcome: "applied" },
+      }),
+    );
+    await flushMicrotasks();
+    off();
+
+    expect(apiService.getStreamStatus).toHaveBeenCalledTimes(1);
+    expect(store.sessionIsStreaming("s1")).toBe(false);
+    expect(resyncs).toEqual(["s1"]);
+  });
+
+  it("后台隐藏期间的 WS 重连不派发历史补拉，回前台再补", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+    store.setTurns("s1", [
+      { id: "t1", state: { isWorking: false }, messages: [] } as unknown as Turn,
+    ]);
+    store.getSessionState("s1").loaded = true;
+
+    const resyncs: string[] = [];
+    const off = trackSessionResync(resyncs);
+    (document as any).hidden = true;
+    for (const cb of connectHandlers) cb();
+    expect(resyncs).toEqual([]);
+
+    (document as any).hidden = false;
+    for (const cb of visibilityHandlers) cb();
+    off();
+
+    expect(resyncs).toEqual(["s1"]);
+  });
+
+  it("online 会校验当前缓存会话", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+    store.setTurns("s1", [
+      { id: "t1", state: { isWorking: false }, messages: [] } as unknown as Turn,
+    ]);
+    store.getSessionState("s1").loaded = true;
+
+    const resyncs: string[] = [];
+    const off = trackSessionResync(resyncs);
+    window.dispatchEvent(new Event("online"));
+    off();
+
+    expect(resyncs).toEqual(["s1"]);
+  });
+
+  it("bfcache pageshow 会校验当前缓存会话", () => {
+    useSessionEvents().init();
+    const store = useSessionStore();
+    store.setTurns("s1", [
+      { id: "t1", state: { isWorking: false }, messages: [] } as unknown as Turn,
+    ]);
+    store.getSessionState("s1").loaded = true;
+
+    const resyncs: string[] = [];
+    const off = trackSessionResync(resyncs);
+    const pageShow = Object.assign(new Event("pageshow"), { persisted: true });
+    window.dispatchEvent(pageShow);
+    off();
+
+    expect(resyncs).toEqual(["s1"]);
+  });
+
+  it("watchdog 会重试 loaded=false/stale 的当前会话（即使本地已无 running）", async () => {
+    vi.useFakeTimers();
+    try {
+      useSessionEvents().init();
+      const store = useSessionStore();
+      store.setTurns("s1", [
+        { id: "t1", state: { isWorking: false }, messages: [] } as unknown as Turn,
+      ]);
+      store.getSessionState("s1").loaded = false;
+
+      const resyncs: string[] = [];
+      const off = trackSessionResync(resyncs);
+      await vi.advanceTimersByTimeAsync(10_000);
+      off();
+
       expect(resyncs).toEqual(["s1"]);
     } finally {
       vi.useRealTimers();

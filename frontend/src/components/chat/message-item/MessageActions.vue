@@ -1,7 +1,8 @@
 <template>
   <div
     class="message-actions flex flex-nowrap gap-0 text-sm w-full mt-3 text-gray-500 items-center min-w-0 whitespace-nowrap"
-    :class="[isAssistant ? 'justify-start -translate-x-1' : 'justify-end translate-x-1']">
+    :class="[isAssistant ? 'justify-start -translate-x-1' : 'justify-end translate-x-1', syncLocked ? 'pointer-events-none opacity-50' : '']"
+    :aria-disabled="syncLocked || undefined">
 
     <div v-tooltip="t('chat.messageActions.copy')" class="message-action-button" @click="$emit('copy')">
         <TurnActionIcon name="copy" class="w-4 h-4" />
@@ -116,6 +117,8 @@ const props = defineProps<{
   canSpeak?: boolean;
   /** 当前消息的朗读阶段：loading=等待首段音频，playing=正在播放 */
   speechPhase?: 'loading' | 'playing';
+  /** 会话历史正在同步：隐藏/禁用到可能基于旧内容的操作 */
+  syncLocked?: boolean;
 }>();
 
 const barCount = computed(() => (props.speechPhase === 'loading' ? 4 : 5));
@@ -150,6 +153,7 @@ const emit = defineEmits<{
 }>();
 
 const handleCommand = (command: string) => {
+  if (props.syncLocked) return;
   if (command === 'delete') {
     emit('delete');
   }
@@ -157,7 +161,7 @@ const handleCommand = (command: string) => {
 
 // disabled 属性挡住鼠标，这里挡住键盘触发等边缘路径（双保险）
 const handleBranch = () => {
-  if (props.branching || props.branchDisabled) return;
+  if (props.syncLocked || props.branching || props.branchDisabled) return;
   emit('branch');
 };
 </script>

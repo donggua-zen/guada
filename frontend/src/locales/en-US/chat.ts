@@ -132,6 +132,7 @@
   // ── 面板 ──
   panel: {
     loadingHistory: 'Loading message history...',
+    syncingData: 'Syncing data…',
     noMoreMessages: 'No more messages',
     editingMessage: 'Editing message',
     memoryManagement: 'Memory Management',

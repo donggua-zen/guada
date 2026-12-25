@@ -1,0 +1,951 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { nextTick, reactive, ref } from 'vue'
+import type { Session } from '@/types/session'
+import type { Turn } from '@/types/message'
+import {
+  SESSION_RESYNC_EVENT,
+  clearSessionHistoryStale,
+  isSessionHistoryStale,
+  markSessionHistoryStale,
+} from '@/utils/sessionResync'
+import {
+  loadChatSessionScrollMemory,
+  resetChatSessionScrollMemory,
+  saveChatSessionScrollMemory,
+} from '@/composables/chatSessionScrollMemory'
+import ChatPanel from './ChatPanel.vue'
+
+const fixture = vi.hoisted(() => ({
+  store: null as any,
+  snapshot: vi.fn(),
+  tail: vi.fn(),
+  page: vi.fn(),
+  watch: vi.fn(),
+  unwatch: vi.fn(),
+  notifyError: vi.fn(),
+  scrollWrites: [] as Array<{ top: number; turnIds: string[]; skeletonVisible: boolean }>,
+}))
+
+// Keep the real panel, incremental catch-up, snapshot projector and scroll-memory
+// implementation. No application services, editor, markdown, or SSE are started.
+vi.mock('vue', async (importOriginal) => {
+  const vue = await importOriginal<typeof import('vue')>()
+  return {
+    ...vue,
+    // Assert spinner state rather than jsdom's delayed CSS leave animation.
+    Transition: vue.defineComponent({ setup: (_, { slots }) => () => slots.default?.() }),
+  }
+})
+vi.mock('@/services/ApiService', () => ({ apiService: {
+  requestSessionSnapshot: fixture.snapshot,
+  fetchSessionEventsTail: fixture.tail,
+  fetchSessionEvents: fixture.page,
+  watchSession: fixture.watch,
+  unwatchSession: fixture.unwatch,
+  fetchSessionContextBudget: vi.fn().mockResolvedValue({}),
+} }))
+vi.mock('@/stores/session', () => ({ useSessionStore: () => fixture.store }))
+vi.mock('@/stores/sessionGroup', () => ({ useSessionGroupStore: () => ({}) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: null }) }))
+vi.mock('@/stores/layout', () => ({ useLayoutStore: () => ({}) }))
+vi.mock('@/stores/capabilities', () => ({ useCapabilitiesStore: () => ({ normalize: () => 'default' }) }))
+vi.mock('@/stores/imageViewer', () => ({ useImageViewerStore: () => ({ close: vi.fn() }) }))
+vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('@/composables/usePopup', () => ({ usePopup: () => ({ confirm: vi.fn() }) }))
+vi.mock('@/components/ui/toastService', () => ({ toast: {}, notify: { error: fixture.notifyError } }))
+vi.mock('@/utils/markdownImageLoader', () => ({ releaseSessionImageUrls: vi.fn() }))
+vi.mock('@/utils/clipboard', () => ({ writeTextToClipboard: vi.fn() }))
+vi.mock('@/services/modules/StreamEventHub', () => ({ streamEventHub: {
+  hasPendingGap: () => false, cleanup: vi.fn(), clearStreamGap: vi.fn(),
+} }))
+vi.mock('@/composables/useSessionEvents', () => ({ useSessionEvents: () => ({ refreshQueue: vi.fn() }) }))
+vi.mock('@/composables/useSessionChat', () => ({ useSessionChat: () => ({
+  hasGeneratedTitle: ref(false), resetTitleFlag: vi.fn(), generateTitleIfNeeded: vi.fn(),
+}) }))
+vi.mock('@/composables/useTextQuoteSelection', () => ({ useTextQuoteSelection: () => ({
+  visible: ref(false), position: ref(null), text: ref(''), dismiss: vi.fn(),
+}) }))
+vi.mock('@/composables/useMessageOperations', () => ({
+  toPayloadFileRefs: () => [],
+  useMessageOperations: () => ({
+    inputMessage: ref({ content: '', files: [], quotes: [], knowledgeBaseIds: [], isWaiting: false }),
+    editMode: ref(null), exitEditMode: vi.fn(), prepareNewMessage: vi.fn(),
+    clearInputMessage: vi.fn(), enterEditMode: vi.fn(),
+  }),
+}))
+vi.mock('@/composables/useSessionSettingsSync', () => ({ useSessionSettingsSync: () => ({
+  scheduleSave: vi.fn(), flushSession: vi.fn().mockResolvedValue(undefined),
+}) }))
+vi.mock('@/composables/useSessionTokenStats', () => ({
+  useSessionTokenStats: () => ({ tokenStats: ref(null) }),
+  applyContextStatsFromEvents: vi.fn(), rebaseTokenStatsWindow: vi.fn(),
+  clearTokenStats: vi.fn(), updateTokenStatsFromSSE: vi.fn(),
+}))
+vi.mock('@/composables/useSideChat', () => ({ useSideChat: () => ({ createSideChat: vi.fn() }) }))
+vi.mock('@/services/theme-runtime', () => ({ themeOwnsBackground: { value: false } }))
+vi.mock('@/composables/useResizeActivity', () => ({ isResizeActivityActive: () => false }))
+vi.mock('@/utils/disclosureState', () => ({ clearDisclosureForTurn: vi.fn() }))
+vi.mock('@/utils/perf', () => ({
+  perfStart: () => undefined, perfStartScoped: () => undefined, perfCount: vi.fn(),
+  traceSessionOpen: vi.fn(), endSessionOpenTrace: vi.fn(),
+}))
+vi.mock('@/utils/messageUtils', () => ({
+  isHiddenBlock: () => false, isProactiveSilentText: () => false,
+  toUserMessageView: (value: unknown) => value, collectReferencedKbs: () => [],
+  hasVisibleText: (value: unknown) => Boolean(value),
+}))
+
+vi.mock('@/components/ui', async () => {
+  const { defineComponent, h, onMounted, ref } = await import('vue')
+  const ScrollContainer = defineComponent({
+    name: 'ScrollContainer',
+    emits: ['scroll', 'near-top', 'following-change', 'content-resize', 'user-scroll'],
+    setup(_, { slots, expose, emit }) {
+      const root = ref<HTMLElement | null>(null)
+      let following = true
+      onMounted(() => {
+        const el = root.value!
+        let top = 0
+        Object.defineProperties(el, {
+          scrollTop: {
+            configurable: true,
+            get: () => top,
+            set: (value: number) => {
+              top = value
+              fixture.scrollWrites.push({
+                top: value,
+                turnIds: Array.from(el.querySelectorAll<HTMLElement>('[data-turn-id]')).map(node => node.dataset.turnId!),
+                skeletonVisible: el.querySelector('[data-testid="skeleton"]') !== null,
+              })
+            },
+          },
+          scrollHeight: { configurable: true, get: () => 4000 },
+          clientHeight: { configurable: true, get: () => 400 },
+          clientWidth: { configurable: true, get: () => 800 },
+        })
+        el.getBoundingClientRect = () => ({
+          x: 0, y: 100, left: 0, right: 800, top: 100, bottom: 500, width: 800, height: 400,
+          toJSON: () => ({}),
+        })
+      })
+      const bottom = () => { root.value!.scrollTop = 3600 }
+      expose({
+        getScrollElement: () => root.value,
+        getScrollMetrics: () => ({ scrollTop: root.value!.scrollTop, contentHeight: 4000, viewportHeight: 400 }),
+        clearUserScrollIntent: vi.fn(), markLayoutScroll: vi.fn(),
+        setFollowing: (value: boolean) => { following = value; emit('following-change', value) },
+        isFollowing: () => following,
+        applyScrollTop: (value: number) => { root.value!.scrollTop = value },
+        scrollToBottomProgrammatic: bottom, immediateScrollToBottom: bottom, smoothScrollToBottom: bottom,
+      })
+      return () => h('div', { ref: root, 'data-testid': 'scroll-root' }, slots.default?.())
+    },
+  })
+  return {
+    ScrollContainer,
+    ChatInput: defineComponent({
+      name: 'ChatInput',
+      props: { syncLocked: { type: Boolean, default: false } },
+      setup(props) {
+        return () => h('div', {
+          'data-testid': 'chat-input',
+          'data-sync-locked': props.syncLocked ? 'true' : 'false',
+        })
+      },
+    }),
+    ScrollToBottomButton: defineComponent({ name: 'ScrollToBottomButton', render: () => h('div') }),
+  }
+})
+vi.mock('./TurnItem.vue', async () => {
+  const { defineComponent, h, onMounted, ref } = await import('vue')
+  return { default: defineComponent({
+    name: 'TurnItem', props: ['turn'],
+    setup(props) {
+      const root = ref<HTMLElement | null>(null)
+      onMounted(() => {
+        root.value!.getBoundingClientRect = () => {
+          const scroll = root.value!.closest<HTMLElement>('[data-testid="scroll-root"]')!
+          const index = Array.from(scroll.querySelectorAll('[data-turn-id]')).indexOf(root.value!)
+          const top = 100 + 120 + index * 800 - scroll.scrollTop
+          return { x: 0, y: top, left: 0, right: 600, top, bottom: top + 700, width: 600, height: 700, toJSON: () => ({}) }
+        }
+      })
+      return () => h('article', { ref: root, class: 'turn-wrapper', 'data-turn-id': props.turn.id }, props.turn.id)
+    },
+  }) }
+})
+vi.mock('./MessageSkeleton.vue', () => ({ default: { template: '<div data-testid="skeleton" />' } }))
+vi.mock('./EventCard.vue', () => ({ default: { render: () => null } }))
+vi.mock('./SelectionQuoteButton.vue', () => ({ default: { render: () => null } }))
+vi.mock('./ComposerStatusBar.vue', () => ({ default: { render: () => null } }))
+vi.mock('./WelcomeScreen.vue', () => ({ default: { render: () => null } }))
+vi.mock('./QueuedMessages.vue', () => ({ default: { render: () => null } }))
+vi.mock('./SessionCards.vue', () => ({ default: { render: () => null } }))
+vi.mock('./workspace/WorkingDirBar.vue', () => ({ default: { render: () => null } }))
+vi.mock('./MemoPanel.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/components/ui/GdButton.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/components/ui/GdPopover.vue', () => ({ default: { render: () => null } }))
+vi.mock('@vicons/fluent', () => ({ ArrowSync16Regular: { render: () => null } }))
+
+interface SessionState {
+  turns: Turn[]
+  eventLog: any[]
+  loaded: boolean
+  pageCursor: number | null
+  turnsHasMore: boolean
+  appliedSeq?: number
+}
+
+function makeStore() {
+  const states = reactive<Record<string, SessionState>>({})
+  const getSessionState = (id: string): SessionState => states[id] ??= {
+    turns: [], eventLog: [], loaded: false, pageCursor: 17, turnsHasMore: true,
+  }
+  return {
+    getSessionState,
+    getTurns: (id: string) => getSessionState(id).turns,
+    setTurns: (id: string, turns: Turn[]) => { getSessionState(id).turns = turns },
+    getAppliedSeq: (id: string) => getSessionState(id).appliedSeq,
+    setAppliedSeq: (id: string, seq: number) => { getSessionState(id).appliedSeq = seq },
+    resetAppliedSeq: (id: string, seq?: number) => { getSessionState(id).appliedSeq = seq },
+    sessionIsStreaming: () => false, sessionIsCompressing: () => false,
+    setSessionIsCompressing: vi.fn(), setSessionPlanEnabled: vi.fn(), sessionPlanEnabled: () => false,
+    sessionPendingAskQueue: () => [], getMessageQueue: () => [],
+    queuePauseReason: () => null, queuePromotionId: () => null,
+    clearSessionPendingAsks: vi.fn(), refreshPlans: vi.fn(),
+    getSession: () => undefined,
+  }
+}
+
+function deferred<T = any>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
+}
+
+function turn(id: string): Turn {
+  return {
+    id, kind: 'turn', metadata: {}, state: { isWorking: false },
+    messages: [{ messageId: `${id}-user`, role: 'user', blocks: [] }],
+  } as unknown as Turn
+}
+
+function eventsFor(ids: string[], startSeq = 1) {
+  return ids.flatMap((id, index) => [
+    { type: 'turn/start', seq: startSeq + index * 3, data: { turnId: id } },
+    { type: 'user/message', seq: startSeq + index * 3 + 1, data: {
+      messageId: `${id}-user`, content: [{ type: 'text', text: id }], metadata: {},
+    } },
+    { type: 'turn/finish', seq: startSeq + index * 3 + 2, data: { turnId: id, finishReason: 'stop' } },
+  ])
+}
+
+function snapshot(ids: string[], nextBeforeSeq: number | null = null, hasMore = false) {
+  const events = eventsFor(ids)
+  return {
+    sessionId: 'A', requestId: 'test', bootId: 'test', events,
+    endSeq: events[events.length - 1]?.seq ?? 0, tail: [], nextBeforeSeq, hasMore,
+  }
+}
+
+function cache(id: string, turnId: string, loaded = false) {
+  Object.assign(fixture.store.getSessionState(id), {
+    turns: [turn(turnId)], loaded, appliedSeq: 3, pageCursor: 17, turnsHasMore: true,
+  })
+}
+
+const session = (id: string) => ({ id, settings: {} }) as Session
+let wrapper: VueWrapper<any> | undefined
+
+function open(id: string) {
+  wrapper = mount(ChatPanel, {
+    props: { session: session(id), sessionId: id },
+    attachTo: document.body,
+    global: { directives: { tooltip: () => {} } },
+  })
+  return wrapper
+}
+
+async function switchTo(id: string) {
+  await wrapper!.setProps({ session: id ? session(id) : null, sessionId: id })
+  await settle()
+}
+
+async function settle() {
+  await flushPromises()
+  await nextTick()
+  await flushPromises()
+}
+
+function memory(id: string, anchorTurnId: string, anchorOffsetPx = 30) {
+  const state = {
+    scrollTop: 2222, scrollHeight: 4000, clientHeight: 400,
+    wasPinnedToBottom: false, anchorTurnId, anchorOffsetPx, updatedAt: 1,
+  }
+  saveChatSessionScrollMemory(id, state)
+  return state
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
+  vi.stubGlobal('CSS', { escape: (value: string) => value })
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 16))
+  vi.stubGlobal('cancelAnimationFrame', clearTimeout)
+  const storage = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, String(value)),
+    removeItem: (key: string) => storage.delete(key), clear: () => storage.clear(),
+  })
+  localStorage.setItem('gd:lazy-turns', '0')
+  localStorage.setItem('gd:mount-batch', '0')
+  clearSessionHistoryStale('A')
+  clearSessionHistoryStale('B')
+  resetChatSessionScrollMemory()
+  fixture.store = makeStore()
+  fixture.scrollWrites.length = 0
+  fixture.snapshot.mockReset()
+  fixture.tail.mockReset().mockImplementation((_id, options) => Promise.resolve({
+    events: [], endSeq: options.afterSeq, tailSeq: options.afterSeq, hasMoreAfter: false,
+  }))
+  fixture.page.mockReset()
+  fixture.watch.mockReset()
+  fixture.unwatch.mockReset().mockReturnValue(true)
+  fixture.notifyError.mockClear()
+})
+
+afterEach(async () => {
+  wrapper?.unmount()
+  wrapper = undefined
+  await settle()
+  vi.clearAllTimers()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  document.body.innerHTML = ''
+})
+
+describe('ChatPanel 会话加载与滚动恢复', () => {
+  it('严格等待超过 5s 后先展示缓存，但“正在同步数据”和操作锁定持续到补拉结束', async () => {
+    cache('A', 'cached-A')
+    memory('A', 'cached-A')
+    const tail = deferred()
+    fixture.tail.mockReturnValueOnce(tail.promise)
+    const panel = open('A')
+    await settle()
+
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(true)
+    expect(panel.find('.session-switch-skeleton__status').exists()).toBe(false)
+    expect(panel.find('[data-testid="sync-indicator"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="chat-input"]').attributes('data-sync-locked')).toBe('true')
+    await vi.advanceTimersByTimeAsync(5_000)
+    await settle()
+
+    // 超时：内容先出现，但仍处于同步态
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="sync-indicator"]').exists()).toBe(true)
+    expect(panel.find('[data-testid="chat-input"]').attributes('data-sync-locked')).toBe('true')
+    expect(panel.vm.getScrollElement().scrollTop).toBe(90)
+
+    tail.resolve({ events: [], endSeq: 3, tailSeq: 3, hasMoreAfter: false })
+    await settle()
+    expect(panel.find('[data-testid="sync-indicator"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="chat-input"]').attributes('data-sync-locked')).toBe('false')
+    expect(fixture.store.getSessionState('A').loaded).toBe(true)
+  })
+
+  it('有缓存且 tail 未完成时保持占位，完成后一次性呈现并恢复位置', async () => {
+    cache('A', 'cached-A')
+    memory('A', 'cached-A')
+    const tail = deferred()
+    fixture.tail.mockReturnValueOnce(tail.promise)
+    const panel = open('A')
+    await settle()
+
+    expect(fixture.tail).toHaveBeenCalledTimes(1)
+    expect(fixture.tail.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal)
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(true)
+    expect(panel.find('[data-testid="scroll-root"]').classes()).toContain('chat-scroll-container--switching')
+    expect(panel.find('[data-turn-id="cached-A"]').exists()).toBe(true)
+    expect(panel.find('.invisible').exists()).toBe(true)
+    expect(panel.vm.getScrollElement().scrollTop).toBe(0)
+    expect(fixture.scrollWrites).toEqual([])
+    expect(fixture.store.getSessionState('A').loaded).toBe(false)
+
+    // 严格等待：tail 未返回前不能只等 200ms 就揭盖
+    await vi.advanceTimersByTimeAsync(2_000)
+    await settle()
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(true)
+    expect(panel.vm.getScrollElement().scrollTop).toBe(0)
+
+    tail.resolve({ events: [], endSeq: 3, tailSeq: 3, hasMoreAfter: false })
+    await settle()
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="scroll-root"]').classes()).not.toContain('chat-scroll-container--switching')
+    expect(panel.find('.invisible').exists()).toBe(false)
+    expect(panel.find('[data-testid="sync-indicator"]').exists()).toBe(false)
+    expect(panel.vm.getScrollElement().scrollTop).toBe(90)
+    expect(fixture.scrollWrites.length).toBeGreaterThan(0)
+    expect(fixture.scrollWrites.every(write => write.skeletonVisible)).toBe(true)
+    expect(fixture.store.getSessionState('A').loaded).toBe(true)
+    expect(fixture.snapshot).not.toHaveBeenCalled()
+  })
+
+  it('切换到已打开会话立即显示固定占位，恢复位置的写入发生在揭开之前', async () => {
+    cache('A', 'cached-A', true)
+    cache('B', 'cached-B', true)
+    memory('B', 'cached-B')
+    const panel = open('A')
+    await settle()
+    await vi.advanceTimersByTimeAsync(200)
+    await settle()
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+
+    const writesBeforeSwitch = fixture.scrollWrites.length
+    await switchTo('B')
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(true)
+    expect(panel.find('[data-testid="scroll-root"]').classes()).toContain('chat-scroll-container--switching')
+    expect(panel.find('.invisible').exists()).toBe(true)
+    expect(panel.vm.getScrollElement().scrollTop).toBe(90)
+    const restoreWrites = fixture.scrollWrites.slice(writesBeforeSwitch)
+    expect(restoreWrites.length).toBeGreaterThan(0)
+    expect(restoreWrites.every(write => write.skeletonVisible)).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(200)
+    await settle()
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="scroll-root"]').classes()).not.toContain('chat-scroll-container--switching')
+    expect(panel.find('.invisible').exists()).toBe(false)
+    expect(panel.find('[data-turn-id="cached-B"]').exists()).toBe(true)
+    expect(panel.vm.getScrollElement().scrollTop).toBe(90)
+  })
+
+  it('冷快照：打开即显示固定占位，加载和位置恢复都在占位下完成后再揭开', async () => {
+    memory('A', 'a2')
+    const pending = deferred()
+    fixture.snapshot.mockReturnValueOnce(pending.promise)
+    const panel = open('A')
+    await settle()
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(true)
+    expect(panel.find('[data-testid="scroll-root"]').classes()).toContain('chat-scroll-container--switching')
+    expect(fixture.scrollWrites).toEqual([])
+    await vi.advanceTimersByTimeAsync(250)
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(true)
+    expect(fixture.scrollWrites).toEqual([])
+
+    pending.resolve(snapshot(['a1', 'a2', 'a3']))
+    await settle()
+    expect(fixture.store.getSessionState('A').loaded).toBe(true)
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+    expect(panel.find('[data-testid="scroll-root"]').classes()).not.toContain('chat-scroll-container--switching')
+    expect(panel.vm.visibleTurns.map((item: Turn) => item.id)).toEqual(['a1', 'a2', 'a3'])
+    expect(panel.find('[data-turn-id="a2"]').exists()).toBe(true)
+    expect(panel.vm.getScrollElement().scrollTop).toBe(890)
+    expect(fixture.scrollWrites.length).toBeGreaterThan(0)
+    expect(fixture.scrollWrites.every(write => write.skeletonVisible)).toBe(true)
+    expect(fixture.scrollWrites[fixture.scrollWrites.length - 1]?.turnIds).toContain('a2')
+  })
+
+  it('A→B→A：旧 snapshot 即使忽略 abort 后迟到，也不能改 loaded、分页或重放滚动', async () => {
+    cache('B', 'cached-B', true)
+    const oldA = deferred()
+    const currentA = deferred()
+    fixture.snapshot.mockReturnValueOnce(oldA.promise).mockReturnValueOnce(currentA.promise)
+    open('A')
+    await settle()
+    const oldSignal = fixture.snapshot.mock.calls[0][1].signal as AbortSignal
+    await switchTo('B')
+    await switchTo('A')
+    expect(fixture.snapshot).toHaveBeenCalledTimes(2)
+    expect(oldSignal.aborted).toBe(true)
+    expect(fixture.snapshot.mock.calls[1][1].signal.aborted).toBe(false)
+    const writes = fixture.scrollWrites.length
+
+    oldA.resolve(snapshot(['obsolete-A'], 1, false))
+    await settle()
+    const state = fixture.store.getSessionState('A')
+    expect(state.loaded).toBe(false)
+    expect(state.pageCursor).toBe(17)
+    expect(state.turnsHasMore).toBe(true)
+    expect(state.turns).toEqual([])
+    expect(fixture.scrollWrites).toHaveLength(writes)
+
+    currentA.resolve(snapshot(['current-A'], 70, false))
+    await settle()
+    expect(state.loaded).toBe(true)
+    expect(state.pageCursor).toBe(70)
+    expect(state.turnsHasMore).toBe(false)
+    expect(wrapper!.find('[data-turn-id="current-A"]').exists()).toBe(true)
+    expect(wrapper!.find('[data-turn-id="obsolete-A"]').exists()).toBe(false)
+  })
+
+  it('A→B→A：旧 tail 迟到不应用事件、不推进水位或标 loaded，也不重放滚动', async () => {
+    cache('A', 'cached-A')
+    cache('B', 'cached-B', true)
+    const oldA = deferred()
+    const currentA = deferred()
+    fixture.tail.mockReturnValueOnce(oldA.promise).mockReturnValueOnce(currentA.promise)
+    open('A')
+    await settle()
+    const oldSignal = fixture.tail.mock.calls[0][1].signal as AbortSignal
+    await switchTo('B')
+    await switchTo('A')
+    expect(fixture.tail).toHaveBeenCalledTimes(2)
+    expect(oldSignal.aborted).toBe(true)
+    const writes = fixture.scrollWrites.length
+
+    oldA.resolve({ events: eventsFor(['obsolete-tail'], 4), endSeq: 6, tailSeq: 6, hasMoreAfter: false })
+    await settle()
+    const state = fixture.store.getSessionState('A')
+    expect(state.loaded).toBe(false)
+    expect(state.turns.map((item: Turn) => item.id)).toEqual(['cached-A'])
+    expect(state.appliedSeq).toBe(3)
+    expect(state.pageCursor).toBe(17)
+    expect(state.turnsHasMore).toBe(true)
+    expect(fixture.scrollWrites).toHaveLength(writes)
+
+    currentA.resolve({ events: [], endSeq: 3, tailSeq: 3, hasMoreAfter: false })
+    await settle()
+    expect(state.loaded).toBe(true)
+    // 当前 A 完成首次呈现时允许写回记忆位置；旧 tail 的迟到不能制造额外写入
+    expect(fixture.scrollWrites.length).toBeGreaterThan(writes)
+    expect(fixture.snapshot).not.toHaveBeenCalled()
+  })
+
+  it('在 B 的骨架期离开，不用空白容器的 0 覆写 B 原有的滚动记忆', async () => {
+    cache('A', 'cached-A', true)
+    const saved = memory('B', 'remembered-B', 45)
+    const pending = deferred()
+    fixture.snapshot.mockReturnValueOnce(pending.promise)
+    open('A')
+    await settle()
+    await switchTo('B')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(wrapper!.find('[data-testid="skeleton"]').exists()).toBe(true)
+    wrapper!.vm.getScrollElement().scrollTop = 0
+
+    await switchTo('A')
+    expect(loadChatSessionScrollMemory('B')).toEqual(saved)
+    expect(fixture.snapshot.mock.calls[0][1].signal.aborted).toBe(true)
+    pending.resolve(snapshot(['late-B']))
+    await settle()
+    expect(loadChatSessionScrollMemory('B')).toEqual(saved)
+    expect(wrapper!.find('[data-turn-id="cached-A"]').exists()).toBe(true)
+  })
+
+  it('离屏 loadMessages(A) 直接返回，不取消当前 B 的在途请求', async () => {
+    const pendingB = deferred()
+    fixture.snapshot.mockReturnValueOnce(pendingB.promise)
+    const panel = open('B')
+    await settle()
+    const signalB = fixture.snapshot.mock.calls[0][1].signal as AbortSignal
+
+    expect(await panel.vm.loadMessages('A')).toBe(false)
+    expect(await panel.vm.loadMessages('A', { isInitial: false, beforeSeq: 17 })).toBe(false)
+    expect(signalB.aborted).toBe(false)
+    expect(fixture.snapshot).toHaveBeenCalledTimes(1)
+    expect(fixture.snapshot.mock.calls[0][0]).toBe('B')
+    expect(fixture.page).not.toHaveBeenCalled()
+    expect(fixture.tail).not.toHaveBeenCalled()
+
+    pendingB.resolve({ ...snapshot(['current-B'], 70, false), sessionId: 'B' })
+    await settle()
+    const stateB = fixture.store.getSessionState('B')
+    expect(stateB.loaded).toBe(true)
+    expect(stateB.pageCursor).toBe(70)
+    expect(panel.find('[data-turn-id="current-B"]').exists()).toBe(true)
+    expect(fixture.notifyError).not.toHaveBeenCalled()
+  })
+
+  it('分页被 resync 接管时立即隐藏 spinner；增量成功及迟到旧页都不复活 spinner 或改分页', async () => {
+    cache('A', 'cached-A', true)
+    const pendingPage = deferred()
+    const pendingTail = deferred()
+    fixture.page.mockReturnValueOnce(pendingPage.promise)
+    fixture.tail.mockReturnValueOnce(pendingTail.promise)
+    const panel = open('A')
+    await settle()
+    const loadingPage = panel.vm.loadMessages('A', { isInitial: false, beforeSeq: 17 })
+    await settle()
+    expect(fixture.page).toHaveBeenCalledTimes(1)
+    expect(panel.text()).toContain('chat.panel.loadingHistory')
+    const pageSignal = fixture.page.mock.calls[0][1].signal as AbortSignal
+    const state = fixture.store.getSessionState('A')
+    state.loaded = false
+
+    window.dispatchEvent(new CustomEvent(SESSION_RESYNC_EVENT, { detail: { sessionId: 'A' } }))
+    await settle()
+    expect(pageSignal.aborted).toBe(true)
+    expect(fixture.tail).toHaveBeenCalledTimes(1)
+    expect(panel.text()).not.toContain('chat.panel.loadingHistory')
+    expect(panel.find('[data-turn-id="cached-A"]').exists()).toBe(true)
+
+    pendingTail.resolve({ events: [], endSeq: 3, tailSeq: 3, hasMoreAfter: false })
+    await settle()
+    expect(state.loaded).toBe(true)
+    expect(panel.text()).not.toContain('chat.panel.loadingHistory')
+    const writes = fixture.scrollWrites.length
+    pendingPage.resolve({
+      events: eventsFor(['obsolete-page']), endSeq: 3, nextBeforeSeq: 1, hasMore: false,
+    })
+    expect(await loadingPage).toBe(false)
+    await settle()
+    expect(state.turns.map((item: Turn) => item.id)).toEqual(['cached-A'])
+    expect(state.pageCursor).toBe(17)
+    expect(state.turnsHasMore).toBe(true)
+    expect(panel.text()).not.toContain('chat.panel.loadingHistory')
+    expect(fixture.scrollWrites).toHaveLength(writes)
+    expect(fixture.snapshot).not.toHaveBeenCalled()
+    expect(fixture.notifyError).not.toHaveBeenCalled()
+  })
+
+  it('resync 在途时 load-more 直接跳过，不取消补拉、不留下分页 loading', async () => {
+    cache('A', 'cached-A', true)
+    const pendingTail = deferred()
+    fixture.tail.mockReturnValueOnce(pendingTail.promise)
+    const panel = open('A')
+    await settle()
+    await vi.advanceTimersByTimeAsync(200)
+    await settle()
+
+    markSessionHistoryStale(fixture.store, 'A')
+    await settle()
+    expect(fixture.tail).toHaveBeenCalledTimes(1)
+    const resyncSignal = fixture.tail.mock.calls[0][1].signal as AbortSignal
+
+    const loadingMore = panel.vm.loadMessages('A', { isInitial: false, beforeSeq: 17 })
+    expect(await loadingMore).toBe(false)
+    expect(fixture.page).not.toHaveBeenCalled()
+    expect(resyncSignal.aborted).toBe(false)
+    expect(panel.text()).not.toContain('chat.panel.loadingHistory')
+
+    pendingTail.resolve({ events: [], endSeq: 3, tailSeq: 3, hasMoreAfter: false })
+    await settle()
+    expect(fixture.store.getSessionState('A').loaded).toBe(true)
+    expect(isSessionHistoryStale('A')).toBe(false)
+  })
+
+  it('resync 在途再次收到失效通知：不打断当前快照，成功后不再空转补跑', async () => {
+    cache('A', 'cached-A', true)
+    const first = deferred()
+    fixture.snapshot.mockReturnValueOnce(first.promise)
+    const panel = open('A')
+    await settle()
+    await vi.advanceTimersByTimeAsync(200)
+    await settle()
+    // 清空 turns 强制走整页快照
+    fixture.store.getSessionState('A').turns = []
+    fixture.tail.mockClear()
+
+    markSessionHistoryStale(fixture.store, 'A')
+    await settle()
+    expect(fixture.snapshot).toHaveBeenCalledTimes(1)
+    const firstSignal = fixture.snapshot.mock.calls[0][1].signal as AbortSignal
+
+    markSessionHistoryStale(fixture.store, 'A')
+    await settle()
+    expect(fixture.snapshot).toHaveBeenCalledTimes(1)
+    expect(firstSignal.aborted).toBe(false)
+
+    first.resolve(snapshot(['resynced-first'], 70, false))
+    await settle()
+    expect(fixture.snapshot).toHaveBeenCalledTimes(1)
+    // 等占位最短展示结束；本轮已成功清掉 stale，不应仅因期间收到重复通知再补跑一轮
+    await vi.advanceTimersByTimeAsync(200)
+    await settle()
+    expect(fixture.tail).not.toHaveBeenCalled()
+    expect(isSessionHistoryStale('A')).toBe(false)
+    expect(fixture.store.getSessionState('A').loaded).toBe(true)
+    expect(panel.find('[data-turn-id="resynced-first"]').exists()).toBe(true)
+  })
+
+  it('resync 全部重试失败后保留 loaded=false/stale；下一次触发可自动恢复', async () => {
+    cache('A', 'cached-A', true)
+    const panel = open('A')
+    await settle()
+    await vi.advanceTimersByTimeAsync(200)
+    await settle()
+    const state = fixture.store.getSessionState('A')
+    state.turns = []
+    fixture.snapshot.mockRejectedValue(new Error('offline'))
+
+    markSessionHistoryStale(fixture.store, 'A')
+    await settle()
+    expect(fixture.snapshot).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await settle()
+    expect(fixture.snapshot).toHaveBeenCalledTimes(3)
+    expect(state.loaded).toBe(false)
+    expect(isSessionHistoryStale('A')).toBe(true)
+
+    fixture.snapshot.mockResolvedValueOnce(snapshot(['recovered-A'], 70, false))
+    markSessionHistoryStale(fixture.store, 'A')
+    await settle()
+    expect(fixture.snapshot).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(200)
+    await settle()
+    expect(state.loaded).toBe(true)
+    expect(isSessionHistoryStale('A')).toBe(false)
+    expect(panel.find('[data-turn-id="recovered-A"]').exists()).toBe(true)
+  })
+
+  it('回前台增量补拉：先静默拉取，确认新数据后才盖占位并在完成后揭开', async () => {
+    cache('A', 'cached-A', true)
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      const tail = deferred()
+      fixture.tail.mockReturnValueOnce(tail.promise)
+      const panel = open('A')
+      await settle()
+      await vi.advanceTimersByTimeAsync(200)
+      await settle()
+      expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+      // 超过首屏揭盖宽限，验证普通回前台补拉仍会遮住真正的重建
+      await vi.advanceTimersByTimeAsync(1600)
+      info.mockClear()
+
+      markSessionHistoryStale(fixture.store, 'A', { source: 'visible' })
+      await settle()
+      // 拉取期间保持旧内容，不提前闪骨架
+      expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+      expect(fixture.tail).toHaveBeenCalledTimes(1)
+
+      tail.resolve({
+        events: eventsFor(['added-1', 'added-2'], 4),
+        endSeq: 9,
+        tailSeq: 9,
+        hasMoreAfter: false,
+      })
+      await settle()
+      expect(panel.find('[data-testid="skeleton"]').exists()).toBe(true)
+      await vi.advanceTimersByTimeAsync(200)
+      await settle()
+      expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+      expect(fixture.store.getSessionState('A').turns.map((item: Turn) => item.id))
+        .toEqual(['cached-A', 'added-1', 'added-2'])
+
+      const lines = info.mock.calls
+        .map((args) => String(args[0]))
+        .filter((line) => line.startsWith('[ChatResync]'))
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('mode=incremental')
+      expect(lines[0]).toContain('skeleton=deferred')
+      expect(lines[0]).toContain('events=6')
+      expect(lines[0]).toContain('total=')
+    } finally {
+      info.mockRestore()
+    }
+  })
+
+  it('首屏刚揭盖时的自动增量不盖第二段骨架（宽限期静默呈现）', async () => {
+    cache('A', 'cached-A', true)
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      const tail = deferred()
+      fixture.tail.mockReturnValueOnce(tail.promise)
+      const panel = open('A')
+      await settle()
+      await vi.advanceTimersByTimeAsync(200)
+      await settle()
+      info.mockClear()
+
+      // open 刚揭盖，后台 tail 晚到且带新事件：这是首屏二次闪烁的典型窗口
+      markSessionHistoryStale(fixture.store, 'A', { source: 'visible' })
+      await settle()
+      expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+
+      tail.resolve({
+        events: eventsFor(['added-early'], 4),
+        endSeq: 9,
+        tailSeq: 9,
+        hasMoreAfter: false,
+      })
+      await settle()
+      expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+      expect(fixture.store.getSessionState('A').turns.map((item: Turn) => item.id))
+        .toEqual(['cached-A', 'added-early'])
+
+      const lines = info.mock.calls
+        .map((args) => String(args[0]))
+        .filter((line) => line.startsWith('[ChatResync]'))
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('mode=incremental')
+      expect(lines[0]).toContain('skeleton=suppressed')
+    } finally {
+      info.mockRestore()
+    }
+  })
+
+  it('visibility 校验零变化：不盖骨架、不等待最短展示', async () => {
+    cache('A', 'cached-A', true)
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      const panel = open('A')
+      await settle()
+      await vi.advanceTimersByTimeAsync(200)
+      await settle()
+      info.mockClear()
+
+      markSessionHistoryStale(fixture.store, 'A', { source: 'visible' })
+      await settle()
+      expect(fixture.tail).toHaveBeenCalledTimes(1)
+      expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+
+      const lines = info.mock.calls
+        .map((args) => String(args[0]))
+        .filter((line) => line.startsWith('[ChatResync]'))
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('mode=noop')
+      expect(lines[0]).toContain('skeleton=none')
+    } finally {
+      info.mockRestore()
+    }
+  })
+
+  it('回退整页补拉保留已加载回合深度，单行日志记录 fallback/events/total', async () => {
+    cache('A', 'cached-A', true)
+    const state = fixture.store.getSessionState('A')
+    state.turns = Array.from({ length: 20 }, (_, index) => turn(`old-${index + 1}`))
+    state.loaded = true
+    fixture.tail.mockRejectedValueOnce(new Error('network'))
+    const pending = deferred()
+    fixture.snapshot.mockReturnValueOnce(pending.promise)
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      const panel = open('A')
+      await settle()
+      await vi.advanceTimersByTimeAsync(200)
+      await settle()
+      info.mockClear()
+      await vi.advanceTimersByTimeAsync(1600)
+
+      markSessionHistoryStale(fixture.store, 'A', { source: 'visible' })
+      await settle()
+      expect(fixture.tail).toHaveBeenCalledTimes(1)
+      expect(fixture.snapshot).toHaveBeenCalledTimes(1)
+      expect((fixture.snapshot.mock.calls[0][1] as any).turns).toBe(20)
+      // fetch/回退判断期间不闪；拿到快照、真正应用前才盖
+      expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+
+      pending.resolve(snapshot(state.turns.map((item: Turn) => item.id), 70, false))
+      await settle()
+      expect(panel.find('[data-testid="skeleton"]').exists()).toBe(true)
+      await vi.advanceTimersByTimeAsync(200)
+      await settle()
+      expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+      expect(state.turns).toHaveLength(20)
+
+      const lines = info.mock.calls
+        .map((args) => String(args[0]))
+        .filter((line) => line.startsWith('[ChatResync]'))
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('mode=snapshot')
+      expect(lines[0]).toContain('fallback=fetch-failed')
+      expect(lines[0]).toContain('events=60')
+      expect(lines[0]).toContain('total=')
+    } finally {
+      info.mockRestore()
+    }
+  })
+
+  it('watchdog 静默补拉且无新数据时不闪加载占位', async () => {
+    cache('A', 'cached-A', true)
+    const panel = open('A')
+    await settle()
+    await vi.advanceTimersByTimeAsync(200)
+    await settle()
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+
+    markSessionHistoryStale(fixture.store, 'A', { source: 'watchdog' })
+    await settle()
+    expect(fixture.tail).toHaveBeenCalledTimes(1)
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+    expect(isSessionHistoryStale('A')).toBe(false)
+    expect(fixture.store.getSessionState('A').loaded).toBe(true)
+  })
+
+  it('open 期间的自动校验只排队：不 abort 首屏快照，成功后不重开第二轮', async () => {
+    const oldOpen = deferred()
+    fixture.snapshot.mockReturnValueOnce(oldOpen.promise)
+    const panel = open('A')
+    await settle()
+    const oldSignal = fixture.snapshot.mock.calls[0][1].signal as AbortSignal
+
+    // 首连/online/visible 一类的自动校验不应抢占仍在进行的首屏快照
+    window.dispatchEvent(new CustomEvent(SESSION_RESYNC_EVENT, {
+      detail: { sessionId: 'A', source: 'visible' },
+    }))
+    window.dispatchEvent(new CustomEvent(SESSION_RESYNC_EVENT, {
+      detail: { sessionId: 'A', source: 'online' },
+    }))
+    expect(oldSignal.aborted).toBe(false)
+
+    oldOpen.resolve(snapshot(['opened-A'], 70, false))
+    await settle()
+    await vi.advanceTimersByTimeAsync(200)
+    await settle()
+
+    expect(fixture.snapshot).toHaveBeenCalledTimes(1)
+    expect(panel.find('[data-turn-id="opened-A"]').exists()).toBe(true)
+    expect(fixture.store.getSessionState('A').loaded).toBe(true)
+    expect(fixture.store.getSessionState('A').pageCursor).toBe(70)
+    expect(fixture.notifyError).not.toHaveBeenCalled()
+  })
+
+  it('open 期间收到 session-cleared 结构性失效：abort 旧快照并重开一轮', async () => {
+    const oldOpen = deferred()
+    const resync = deferred()
+    fixture.snapshot.mockImplementationOnce((_id, options) => {
+      options.signal.addEventListener('abort', () => {
+        oldOpen.reject(new DOMException('Cancelled', 'AbortError'))
+      }, { once: true })
+      return oldOpen.promise
+    }).mockReturnValueOnce(resync.promise)
+    const panel = open('A')
+    await settle()
+    const oldSignal = fixture.snapshot.mock.calls[0][1].signal as AbortSignal
+
+    window.dispatchEvent(new CustomEvent(SESSION_RESYNC_EVENT, {
+      detail: { sessionId: 'A', source: 'session-cleared' },
+    }))
+    expect(oldSignal.aborted).toBe(true)
+    await settle()
+    expect(fixture.snapshot).toHaveBeenCalledTimes(2)
+    expect(fixture.snapshot.mock.calls[1][1].signal).not.toBe(oldSignal)
+
+    resync.resolve(snapshot(['resynced-A'], 70, false))
+    await settle()
+    expect(panel.find('[data-turn-id="resynced-A"]').exists()).toBe(true)
+    expect(fixture.notifyError).not.toHaveBeenCalled()
+  })
+
+  it.each(['empty-id', 'unmount'])('%s 会取消在途 snapshot，迟到完成不再应用或滚动', async (action) => {
+    const pending = deferred()
+    fixture.snapshot.mockReturnValueOnce(pending.promise)
+    open('A')
+    await settle()
+    const signal = fixture.snapshot.mock.calls[0][1].signal as AbortSignal
+    if (action === 'empty-id') {
+      await switchTo('')
+    } else {
+      wrapper!.unmount()
+      wrapper = undefined
+    }
+    expect(signal.aborted).toBe(true)
+    const writes = fixture.scrollWrites.length
+
+    pending.resolve(snapshot(['late-A'], 1, false))
+    await settle()
+    const state = fixture.store.getSessionState('A')
+    expect(state.loaded).toBe(false)
+    expect(state.pageCursor).toBe(17)
+    expect(state.turnsHasMore).toBe(true)
+    expect(state.turns).toEqual([])
+    expect(fixture.scrollWrites).toHaveLength(writes)
+    expect(fixture.notifyError).not.toHaveBeenCalled()
+  })
+})

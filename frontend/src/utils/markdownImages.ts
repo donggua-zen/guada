@@ -14,7 +14,7 @@ import { peekImageObjectUrl } from '@/utils/markdownImageLoader'
 import { baseNameOf, fileUrlToPath, isAbsoluteLocalPath, normalizeWorkspaceRelativePath, toSessionAttachmentStoragePath } from '@/utils/localPath'
 import { toResourceUrl } from '@/utils/url'
 
-/** 视作「小图」的原始尺寸上限：不放大、不套宽卡片说明条 */
+/** 视作「小图」的原始尺寸上限：不放大、窄卡片 */
 export const IMAGE_SMALL_MAX_WIDTH = 240
 export const IMAGE_SMALL_MAX_HEIGHT = 160
 
@@ -26,7 +26,7 @@ const IMAGE_MAX_DISPLAY_HEIGHT = 340
 export interface MarkdownImageResolution {
   /** 可直接放进 `<img src>` 的地址；被拒绝时为空串 */
   url: string
-  /** 落盘文件名，作为卡片角标（也是无障碍文案的兜底） */
+  /** 落盘文件名（无障碍文案的兜底） */
   fileName: string
   /** 被拒绝的原因（渲染成占位提示） */
   rejectedReason?: string
@@ -47,7 +47,7 @@ export type MarkdownImageTarget =
 
 export interface MarkdownImagePlan {
   target: MarkdownImageTarget
-  /** 落盘文件名，作为卡片角标（也是无障碍文案的兜底） */
+  /** 落盘文件名（无障碍文案的兜底） */
   fileName: string
   /** 已知的原始像素尺寸（用于加载前预留空间，避免跳版） */
   width?: number
@@ -278,7 +278,6 @@ export function renderMarkdownImageCard(input: MarkdownImageRenderInput): string
     </span>`}
     <span class="markdown-image-card__expand" aria-hidden="true">↗</span>
   </span>
-  <span class="markdown-image-card__caption"><span>${labelAttr}</span><span class="markdown-image-card__file">${escapeHtmlAttribute(plan.fileName)}</span></span>
 </span>`
 }
 

@@ -1,5 +1,67 @@
-import { describe, it, expect } from "vitest";
-import { messageToTurnContent } from "./message.api";
+import { describe, it, expect, vi } from "vitest";
+import { messageApi, messageToTurnContent } from "./message.api";
+import type { ApiContext } from "./api-context";
+
+describe("会话事件请求的取消信号", () => {
+  it("事件页只把 signal 放进 axios config，分页参数仍在 query", async () => {
+    const controller = new AbortController();
+    const response = { events: [], endSeq: 7, nextBeforeSeq: null, hasMore: false };
+    const request = vi.fn().mockResolvedValue(response);
+    const ctx = { _request: request } as unknown as ApiContext;
+
+    const result = await messageApi.fetchSessionEvents.call(ctx, "s1", {
+      beforeSeq: 7,
+      turns: 2,
+      signal: controller.signal,
+    });
+
+    expect(result).toBe(response);
+    expect(request).toHaveBeenCalledWith("/sessions/s1/events?beforeSeq=7&turns=2", {
+      signal: controller.signal,
+    });
+  });
+
+  it("事件页只传 signal 时不附加 query", async () => {
+    const controller = new AbortController();
+    const request = vi.fn().mockResolvedValue({});
+    const ctx = { _request: request } as unknown as ApiContext;
+
+    await messageApi.fetchSessionEvents.call(ctx, "s1", { signal: controller.signal });
+
+    expect(request).toHaveBeenCalledWith("/sessions/s1/events", { signal: controller.signal });
+  });
+
+  it("尾部增量只把 signal 放进 axios config，游标与批上限仍在 query", async () => {
+    const controller = new AbortController();
+    const response = { events: [], endSeq: 7, tailSeq: 7, hasMoreAfter: false };
+    const request = vi.fn().mockResolvedValue(response);
+    const ctx = { _request: request } as unknown as ApiContext;
+
+    const result = await messageApi.fetchSessionEventsTail.call(ctx, "s1", {
+      afterSeq: 4,
+      limit: 500,
+      signal: controller.signal,
+    });
+
+    expect(result).toBe(response);
+    expect(request).toHaveBeenCalledWith("/sessions/s1/events/tail?afterSeq=4&limit=500", {
+      signal: controller.signal,
+    });
+  });
+
+  it("不传 signal 时保留原有默认查询语义", async () => {
+    const request = vi.fn().mockResolvedValue({});
+    const ctx = { _request: request } as unknown as ApiContext;
+
+    await messageApi.fetchSessionEvents.call(ctx, "s1");
+    await messageApi.fetchSessionEventsTail.call(ctx, "s1", { afterSeq: 0 });
+
+    expect(request).toHaveBeenNthCalledWith(1, "/sessions/s1/events", { signal: undefined });
+    expect(request).toHaveBeenNthCalledWith(2, "/sessions/s1/events/tail?afterSeq=0", {
+      signal: undefined,
+    });
+  });
+});
 
 /**
  * 通知批次的消息级 source 只代表整批；块级 noticeSources 才是每个 EventCard 的真相。

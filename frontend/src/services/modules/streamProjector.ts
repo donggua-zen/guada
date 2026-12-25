@@ -18,9 +18,10 @@
  * - DomainEvent：事件页返回的 JSONL 领域事件（assistant/message 一条 = 全部块，终态）
  */
 
-import { reactive } from "vue";
+import { reactive, toRaw, isProxy } from "vue";
 import { messageToTurnContent, extFromMediaType } from "@/services/modules/message.api";
 import { clearTokenStats, updateTokenStatsFromSSE } from "@/composables/useSessionTokenStats";
+import type { ContextStatsInput } from "@/composables/useSessionTokenStats";
 import { perfStart, perfStartScoped } from "@/utils/perf";
 import { isProactiveSilentText } from "@/utils/messageUtils";
 import type { WireStreamEvent } from "@/types/stream";
@@ -32,7 +33,7 @@ import type {
   CompactionErrorTrigger,
   WireMessage,
 } from "@/types/stream/event-chunk.types";
-import type { PendingAsk, SessionState } from "@/types/session";
+import type { PendingAsk, SessionProjectionPatch, SessionState } from "@/types/session";
 import type { Turn, TurnContent, MessageBundle, ToolCallEntry, ToolCallResponseEntry } from "@/types/message";
 
 /**
@@ -50,6 +51,14 @@ export interface ProjectorSessionState {
   pendingAsks?: SessionState["pendingAsks"];
   /** 工具调用 → 子会话关联（会话级，不随回合树重建） */
   subAgentLinks?: SessionState["subAgentLinks"];
+  /** 压缩中标记（草稿初始化用：与旧路径的 sessionIsCompressing 起点保持一致） */
+  isCompressing?: boolean;
+  /** 计划模式投影（草稿初始化用） */
+  planEnabled?: boolean;
+  pageCursor?: number | null;
+  turnsHasMore?: boolean;
+  appliedSeq?: number;
+  lastUpdated?: number;
 }
 
 export interface ProjectorSessionStore {
@@ -80,6 +89,15 @@ export interface ProjectorSessionStore {
   /** 计划列表缓存刷新（plan_mode_changed / turn_end 触发）；可选：无此概念的实现可省略 */
   refreshPlans?(sessionId: string): void;
   sessionIsStreaming?(sessionId: string): boolean;
+  /**
+   * 批处理单次提交（真实 Pinia store 提供；轻量测试替身缺省时退回逐方法等价写入）。
+   * 草稿折叠完成后只调用一次，把整批 turns/eventLog/links/水位等一次写回。
+   */
+  commitSessionProjection?(sessionId: string, patch: SessionProjectionPatch): void;
+  /** 水位写入（max 语义）；真实 store / CatchUpStore 提供，缺省时直写 state.appliedSeq */
+  setAppliedSeq?(sessionId: string, seq: number): void;
+  /** 水位复位（可升可降；整页快照路径）；缺省时直写 state.appliedSeq */
+  resetAppliedSeq?(sessionId: string, seq?: number): void;
 }
 
 /**
@@ -98,6 +116,36 @@ export type ProjectorChunk = WireStreamEvent | DomainEvent;
  * ② 把实时补发回来的待批卡片清掉（与"刷新后待批状态不丢"的 SSE 补发设计直接矛盾）。
  */
 type FoldMode = "live" | "replay";
+
+/**
+ * 折叠上下文：把「实时直写」与「草稿批量」两种执行环境统一到同一套折叠器
+ * （applyChunkToStore / applyDomainEvent 仍是唯一折叠实现）。
+ *
+ * - 实时（LIVE_CONTEXT）：游标写 module 全局 currentTurnBySession、ensureBundle 创建 reactive、
+ *   token 统计直接写 module store —— 与旧行为逐帧等价、仍保持响应式。
+ * - 草稿（batch）：游标保存在局部对象、ensureBundle 产出普通对象（不调 reactive()、也不用
+ *   markRaw 提交）、token 统计/计划刷新等副作用记录进有序延迟队列；折叠中途任一 getter
+ *   抛错都只弄脏草稿，真实 store / module 游标 / 副作用一概不动。
+ */
+interface FoldContext {
+  readonly draft: boolean;
+  getCurrentTurn(sessionId: string): string | undefined;
+  setCurrentTurn(sessionId: string, turnId: string | undefined): void;
+  /** 响应式工厂：live = reactive()，草稿 = 原样返回普通对象 */
+  wrap<T extends object>(value: T): T;
+  /** 上下文统计副作用：live 直写 module store，草稿记录为延迟 op */
+  updateTokenStats(sessionId: string, stats: ContextStatsInput): void;
+  clearTokenStats(sessionId: string): void;
+}
+
+const LIVE_CONTEXT: FoldContext = {
+  draft: false,
+  getCurrentTurn: (sessionId) => getCurrentTurn(sessionId),
+  setCurrentTurn: (sessionId, turnId) => setCurrentTurn(sessionId, turnId),
+  wrap: <T extends object>(value: T): T => reactive(value) as T,
+  updateTokenStats: (sessionId, stats) => updateTokenStatsFromSSE(sessionId, stats),
+  clearTokenStats: (sessionId) => clearTokenStats(sessionId),
+};
 
 /** 领域事件判别（type 含 '/'，如 turn/start；live 事件为 turn_start 等无斜杠） */
 function isDomainEvent(chunk: ProjectorChunk): chunk is DomainEvent {
@@ -152,6 +200,378 @@ function lastOpenTurnId(
   return (sessionStore.getTurns(sessionId) ?? [])
     .filter((t) => t.state?.isWorking === true)
     .slice(-1)[0]?.id;
+}
+
+/** 一次批处理投影的统计（trace / 上层日志用） */
+export interface ProjectionStats {
+  /** 输入事件数（fold：chunks.length；snapshot：snapshot.events.length；incremental：批大小） */
+  events: number;
+  /** 实际应用到树的事件数（snapshot = 事件 + 过滤后 tail 实际应用数） */
+  applied: number;
+  /** applyChunkToStore 调用次数 */
+  iterations: number;
+  turnsBefore: number;
+  turnsAfter: number;
+}
+
+/**
+ * 逐层剥离响应式代理并克隆 plain 对象/数组。
+ * 非 plain 引用（File / Blob / Date / 类实例 / Map / Set 等）原样保留引用——
+ * 它们要么无法克隆，要么必须保持身份（如 File 用于编辑重发）。
+ */
+function clonePlainValue<T>(value: T): T {
+  const raw: unknown = isProxy(value) ? toRaw(value) : value;
+  if (Array.isArray(raw)) {
+    return raw.map((item) => clonePlainValue(item)) as unknown as T;
+  }
+  if (raw !== null && typeof raw === "object") {
+    const proto = Object.getPrototypeOf(raw);
+    if (proto === Object.prototype || proto === null) {
+      const out: Record<string, unknown> = {};
+      for (const key of Object.keys(raw)) {
+        out[key] = clonePlainValue((raw as Record<string, unknown>)[key]);
+      }
+      return out as T;
+    }
+    return raw as T;
+  }
+  return raw as T;
+}
+
+/** 事件是 JSON 载荷：剥掉顶层代理即可（raw 图内不再含代理） */
+function toRawChunk(chunk: ProjectorChunk): ProjectorChunk {
+  return isProxy(chunk) ? (toRaw(chunk) as ProjectorChunk) : chunk;
+}
+
+/**
+ * 增量路径「未改动 Turn 复用原对象」的结构等值比较。
+ *
+ * 纯生成型时间字段（createdAt / updatedAt / thinkingStartedAt）不参与比较：
+ * 重放同一批事件时它们可能被 `new Date()` / `Date.now()` 重新生成（随机性），
+ * 拿来比较会把"内容完全相同"的回合误判成已改动，破坏对象身份复用。
+ */
+const VOLATILE_TIME_KEYS = new Set(["createdAt", "updatedAt", "thinkingStartedAt"]);
+
+function deepEqualPlain(a: unknown, b: unknown): boolean {
+  const rawA: unknown = isProxy(a) ? toRaw(a) : a;
+  const rawB: unknown = isProxy(b) ? toRaw(b) : b;
+  if (Object.is(rawA, rawB)) return true;
+  if (
+    rawA === null ||
+    rawB === null ||
+    typeof rawA !== "object" ||
+    typeof rawB !== "object"
+  ) {
+    return false;
+  }
+  const arrA = Array.isArray(rawA);
+  const arrB = Array.isArray(rawB);
+  if (arrA !== arrB) return false;
+  if (arrA && arrB) {
+    if (rawA.length !== rawB.length) return false;
+    for (let i = 0; i < rawA.length; i += 1) {
+      if (!deepEqualPlain(rawA[i], rawB[i])) return false;
+    }
+    return true;
+  }
+  const protoA = Object.getPrototypeOf(rawA);
+  const protoB = Object.getPrototypeOf(rawB);
+  if (
+    (protoA !== Object.prototype && protoA !== null) ||
+    (protoB !== Object.prototype && protoB !== null)
+  ) {
+    // 非 plain 对象只按引用相等（上面 Object.is 已判）
+    return false;
+  }
+  const objA = rawA as Record<string, unknown>;
+  const objB = rawB as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(objB, key)) return false;
+    if (VOLATILE_TIME_KEYS.has(key)) continue;
+    if (!deepEqualPlain(objA[key], objB[key])) return false;
+  }
+  return true;
+}
+
+/** 延迟副作用（记录发生顺序，commit 成功后按原顺序落地） */
+type DeferredOp =
+  | { kind: "tokenStats"; stats: ContextStatsInput }
+  | { kind: "clearTokenStats" }
+  | { kind: "refreshPlans" }
+  | { kind: "planEnabled"; enabled: boolean };
+
+interface ProjectionDraftState {
+  loaded: boolean;
+  turns: Turn[];
+  eventLog: ProjectorChunk[];
+  pendingAsks: SessionState["pendingAsks"];
+  subAgentLinks: SessionState["subAgentLinks"];
+  isCompressing: boolean;
+  planEnabled: boolean | undefined;
+  currentTurnId: string | undefined;
+  pendingAsksTouched: boolean;
+  subAgentLinksTouched: boolean;
+  isCompressingTouched: boolean;
+  planEnabledTouched: boolean;
+}
+
+interface ProjectionDraft {
+  state: ProjectionDraftState;
+  /** 普通对象草稿 store：实现 ProjectorSessionStore，不创建任何响应式对象 */
+  store: ProjectorSessionStore;
+  context: FoldContext;
+  ops: DeferredOp[];
+}
+
+interface ProjectionDraftInit {
+  turns?: Turn[];
+  eventLog?: ProjectorChunk[];
+  pendingAsks?: SessionState["pendingAsks"];
+  subAgentLinks?: SessionState["subAgentLinks"];
+  isCompressing?: boolean;
+  planEnabled?: boolean;
+  loaded?: boolean;
+  currentTurnId?: string;
+  pendingAsksTouched?: boolean;
+  subAgentLinksTouched?: boolean;
+  isCompressingTouched?: boolean;
+  planEnabledTouched?: boolean;
+}
+
+/**
+ * 构造普通对象草稿 store（复用整个折叠器，但不创建任何 reactive 代理）。
+ *
+ * 草稿 store 把原本直写真实 store 的副作用（pendingAsks / isCompressing / subAgentLinks /
+ * planEnabled / refreshPlans）全部收进草稿状态与有序 op 队列；commit 时由
+ * commitProjectionDraft 一次性提交，再按记录顺序落地延迟副作用。
+ */
+function createProjectionDraft(init: ProjectionDraftInit = {}): ProjectionDraft {
+  const ops: DeferredOp[] = [];
+  const state: ProjectionDraftState = {
+    loaded: init.loaded ?? false,
+    turns: init.turns ?? [],
+    eventLog: init.eventLog ?? [],
+    pendingAsks: init.pendingAsks,
+    subAgentLinks: init.subAgentLinks,
+    isCompressing: init.isCompressing ?? false,
+    planEnabled: init.planEnabled,
+    currentTurnId: init.currentTurnId,
+    pendingAsksTouched: init.pendingAsksTouched ?? false,
+    subAgentLinksTouched: init.subAgentLinksTouched ?? false,
+    isCompressingTouched: init.isCompressingTouched ?? false,
+    planEnabledTouched: init.planEnabledTouched ?? false,
+  };
+  const stateView = (): ProjectorSessionState => ({
+    loaded: state.loaded,
+    turns: state.turns,
+    eventLog: state.eventLog,
+    pendingAsks: state.pendingAsks,
+    subAgentLinks: state.subAgentLinks,
+    isCompressing: state.isCompressing,
+    planEnabled: state.planEnabled,
+  });
+  const store: ProjectorSessionStore = {
+    getTurns: () => state.turns,
+    setTurns: (_sessionId, turns) => {
+      state.turns = turns;
+    },
+    deleteTurnById: (_sessionId, turnId) => {
+      const index = state.turns.findIndex((t) => t.id === turnId);
+      if (index !== -1) state.turns.splice(index, 1);
+    },
+    getSessionState: () => stateView(),
+    setSessionIsCompressing: (_sessionId, compressing) => {
+      state.isCompressing = compressing;
+      state.isCompressingTouched = true;
+    },
+    sessionIsCompressing: () => state.isCompressing,
+    upsertSessionPendingAsk: (_sessionId, ask) => {
+      if (!state.pendingAsks) state.pendingAsks = {};
+      state.pendingAsks[ask.requestId] = ask;
+      state.pendingAsksTouched = true;
+    },
+    removeSessionPendingAsk: (_sessionId, requestId) => {
+      if (!state.pendingAsks) return;
+      delete state.pendingAsks[requestId];
+      if (Object.keys(state.pendingAsks).length === 0) state.pendingAsks = undefined;
+      state.pendingAsksTouched = true;
+    },
+    clearSessionPendingAsks: () => {
+      if (state.pendingAsks) {
+        state.pendingAsks = undefined;
+        state.pendingAsksTouched = true;
+      }
+    },
+    peekSessionPendingAskQueue: () => Object.values(state.pendingAsks ?? {}),
+    upsertSubAgentLink: (_sessionId, toolCallId, link) => {
+      if (!toolCallId || !link?.subSessionId) return;
+      if (!state.subAgentLinks) state.subAgentLinks = {};
+      state.subAgentLinks[toolCallId] = { ...link };
+      state.subAgentLinksTouched = true;
+    },
+    clearSubAgentLinks: () => {
+      if (state.subAgentLinks) {
+        state.subAgentLinks = undefined;
+        state.subAgentLinksTouched = true;
+      }
+    },
+    applyRemotePlanEnabled: (_sessionId, enabled) => {
+      state.planEnabled = enabled;
+      state.planEnabledTouched = true;
+      ops.push({ kind: "planEnabled", enabled });
+    },
+    refreshPlans: () => {
+      ops.push({ kind: "refreshPlans" });
+    },
+  };
+  const context: FoldContext = {
+    draft: true,
+    getCurrentTurn: () => state.currentTurnId,
+    setCurrentTurn: (_sessionId, turnId) => {
+      state.currentTurnId = turnId;
+    },
+    wrap: (value) => value,
+    updateTokenStats: (_sessionId, stats) => {
+      ops.push({ kind: "tokenStats", stats });
+    },
+    clearTokenStats: () => {
+      ops.push({ kind: "clearTokenStats" });
+    },
+  };
+  return { state, store, context, ops };
+}
+
+/** 草稿初始 compression 标记：优先读真实 state 切片，缺省回退 store 谓词（与旧路径同口径） */
+function readIsCompressing(
+  state: ProjectorSessionState,
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+): boolean {
+  if (typeof state.isCompressing === "boolean") return state.isCompressing;
+  return sessionStore.sessionIsCompressing(sessionId) === true;
+}
+
+/**
+ * 测试替身（无 commitSessionProjection）的等价写入：按字段用旧方法落地，
+ * 让轻量 mock 与真实 Pinia store 都能承接同一份 patch。
+ */
+function applyPatchFallback(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  patch: SessionProjectionPatch,
+): void {
+  const state = sessionStore.getSessionState(sessionId);
+  if ("turns" in patch && patch.turns !== undefined) {
+    sessionStore.setTurns(sessionId, patch.turns);
+  }
+  if ("eventLog" in patch) {
+    state.eventLog = patch.eventLog;
+  }
+  if ("subAgentLinks" in patch) {
+    sessionStore.clearSubAgentLinks?.(sessionId);
+    for (const [toolCallId, link] of Object.entries(patch.subAgentLinks ?? {})) {
+      sessionStore.upsertSubAgentLink?.(sessionId, toolCallId, link);
+    }
+  }
+  if ("pendingAsks" in patch) {
+    sessionStore.clearSessionPendingAsks(sessionId);
+    for (const ask of Object.values(patch.pendingAsks ?? {})) {
+      sessionStore.upsertSessionPendingAsk(sessionId, ask);
+    }
+  }
+  if ("isCompressing" in patch && patch.isCompressing !== undefined) {
+    sessionStore.setSessionIsCompressing(sessionId, patch.isCompressing);
+  }
+  if ("planEnabled" in patch && patch.planEnabled !== undefined) {
+    sessionStore.applyRemotePlanEnabled?.(sessionId, patch.planEnabled);
+  }
+  if (patch.appliedSeq) {
+    const { mode, value } = patch.appliedSeq;
+    const valid = typeof value === "number" && Number.isFinite(value) && value >= 0;
+    if (mode === "reset") {
+      if (typeof sessionStore.resetAppliedSeq === "function") {
+        sessionStore.resetAppliedSeq(sessionId, value);
+      } else {
+        state.appliedSeq = valid ? value : undefined;
+      }
+    } else if (valid) {
+      if (typeof sessionStore.setAppliedSeq === "function") {
+        sessionStore.setAppliedSeq(sessionId, value);
+      } else {
+        state.appliedSeq = Math.max(state.appliedSeq ?? -1, value);
+      }
+    }
+  }
+  if ("loaded" in patch && patch.loaded !== undefined) {
+    state.loaded = patch.loaded;
+  }
+  if ("turnsHasMore" in patch && patch.turnsHasMore !== undefined) {
+    state.turnsHasMore = patch.turnsHasMore;
+  }
+  if ("pageCursor" in patch) {
+    state.pageCursor = patch.pageCursor;
+  }
+  if ("lastUpdated" in patch) {
+    state.lastUpdated = patch.lastUpdated ?? Date.now();
+  }
+}
+
+/** 按记录顺序落地延迟副作用（仅 commit 成功后调用） */
+function flushDeferredOps(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  ops: DeferredOp[],
+  skipPlanEnabled: boolean,
+): void {
+  for (const op of ops) {
+    if (op.kind === "tokenStats") {
+      updateTokenStatsFromSSE(sessionId, op.stats);
+    } else if (op.kind === "clearTokenStats") {
+      clearTokenStats(sessionId);
+    } else if (op.kind === "refreshPlans") {
+      sessionStore.refreshPlans?.(sessionId);
+    } else if (op.kind === "planEnabled" && !skipPlanEnabled) {
+      sessionStore.applyRemotePlanEnabled?.(sessionId, op.enabled);
+    }
+  }
+}
+
+/**
+ * 一次性提交草稿：真实 store 走 commitSessionProjection（单次赋值），测试替身退回
+ * 逐方法等价写入；随后按发生顺序落地延迟副作用。异常直接向外抛（调用方未 commit 则
+ * 真实 store 零改动）。
+ */
+function commitProjectionDraft(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  draft: ProjectionDraft,
+  patch: SessionProjectionPatch,
+): void {
+  const span = perfStart("replay.commit");
+  try {
+    const hasPlanEnabledOp = draft.ops.some((op) => op.kind === "planEnabled");
+    if (typeof sessionStore.commitSessionProjection === "function") {
+      sessionStore.commitSessionProjection(sessionId, patch);
+      // planEnabled 已随 patch 一次提交（同时同步会话设置），不再重复调用
+      flushDeferredOps(sessionStore, sessionId, draft.ops, true);
+    } else {
+      let fallbackPatch = patch;
+      if (hasPlanEnabledOp && "planEnabled" in patch) {
+        // 让 planEnabled 留在延迟队列按原顺序落地（fallback 无单次 commit 语义）
+        fallbackPatch = { ...patch };
+        delete fallbackPatch.planEnabled;
+      }
+      applyPatchFallback(sessionStore, sessionId, fallbackPatch);
+      flushDeferredOps(sessionStore, sessionId, draft.ops, false);
+    }
+  } finally {
+    span?.end(
+      patch.turns !== undefined ? { turns: patch.turns.length } : undefined,
+    );
+  }
 }
 
 /**
@@ -254,11 +674,13 @@ function ensureBundle(
   turn: Turn,
   messageId: string,
   role: TurnContent["role"],
+  ctx: FoldContext = LIVE_CONTEXT,
 ): MessageBundle {
   if (!Array.isArray(turn.messages)) turn.messages = [];
   let bundle = turn.messages.find((m) => m.messageId === messageId);
   if (!bundle) {
-    bundle = reactive<MessageBundle>({
+    // 草稿模式下 ctx.wrap 是恒等函数：产出普通对象（不调 reactive，也不 markRaw 提交）
+    bundle = ctx.wrap<MessageBundle>({
       messageId,
       role,
       metadata: {},
@@ -295,6 +717,7 @@ function ensureBlockInBundle(
   bundle: MessageBundle,
   index?: number,
   createdAtIso?: string,
+  ctx: FoldContext = LIVE_CONTEXT,
 ): TurnContent {
   const seq = bundle.blocks;
   if (index !== undefined) {
@@ -304,7 +727,8 @@ function ensureBlockInBundle(
     return seq[seq.length - 1];
   }
   const createdAt = createdAtIso ?? new Date().toISOString();
-  const block = reactive<TurnContent>({
+  // 草稿模式下 ctx.wrap 是恒等函数：产出普通对象（不调 reactive，也不 markRaw 提交）
+  const block = ctx.wrap<TurnContent>({
     id:
       index !== undefined
         ? `__blk_${bundle.messageId}_${index}`
@@ -492,6 +916,7 @@ function applyDomainEvent(
   sessionId: string,
   ev: DomainEvent,
   mode: FoldMode,
+  ctx: FoldContext = LIVE_CONTEXT,
 ): void {
   switch (ev.type) {
     case "turn/start": {
@@ -501,7 +926,7 @@ function applyDomainEvent(
         type: "turn_start",
         turnId: ev.data.turnId,
         modelName: ev.data.modelName,
-      }, mode);
+      }, mode, ctx);
       // 秒表锚点校正：用落盘时间替代 applyChunkToStore 里的 Date.now()
       anchorTurnStartFromEvent(
         sessionStore,
@@ -516,7 +941,7 @@ function applyDomainEvent(
       applyChunkToStore(sessionStore, sessionId, {
         type: "turn_start",
         turnId: ev.data.turnId,
-      }, mode);
+      }, mode, ctx);
       anchorTurnStartFromEvent(
         sessionStore,
         sessionId,
@@ -537,14 +962,14 @@ function applyDomainEvent(
         finishReason: data.finishReason,
         error: data.errorDetail,
         totalDurationMs: data.totalDurationMs,
-      }, mode);
+      }, mode, ctx);
       return;
     }
     case "turn/delete":
       applyChunkToStore(sessionStore, sessionId, {
         type: "turn_delete",
         turnId: ev.data.turnId,
-      }, mode);
+      }, mode, ctx);
       return;
     case "compaction/summary": {
       const data = ev.data;
@@ -556,14 +981,14 @@ function applyDomainEvent(
         summary: data.summary ?? "",
         messageId: data.summaryMessageId,
         degraded: data.degraded,
-      }, mode);
+      }, mode, ctx);
       return;
     }
     case "compaction/error": {
       upsertCompactionErrorCard(sessionStore, sessionId, {
         seq: ev.seq,
         ...ev.data,
-      });
+      }, ctx);
       return;
     }
     case "compaction/result": {
@@ -579,21 +1004,21 @@ function applyDomainEvent(
         compacted: ev.data.compacted,
         skipReason: ev.data.skipReason,
         degraded: ev.data.degraded,
-      } as Extract<ProjectorChunk, { type: "compression_end" }>);
+      } as Extract<ProjectorChunk, { type: "compression_end" }>, ctx);
       return;
     }
     case "tool_image/prune": {
       upsertToolImagePruneCard(sessionStore, sessionId, {
         seq: ev.seq,
         ...ev.data,
-      });
+      }, ctx);
       return;
     }
     case "user/message": {
       // 构造 user 消息束（复用 messageToBundle：text 块 + 附件块；消息级字段挂 bundle）
       const data = ev.data;
       const turns = sessionStore.getTurns(sessionId) || [];
-      let turn = turns.find((t) => t.id === getCurrentTurn(sessionId));
+      let turn = turns.find((t) => t.id === ctx.getCurrentTurn(sessionId));
       if (!turn) {
         turn = { id: data.messageId, kind: "turn", metadata: {}, visible: true, messages: [] };
         turns.push(turn);
@@ -622,7 +1047,7 @@ function applyDomainEvent(
       // 一条 = 一个 assistant 消息束（终态，流式态复位；usage/finishReason 归 bundle.metadata）
       const data = ev.data;
       const turns = sessionStore.getTurns(sessionId) || [];
-      const turn = turns.find((t) => t.id === getCurrentTurn(sessionId));
+      const turn = turns.find((t) => t.id === ctx.getCurrentTurn(sessionId));
       if (!turn) return;
       if (!Array.isArray(turn.messages)) turn.messages = [];
       const msgId = data.messageId;
@@ -631,7 +1056,7 @@ function applyDomainEvent(
       // 而不是整条跳过（旧实现直接 return，截断内容永远补不回来）。
       // 修复策略：事件覆盖到的每个 blockIndex 先摘掉旧块再按完整块重建——避免
       // reasoning 时长这类"累加型"字段在重复应用时翻倍；metadata 合并而非整体替换。
-      const bundle = existing ?? ensureBundle(turn, msgId, "assistant");
+      const bundle = existing ?? ensureBundle(turn, msgId, "assistant", ctx);
       bundle.metadata = { ...(bundle.metadata || {}), ...(data.metadata ?? {}) };
       // 消息真实产生时间 = 本条事件的落盘时间（回放重折不改写已落盘时间）
       const blockCreatedAt = eventTimeIso(ev.time);
@@ -641,7 +1066,7 @@ function applyDomainEvent(
           const dupIdx = bundle.blocks.findIndex((b) => b.blockIndex === index);
           if (dupIdx !== -1) bundle.blocks.splice(dupIdx, 1);
         }
-        const content = ensureBlockInBundle(bundle, index, blockCreatedAt);
+        const content = ensureBlockInBundle(bundle, index, blockCreatedAt, ctx);
         applyCompleteBlock(content, block);
         content.state.isStreaming = false;
         content.state.isThinking = false;
@@ -668,6 +1093,7 @@ function applyDomainEvent(
           message: data.message,
         } as unknown as ProjectorChunk,
         mode,
+        ctx,
       );
       return;
     }
@@ -676,7 +1102,7 @@ function applyDomainEvent(
       upsertContextNotice(sessionStore, sessionId, {
         type: "context_window_changed",
         ...ev.data,
-      } as never);
+      } as never, ctx);
       return;
     }
     case "sub_agent/link": {
@@ -741,7 +1167,7 @@ function applyDomainEvent(
           messages: [],
         });
       }
-      clearTokenStats(sessionId);
+      ctx.clearTokenStats(sessionId);
       return;
     }
     default:
@@ -806,7 +1232,11 @@ function removeCompactionPlaceholders(
  * 落位规则与结果卡一致：有宿主回合（in-turn，自动压缩）→ 嵌入宿主回合；
  * 否则（手动压缩维护流）→ 列表末尾独立事件回合。
  */
-function upsertCompressingPlaceholder(sessionStore: ProjectorSessionStore, sessionId: string): void {
+function upsertCompressingPlaceholder(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  ctx: FoldContext = LIVE_CONTEXT,
+): void {
   const turns = sessionStore.getTurns(sessionId) || [];
   const isCompressingBundle = (m: MessageBundle) =>
     m.role === "event" && m.metadata?.eventType === "compaction" && m.metadata?.compressing;
@@ -838,7 +1268,7 @@ function upsertCompressingPlaceholder(sessionStore: ProjectorSessionStore, sessi
       },
     ],
   };
-  const currentTurnId = getCurrentTurn(sessionId);
+  const currentTurnId = ctx.getCurrentTurn(sessionId);
   const hostTurn = currentTurnId ? turns.find((t) => t.id === currentTurnId) : undefined;
   if (hostTurn) {
     if (!Array.isArray(hostTurn.messages)) hostTurn.messages = [];
@@ -878,9 +1308,10 @@ function upsertCompressResultPlaceholder(
   sessionStore: ProjectorSessionStore,
   sessionId: string,
   chunk: Extract<ProjectorChunk, { type: "compression_end" }>,
+  ctx: FoldContext = LIVE_CONTEXT,
 ): void {
   const turns = sessionStore.getTurns(sessionId) || [];
-  const currentTurnId = getCurrentTurn(sessionId);
+  const currentTurnId = ctx.getCurrentTurn(sessionId);
   const hostTurn = currentTurnId ? turns.find((t) => t.id === currentTurnId) : undefined;
 
   // 只摘掉"压缩中"占位（结果卡是历史记录，不再删除）
@@ -964,6 +1395,7 @@ function upsertCompactionErrorCard(
     status?: number;
     retryAfterMs?: number;
   },
+  ctx: FoldContext = LIVE_CONTEXT,
 ): void {
   const turns = sessionStore.getTurns(sessionId) || [];
   const messageId = `__compaction_error_${payload.seq}`;
@@ -1022,7 +1454,7 @@ function upsertCompactionErrorCard(
       },
     ],
   };
-  const currentTurnId = getCurrentTurn(sessionId);
+  const currentTurnId = ctx.getCurrentTurn(sessionId);
   const hostTurn = currentTurnId
     ? turns.find((t) => t.id === currentTurnId)
     : undefined;
@@ -1058,6 +1490,7 @@ function upsertToolImagePruneCard(
     prunedBytes: number;
     prunedTokens: number;
   },
+  ctx: FoldContext = LIVE_CONTEXT,
 ): void {
   const turns = sessionStore.getTurns(sessionId) || [];
   const messageId = `__tool_image_prune_${payload.seq}`;
@@ -1101,7 +1534,7 @@ function upsertToolImagePruneCard(
       },
     ],
   };
-  const currentTurnId = getCurrentTurn(sessionId);
+  const currentTurnId = ctx.getCurrentTurn(sessionId);
   const hostTurn = currentTurnId
     ? turns.find((t) => t.id === currentTurnId)
     : undefined;
@@ -1130,6 +1563,7 @@ function upsertContextNotice(
   sessionStore: ProjectorSessionStore,
   sessionId: string,
   chunk: Extract<ProjectorChunk, { type: "context_window_changed" }>,
+  ctx: FoldContext = LIVE_CONTEXT,
 ): void {
   const turns = sessionStore.getTurns(sessionId) || [];
   // 清旧提示（独立 event 回合整体移除；回合内 event 束逐条摘除）
@@ -1185,7 +1619,7 @@ function upsertContextNotice(
       },
     ],
   };
-  const currentTurnId = getCurrentTurn(sessionId);
+  const currentTurnId = ctx.getCurrentTurn(sessionId);
   const hostTurn = currentTurnId
     ? turns.find((t) => t.id === currentTurnId)
     : undefined;
@@ -1250,24 +1684,25 @@ function applyChunkToStore(
   sessionId: string,
   chunk: ProjectorChunk,
   mode: FoldMode,
+  ctx: FoldContext = LIVE_CONTEXT,
 ): void {
   // 领域事件（事件页：assistant/message 一条 = 全部块等）→ 独立折叠分支
   if (isDomainEvent(chunk)) {
-    applyDomainEvent(sessionStore, sessionId, chunk, mode);
+    applyDomainEvent(sessionStore, sessionId, chunk, mode, ctx);
     return;
   }
   // 引擎级附属（上下文压缩）
   // 工具截图裁剪完成：维护操作事件卡（live 与 replay 共用 helper，按 seq 去重）
   if (chunk.type === "tool_image_prune") {
-    upsertToolImagePruneCard(sessionStore, sessionId, chunk);
+    upsertToolImagePruneCard(sessionStore, sessionId, chunk, ctx);
     return;
   }
   // 上下文窗口变化提示（模型切换/会话上限调整）：对话流内只保留最近一条
   if (chunk.type === "context_window_changed") {
-    upsertContextNotice(sessionStore, sessionId, chunk);
+    upsertContextNotice(sessionStore, sessionId, chunk, ctx);
     // 提示帧自带「当前占用 × 新窗口」→ 环形指示器同步换分母。否则调小上限后
     // 圆环仍按旧窗口显示，要等压缩结束或下一次请求的统计事件才刷新。
-    updateTokenStatsFromSSE(sessionId, {
+    ctx.updateTokenStats(sessionId, {
       usedTokens: chunk.usedTokens,
       effectiveContextWindow: chunk.effectiveContextWindow,
       totalContextWindow: chunk.totalContextWindow,
@@ -1280,7 +1715,7 @@ function applyChunkToStore(
     // 不再清历史"压缩结果"卡：结果卡是"每次运行一条"的时间线记录，清掉就等于
     // 让历史压缩痕迹消失（旧实现"只保留最近一次"会把它一路搬到回合末尾）。
     sessionStore.setSessionIsCompressing(sessionId, true);
-    upsertCompressingPlaceholder(sessionStore, sessionId);
+    upsertCompressingPlaceholder(sessionStore, sessionId, ctx);
     return;
   }
   if (chunk.type === "compression_error") {
@@ -1298,7 +1733,7 @@ function applyChunkToStore(
         ...(chunk.retryAfterMs !== undefined
           ? { retryAfterMs: chunk.retryAfterMs }
           : {}),
-      });
+      }, ctx);
     }
     return;
   }
@@ -1308,7 +1743,7 @@ function applyChunkToStore(
     // 纯裁剪/空跑路径：就地换成"压缩结果"卡（裁剪条数 + 未压缩原因），避免整次压缩一闪而过。
     sessionStore.setSessionIsCompressing(sessionId, false);
     if (chunk.contextStats) {
-      updateTokenStatsFromSSE(sessionId, chunk.contextStats);
+      ctx.updateTokenStats(sessionId, chunk.contextStats);
     }
     if (chunk.compacted === true) {
       removeCompactionPlaceholders(sessionStore, sessionId);
@@ -1316,7 +1751,7 @@ function applyChunkToStore(
       chunk.pruneEvents !== undefined ||
       chunk.skipReason !== undefined
     ) {
-      upsertCompressResultPlaceholder(sessionStore, sessionId, chunk);
+      upsertCompressResultPlaceholder(sessionStore, sessionId, chunk, ctx);
     } else {
       // 旧后端（无结果字段）：维持原行为，只摘占位
       removeCompactionPlaceholders(sessionStore, sessionId);
@@ -1329,7 +1764,7 @@ function applyChunkToStore(
     sessionStore.setSessionIsCompressing(sessionId, false);
     // 压缩事件自身携带压缩后占用 → 环形指示器即时更新（无需 REST）
     if (chunk.contextStats) {
-      updateTokenStatsFromSSE(sessionId, chunk.contextStats);
+      ctx.updateTokenStats(sessionId, chunk.contextStats);
     }
     const turns = sessionStore.getTurns(sessionId) || [];
 
@@ -1401,8 +1836,8 @@ function applyChunkToStore(
       return;
     }
 
-    const hostTurn = getCurrentTurn(sessionId)
-      ? turns.find((t) => t.id === getCurrentTurn(sessionId))
+    const hostTurn = ctx.getCurrentTurn(sessionId)
+      ? turns.find((t) => t.id === ctx.getCurrentTurn(sessionId))
       : undefined;
     if (hostTurn) {
       if (!Array.isArray(hostTurn.messages)) hostTurn.messages = [];
@@ -1431,7 +1866,7 @@ function applyChunkToStore(
   // 小轮次占用快照：每次 LLM 请求落库 assistant 消息后推送，环形指示器无需等到 turn_end
   if (chunk.type === "context_stats") {
     if (chunk.contextStats) {
-      updateTokenStatsFromSSE(sessionId, chunk.contextStats);
+      ctx.updateTokenStats(sessionId, chunk.contextStats);
     }
     return;
   }
@@ -1466,12 +1901,14 @@ function applyChunkToStore(
       if (!turn.metadata) turn.metadata = {};
       turn.metadata.modelName = chunk.modelName;
     }
-    setCurrentTurn(sessionId, chunk.turnId);
+    ctx.setCurrentTurn(sessionId, chunk.turnId);
     return;
   }
   if (chunk.type === "turn_delete") {
     if (chunk.turnId) sessionStore.deleteTurnById(sessionId, chunk.turnId);
-    if (getCurrentTurn(sessionId) === chunk.turnId) setCurrentTurn(sessionId, undefined);
+    if (ctx.getCurrentTurn(sessionId) === chunk.turnId) {
+      ctx.setCurrentTurn(sessionId, undefined);
+    }
     return;
   }
   if (chunk.type === "turn_end") {
@@ -1513,10 +1950,10 @@ function applyChunkToStore(
         };
       }
     }
-    setCurrentTurn(sessionId, undefined);
+    ctx.setCurrentTurn(sessionId, undefined);
     // 上下文统计 → 环形指示器（合并自 useStreamResponse.handleTurnEnd；按会话切片防互染）
     if (chunk.contextStats) {
-      updateTokenStatsFromSSE(sessionId, chunk.contextStats);
+      ctx.updateTokenStats(sessionId, chunk.contextStats);
     }
     return;
   }
@@ -1621,8 +2058,8 @@ function applyChunkToStore(
         (t.messages ?? []).some((m) => m.messageId === chunk.messageId),
       );
     if (!turn) return;
-    const bundle = ensureBundle(turn, chunk.messageId, "assistant");
-    const content = ensureBlockInBundle(bundle, chunk.index);
+    const bundle = ensureBundle(turn, chunk.messageId, "assistant", ctx);
+    const content = ensureBlockInBundle(bundle, chunk.index, undefined, ctx);
     if (!content) return;
     applyCompleteBlock(content, blockStateToBlock(chunk));
     // 绝对态描述的是"仍在输出的块"：保持流式视觉，终态由 block_end / assistant/message 收口
@@ -1696,13 +2133,13 @@ function applyChunkToStore(
   const turns = sessionStore.getTurns(sessionId) || [];
   const turn = turns.find((t) => t.id === turnId);
   if (!turn) return;
-  const bundle = ensureBundle(turn, messageId, "assistant");
+  const bundle = ensureBundle(turn, messageId, "assistant", ctx);
   // 清除回合级重试瞬态（重试成功输出）
   if (turn.state) {
     delete turn.state.retry;
   }
   const index = "index" in chunk ? chunk.index : undefined;
-  const content = ensureBlockInBundle(bundle, index);
+  const content = ensureBlockInBundle(bundle, index, undefined, ctx);
   if (!content) return;
 
   switch (chunk.type) {
@@ -1799,11 +2236,23 @@ function isTerminalEvent(type: string): boolean {
  * 供常驻接收与"暂存消费"共用，保证事件数组与树一致（load-more re-fold 不丢 live 尾部）。
  * 恒为 live 模式：暂存消费的也是"实时到达但当时无缓存"的事件，副作用（刷计划缓存、维护交互卡）
  * 必须照常执行——刷新后待批卡能恢复正是靠这条路径消费 SSE 补发的 ask_requested。
+ *
+ * 默认 LIVE_CONTEXT：逐帧写响应式 store（实时路径不变）；批处理路径（snapshot tail）经
+ * 内部 applyLiveChunkWithContext 传入草稿上下文覆盖写入目标。
  */
 export function applyLiveChunk(
   sessionStore: ProjectorSessionStore,
   sessionId: string,
   chunk: ProjectorChunk,
+): void {
+  applyLiveChunkWithContext(sessionStore, sessionId, chunk, LIVE_CONTEXT);
+}
+
+function applyLiveChunkWithContext(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  chunk: ProjectorChunk,
+  ctx: FoldContext,
 ): void {
   const sessionState = sessionStore.getSessionState(sessionId);
   // 事件数组：live 终态事件追加（delta 由 block_end 重建，不记录）
@@ -1811,7 +2260,7 @@ export function applyLiveChunk(
     if (!sessionState.eventLog) sessionState.eventLog = [];
     sessionState.eventLog.push(chunk);
   }
-  applyChunkToStore(sessionStore, sessionId, chunk, "live");
+  applyChunkToStore(sessionStore, sessionId, chunk, "live", ctx);
 }
 
 /**
@@ -1873,10 +2322,27 @@ export function applyInFlightChunks(
   chunks: readonly ProjectorChunk[],
   pageEndSeq: number,
 ): number {
+  return applyInFlightChunksWithContext(
+    sessionStore,
+    sessionId,
+    chunks,
+    pageEndSeq,
+    LIVE_CONTEXT,
+  );
+}
+
+/** 草稿批处理复用的 tail 重放（与 applyInFlightChunks 同过滤规则，写入目标由 ctx 决定） */
+function applyInFlightChunksWithContext(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  chunks: readonly ProjectorChunk[],
+  pageEndSeq: number,
+  ctx: FoldContext,
+): number {
   let applied = 0;
   for (const chunk of chunks) {
     if (isChunkCoveredByPage(chunk, pageEndSeq)) continue;
-    applyLiveChunk(sessionStore, sessionId, chunk);
+    applyLiveChunkWithContext(sessionStore, sessionId, chunk, ctx);
     applied += 1;
   }
   return applied;
@@ -1917,41 +2383,106 @@ export function projectChunk(
 }
 
 /**
- * 事件数组折叠（加载/load-more 路径）：清空会话树后，把一批事件按序应用——全量重建。
+ * 事件数组折叠（加载/load-more 路径）：在普通对象草稿上把一批事件按序应用——全量重建。
  * 与实时路径共用同一折叠器（applyChunkToStore），保证 replay 页 + live 增量收敛到同一棵树。
  * 调用方需把"已加载事件页 + live 追加事件"合并传入（live 事件已在数组里，re-fold 天然保留）。
+ *
+ * 批处理语义：
+ * - 整批在草稿 store（普通对象，不创建 reactive）上折叠；循环中不写真实 store / module 游标 /
+ *   副作用；任一步抛错 → 草稿丢弃，真实 store 与全局游标零污染。
+ * - 折叠 + transient 复位完成后**单次 commit**（commitSessionProjection）：turns/eventLog/
+ *   子代理关联/isCompressing/planEnabled/附加 patch 字段一次写回，随后按原顺序落地延迟副作用。
+ * - `opts.eventLog` 存在时一并提交（load-more 合并后的新日志）；缺省不改真实 eventLog（兼容旧调用）。
+ * - `opts.patch` 用于同一次 commit 附带分页游标/水位等字段（如 pageCursor/turnsHasMore）。
  */
 export function foldEvents(
   sessionStore: ProjectorSessionStore,
   sessionId: string,
   chunks: ProjectorChunk[],
   reason: string = "unknown",
-): void {
+  opts: {
+    eventLog?: ProjectorChunk[];
+    patch?: SessionProjectionPatch;
+  } = {},
+): ProjectionStats {
   const span = perfStart("replay.foldEvents");
+  const existingState = sessionStore.getSessionState(sessionId);
+  const turnsBefore = existingState.turns?.length ?? 0;
+  let applied = 0;
+  let iterations = 0;
+  let turnsAfter = turnsBefore;
   try {
-    currentTurnBySession.set(sessionId, undefined);
-    sessionStore.setTurns(sessionId, []);
-    // 关联索引由 sub_agent/link 事件重建：先清空再折，避免整页快照替换 eventLog 后
-    // 残留"上一页有、本页没有"的旧条目。
-    sessionStore.clearSubAgentLinks?.(sessionId);
-    for (const chunk of chunks) {
-      applyChunkToStore(sessionStore, sessionId, chunk, "replay");
+    const draft = createProjectionDraft({
+      turns: [],
+      // 关联索引由 sub_agent/link 事件重建：整页重折总是重建，避免"上一页有、本页没有"的
+      // 旧条目残留（与旧 clearSubAgentLinks 无条件清空等价）。
+      subAgentLinks: undefined,
+      subAgentLinksTouched: true,
+      isCompressing: readIsCompressing(existingState, sessionStore, sessionId),
+      planEnabled: existingState.planEnabled,
+      loaded: existingState.loaded ?? false,
+      currentTurnId: undefined,
+    });
+    const rawChunks = chunks.map((chunk) => toRawChunk(chunk));
+    for (const chunk of rawChunks) {
+      applyChunkToStore(draft.store, sessionId, chunk, "replay", draft.context);
+      applied += 1;
+      iterations += 1;
     }
     // 历史重放不复活工作态：JSONL 里 turn/start 无 turn/finish（后端重启/断连时终态未落盘）时，
     // 折叠会置 isWorking + startedAt → 重开会话永久卡"正在流式中"。会话当前不在流式中
     // （Bot 本地适配器无此方法，可选调用为 undefined，同样视为非流式）→ 折叠产物一律视为已终止。
     // 流式中重折（load-more / 打开进行中的会话）跳过复位，live 事件照常接管。
     if (!sessionStore.sessionIsStreaming?.(sessionId)) {
-      resetSessionTurnsTransientState(sessionStore, sessionId);
+      resetSessionTurnsTransientState(draft.store, sessionId);
     }
+    turnsAfter = draft.state.turns.length;
+    const eventLog =
+      opts.eventLog !== undefined
+        ? opts.eventLog.map((chunk) => toRawChunk(chunk))
+        : undefined;
+    const patch: SessionProjectionPatch = {
+      ...(opts.patch ?? {}),
+      turns: draft.state.turns,
+      ...(eventLog !== undefined ? { eventLog } : {}),
+      subAgentLinks: draft.state.subAgentLinks,
+      ...(draft.state.isCompressingTouched
+        ? { isCompressing: draft.state.isCompressing }
+        : {}),
+      ...(draft.state.planEnabledTouched
+        ? { planEnabled: draft.state.planEnabled === true }
+        : {}),
+      lastUpdated: Date.now(),
+    };
+    commitProjectionDraft(sessionStore, sessionId, draft, patch);
+    // 游标终态与旧 fold 一致（事件折到哪算哪；成功后落地 module 游标）
+    currentTurnBySession.set(sessionId, draft.state.currentTurnId);
+    return {
+      events: chunks.length,
+      applied,
+      iterations,
+      turnsBefore,
+      turnsAfter,
+    };
   } finally {
-    // 可选链短路参数求值：关闭统计时不读 turns、不建 meta 对象
     span?.end({
       reason,
       events: chunks.length,
-      turns: sessionStore.getTurns(sessionId)?.length ?? 0,
+      applied,
+      iterations,
+      turns: turnsAfter,
     });
   }
+}
+
+/** applyEventsIncremental 的可选参数（全部与投影一起单次 commit） */
+export interface IncrementalApplyOptions {
+  /** 游标播种：批次从回合中间开始时显式给出宿主回合 id */
+  startTurnId?: string;
+  /** 水位推进（max 语义，与 setAppliedSeq 一致）；与 turns/eventLog 同一次 commit */
+  appliedSeq?: { mode: "max"; value: number };
+  /** 附加字段（如 loaded:true）随投影同一次 commit */
+  patch?: SessionProjectionPatch;
 }
 
 /**
@@ -1961,6 +2492,14 @@ export function foldEvents(
  * - foldEvents 是"清空 + 全量重建"（首屏/load-more）；本函数只补缺失尾部。
  * - 走 `replay` 模式：不触发 turn_end 的 `clearSessionPendingAsks` / `refreshPlans`
  *   这类实时副作用（否则会把在线待答卡清掉、为每个历史回合打一次计划接口）。
+ *
+ * 批处理语义：
+ * - 把当前 turns/eventLog/subAgentLinks 深拷贝进普通草稿（逐层剥 proxy，File 等非 plain
+ *   引用原样保留），在草稿上重放事件；循环中不写真实 store / module 游标 / 副作用。
+ * - 未改动 Turn 复用原 raw 对象身份（草稿与原 turn 结构等值 → 提交原对象），其余为新对象；
+ *   turns 整数组单次赋值提交。
+ * - 全部字段（turns/eventLog/subAgentLinks/水位/附加 patch）一次 commit；异常不 commit、
+ *   不污染全局游标。
  *
  * 游标播种：批次可能从回合中间开始（缺 turn/start），此时 `assistant/message`
  * 会因找不到当前回合被丢弃。调用方通过 `startTurnId` 显式给出该回合，避免丢内容
@@ -1973,42 +2512,243 @@ export function applyEventsIncremental(
   sessionStore: ProjectorSessionStore,
   sessionId: string,
   events: readonly ProjectorChunk[],
-  opts: { startTurnId?: string } = {},
-): void {
+  opts: IncrementalApplyOptions = {},
+): ProjectionStats {
   const span = perfStart("replay.incrementalApply");
+  const state = sessionStore.getSessionState(sessionId);
+  const existingTurns = state.turns ?? [];
+  const turnsBefore = existingTurns.length;
+  let appended = 0;
+  let applied = 0;
+  let iterations = 0;
+  let turnsAfter = turnsBefore;
   try {
+    const rawEvents = events.map((ev) => toRawChunk(ev));
     // 游标播种优先级：调用方显式给出 > 本地唯一的未闭合回合（批次从回合中间开始）。
     // 不播种时 `assistant/message` 会因找不到当前回合被丢弃。
     const startTurnId = opts.startTurnId ?? lastOpenTurnId(sessionStore, sessionId);
-    currentTurnBySession.set(sessionId, startTurnId);
+    const draft = createProjectionDraft({
+      turns: clonePlainValue<Turn[]>(existingTurns),
+      eventLog: clonePlainValue<ProjectorChunk[]>(state.eventLog ?? []),
+      subAgentLinks: clonePlainValue<SessionState["subAgentLinks"]>(state.subAgentLinks),
+      isCompressing: readIsCompressing(state, sessionStore, sessionId),
+      planEnabled: state.planEnabled,
+      loaded: state.loaded ?? false,
+      currentTurnId: startTurnId,
+    });
     // 同步进事件数组：load-more 会 re-fold 整个 eventLog，增量批不记账会被"折没"。
-    // 按 seq 去重（水位保证本批 seq 均 > 已应用，但并发路径可能已追加过同一条）。
-    const state = sessionStore.getSessionState(sessionId);
-    if (!state.eventLog) state.eventLog = [];
-    const knownSeqs = new Set(
-      state.eventLog
-        .map((e) => (e as { seq?: number }).seq)
-        .filter((s): s is number => typeof s === "number"),
-    );
-    for (const ev of events) {
-      const seq = (ev as { seq?: number }).seq;
+    // 按 seq 去重（水位保证本批 seq 均 > 已应用，但并发路径可能已追加过同一条）；
+    // 重复 seq 仅跳过记账，下面仍按原语义重放树（幂等修复）。
+    const knownSeqs = new Set<number>();
+    for (const e of draft.state.eventLog) {
+      const seq = (e as { seq?: unknown }).seq;
+      if (typeof seq === "number") knownSeqs.add(seq);
+    }
+    for (const ev of rawEvents) {
+      const seq = (ev as { seq?: unknown }).seq;
       if (typeof seq === "number") {
         if (knownSeqs.has(seq)) continue;
         knownSeqs.add(seq);
       }
-      state.eventLog.push(ev);
+      draft.state.eventLog.push(ev);
+      appended += 1;
     }
-    for (const ev of events) {
-      applyChunkToStore(sessionStore, sessionId, ev, "replay");
+    for (const ev of rawEvents) {
+      applyChunkToStore(draft.store, sessionId, ev, "replay", draft.context);
+      applied += 1;
+      iterations += 1;
     }
-  } finally {
+    // 未改动 Turn 复用原 raw 对象身份（草稿结构等值 → 原对象；值变化的才是新对象）
+    const rawOriginalArray = isProxy(existingTurns)
+      ? (toRaw(existingTurns) as Turn[])
+      : existingTurns;
+    const rawOriginalTurns = rawOriginalArray.map((turn) =>
+      isProxy(turn) ? (toRaw(turn) as Turn) : turn,
+    );
+    const originalById = new Map(rawOriginalTurns.map((turn) => [turn.id, turn]));
+    const nextTurns = draft.state.turns.map((turn) => {
+      const original = originalById.get(turn.id);
+      return original && deepEqualPlain(turn, original) ? original : turn;
+    });
+    // 整批无实际变化时复用原数组（同引用 → 不触发无意义的响应式更新）
+    let turnsToCommit: Turn[] = nextTurns;
+    if (nextTurns.length === rawOriginalTurns.length) {
+      let same = true;
+      for (let i = 0; i < nextTurns.length; i += 1) {
+        if (nextTurns[i] !== rawOriginalTurns[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) turnsToCommit = rawOriginalArray;
+    }
+    turnsAfter = turnsToCommit.length;
+    const shouldCommitEventLog =
+      appended > 0 || state.eventLog === undefined;
+    const patch: SessionProjectionPatch = {
+      ...(opts.patch ?? {}),
+      turns: turnsToCommit,
+      ...(shouldCommitEventLog ? { eventLog: draft.state.eventLog } : {}),
+      ...(draft.state.subAgentLinksTouched
+        ? { subAgentLinks: draft.state.subAgentLinks }
+        : {}),
+      ...(draft.state.isCompressingTouched
+        ? { isCompressing: draft.state.isCompressing }
+        : {}),
+      ...(draft.state.planEnabledTouched
+        ? { planEnabled: draft.state.planEnabled === true }
+        : {}),
+      ...(opts.appliedSeq ? { appliedSeq: opts.appliedSeq } : {}),
+    };
+    commitProjectionDraft(sessionStore, sessionId, draft, patch);
     // 批次结束：游标只落到「仍未闭合的回合」。
     // 批次可能停在回合中段（批内无 turn/finish）→ 回合仍开放，游标必须保留：
     // 随后的 live 帧（compression_end 等事件卡）靠它归属回宿主回合；而进行中的回合
     // 不会再收到 turn_start，无条件清空会让卡片退化成排在会话末尾的独立事件回合。
     // 回合已收尾（turn_end 已复位 isWorking）或没有开放回合时，落回 undefined。
-    currentTurnBySession.set(sessionId, lastOpenTurnId(sessionStore, sessionId));
-    span?.end({ events: events.length });
+    // 仅 commit 成功后才写 module 游标（异常路径不污染）。
+    const openTurn = draft.state.turns
+      .filter((turn) => turn.state?.isWorking === true)
+      .slice(-1)[0];
+    currentTurnBySession.set(sessionId, openTurn?.id);
+    return {
+      events: events.length,
+      applied,
+      iterations,
+      turnsBefore,
+      turnsAfter,
+    };
+  } finally {
+    span?.end({
+      events: events.length,
+      applied,
+      iterations,
+      turns: turnsAfter,
+    });
+  }
+}
+
+/** 带内历史快照批处理输入（与 sessionSnapshot.SessionSnapshotPayload 结构兼容） */
+export interface SessionSnapshotBatchInput {
+  events: readonly ProjectorChunk[];
+  /** 页尾 seq；-1 表示读页失败（复位为无水位） */
+  endSeq: number;
+  nextBeforeSeq: number | null;
+  hasMore: boolean;
+  /** 请求时刻截取的在飞尾部（过滤页内已覆盖后按 live 语义重放） */
+  tail: readonly ProjectorChunk[];
+}
+
+export interface SessionSnapshotBatchResult {
+  appliedTail: number;
+  stats: ProjectionStats;
+}
+
+/**
+ * 带内历史快照的统一批处理：事件页 fold + transient 复位 + 过滤后的 tail（live 语义）
+ * 全部在普通草稿上完成，最后一次 commit 全部字段。
+ *
+ * 顺序与原 applySessionSnapshot 完全一致：
+ * 1. eventLog 替换为 snapshot.events（raw 副本），按序 replay 折叠；
+ * 2. 非流式时复位 transient（历史重放不复活工作态）——在 replay 之后、tail 之前；
+ * 3. tail 按 logSeq 过滤（isChunkCoveredByPage），未覆盖的帧以 live 模式重放并记录终态事件；
+ * 4. 单次 commit：turns / eventLog（事件 + 终态 tail）/ subAgentLinks / pendingAsks（若被
+ *    live 副作用改动）/ isCompressing / planEnabled / pageCursor / turnsHasMore / loaded /
+ *    appliedSeq（reset，可降；空快照 endSeq=-1 → 无水位）/ lastUpdated；
+ * 5. commit 成功后按发生顺序落地延迟副作用（token 统计、refreshPlans 等），再写全局游标。
+ */
+export function applySessionSnapshotBatch(
+  sessionStore: ProjectorSessionStore,
+  sessionId: string,
+  snapshot: SessionSnapshotBatchInput,
+): SessionSnapshotBatchResult {
+  const span = perfStart("replay.foldEvents");
+  const existingState = sessionStore.getSessionState(sessionId);
+  const turnsBefore = existingState.turns?.length ?? 0;
+  let appliedTail = 0;
+  let applied = 0;
+  let iterations = 0;
+  let turnsAfter = turnsBefore;
+  try {
+    const rawEvents = snapshot.events.map((ev) => toRawChunk(ev));
+    const draft = createProjectionDraft({
+      turns: [],
+      // 事件页整页替换：先装 snapshot.events，tail 的终态事件随后追加进同一数组
+      eventLog: rawEvents.slice(),
+      // 快照 fold 是 replay（不碰待答卡）；tail 是 live 语义（可能清卡/入卡/按 toolCallId 摘卡）
+      pendingAsks: existingState.pendingAsks
+        ? clonePlainValue(existingState.pendingAsks)
+        : undefined,
+      // 关联索引由 sub_agent/link 事件重建（整页重折总是重建）
+      subAgentLinks: undefined,
+      subAgentLinksTouched: true,
+      isCompressing: readIsCompressing(existingState, sessionStore, sessionId),
+      planEnabled: existingState.planEnabled,
+      loaded: existingState.loaded ?? false,
+      currentTurnId: undefined,
+    });
+    for (const ev of rawEvents) {
+      applyChunkToStore(draft.store, sessionId, ev, "replay", draft.context);
+      applied += 1;
+      iterations += 1;
+    }
+    // 与旧 foldEvents 同序：replay 事件后、tail 前复位（非 streaming 时）
+    if (!sessionStore.sessionIsStreaming?.(sessionId)) {
+      resetSessionTurnsTransientState(draft.store, sessionId);
+    }
+    // tail：页内已覆盖的帧跳过；其余按 live 语义重放（副作用进草稿/延迟队列）
+    const rawTail = snapshot.tail.map((chunk) => toRawChunk(chunk));
+    appliedTail = applyInFlightChunksWithContext(
+      draft.store,
+      sessionId,
+      rawTail,
+      snapshot.endSeq,
+      draft.context,
+    );
+    applied += appliedTail;
+    iterations += appliedTail;
+    turnsAfter = draft.state.turns.length;
+    const patch: SessionProjectionPatch = {
+      turns: draft.state.turns,
+      eventLog: draft.state.eventLog,
+      subAgentLinks: draft.state.subAgentLinks,
+      ...(draft.state.pendingAsksTouched
+        ? { pendingAsks: draft.state.pendingAsks }
+        : {}),
+      ...(draft.state.isCompressingTouched
+        ? { isCompressing: draft.state.isCompressing }
+        : {}),
+      ...(draft.state.planEnabledTouched
+        ? { planEnabled: draft.state.planEnabled === true }
+        : {}),
+      pageCursor: snapshot.nextBeforeSeq,
+      turnsHasMore: snapshot.hasMore,
+      loaded: true,
+      // 整页重建是唯一有资格下调水位的路径（日志回绕后旧高水位必须能复位）
+      appliedSeq: { mode: "reset", value: snapshot.endSeq },
+      lastUpdated: Date.now(),
+    };
+    commitProjectionDraft(sessionStore, sessionId, draft, patch);
+    // 游标终态与旧路径一致：fold 游标 + tail live 帧推进后的结果；仅成功后落地
+    currentTurnBySession.set(sessionId, draft.state.currentTurnId);
+    return {
+      appliedTail,
+      stats: {
+        events: snapshot.events.length,
+        applied,
+        iterations,
+        turnsBefore,
+        turnsAfter,
+      },
+    };
+  } finally {
+    span?.end({
+      reason: "snapshot",
+      events: snapshot.events.length,
+      applied,
+      iterations,
+      turns: turnsAfter,
+    });
   }
 }
 

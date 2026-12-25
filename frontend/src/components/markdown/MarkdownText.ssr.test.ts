@@ -123,10 +123,10 @@ describe('MarkdownText 表格（CSS 契约）', () => {
 })
 
 describe('MarkdownText 图片', () => {
-  it('图片渲染成卡片结构（不是裸 img）', async () => {
+  it('图片渲染成卡片结构（不是裸 img），下方不显示说明文字', async () => {
     const html = await render('![说明](generated/a.png)')
     expect(html).toContain('class="markdown-image-card"')
-    expect(html).toContain('markdown-image-card__caption')
+    expect(html).not.toContain('markdown-image-card__caption')
   })
 
   it('连续两张图合并成画廊', async () => {

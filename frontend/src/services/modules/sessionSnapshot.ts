@@ -8,8 +8,8 @@
  * 这里把应用逻辑抽成纯函数，便于单测（ChatPanel 没有组件级测试）。
  */
 import {
-  applyInFlightChunks,
-  foldEvents,
+  applySessionSnapshotBatch,
+  type ProjectionStats,
   type ProjectorChunk,
   type ProjectorSessionState,
   type ProjectorSessionStore,
@@ -39,35 +39,26 @@ interface SnapshotSessionState extends ProjectorSessionState {
 
 export interface SessionSnapshotStore extends ProjectorSessionStore {
   getSessionState(sessionId: string): SnapshotSessionState;
-  resetAppliedSeq(sessionId: string, seq?: number): void;
+  /** 整页重建的水位复位（真实 store / 测试替身均提供；草稿批处理经 patch 统一提交） */
+  resetAppliedSeq?(sessionId: string, seq?: number): void;
+}
+
+/** 快照应用结果：appliedTail = 过滤后实际重放的尾部帧数；stats = 批处理统计 */
+export interface SessionSnapshotApplyResult {
+  appliedTail: number;
+  stats: ProjectionStats;
 }
 
 /**
  * 应用一次历史快照：事件页替换 → fold 重建 → 尾部重放 → 水位/分页写入。
  *
- * 返回实际重放的尾部帧数（供诊断/trace）。
+ * 整批在普通对象草稿上完成，最后一次 commit 全部字段（不再逐事件写深层响应式 store）。
+ * 返回实际重放的尾部帧数（供诊断/trace）与批处理统计。
  */
 export function applySessionSnapshot(
   store: SessionSnapshotStore,
   sessionId: string,
   snapshot: SessionSnapshotPayload,
-): { appliedTail: number } {
-  const state = store.getSessionState(sessionId);
-  state.eventLog = [...snapshot.events];
-  foldEvents(store, sessionId, state.eventLog, "snapshot");
-
-  const appliedTail = applyInFlightChunks(
-    store,
-    sessionId,
-    snapshot.tail,
-    snapshot.endSeq,
-  );
-
-  state.pageCursor = snapshot.nextBeforeSeq;
-  state.turnsHasMore = snapshot.hasMore;
-  state.loaded = true;
-  // 整页重建是唯一有资格下调水位的路径（日志回绕后旧高水位必须能复位）
-  store.resetAppliedSeq(sessionId, snapshot.endSeq);
-
-  return { appliedTail };
+): SessionSnapshotApplyResult {
+  return applySessionSnapshotBatch(store, sessionId, snapshot);
 }

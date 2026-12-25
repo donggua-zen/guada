@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { setActivePinia, createPinia } from "pinia";
 
 vi.mock("@/services/ApiService", () => ({ apiService: {} }));
 
@@ -10,6 +11,7 @@ import {
 } from "./streamProjector";
 import { StreamEventHub } from "./StreamEventHub";
 import { catchUpIncrementally, type CatchUpStore, type EventsTailBatch } from "./streamIncremental";
+import { useSessionStore } from "@/stores/session";
 import type { Turn } from "@/types/message";
 import type { PendingAsk } from "@/types/session";
 
@@ -375,6 +377,127 @@ describe("applyEventsIncremental：就地修复现有树", () => {
 });
 
 describe("catchUpIncrementally：增量优先 / 回退判定", () => {
+  it("调用前已过期：不请求、不检查回退条件，也不推进水位", async () => {
+    const store = createStore();
+    const fetchTail = vi.fn();
+    const hasStreamGap = vi.fn(() => true);
+    const getAppliedSeq = vi.spyOn(store, "getAppliedSeq");
+    const setAppliedSeq = vi.spyOn(store, "setAppliedSeq");
+
+    const res = await catchUpIncrementally({
+      store,
+      sessionId: "s1",
+      fetchTail,
+      hasStreamGap,
+      isCurrent: () => false,
+    });
+
+    expect(res).toEqual({ status: "cancelled" });
+    expect(fetchTail).not.toHaveBeenCalled();
+    expect(hasStreamGap).not.toHaveBeenCalled();
+    expect(getAppliedSeq).not.toHaveBeenCalled();
+    expect(setAppliedSeq).not.toHaveBeenCalled();
+    expect(store.state.turns).toEqual([]);
+    expect(store.state.eventLog).toEqual([]);
+  });
+
+  it.each([false, true])("在途请求过期：不应用、不推进水位，也不回退（hasMoreAfter=%s）", async (hasMoreAfter) => {
+    const store = createStore();
+    applyLiveChunk(store, "s1", { type: "turn_start", turnId: "t1" } as any);
+    store.state.appliedSeq = 4;
+    const before = structuredClone(store.state);
+    const setAppliedSeq = vi.spyOn(store, "setAppliedSeq");
+    let resolveTail!: (value: EventsTailBatch) => void;
+    const fetchTail = vi.fn(() => new Promise<EventsTailBatch>((resolve) => {
+      resolveTail = resolve;
+    }));
+    let current = true;
+
+    const pending = catchUpIncrementally({
+      store,
+      sessionId: "s1",
+      fetchTail,
+      isCurrent: () => current,
+    });
+    expect(fetchTail).toHaveBeenCalledWith({ afterSeq: 4, limit: 500 });
+    current = false;
+    resolveTail(batch([
+      assistantMessage("t1", "m1", 5, [{ type: "text", text: "迟到内容" }]),
+      turnFinish("t1", 6),
+    ], { hasMoreAfter }));
+
+    expect(await pending).toEqual({ status: "cancelled" });
+    expect(store.state).toEqual(before);
+    expect(setAppliedSeq).not.toHaveBeenCalled();
+  });
+
+  it("取消导致在途 fetch 拒绝：返回 cancelled，不误判为 fetch-failed", async () => {
+    const store = createStore();
+    applyLiveChunk(store, "s1", { type: "turn_start", turnId: "t1" } as any);
+    store.state.appliedSeq = 4;
+    const before = structuredClone(store.state);
+    const setAppliedSeq = vi.spyOn(store, "setAppliedSeq");
+    const controller = new AbortController();
+    const fetchTail = vi.fn(() => new Promise<EventsTailBatch>((_resolve, reject) => {
+      controller.signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+    }));
+
+    const pending = catchUpIncrementally({
+      store,
+      sessionId: "s1",
+      fetchTail,
+      isCurrent: () => !controller.signal.aborted,
+    });
+    controller.abort();
+
+    expect(await pending).toEqual({ status: "cancelled" });
+    expect(fetchTail).toHaveBeenCalledTimes(1);
+    expect(store.state).toEqual(before);
+    expect(setAppliedSeq).not.toHaveBeenCalled();
+  });
+
+  it("首个空批返回后、重试前过期：不发第二次请求", async () => {
+    const store = createStore();
+    applyLiveChunk(store, "s1", { type: "turn_start", turnId: "t1" } as any);
+    store.state.appliedSeq = 10;
+    const fetchTail = vi.fn(async () => batch([], { endSeq: 10, tailSeq: 12 }));
+    const isCurrent = vi.fn()
+      .mockReturnValueOnce(true) // 开始
+      .mockReturnValueOnce(true) // 首次请求前
+      .mockReturnValueOnce(true) // 首次请求返回后
+      .mockReturnValue(false); // 重试前
+
+    const res = await catchUpIncrementally({ store, sessionId: "s1", fetchTail, isCurrent });
+
+    expect(res).toEqual({ status: "cancelled" });
+    expect(fetchTail).toHaveBeenCalledTimes(1);
+    expect(store.state.appliedSeq).toBe(10);
+    expect(store.state.turns[0].messages).toHaveLength(0);
+  });
+
+  it("实际应用前再次检查作用域：过期批次不写入树或水位", async () => {
+    const store = createStore();
+    applyLiveChunk(store, "s1", { type: "turn_start", turnId: "t1" } as any);
+    store.state.appliedSeq = 4;
+    const before = structuredClone(store.state);
+    const setAppliedSeq = vi.spyOn(store, "setAppliedSeq");
+    const fetchTail = vi.fn(async () =>
+      batch([assistantMessage("t1", "m1", 5, [{ type: "text", text: "迟到内容" }])]),
+    );
+    const isCurrent = vi.fn()
+      .mockReturnValueOnce(true) // 开始
+      .mockReturnValueOnce(true) // 首次请求前
+      .mockReturnValueOnce(true) // 请求返回后
+      .mockReturnValue(false); // 实际应用前
+
+    const res = await catchUpIncrementally({ store, sessionId: "s1", fetchTail, isCurrent });
+
+    expect(res).toEqual({ status: "cancelled" });
+    expect(fetchTail).toHaveBeenCalledTimes(1);
+    expect(store.state).toEqual(before);
+    expect(setAppliedSeq).not.toHaveBeenCalled();
+  });
+
   it("成功应用：事件并入树、水位推进到 tailSeq", async () => {
     const store = createStore();
     applyLiveChunk(store, "s1", { type: "turn_start", turnId: "t1" } as any);
@@ -860,5 +983,200 @@ describe("catchUpIncrementally：跨回合批次的归因守卫", () => {
     expect(
       store.state.eventLog.filter((e: any) => typeof e.seq === "number"),
     ).toHaveLength(0);
+  });
+});
+
+describe("catchUpIncrementally：beforeApply / markLoaded / 单次 commit 统计", () => {
+  it("beforeApply 仅在真正应用非空批前同步调用一次（此时真实树尚未写入）", async () => {
+    const store = createStore();
+    applyLiveChunk(store, "s1", { type: "turn_start", turnId: "t1" } as any);
+    store.state.appliedSeq = 4;
+    let messagesDuringBeforeApply = -1;
+    const beforeApply = vi.fn(() => {
+      messagesDuringBeforeApply = store.state.turns[0].messages.length;
+    });
+
+    const res = await catchUpIncrementally({
+      store,
+      sessionId: "s1",
+      beforeApply,
+      fetchTail: async () =>
+        batch([
+          assistantMessage("t1", "m1", 5, [{ type: "text", text: "补" }]),
+          turnFinish("t1", 6),
+        ]),
+    });
+
+    expect(res.status).toBe("applied");
+    expect(beforeApply).toHaveBeenCalledTimes(1);
+    expect(messagesDuringBeforeApply).toBe(0);
+    expect(store.state.turns[0].messages).toHaveLength(1);
+  });
+
+  it("取消 / 空批已追平 / 回退分支都不调用 beforeApply", async () => {
+    const store = createStore();
+    applyLiveChunk(store, "s1", { type: "turn_start", turnId: "t1" } as any);
+    store.state.appliedSeq = 4;
+    const beforeApply = vi.fn();
+
+    // 取消
+    const cancelled = await catchUpIncrementally({
+      store,
+      sessionId: "s1",
+      beforeApply,
+      isCurrent: () => false,
+      fetchTail: vi.fn(),
+    });
+    expect(cancelled).toEqual({ status: "cancelled" });
+
+    // 空批且已追平
+    const caughtUp = await catchUpIncrementally({
+      store,
+      sessionId: "s1",
+      beforeApply,
+      fetchTail: async () => batch([], { endSeq: 4, tailSeq: 4 }),
+    });
+    expect(caughtUp.status).toBe("applied");
+    expect(caughtUp.fetchedEvents).toBe(0);
+    expect(caughtUp.stats).toEqual({
+      events: 0,
+      applied: 0,
+      iterations: 0,
+      turnsBefore: 1,
+      turnsAfter: 1,
+    });
+
+    // 回退（日志回绕）
+    const rewound = await catchUpIncrementally({
+      store,
+      sessionId: "s1",
+      beforeApply,
+      fetchTail: async () => batch([], { endSeq: 4, tailSeq: 3 }),
+    });
+    expect(rewound.status).toBe("needs-full-reload");
+    expect(beforeApply).not.toHaveBeenCalled();
+  });
+
+  it("回退分支带上 fetchedEvents 与 stats.turnsBefore（不应用、不调用 beforeApply）", async () => {
+    const store = createStore();
+    applyLiveChunk(store, "s1", { type: "turn_start", turnId: "t1" } as any);
+    store.state.appliedSeq = 20;
+    const beforeApply = vi.fn();
+
+    const res = await catchUpIncrementally({
+      store,
+      sessionId: "s1",
+      beforeApply,
+      fetchTail: async () =>
+        batch([assistantMessage("t1", "m1", 21, [{ type: "text", text: "x" }])], {
+          endSeq: 21,
+          tailSeq: 20,
+        }),
+    });
+
+    expect(res.status).toBe("needs-full-reload");
+    expect(res.reason).toBe("log-rewound");
+    expect(res.fetchedEvents).toBe(1);
+    expect(res.stats).toEqual({
+      events: 1,
+      applied: 0,
+      iterations: 0,
+      turnsBefore: 1,
+      turnsAfter: 1,
+    });
+    expect(beforeApply).not.toHaveBeenCalled();
+    expect(store.state.turns[0].messages).toHaveLength(0);
+  });
+
+  it("真实 Pinia store：markLoaded 与投影/水位同一次 commit，返回 fetchedEvents/stats", async () => {
+    setActivePinia(createPinia());
+    const real = useSessionStore();
+    const state = real.getSessionState("s1");
+    state.turns = [
+      {
+        id: "t1",
+        kind: "turn",
+        metadata: {},
+        visible: true,
+        messages: [],
+        state: { isWorking: true },
+      } as any,
+    ];
+    state.eventLog = [];
+    real.setAppliedSeq("s1", 4);
+    const originalCommit = real.commitSessionProjection;
+    const commitSpy = vi.spyOn(real, "commitSessionProjection");
+    let loadedBeforeApply: boolean | undefined;
+    let loadedAtCommit: boolean | undefined;
+    commitSpy.mockImplementation((sid, patch) => {
+      loadedAtCommit = real.getSessionState("s1").loaded;
+      originalCommit(sid, patch);
+    });
+
+    const res = await catchUpIncrementally({
+      store: real,
+      sessionId: "s1",
+      markLoaded: true,
+      beforeApply: () => {
+        loadedBeforeApply = real.getSessionState("s1").loaded;
+      },
+      fetchTail: async () =>
+        batch(
+          [
+            assistantMessage("t1", "m1", 5, [{ type: "text", text: "补齐" }]),
+            turnFinish("t1", 6),
+          ],
+          { tailSeq: 6 },
+        ),
+    });
+
+    expect(res.status).toBe("applied");
+    expect(res.fetchedEvents).toBe(2);
+    expect(res.stats).toEqual({
+      events: 2,
+      applied: 2,
+      iterations: 2,
+      turnsBefore: 1,
+      turnsAfter: 1,
+    });
+    expect(commitSpy).toHaveBeenCalledTimes(1);
+    const patch = commitSpy.mock.calls[0][1] as any;
+    expect(patch.loaded).toBe(true);
+    expect(patch.appliedSeq).toEqual({ mode: "max", value: 6 });
+    expect(patch.turns).toHaveLength(1);
+    expect(patch.eventLog.map((e: any) => e.seq)).toEqual([5, 6]);
+    expect(loadedBeforeApply).toBeUndefined();
+    expect(loadedAtCommit).toBeUndefined(); // loaded 与投影同一次 commit，不是提前写
+
+    const after = real.getSessionState("s1");
+    expect(after.loaded).toBe(true);
+    expect(after.appliedSeq).toBe(6);
+    expect(after.turns[0].messages[0].blocks[0].content).toBe("补齐");
+    expect(after.turns[0].state?.isWorking).toBe(false);
+  });
+
+  it("真实 Pinia store：空批已追平 + markLoaded 时只提交 loaded（不投影事件）", async () => {
+    setActivePinia(createPinia());
+    const real = useSessionStore();
+    real.getSessionState("s1");
+    real.setAppliedSeq("s1", 10);
+    const commitSpy = vi.spyOn(real, "commitSessionProjection");
+
+    const res = await catchUpIncrementally({
+      store: real,
+      sessionId: "s1",
+      markLoaded: true,
+      fetchTail: async () => batch([], { endSeq: 10, tailSeq: 10 }),
+    });
+
+    expect(res).toEqual({
+      status: "applied",
+      events: [],
+      fetchedEvents: 0,
+      stats: { events: 0, applied: 0, iterations: 0, turnsBefore: 0, turnsAfter: 0 },
+    });
+    expect(commitSpy).toHaveBeenCalledTimes(1);
+    expect(commitSpy.mock.calls[0][1]).toEqual({ loaded: true });
+    expect(real.getSessionState("s1").loaded).toBe(true);
   });
 });

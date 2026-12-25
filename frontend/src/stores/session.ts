@@ -1,7 +1,7 @@
 // stores/session.ts
 import { defineStore } from 'pinia'
 import { ref, type Ref } from 'vue'
-import type { Session, SessionState, QueuedMessage, StreamStatus, InputMessageState, SessionSettings, SessionPlanItem, PendingAsk, ProjectGroup, QueuePauseReason, UserQueueSnapshot, UserQueueSnapshotItem, SubAgentLink } from '@/types/session'
+import type { Session, SessionState, QueuedMessage, StreamStatus, InputMessageState, SessionSettings, SessionPlanItem, PendingAsk, ProjectGroup, QueuePauseReason, UserQueueSnapshot, UserQueueSnapshotItem, SubAgentLink, SessionProjectionPatch } from '@/types/session'
 import type { Turn } from '@/types/message'
 import { resolveProjectBucketId } from '@/utils/projectGroupBucket'
 
@@ -1147,6 +1147,72 @@ export const useSessionStore = defineStore('session', () => {
     }
 
     /**
+     * 批处理投影的单次提交（streamProjector 草稿折叠 → 一次写回）。
+     *
+     * 为什么需要：补拉/快照/load-more 在普通对象草稿上折叠完完整一批事件后，只在此处
+     * 做一次赋值——每个字段只写一次，响应式 watcher 只触发一次（旧路径逐事件写深层
+     * 响应式 store，长页会触发成百上千次）。`turns` 直接整数组赋值/替换，不做 splice 重建。
+     *
+     * 键语义：按 `'key' in patch` 区分「清空」与「未提供」——显式 `pendingAsks: undefined`
+     * / `subAgentLinks: undefined` 才清空，缺省键保持原值不动（不产生无谓响应式写入）。
+     * `appliedSeq` 的 max/reset 语义分别与 setAppliedSeq / resetAppliedSeq 完全一致；
+     * `planEnabled` 同步 sessionsMap 中 Session.settings（设置是事实源）。
+     */
+    const commitSessionProjection = (
+        sessionId: string,
+        patch: SessionProjectionPatch,
+    ): void => {
+        const state = getSessionState(sessionId)
+        if ('turns' in patch && patch.turns !== undefined) {
+            // 单次数组赋值/替换（不逐次 splice 重建）
+            state.turns = patch.turns
+        }
+        if ('eventLog' in patch) {
+            state.eventLog = patch.eventLog
+        }
+        if ('subAgentLinks' in patch) {
+            state.subAgentLinks = patch.subAgentLinks
+        }
+        if ('pendingAsks' in patch) {
+            state.pendingAsks = patch.pendingAsks
+        }
+        if (patch.appliedSeq) {
+            const { mode, value } = patch.appliedSeq
+            const valid = typeof value === 'number' && Number.isFinite(value) && value >= 0
+            if (mode === 'max') {
+                if (valid) state.appliedSeq = Math.max(state.appliedSeq ?? -1, value)
+            } else {
+                // reset：可升可降；非法/负值（空日志页的 -1）→ 清空水位
+                state.appliedSeq = valid ? value : undefined
+            }
+        }
+        if ('isCompressing' in patch && patch.isCompressing !== undefined) {
+            state.isCompressing = patch.isCompressing
+        }
+        if ('planEnabled' in patch && patch.planEnabled !== undefined) {
+            state.planEnabled = patch.planEnabled
+            // 设置是事实源：与 applyRemotePlanEnabled 同口径同步 sessionsMap
+            const session = sessionsMap.value.get(sessionId)
+            if (session) {
+                if (!session.settings) session.settings = {} as SessionSettings
+                session.settings.planEnabled = patch.planEnabled
+            }
+        }
+        if ('loaded' in patch && patch.loaded !== undefined) {
+            state.loaded = patch.loaded
+        }
+        if ('turnsHasMore' in patch && patch.turnsHasMore !== undefined) {
+            state.turnsHasMore = patch.turnsHasMore
+        }
+        if ('pageCursor' in patch) {
+            state.pageCursor = patch.pageCursor
+        }
+        if ('lastUpdated' in patch) {
+            state.lastUpdated = patch.lastUpdated ?? Date.now()
+        }
+    }
+
+    /**
      * 清理侧边栏状态（删除会话时调用）
      * @param sessionId - 会话 ID
      */
@@ -1278,6 +1344,7 @@ export const useSessionStore = defineStore('session', () => {
         setAppliedSeq,
         resetAppliedSeq,
         getAppliedSeq,
+        commitSessionProjection,
         clearSidebarState
     }
 })

@@ -120,7 +120,7 @@
               <SpinnerIcon v-if="props.stopping" class="w-4 h-4 animate-spin" />
               <Stop24Filled v-else class="w-4.5 h-4.5" />
             </button>
-          <button v-else v-tooltip="sendBusy ? t('chat.input.sending') : t('chat.input.send')" class="send-btn" :class="{ 'send-btn--pending': sendBusy }"
+          <button v-else v-tooltip="sendBusy ? (props.syncLocked ? t('chat.panel.syncingData') : t('chat.input.sending')) : t('chat.input.send')" class="send-btn" :class="{ 'send-btn--pending': sendBusy }"
               :aria-busy="sendBusy || undefined" @click="sendMessage"
               :disabled="props.readonly || (!inputContent.trim() && uploadFiles.length === 0) || !props.config?.modelId || sendBusy">
               <!-- 发送中：转圈 loading（与 GdButton 的 loading 同款视觉），
@@ -380,6 +380,8 @@ const props = defineProps({
    * 此 prop 期间发送按钮转 loading 且禁止重复发送。
    */
   sendPending: { type: Boolean, default: false },
+  /** 会话历史正在同步：禁止发送/附件上传，避免基于旧消息发起操作 */
+  syncLocked: { type: Boolean, default: false },
   readonly: { type: Boolean, default: false },
   /** Bot 会话：模型/思考强度/知识库由 Bot 配置统一决定，输入区只展示不可改 */
   configLocked: { type: Boolean, default: false },
@@ -1336,7 +1338,7 @@ const pendingUploadFiles = computed(() =>
 const sending = ref(false);
 
 /** 发送进行中（附件上传 + 等服务端确认）：按钮转 loading、Enter 不再触发发送 */
-const sendBusy = computed(() => sending.value || props.sendPending)
+const sendBusy = computed(() => sending.value || props.sendPending || props.syncLocked)
 
 const sendMessage = async () => {
   if (sendBusy.value) return;

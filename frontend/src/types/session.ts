@@ -371,6 +371,38 @@ export interface SessionState {
 }
 
 /**
+ * 批处理投影提交补丁（streamProjector 草稿折叠 → 一次 commit 写回 Pinia store）。
+ *
+ * 语义约定：**按 `'key' in patch` 区分「清空」与「未提供」**——
+ * 显式给出 `pendingAsks: undefined` / `subAgentLinks: undefined` 表示清空该字段，
+ * 缺省该键表示保持 store 原值不动（不触发响应式更新）。
+ */
+export interface SessionProjectionPatch {
+    /** 整棵回合树（单次数组赋值/替换，不逐次 splice 重建） */
+    turns?: Turn[]
+    /** 事件日志（整页快照 / 增量合并后的新数组） */
+    eventLog?: SessionState['eventLog']
+    /** 工具调用 → 子会话关联（undefined = 清空） */
+    subAgentLinks?: SessionState['subAgentLinks']
+    /** 待答交互卡队列（undefined = 清空） */
+    pendingAsks?: SessionState['pendingAsks']
+    /**
+     * 已应用水位：
+     * - `max`：与 setAppliedSeq 一致（单调递增，非法值忽略）
+     * - `reset`：与 resetAppliedSeq 一致（可升可降；value 缺失/负数 = 清空水位）
+     */
+    appliedSeq?: { mode: 'max' | 'reset'; value?: number }
+    loaded?: boolean
+    turnsHasMore?: boolean
+    pageCursor?: number | null
+    isCompressing?: boolean
+    /** 计划模式 UI 投影；同时同步 sessionsMap 中 Session.settings.planEnabled（事实源） */
+    planEnabled?: boolean
+    /** 仅在显式提供时更新（缺省不改 lastUpdated） */
+    lastUpdated?: number
+}
+
+/**
  * 会话模型配置
  */
 export interface SessionModel {

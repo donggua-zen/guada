@@ -298,11 +298,11 @@ import { previewFile } from '@/utils/workspacePreview';
 import { beginSessionOpenTrace, traceSessionOpen, perfStart } from '@/utils/perf';
 import { getApiErrorStatus } from '@/utils/errorMessage';
 import { createSessionDetailBootstrap } from '@/utils/sessionDetailBootstrap';
+import { applySessionDetailSnapshot } from '@/utils/sessionDetailSnapshot';
 import { buildSlotProps } from '@/utils/pluginSlotProps';
 import type { Session, CreateSessionRequest, InputMessageState } from '@/types/session';
 import type { Agent } from '@/types/agent';
 import type { SessionEvent } from '@/services/modules/SessionEventsService';
-import { applySessionSnapshotStreamState } from '@/services/modules/streamReconcile';
 import type { SnipData } from './workspace/FilePreviewPanel.vue';
 import { GdSplitpanes } from "../ui";
 import ChatPanel from "./ChatPanel.vue";
@@ -789,61 +789,15 @@ const detailBootstrap = createSessionDetailBootstrap(apiService.getSidebarStateK
 /**
  * 根据会话 ID 从 API 获取会话详情
  */
-/** 会话详情中会影响聊天页布局/状态的字段；全相同则跳过写入，避免回前台无变化刷新触发重排 */
-const SESSION_DETAIL_FIELDS = [
-  'title',
-  'avatarUrl',
-  'modelId',
-  'modelSource',
-  'agentId',
-  'agent',
-  'workspacePath',
-  'groupId',
-  'pinned',
-  'archived',
-  'isStreaming',
-  'closeReason',
-  'lastActiveAt',
-  'updatedAt',
-  'settings',
-  'subSessions',
-] as const
-
-function sameSessionDetail(left: Session, right: Session): boolean {
-  return SESSION_DETAIL_FIELDS.every(
-    (field) =>
-      JSON.stringify((left as unknown as Record<string, unknown>)[field]) ===
-      JSON.stringify((right as unknown as Record<string, unknown>)[field]),
-  )
-}
-
 const applySessionSnapshot = (
   session: Session,
   epochsAtRequest?: Map<string, number>,
 ) => {
-  // 先同步本地子会话视图：即使 store 中已有等价详情（下面会提前返回），
-  // 切换会话清空后的 subSessions 也必须在这里恢复，否则子代理标签会丢失 agent 名称。
+  // 先同步本地子会话视图：即使 store 中已有等价详情，切换会话清空后的 subSessions
+  // 也必须在这里恢复，否则子代理标签会丢失 agent 名称。
   syncSubSessions(session.id, session.subSessions || []);
-
-  const existing = sessionStore.getSession(session.id)
-  if (existing && sameSessionDetail(existing, session)) return
-
-  sessionStore.mergeSession(session);
-  // 本地 running → 快照 not-running = 后台期间回合已结束：走统一校准
-  // （复位瞬态/侧栏/待答卡 + 失效历史触发强制重拉），不能只写标志。
-  applySessionSnapshotStreamState(
-    sessionStore,
-    session,
-    epochsAtRequest?.get(session.id),
-  );
-  for (const child of session.subSessions || []) {
-    sessionStore.mergeSession(child);
-    applySessionSnapshotStreamState(
-      sessionStore,
-      child,
-      epochsAtRequest?.get(child.id),
-    );
-  }
+  // 详情字段未变可跳过 merge，但流状态校准仍必须执行并带上请求时 epoch。
+  applySessionDetailSnapshot(sessionStore, session, epochsAtRequest);
 };
 
 const fetchSession = async (
@@ -876,7 +830,7 @@ const fetchSession = async (
       routeSessionId.value !== sessionId
     ) return;
 
-    applySessionSnapshot(session);
+    applySessionSnapshot(session, epochsAtRequest);
     lastFetchedSessionId = sessionId;
   } catch (error) {
     // 路由已切走时不要用旧会话的失败把用户重定向到新建页
