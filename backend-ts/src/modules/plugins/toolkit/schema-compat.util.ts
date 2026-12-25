@@ -1,12 +1,13 @@
 /**
- * JSON Schema 联合关键字降级工具。
+ * 工具 schema 上游兼容归一化。
  *
- * 背景：部分上游的 JSON 函数定义不接受 `anyOf`。zod 的 `z.union()` 与
- * `.nullable()` 都会产出 `anyOf`，而模型可见的工具 schema 由
- * `flattenJsonSchema` 生成后原样进入请求体。这里把 `anyOf` 按确定性规则
- * 折叠成单一形状；`oneOf` 保持不变（是否支持由上游决定）。
+ * 部分上游对 JSON 函数定义有限制：
+ * - 不接受 `anyOf`（zod `z.union()`/`.nullable()` 的产物）→ 折叠成单一形状，null 用 type 数组保留
+ * - strict 编译会把 `pattern` 与长度约束求正则交集，可能以 invalid_json_schema 拒绝整个请求
+ *   → 丢弃 `pattern`，长度约束（minLength/maxLength 等）保留
  *
- * 折叠只影响模型看到的提示，运行时参数校验仍由 zod 负责。
+ * `oneOf` 保持不变（是否支持由上游决定）。
+ * 归一化只影响模型看到的提示，运行时参数校验仍由 zod / MCP 服务端负责。
  */
 
 /** 标量 JSON 类型；object/array 单独归类。 */
@@ -294,22 +295,55 @@ export function collapseAnyOfBranches(
 }
 
 /**
- * 深拷贝任意 JSON Schema，并折叠所有层级的 `anyOf`。
+ * 深拷贝任意 JSON Schema，并做上游兼容归一化：
+ * - 折叠所有层级的 `anyOf`
+ * - 丢弃所有层级的 `pattern`
  *
- * `oneOf` 与其余关键字（pattern/format/additionalProperties/$ref/const 等）
- * 原样保留；纯函数实现，不会修改入参（MCP 缓存的 schema 对象可安全复用）。
+ * `oneOf`、长度约束与其余关键字原样保留；纯函数实现，不会修改入参
+ * （MCP 缓存的 schema 对象可安全复用）。
  */
-export function sanitizeAnyOfKeywords<T>(node: T): T {
-  return walkAnyOf(node) as T;
+export function sanitizeRawToolSchema<T>(node: T): T {
+  return walkSchema(node) as T;
 }
 
-function walkAnyOf(value: any): any {
-  if (Array.isArray(value)) return value.map(walkAnyOf);
+/** `properties`/`$defs` 这类「名字 → schema」的映射：键名不是关键字，必须原样保留。 */
+const SCHEMA_MAP_KEYS = new Set([
+  "properties",
+  "$defs",
+  "definitions",
+  "dependentSchemas",
+  "patternProperties",
+]);
+
+/** 值为 schema 数组的关键字。 */
+const SCHEMA_ARRAY_KEYS = new Set(["anyOf", "oneOf", "allOf", "prefixItems"]);
+
+function walkSchema(value: any): any {
+  if (Array.isArray(value)) return value.map(walkSchema);
   if (!isSchemaNode(value)) return value;
 
   const copy: SchemaNode = {};
   for (const [key, child] of Object.entries(value)) {
-    setOwn(copy, key, VALUE_KEYS.has(key) ? cloneJsonValue(child) : walkAnyOf(child));
+    // pattern 会与长度约束一起进入上游 strict 编译器的正则交集判定；
+    // 模型提示保留长度约束即可，字符集由运行时 / MCP 服务端校验兜底。
+    if (key === "pattern") continue;
+    if (VALUE_KEYS.has(key)) {
+      setOwn(copy, key, cloneJsonValue(child));
+      continue;
+    }
+    if (SCHEMA_MAP_KEYS.has(key) && isSchemaNode(child)) {
+      const schemas: SchemaNode = {};
+      for (const [name, definition] of Object.entries(child)) {
+        setOwn(schemas, name, walkSchema(definition));
+      }
+      setOwn(copy, key, schemas);
+      continue;
+    }
+    if (SCHEMA_ARRAY_KEYS.has(key) && Array.isArray(child)) {
+      setOwn(copy, key, child.map(walkSchema));
+      continue;
+    }
+    setOwn(copy, key, walkSchema(child));
   }
 
   if (!Array.isArray(copy.anyOf)) return copy;

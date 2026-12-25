@@ -1,7 +1,7 @@
 import {
   collapseAnyOfBranches,
-  sanitizeAnyOfKeywords,
-} from "./schema-union.util";
+  sanitizeRawToolSchema,
+} from "./schema-compat.util";
 
 describe("collapseAnyOfBranches：anyOf 确定性降级", () => {
   it("nullable 标量保留 null（type 数组）", () => {
@@ -101,7 +101,7 @@ describe("collapseAnyOfBranches：anyOf 确定性降级", () => {
   });
 });
 
-describe("sanitizeAnyOfKeywords：原始 JSON Schema 净化", () => {
+describe("sanitizeRawToolSchema：原始 JSON Schema 上游兼容归一化", () => {
   it("折叠任意层级的 anyOf，保留 oneOf 与其他关键字", () => {
     const schema = {
       type: "object",
@@ -132,7 +132,7 @@ describe("sanitizeAnyOfKeywords：原始 JSON Schema 净化", () => {
       },
     };
 
-    const sanitized = sanitizeAnyOfKeywords(schema);
+    const sanitized = sanitizeRawToolSchema(schema);
     const serialized = JSON.stringify(sanitized);
 
     expect(serialized).not.toContain('"anyOf"');
@@ -149,7 +149,7 @@ describe("sanitizeAnyOfKeywords：原始 JSON Schema 净化", () => {
   });
 
   it("$defs/$ref 原样保留，$defs 内的 anyOf 同样被折叠", () => {
-    const sanitized = sanitizeAnyOfKeywords({
+    const sanitized = sanitizeRawToolSchema({
       $defs: { value: { anyOf: [{ type: "string" }, { type: "number" }] } },
       type: "object",
       properties: { v: { $ref: "#/$defs/value" } },
@@ -163,13 +163,13 @@ describe("sanitizeAnyOfKeywords：原始 JSON Schema 净化", () => {
     const schema = { anyOf: [{ type: "string" }, { type: "null" }] };
     const snapshot = JSON.parse(JSON.stringify(schema));
 
-    sanitizeAnyOfKeywords(schema);
+    sanitizeRawToolSchema(schema);
 
     expect(schema).toEqual(snapshot);
   });
 
   it("字面量值里的 anyOf 键名不会被当作 schema 遍历", () => {
-    const sanitized = sanitizeAnyOfKeywords({
+    const sanitized = sanitizeRawToolSchema({
       type: "object",
       properties: {
         value: {
@@ -181,6 +181,78 @@ describe("sanitizeAnyOfKeywords：原始 JSON Schema 净化", () => {
 
     expect(sanitized.properties.value.default).toEqual({
       anyOf: ["原样保留"],
+    });
+  });
+
+  it("丢弃 pattern，保留 minLength/maxLength 等长度约束", () => {
+    const sanitized = sanitizeRawToolSchema({
+      type: "object",
+      properties: {
+        artifact_sha256: {
+          type: "string",
+          pattern: "[0-9a-fA-F]{64}",
+          minLength: 64,
+          maxLength: 64,
+          title: "Artifact Sha256",
+        },
+        nested: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              digest: { type: "string", pattern: "^[0-9a-f]{64}$" },
+            },
+          },
+        },
+      },
+    });
+
+    expect(JSON.stringify(sanitized)).not.toContain('"pattern"');
+    expect(sanitized.properties.artifact_sha256).toEqual({
+      type: "string",
+      minLength: 64,
+      maxLength: 64,
+      title: "Artifact Sha256",
+    });
+    expect(
+      sanitized.properties.nested.items.properties.digest,
+    ).toEqual({ type: "string" });
+  });
+
+  it("名字恰好是 pattern 的属性与 $defs 条目不会被误删", () => {
+    const sanitized = sanitizeRawToolSchema({
+      type: "object",
+      properties: {
+        pattern: { type: "string", pattern: "^x$", maxLength: 10 },
+      },
+      $defs: {
+        pattern: { type: "string", pattern: "^y$", minLength: 2 },
+      },
+    });
+
+    expect(sanitized.properties.pattern).toEqual({
+      type: "string",
+      maxLength: 10,
+    });
+    expect(sanitized.$defs.pattern).toEqual({
+      type: "string",
+      minLength: 2,
+    });
+  });
+
+  it("default/examples 等字面量里的 pattern 键原样保留", () => {
+    const sanitized = sanitizeRawToolSchema({
+      type: "object",
+      properties: {
+        config: {
+          type: "object",
+          default: { pattern: "[0-9a-f]{64}" },
+        },
+      },
+    });
+
+    expect(sanitized.properties.config.default).toEqual({
+      pattern: "[0-9a-f]{64}",
     });
   });
 });

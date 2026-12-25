@@ -65,7 +65,7 @@ describe("legacy tool parameters schema", () => {
     expect(JSON.stringify(tool.parameters)).not.toContain('"required":false');
   });
 
-  it("collapses anyOf in legacy parameters while keeping oneOf passthrough", () => {
+  it("collapses anyOf and drops pattern while keeping length bounds", () => {
     const schema = normalizeLegacyToolParameters({
       query: {
         anyOf: [
@@ -73,18 +73,30 @@ describe("legacy tool parameters schema", () => {
           { type: "number", description: "按编号查" },
         ],
       },
+      digest: {
+        type: "string",
+        pattern: "[0-9a-fA-F]{64}",
+        minLength: 64,
+        maxLength: 64,
+      },
       choose: { oneOf: [{ type: "string" }, { type: "number" }] },
     });
 
     expect(schema.properties.query).toEqual({
       type: ["string", "number"],
     });
+    expect(schema.properties.digest).toEqual({
+      type: "string",
+      minLength: 64,
+      maxLength: 64,
+    });
     expect((schema.properties.choose as any).oneOf).toEqual([
       { type: "string" },
       { type: "number" },
     ]);
-    expect(schema.required).toEqual(["query", "choose"]);
+    expect(schema.required).toEqual(["query", "digest", "choose"]);
     expect(JSON.stringify(schema)).not.toContain('"anyOf"');
+    expect(JSON.stringify(schema)).not.toContain('"pattern"');
   });
 
   it("returns empty object schema when parameters are absent", () => {

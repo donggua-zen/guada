@@ -325,6 +325,26 @@ describe("Toolkit.registerTool：anyOf 收敛 / oneOf 透传", () => {
     expectNoAnyOf(tool.parameters);
   });
 
+  it("丢弃 pattern，保留长度约束（strict 上游的正则编译限制）", () => {
+    const tool = makeTool(
+      z.object({
+        sha256: z
+          .string()
+          .regex(/^[0-9a-fA-F]{64}$/)
+          .length(64)
+          .describe("SHA256"),
+      }),
+    );
+
+    expect(tool.parameters.properties.sha256).toEqual({
+      type: "string",
+      minLength: 64,
+      maxLength: 64,
+      description: "SHA256",
+    });
+    expect(JSON.stringify(tool.parameters)).not.toContain('"pattern"');
+  });
+
   it("真实插件形态：可空时间戳与 record|string 联合", () => {
     // scheduler：expires_at 允许传 null 取消过期
     // personal-assistant：params 允许对象或 JSON 字符串

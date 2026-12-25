@@ -10,8 +10,8 @@ import {
 } from "../types/plugin.types";
 import {
   collapseAnyOfBranches,
-  sanitizeAnyOfKeywords,
-} from "./schema-union.util";
+  sanitizeRawToolSchema,
+} from "./schema-compat.util";
 
 /**
  * 嵌套 schema 的保留深度上限。
@@ -218,7 +218,7 @@ export class Toolkit implements ToolKitHandle {
   registerRawTool(def: ToolHandlerDef): void {
     const entry = {
       ...def,
-      parameters: sanitizeAnyOfKeywords(def.parameters),
+      parameters: sanitizeRawToolSchema(def.parameters),
       toolSet: def.toolSet || this.id,
     };
     if (!this._tools.find((x) => x.name === entry.name)) {

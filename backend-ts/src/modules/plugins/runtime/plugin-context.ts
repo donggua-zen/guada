@@ -39,7 +39,7 @@ import { PluginRegistry } from "../registry/plugin-registry";
 import { PluginAgentRegistry } from "../registry/plugin-agent.registry";
 import { buildToolHandlerDef } from "./tool-def";
 import { Toolkit } from "../toolkit/toolkit";
-import { sanitizeAnyOfKeywords } from "../toolkit/schema-union.util";
+import { sanitizeRawToolSchema } from "../toolkit/schema-compat.util";
 import type { PluginHttpRegistry } from "../http/plugin-http.registry";
 import type { SettingsStorage } from "../../../common/utils/settings-storage.util";
 import type { EventBusService } from "../../../common/events/event-bus.service";
@@ -432,7 +432,7 @@ export class PluginContextImpl implements PluginContext {
         }
         const added = PluginRegistry.registerTool(options.pluginId, {
           ...def,
-          parameters: sanitizeAnyOfKeywords(def.parameters),
+          parameters: sanitizeRawToolSchema(def.parameters),
         });
         return track(`raw-tool:${def.name}`, () => {
           if (added) PluginRegistry.unregisterTool(options.pluginId, def.name);

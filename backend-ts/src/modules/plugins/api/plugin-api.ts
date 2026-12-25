@@ -30,7 +30,7 @@ import type { WorkSource } from "../../work/work.types";
 import { PluginRegistry } from "../registry/plugin-registry";
 import { PluginAgentRegistry } from "../registry/plugin-agent.registry";
 import { Toolkit, flattenJsonSchema } from "../toolkit/toolkit";
-import { sanitizeAnyOfKeywords } from "../toolkit/schema-union.util";
+import { sanitizeRawToolSchema } from "../toolkit/schema-compat.util";
 import { normalizeLegacyToolParameters } from "../runtime/tool-def";
 import { z } from "zod";
 import {
@@ -670,7 +670,7 @@ export class PluginApiImpl implements PluginApi {
     if (!this._toolDefs.find((x) => x.name === def.name)) {
       this._toolDefs.push({
         ...def,
-        parameters: sanitizeAnyOfKeywords(def.parameters),
+        parameters: sanitizeRawToolSchema(def.parameters),
       });
     }
   }
