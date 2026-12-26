@@ -94,6 +94,8 @@
                 :tool-responses="item.toolResponses"
                 :is-streaming="isStreaming" :session-id="sessionId"
                 :persist-key="itemKeyOf(item.id)" />
+              <!-- 回合中段注入的作业通知：按工具行形态占用一行，位置即它在消息流里的位置 -->
+              <EventCard v-if="item.type === 'notice'" variant="row" :event="item.event" />
             </template>
           </div>
         </div>

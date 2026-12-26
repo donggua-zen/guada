@@ -59,22 +59,33 @@
       </div>
     </div>
 
-    <!-- 后台作业完成通知（job-notice）：数据仍是 role='user' 消息（source.kind 命中即此分支），
-         仅渲染形态对齐其它事件卡；将来注入事件有更好的形态时，本分支独立增删。 -->
-    <div v-else-if="eventType === 'job-notice'" class="event-card__compaction">
+    <!-- 后台作业完成通知（job-notice）：数据仍是 role='user' 消息（source.kind 命中即此分支）。
+         两种渲染形态：
+         - card（默认）：通知自己开轮次时用胶囊，替代用户气泡；
+         - row：回合中段注入时按「工具行」形态渲染（并入过程组明细，不单独成组）。 -->
+    <div v-else-if="eventType === 'job-notice'" :class="variant === 'row' ? '' : 'event-card__compaction'">
       <!-- 整枚 chip 可点击展开；代表「发生了什么」的类型图标固定在左，可展开语义交给 hover
            （不再把展开箭头混在左侧——那个位置是类型图标的位置）。
            跳转入口（子代理面板 / 委托会话）不放胶囊外：整行只留这一枚胶囊，
            展开后可直接读结果正文。 -->
-      <span class="event-card__chip-row">
-        <button type="button" class="event-card__chip" :aria-expanded="expanded"
-          v-tooltip="t('chat.turn.openSubagentHint')" @click="expanded = !expanded">
+      <span :class="variant === 'row' ? 'flex w-full min-w-0' : 'event-card__chip-row'">
+        <button type="button"
+          :class="variant === 'row'
+            ? 'group flex w-full min-w-0 cursor-pointer items-center text-sm text-(--gd-color-text-subtle)'
+            : 'event-card__chip'"
+          :aria-expanded="expanded" v-tooltip="t('chat.turn.openSubagentHint')"
+          @click="expanded = !expanded">
           <EventSubAgentIcon v-if="isSubagentNotice" class="shrink-0 w-3.5 h-3.5" />
           <EventJobIcon v-else class="shrink-0 w-3.5 h-3.5" />
-          <span>{{ noticeLabel }}</span>
+          <span :class="variant === 'row' ? 'ml-1.5 min-w-0 truncate' : ''">{{ noticeLabel }}</span>
+          <!-- 行形态补展开箭头：与工具行同一套规则（收在右端、hover 显示、闭合朝右） -->
+          <ChevronDown12Regular v-if="variant === 'row'"
+            class="w-4 h-4 shrink-0 ml-auto text-(--gd-color-text-subtlest) transition-all duration-200"
+            :class="expanded ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 -rotate-90'" />
         </button>
       </span>
-      <div v-if="expanded && noticeText" class="event-card__summary">{{ noticeText }}</div>
+      <div v-if="expanded && noticeText" class="event-card__summary"
+        :class="variant === 'row' ? 'mt-1 pl-5' : ''">{{ noticeText }}</div>
     </div>
 
     <!-- 上下文窗口变化提示（模型切换 / 会话 token 上限调整） -->
@@ -124,6 +135,7 @@
 <script setup lang="ts">
 import { ref, computed } from "vue";
 import { useI18n } from "vue-i18n";
+import { ChevronDown12Regular } from "@vicons/fluent";
 import {
   EventCommandIcon,
   EventCompactionIcon,
@@ -141,6 +153,12 @@ import type { Turn, MessageBundle } from "@/types/message";
 const props = defineProps<{
   /** 事件源：kind='event' 外壳 turn，或 turn 内 role='event' 消息（两者均从 .metadata 读取事件字段） */
   event?: Turn | MessageBundle | null;
+  /**
+   * 渲染形态：
+   * - 'card'（默认）：独立胶囊，用于「通知自己开轮次」（替代用户气泡）；
+   * - 'row'：工具行形态，用于回合中段注入的通知（并入过程组明细）。
+   */
+  variant?: "card" | "row";
 }>();
 
 const { t } = useI18n();

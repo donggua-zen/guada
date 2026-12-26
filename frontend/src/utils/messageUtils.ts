@@ -94,10 +94,12 @@ export type DisplayGroupType = "content" | "process";
  * 展示项类型
  * 将大 content 拆分为独立的展示单元
  *
- * 'event' 代表**一整条事件卡**（压缩卡 / 上下文提示 / 截图裁剪 / 作业完成通知）：
- * 它不拆 think/content/tool，直接由 EventCard 读整条消息束渲染。
+ * 'event' 代表**一整条事件卡**（压缩卡 / 上下文提示 / 截图裁剪）：
+ * 它不拆 think/content/tool，直接由 EventCard 读整条消息束、单独成组渲染。
+ * 'notice' 代表回合中段注入的作业完成通知：同样由 EventCard 读整束，但按
+ * 「工具行」的行内形态渲染，并且不切断过程组（直接归入相邻组的明细行）。
  */
-export type DisplayItemType = "content" | "think" | "tool" | "event";
+export type DisplayItemType = "content" | "think" | "tool" | "event" | "notice";
 
 /**
  * 展示项接口
@@ -114,7 +116,7 @@ export interface DisplayItem {
   // metadata.toolCallsResponse 同构，条目契约见 ToolCallEntry/ToolCallResponseEntry）
   toolCalls?: ToolCall[];
   toolResponses?: ToolCallResponseEntry[];
-  /** event 类型的事件束（EventCard 的数据源） */
+  /** event / notice 类型的事件束（EventCard 的数据源） */
   event?: MessageBundle;
   // 引用原始 MessageContent，用于获取状态等元数据（event 项为事件束首块）
   source: MessageContent;
@@ -168,6 +170,21 @@ export function hasVisibleText(text?: string | null): boolean {
 export type { StampedBlock } from "@/types/message";
 
 /**
+ * 该块是否是「回合中段注入的作业完成通知」（role='user' + source.kind 命中词表）。
+ *
+ * 与 isEventBlock 的差别只在**渲染形态**：通知要像工具行一样行内展示、并入相邻
+ * 过程组；role='event' 的事件束（压缩卡/上下文提示/截图裁剪）仍是独立卡片。
+ * 词表仍收口在 utils/jobNotice，不出现第二份。
+ */
+export function isInTurnNoticeBlock(content: StampedBlock): boolean {
+  return isInTurnJobNoticeBundle({
+    role: content.role,
+    source: content.source ?? null,
+    metadata: content.metadata ?? null,
+  });
+}
+
+/**
  * 该块是否属于"回合中段事件卡"。
  *
  * 判定只看块上的戳记（转换层对每条消息的每个块都写 role/source，见
@@ -181,11 +198,7 @@ export type { StampedBlock } from "@/types/message";
  */
 export function isEventBlock(content: StampedBlock): boolean {
   if (content.role === "event") return true;
-  return isInTurnJobNoticeBundle({
-    role: content.role,
-    source: content.source ?? null,
-    metadata: content.metadata ?? null,
-  });
+  return isInTurnNoticeBlock(content);
 }
 
 /**
@@ -258,12 +271,26 @@ function toEventBundle(content: StampedBlock): MessageBundle {
 /**
  * 将单个大 content 拆分为 DisplayItem 列表
  *
- * 事件卡（压缩/上下文提示/截图裁剪/作业完成通知）整条对应一个 event 项，不拆
- * think/content/tool：它的块级 metadata 里是卡片字段（eventType/compactInfo…），
- * 正文虽在 content 上（压缩摘要在 content、其余为空），但由 EventCard 读整束渲染，
- * 走块路径会被当成普通正文再画一遍。
+ * 事件类内容整条对应一个展示项，不拆 think/content/tool：它的块级 metadata 里是
+ * 卡片字段（eventType/compactInfo…），正文虽在 content 上（压缩摘要在 content、
+ * 其余为空），但由 EventCard 读整束渲染，走块路径会被当成普通正文再画一遍。
+ * 两种事件项分开：
+ * - notice（作业完成通知）：按工具行形态渲染，分组时并入相邻过程组
+ * - event（压缩卡/上下文提示/截图裁剪）：独立成组、不可折叠
  */
 export function flattenSingleContent(content: StampedBlock): DisplayItem[] {
+  // 回合中段注入的作业通知：整束当一个「通知行」，不拆块。
+  // 与下面的事件卡分支分开：它按工具行的行内形态渲染，且分组时不切断过程组。
+  if (isInTurnNoticeBlock(content)) {
+    return [
+      {
+        id: `${content.id}-notice`,
+        type: "notice",
+        event: toEventBundle(content),
+        source: content,
+      },
+    ];
+  }
   // 事件卡：识别依赖块上的 role/source 戳记（折叠器/转换层对每条消息的每个块都打了）
   if (isEventBlock(content)) {
     return [
@@ -332,6 +359,9 @@ function flattenContents(contents: StampedBlock[]): DisplayItem[] {
  * 分隔符有三类：content、「独立渲染工具」（isStandaloneTool，如计划卡）与事件卡。
  * 后两者单独成组且不可折叠：独立渲染工具的正文就是用户要看的产物，事件卡则是
  * 时间线上的一次记录——折进过程标题会把"第几步发生了什么"抹平。
+ *
+ * 作业通知（notice）不是分隔符：它按「工具行」形态并入相邻过程组，位置即它在
+ * 消息流里的位置，组标题的步骤数不受影响（只数 tool）。
  */
 function doGrouping(items: DisplayItem[]): DisplayGroup[] {
   const groups: DisplayGroup[] = [];
@@ -343,7 +373,9 @@ function doGrouping(items: DisplayItem[]): DisplayGroup[] {
       id: `process-${currentProcess[0].id}`,
       type: "process",
       items: [...currentProcess],
-      isCollapsible: true,
+      // 纯通知组（异常数据兜底：历史导入、工具块被恢复剔除等）没有步骤可折叠，
+      // 置为不可折叠 → 组件走"无标题行、直接渲染"分支，避免标题回退成「思考完成」。
+      isCollapsible: currentProcess.some((i) => i.type === "tool" || i.type === "think"),
       isExpanded: false,
     });
     currentProcess = [];

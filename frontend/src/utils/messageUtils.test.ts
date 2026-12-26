@@ -9,6 +9,7 @@ import {
   visibleBodyText,
   hasBodyText,
   isProactiveSilentText,
+  isEventBlock,
 } from "./messageUtils";
 import type { MessageContent, MessageBundle } from "@/types/message";
 
@@ -428,21 +429,57 @@ describe("groupContentsForDisplay：事件卡原位分组", () => {
     expect(groups[0].items[0].event?.metadata?.eventType).toBe("compaction");
   });
 
-  it("作业完成通知块（role='user' + source.kind='sub_agent'）同样识别为事件", () => {
-    const notice = {
-      id: "n1",
+  const noticeBlock = (id: string, kind = "sub_agent"): MessageContent =>
+    ({
+      id,
       content: "<system_reminder>Background job job-x finished.</system_reminder>",
       state: { isStreaming: false },
       metadata: {},
       role: "user",
-      messageId: "m-n1",
-      source: { kind: "sub_agent", subSessionId: "s-child", jobId: "job-x" },
+      messageId: `m-${id}`,
+      source: { kind, subSessionId: "s-child", jobId: "job-x" },
+    }) as unknown as MessageContent;
+
+  /**
+   * 作业通知（回合中段注入）走「工具行」形态：并入相邻过程组，不单独成组。
+   * 与 role='event' 的事件卡（压缩/截图裁剪）区分开——后者仍是独立不可折叠组。
+   */
+  it("作业完成通知：并入相邻过程组，顺序保持、不单独成组", () => {
+    const groups = groupContentsForDisplay([
+      toolB("t1", "grep"),
+      noticeBlock("n1"),
+      toolB("t2", "read"),
+    ]);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].items.map((i) => i.type)).toEqual(["tool", "notice", "tool"]);
+    expect(groups[0].isCollapsible).toBe(true);
+  });
+
+  it("作业完成通知：不拆块（正文/思考为空，只携带事件束）", () => {
+    const notice = {
+      ...noticeBlock("n2"),
+      content: "should-not-render",
+      reasoningContent: "should-not-render",
     } as unknown as MessageContent;
 
-    const groups = groupContentsForDisplay([notice]);
+    const groups = groupContentsForDisplay([toolB("t1", "grep"), notice]);
+    const item = groups[0].items.find((i) => i.type === "notice")!;
+    expect(item.content).toBeUndefined();
+    expect(item.reasoningContent).toBeUndefined();
+    expect(item.event?.metadata).toEqual({});
+    expect(item.event?.source?.kind).toBe("sub_agent");
+  });
+
+  it("纯通知组（异常数据兜底）：不可折叠，避免标题回退成「思考完成」", () => {
+    const groups = groupContentsForDisplay([noticeBlock("n3"), noticeBlock("n4", "process_monitor")]);
     expect(groups).toHaveLength(1);
-    expect(groups[0].items[0].type).toBe("event");
+    expect(groups[0].items.every((i) => i.type === "notice")).toBe(true);
     expect(groups[0].isCollapsible).toBe(false);
+  });
+
+  it("通知块仍属 isEventBlock（复制锚点/时间戳/摘要排除依赖这一宽判据）", () => {
+    expect(isEventBlock(noticeBlock("n5") as never)).toBe(true);
   });
 
   it("连续两张事件卡：各自独立成组，中间不产生空过程组", () => {
