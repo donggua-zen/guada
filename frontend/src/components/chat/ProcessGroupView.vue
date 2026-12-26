@@ -16,6 +16,7 @@
       <!-- data-quote-source：划词引用只接受助手正文（think/tool/event 不标记） -->
       <MarkdownContent class="message-item__text markdown-text" data-quote-source="assistant-body"
         :content="item.content || ''" :streaming="isStreaming" :session-id="sessionId"
+        :stream-ink-source="isStreaming && item.source?.state?.isStreaming ? item.source : undefined"
         :code-state-key="sessionId && item.id ? turnPartKey(turnId, sessionId, 'body', item.id) : undefined"
         @preview-image="onPreviewImage" />
     </template>

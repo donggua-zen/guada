@@ -6,6 +6,7 @@
       :text="renderedContent"
       :session-id="sessionId"
       :code-state-key="codeStateKey"
+      :stream-ink-source="streamInkSource"
       :streaming="streaming"
       @click="handleClick"
       @preview-image="(urls: string[], index: number) => emit('previewImage', urls, index)"
@@ -49,6 +50,8 @@ const props = withDefaults(defineProps<{
      * （知识库、插件文档等消费方无需关心工作目录）。
      */
     sessionId?: string;
+    /** 仅正在追加的助手正文传入块引用。动效跟随渲染值，不消费原始 token。 */
+    streamInkSource?: object;
     /** 仅聊天正文提供：按会话、回合和正文块区分代码块交互。 */
     codeStateKey?: string;
     /**

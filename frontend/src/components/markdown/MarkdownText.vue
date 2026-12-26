@@ -18,12 +18,15 @@ import { interactionVersion } from '@/utils/turnInteractionState'
 import { parseGfm, parseGfmWithMath } from '@/utils/markdown/parse'
 import MarkdownNode, { type MarkdownRenderContext } from './MarkdownNode'
 import MarkdownImageCard from './MarkdownImageCard.vue'
+import { vStreamInk } from './streamInk'
 
 const props = defineProps<{
   /** 累积的 Markdown 源文本（流式时持续追加） */
   text: string
   /** 所属会话（图片字节按会话取） */
   sessionId: string
+  /** 正文块身份，重挂同一流式块时不重新播放已有内容。 */
+  streamInkSource?: object
   /** 仅聊天正文启用代码块的跨挂载记忆。 */
   codeStateKey?: string
   /** 是否仍在流式中：决定用哪套语法（结算后才启用数学） */
@@ -146,7 +149,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="markdown-content md-component-root">
+  <div class="markdown-content md-component-root"
+    v-stream-ink="streaming && streamInkSource ? { source: streamInkSource, text, generation: parsed.generation } : null">
     <template v-for="block in displayBlocks" :key="block.key">
       <!-- 画廊：连续图片段落合并成网格 -->
       <!-- TODO(多图切换)：画廊内目前也只预览单张；左右切换见脚本里的 TODO 说明 -->
@@ -165,3 +169,13 @@ onBeforeUnmount(() => {
     </template>
   </div>
 </template>
+
+<style lang="scss">
+/* CSS Custom Highlight 只改新增字的墨色。20 档从 8% 起，结束后移除高亮还原原色。 */
+@use 'sass:math';
+@for $step from 0 to 20 {
+  ::highlight(gd-stream-ink-#{$step}) {
+    color: color-mix(in srgb, currentColor #{math.round(8 + 4.6 * $step) * 1%}, transparent);
+  }
+}
+</style>
