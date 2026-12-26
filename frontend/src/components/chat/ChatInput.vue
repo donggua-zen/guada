@@ -120,9 +120,10 @@
               <SpinnerIcon v-if="props.stopping" class="w-4 h-4 animate-spin" />
               <Stop24Filled v-else class="w-4.5 h-4.5" />
             </button>
-          <button v-else v-tooltip="sendBusy ? (props.syncLocked ? t('chat.panel.syncingData') : t('chat.input.sending')) : t('chat.input.send')" class="send-btn" :class="{ 'send-btn--pending': sendBusy }"
-              :aria-busy="sendBusy || undefined" @click="sendMessage"
-              :disabled="props.readonly || (!inputContent.trim() && uploadFiles.length === 0) || !props.config?.modelId || sendBusy">
+          <button v-else class="send-btn" @click="sendMessage"
+              v-tooltip="props.syncLocked ? t('chat.panel.syncingData') : sendBusy ? t('chat.input.sending') : t('chat.input.send')"
+              :class="{ 'send-btn--pending': sendBusy, 'send-btn--sync-only': props.syncLocked && canSendDraft }"
+              :aria-busy="sendBusy || undefined" :disabled="sendDisabled">
               <!-- 发送中：转圈 loading（与 GdButton 的 loading 同款视觉），
                    避免"文本不清空 = 点击没生效"的错觉 -->
               <SpinnerIcon v-if="sendBusy" class="w-4 h-4 animate-spin" />
@@ -562,12 +563,6 @@ watch(() => currentModel.value?.thinkingEfforts, (efforts) => {
 const thinkingEffortChosen = ref(false);
 const localThinkingEffort = ref<string>('none');
 
-// 切换会话或运行时锁定时关闭旧面板，丢弃未完成的滑块预览。
-watch(() => [props.sessionId, props.readonly, props.configLocked] as const, () => {
-  modelPanelVisible.value = false;
-  collapseModelButton();
-}, { flush: 'sync' });
-
 // 运行模式相关
 const sandboxModeButtonRef = ref<HTMLElement | null>(null);
 const sandboxModePopoverVisible = ref(false);
@@ -800,8 +795,24 @@ const createFileObject = (file: File, plan: AttachmentPlan, localPath?: string):
 // 打开模型面板
 const MODEL_BUTTON_MAX_WIDTH = 200
 const MODEL_BUTTON_TRANSITION_MS = 200
-let modelOpenTimer: ReturnType<typeof setTimeout> | null = null;
-let modelCloseTimer: ReturnType<typeof setTimeout> | null = null;
+let modelTransitionTimer: ReturnType<typeof setTimeout> | null = null
+let modelOpenFrame: number | null = null
+
+function cancelModelTransition() {
+  if (modelOpenFrame !== null) cancelAnimationFrame(modelOpenFrame)
+  if (modelTransitionTimer !== null) clearTimeout(modelTransitionTimer)
+  modelOpenFrame = null
+  modelTransitionTimer = null
+}
+
+// 切会话或锁定配置时丢弃旧面板及其待执行的动效，不要用旧模型的测量宽度约束新会话。
+watch(() => [props.sessionId, props.readonly, props.configLocked] as const, () => {
+  if (!modelButtonExpanded.value && modelButtonWidth.value === undefined) return
+  cancelModelTransition()
+  modelPanelVisible.value = false
+  modelButtonExpanded.value = false
+  modelButtonWidth.value = undefined
+}, { flush: 'sync' })
 
 function measureModelButtonNaturalWidth(): number {
   const button = modelButtonRef.value as HTMLElement | null
@@ -816,24 +827,19 @@ function measureModelButtonNaturalWidth(): number {
   clone.style.maxWidth = `${MODEL_BUTTON_MAX_WIDTH}px`
   clone.style.left = '-9999px'
   document.body.appendChild(clone)
-  // 取整：小数宽度会让胶囊内部居中余量成小数，并把同行右侧按钮一起推到小数位置
-  const width = Math.round(Math.min(MODEL_BUTTON_MAX_WIDTH, Math.max(80, clone.getBoundingClientRect().width)))
+  // 动画端点向上取整，避免少半个像素就触发模型名省略。
+  const width = Math.ceil(Math.min(MODEL_BUTTON_MAX_WIDTH, Math.max(80, clone.getBoundingClientRect().width)))
   clone.remove()
   return width
 }
 
 function collapseModelButton() {
-  if (modelOpenTimer) {
-    clearTimeout(modelOpenTimer)
-    modelOpenTimer = null
-  }
-  if (modelCloseTimer) clearTimeout(modelCloseTimer)
-
+  cancelModelTransition()
   modelButtonExpanded.value = false
   modelButtonWidth.value = `${measureModelButtonNaturalWidth()}px`
-  modelCloseTimer = setTimeout(() => {
+  modelTransitionTimer = setTimeout(() => {
     modelButtonWidth.value = undefined
-    modelCloseTimer = null
+    modelTransitionTimer = null
   }, MODEL_BUTTON_TRANSITION_MS)
 }
 
@@ -849,22 +855,18 @@ const openModelPanel = () => {
   const button = modelButtonRef.value as HTMLElement | null
   if (!button) return
 
-  if (modelOpenTimer) clearTimeout(modelOpenTimer)
-  if (modelCloseTimer) {
-    clearTimeout(modelCloseTimer)
-    modelCloseTimer = null
-  }
-
-  // 从当前自适应宽度开始，再在下一帧过渡到最大宽度（取整：避免宽度过渡的两端带小数）
-  modelButtonWidth.value = `${Math.round(button.getBoundingClientRect().width)}px`
+  cancelModelTransition()
+  // 从当前自适应宽度开始，再在下一帧过渡到最大宽度。
+  modelButtonWidth.value = `${Math.ceil(button.getBoundingClientRect().width)}px`
   modelButtonExpanded.value = true
-  requestAnimationFrame(() => {
+  modelOpenFrame = requestAnimationFrame(() => {
+    modelOpenFrame = null
     modelButtonWidth.value = `${MODEL_BUTTON_MAX_WIDTH}px`
   })
 
   const openingSessionId = props.sessionId
-  modelOpenTimer = setTimeout(() => {
-    modelOpenTimer = null
+  modelTransitionTimer = setTimeout(() => {
+    modelTransitionTimer = null
     if (props.readonly || props.configLocked || props.sessionId !== openingSessionId) return
     modelPanelVisible.value = true
   }, MODEL_BUTTON_TRANSITION_MS)
@@ -1337,11 +1339,15 @@ const pendingUploadFiles = computed(() =>
 
 const sending = ref(false);
 
-/** 发送进行中（附件上传 + 等服务端确认）：按钮转 loading、Enter 不再触发发送 */
-const sendBusy = computed(() => sending.value || props.sendPending || props.syncLocked)
+/** 同步历史只锁定操作；仅上传附件或等待发送确认时显示转圈。 */
+const sendBusy = computed(() => sending.value || props.sendPending);
+const canSendDraft = computed(() =>
+  !props.readonly && !!props.config?.modelId && (!!inputContent.value.trim() || localFiles.value.length > 0),
+);
+const sendDisabled = computed(() => !canSendDraft.value || sendBusy.value || props.syncLocked);
 
 const sendMessage = async () => {
-  if (sendBusy.value) return;
+  if (sendDisabled.value) return;
 
   // 不用 trim：父组件用 sentContent 与输入框当前值做严格比较来决定是否清空，
   // 这里必须原样上报 editor.getText()；引用节点的首尾换行对模型无害。
@@ -1693,16 +1699,7 @@ onMounted(() => {
           }
           // Shift+Enter 换行，Enter 发送消息
           if (event.key === 'Enter' && !event.shiftKey) {
-            // 与发送按钮相同的禁用条件（仅有附件、没有正文时也允许发送）
-            if (
-              props.readonly ||
-              (!inputContent.value.trim() && localFiles.value.length === 0) ||
-              !props.config?.modelId ||
-              sendBusy.value
-            ) {
-              event.preventDefault();
-              return true;
-            }
+            // 与点击共用 sendMessage 的禁用判断，同步期间也要拦住默认换行。
             event.preventDefault();
             sendMessage();
             return true;
@@ -1800,8 +1797,7 @@ onMounted(() => {
 onUnmounted(() => {
   offPluginsChanged?.();
   offPluginsChanged = null;
-  if (modelOpenTimer) clearTimeout(modelOpenTimer)
-  if (modelCloseTimer) clearTimeout(modelCloseTimer)
+  cancelModelTransition()
 
   // 销毁编辑器
   if (editor.value) {
@@ -2121,9 +2117,9 @@ defineExpose({ insertText, insertBadge, insertQuote, attachFiles: processFiles, 
   filter: saturate(0.4);
 }
 
-/* 发送中（上传附件 / 等服务端确认）：保持主色 + loading 转圈，
-   不能落进上面的 disabled 灰态——否则转圈图标也一起变灰，看不出"在发" */
-.send-btn.send-btn--pending:disabled {
+/* 发送中保留主色并转圈；草稿仅因同步暂时不能发时保留原色和箭头，避免闪灰。 */
+.send-btn.send-btn--pending:disabled,
+.send-btn.send-btn--sync-only:disabled {
   background-color: var(--gd-color-primary);
   color: var(--gd-color-primary-text);
   cursor: progress;
