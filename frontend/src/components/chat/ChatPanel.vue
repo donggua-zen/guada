@@ -129,7 +129,8 @@
                      四段全空（无胶囊）时按钮是行内唯一元素，由 :has() 那条规则把它自身摆到中轴上；
                      否则插槽锚点居中而按钮画在锚点右侧，会整体偏右半个身位（14px）。 -->
                 <div class="scroll-btn-slot">
-                  <ScrollToBottomButton :show="showScrollToBottomBtn" @click="handleScrollToBottomClick" />
+                  <!-- 恢复阅读位置时跟随态可能短暂变化，骨架期间卸载整个按钮，避免淡入淡出跨会话残留。 -->
+                  <ScrollToBottomButton v-if="!showSkeleton" :show="showScrollToBottomBtn" @click="handleScrollToBottomClick" />
                 </div>
               </div>
 

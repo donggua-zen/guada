@@ -158,7 +158,7 @@ vi.mock('@/components/ui', async () => {
         })
       },
     }),
-    ScrollToBottomButton: defineComponent({ name: 'ScrollToBottomButton', render: () => h('div') }),
+    ScrollToBottomButton: (await import('@/components/ui/ScrollToBottomButton.vue')).default,
   }
 })
 vi.mock('./TurnItem.vue', async () => {
@@ -456,6 +456,33 @@ describe('ChatPanel 会话加载与滚动恢复', () => {
     expect(panel.find('.invisible').exists()).toBe(false)
     expect(panel.find('[data-turn-id="cached-B"]').exists()).toBe(true)
     expect(panel.vm.getScrollElement().scrollTop).toBe(90)
+  })
+
+  it('快速切过历史阅读位置时不挂载回底按钮，停留到恢复完成后才显示并可点击', async () => {
+    cache('A', 'cached-A', true)
+    cache('B', 'cached-B', true)
+    memory('B', 'cached-B')
+    const panel = open('A')
+    await settle()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(panel.find('.scroll-to-bottom-btn').exists()).toBe(false)
+
+    // B 已恢复到历史位置，但仍在骨架下，不能提前启动按钮的淡入/淡出。
+    await switchTo('B')
+    expect(panel.vm.getScrollElement().scrollTop).toBe(90)
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(true)
+    expect(panel.findComponent({ name: 'ScrollToBottomButton' }).exists()).toBe(false)
+    await switchTo('A')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+    expect(panel.find('.scroll-to-bottom-btn').exists()).toBe(false)
+
+    await switchTo('B')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+    await panel.get('.scroll-to-bottom-btn').trigger('click')
+    expect(panel.vm.getScrollElement().scrollTop).toBe(3600)
+    expect(panel.find('.scroll-to-bottom-btn').exists()).toBe(false)
   })
 
   it('冷快照：打开即显示固定占位，加载和位置恢复都在占位下完成后再揭开', async () => {
