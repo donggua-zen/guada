@@ -15,7 +15,9 @@
     <template v-for="item in group.items" :key="item.id">
       <!-- data-quote-source：划词引用只接受助手正文（think/tool/event 不标记） -->
       <MarkdownContent class="message-item__text markdown-text" data-quote-source="assistant-body"
-        :content="item.content || ''" :streaming="isStreaming" :session-id="sessionId" @preview-image="onPreviewImage" />
+        :content="item.content || ''" :streaming="isStreaming" :session-id="sessionId"
+        :code-state-key="sessionId && item.id ? turnPartKey(turnId, sessionId, 'body', item.id) : undefined"
+        @preview-image="onPreviewImage" />
     </template>
   </template>
 
@@ -128,6 +130,7 @@ import {
   resolveGroupTitlePhase, estimateGroupLines, shouldMountGroupBody, type GroupExpandOverrides,
 } from './groupExpansion';
 import { disclosureKey, getDisclosure, setDisclosure } from '@/utils/disclosureState';
+import { takeGroupPosition, turnPartKey } from '@/utils/turnInteractionState';
 
 const props = defineProps<{
   group: DisplayGroup;
@@ -159,8 +162,10 @@ const onPreviewImage = (urls: string[], index: number) => emit('preview-image', 
 // 回收成占位，组件卸载后本地 ref 会丢，表现为「展开分组 → 滚远 → 滚回来又收起」。
 // 键带 turnId 前缀，回合删除时可整批清理。
 // 缺省不落状态：由 resolveGroupExpanded 按运行态派生——流式中的活动组展开、其余收起。
-const groupKey = computed(() => disclosureKey(props.turnId, props.group.id));
-const itemKeyOf = (localId: string): string => disclosureKey(props.turnId, localId);
+const partKey = (kind: string, id: string): string => props.sessionId
+  ? turnPartKey(props.turnId, props.sessionId, kind, id) : disclosureKey(props.turnId, id);
+const groupKey = computed(() => partKey('process', props.group.id));
+const itemKeyOf = (localId: string): string => partKey('step', localId);
 
 /** 覆盖表视图：只读 get，避免把整张表交给渲染层 */
 const overrides = computed<GroupExpandOverrides>(() => ({
@@ -244,6 +249,9 @@ let contentResizeObserver: ResizeObserver | null = null;
 const groupFollowing = ref(true);
 /** 组内上次账目的 scrollTop：区分「用户向上滚」与「程序化贴底后内容又长高」 */
 let lastObservedGroupScrollTop = 0;
+// 仅离底时有记录（含 0）。首帧若面板不可见，由内容 ResizeObserver 在可测时恢复。
+let pendingGroupTop: number | undefined;
+let groupPosition: ReturnType<typeof takeGroupPosition>;
 /** 用户刚点击过组内：这段时间内的尺寸变化不吸底（展开/收起行进时保持阅读位置） */
 let userLayoutUntil = 0;
 
@@ -254,7 +262,15 @@ const markUserLayout = (): void => {
 /** 跟随态下贴底；用户刚点击过组内时保持视口位置（并按实际落点校正跟随态） */
 const syncGroupScroll = (): void => {
   const el = scrollEl.value;
-  if (!el) return;
+  if (!el || !contentVisible.value) return;
+  if (pendingGroupTop !== undefined) {
+    if (!el.clientHeight) return;
+    el.scrollTop = pendingGroupTop;
+    pendingGroupTop = undefined;
+    groupFollowing.value = false;
+    lastObservedGroupScrollTop = el.scrollTop;
+    return;
+  }
   if (performance.now() < userLayoutUntil) {
     // 展开/收起引发的尺寸变化不吸底；高度变化后已离底则解除跟随，
     // 避免紧随其后的流式增量突然把视图拽回底部
@@ -318,6 +334,10 @@ const syncContentObserver = (): void => {
 };
 
 onBeforeUnmount(() => {
+  // 整组被动卸载才存。读滚动事件维护的账目，不在回收一批回合时逐个强制布局。
+  if (groupPosition?.key === groupKey.value && contentVisible.value && !groupFollowing.value) {
+    groupPosition.remember(pendingGroupTop ?? lastObservedGroupScrollTop);
+  }
   for (const timer of animatingTimers.values()) clearTimeout(timer);
   animatingTimers.clear();
   contentResizeObserver?.disconnect();
@@ -343,6 +363,11 @@ const refreshScrollEdges = async (): Promise<void> => {
   await nextTick();
   syncContentObserver();
   const el = scrollEl.value;
+  if (el && props.sessionId && props.group.isCollapsible && groupPosition?.key !== groupKey.value) {
+    groupPosition = takeGroupPosition(el, groupKey.value);
+    pendingGroupTop = contentVisible.value ? groupPosition?.top : undefined;
+    groupFollowing.value = pendingGroupTop === undefined;
+  }
   // 以挂载时的实际位置作为账目基线，避免沿用上一次挂载的 scrollTop 误判上滚
   if (el) lastObservedGroupScrollTop = el.scrollTop;
   syncGroupScroll();
@@ -360,7 +385,13 @@ watch(bodyMounted, (mounted) => {
   void refreshScrollEdges();
 });
 
-watch(contentVisible, () => {
+watch([contentVisible, groupKey], ([visible, key], [, previousKey]) => {
+  if (!visible || previousKey !== key) {
+    // 主动收起后重新展开仍定位最新一步，包括动画中又展开及关闭延迟挂载的情形。
+    pendingGroupTop = undefined;
+    userLayoutUntil = 0;
+    groupFollowing.value = true;
+  }
   void refreshScrollEdges();
 });
 

@@ -1,5 +1,5 @@
 <template>
-  <div data-gd-slot="message" class="turn-wrapper last:min-h-[40vh]"
+  <div data-gd-slot="message" class="turn-wrapper"
     :class="{ 'turn-wrapper--last': isLast, 'animate-in': animateIn, 'turn-wrapper--no-cv': !contentVisibilityEnabled, 'turn-wrapper--eager-groups': !lazyGroupsEnabled }"
     :data-message-id="user?.messageId">
     <!-- ============================================ -->
@@ -55,7 +55,7 @@
             @click="handleImageClick(file)"></FileItem>
         </div>
         <!-- 用户操作按钮：协调者消息不是人类输入，不提供复制/重新生成/删除/分支 -->
-        <MessageActions v-if="!isCoordinatorTurn" :is-assistant="false" :is-last="false" :allow-generate="allowGenerate"
+        <MessageActions v-if="!preview && !isCoordinatorTurn" :is-assistant="false" :is-last="false" :allow-generate="allowGenerate"
           :sync-locked="syncLocked"
           :time-full="userTime.full" :time-friendly="userTime.firendly"
           @copy="emit('copy', userView)" @generate="emit('generate', props.turn)"
@@ -124,7 +124,7 @@
 
         <!-- 文件变更摘要（文件名 → 文件标签；行其余部分 → 编辑记录标签） -->
         <FileChangesBar v-if="!streamingState.isStreaming && fileChanges.length > 0" :changes="fileChanges"
-          @open-diff="openDiffDialog" @open-file="openFilePreview" />
+          :turn-id="props.turn.id" :session-id="sessionId" @open-diff="openDiffDialog" @open-file="openFilePreview" />
       </div>
     </template>
 
@@ -185,7 +185,7 @@
     <!-- 操作按钮：移到门外、置于状态提示之后——控制条永远在最下方。
          控制条（复制/再生/编辑/删除/时间）不依赖 assistant 消息存在，流结束即显示；
          仅复制按钮与 assistant 消息相关（无消息时复制空内容即可）。 -->
-    <MessageActions v-if="!streamingState.isStreaming" :is-assistant="true" :is-last="isLast"
+    <MessageActions v-if="!preview && !streamingState.isStreaming" :is-assistant="true" :is-last="isLast"
       :allow-generate="false" :sync-locked="syncLocked" :time-full="assistantTime.full" :time-friendly="assistantTime.firendly"
       :duration-ms="durationMs" :token-usage="tokenUsage" @copy="emit('copy', activeBlock)"
       @regenerate="emit('regenerate', props.turn)"
@@ -255,6 +255,8 @@ const contentVisibilityEnabled = (() => {
 
 const props = defineProps<{
   turn: Turn;
+  /** 本地回放不显示真实会话操作，也不能触发自动朗读。 */
+  preview?: boolean;
   isLast: boolean;
   allowGenerate: boolean;
   agentName?: string | null;
@@ -691,7 +693,7 @@ watch(
   (streaming) => {
     const previous = wasStreaming.value;
     wasStreaming.value = streaming;
-    if (!previous || streaming) return;
+    if (props.preview || !previous || streaming) return;
     const settings = speechSettings.value;
     // 默认关闭时 ttsEnabled=false，这里直接短路，不会产生任何朗读/网络请求
     if (!settings?.ttsEnabled || !settings.ttsAutoRead) return;
@@ -882,6 +884,11 @@ const handleMarkdownImagePreview = (urls: string[], index: number) => {
   padding-inline: 4px;
   margin-inline: -4px;
   transition: opacity 0.3s ease;
+}
+
+/* 由全列表的逻辑末项决定，虚拟窗口的最后一个 DOM 节点不一定是对话末尾。 */
+.turn-wrapper--last {
+  min-height: 40vh;
 }
 
 .turn-wrapper.animate-in {

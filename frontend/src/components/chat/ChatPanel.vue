@@ -28,25 +28,17 @@
                 <WelcomeScreen :session="currentSession" class="flex-1" />
               </template>
               <template v-else>
-                <!-- 加载更多历史消息指示器 -->
-                <Transition name="fade-slide">
-                  <div v-if="isLoadingMore" class="w-full py-4 flex items-center justify-center text-gray-400">
-                    
-                      <ArrowSync16Regular class="mr-2 w-4 h-4 animate-spin" />
-                    
-                    <span class="text-xs">{{ t('chat.panel.loadingHistory') }}</span>
-                  </div>
-                </Transition>
+                <!-- 提示放在消息区顶部的已有留白中，显隐不能计入分页增量。 -->
+                <div v-if="isLoadingMore" class="history-hint flex items-center justify-center text-gray-400">
+                  <ArrowSync16Regular class="mr-2 w-4 h-4 animate-spin" />
+                  <span class="text-xs">{{ t('chat.panel.loadingHistory') }}</span>
+                </div>
+                <div v-else-if="!hasMoreMessages && activeTurns.length > MESSAGES_PAGE_SIZE"
+                  class="history-hint text-center text-gray-400 text-xs">{{ t('chat.panel.noMoreMessages') }}</div>
 
-                <!-- 没有更多消息提示 -->
-                <Transition name="fade-slide">
-                  <div v-if="!isLoadingMore && !hasMoreMessages && activeTurns.length > MESSAGES_PAGE_SIZE"
-                    class="w-full py-4 text-center text-gray-400 text-xs">
-                    {{ t('chat.panel.noMoreMessages') }}
-                  </div>
-                </Transition>
-
-                <template v-for="(turn, index) in visibleTurns" :key="turn.id">
+                <ChatTurnList :key="currentSessionId ?? ''" ref="turnListRef" :turns="visibleTurns"
+                  :container="scrollContainerRef" :virtual="turnVirtualEnabled" :target-id="windowTargetId"
+                  :estimate="estimatedTurnHeight" :measured="cacheTurnHeight" v-slot="{ turn, index, attrs }">
                   <!-- 懒挂载占位：视口附近以外的回合只占高度，不创建组件树。
                        接近视口时由 v-lazy-turn 挂载；滚远后由 reclaimTurnWindow 退回占位，
                        使已挂载回合数有上限（长会话不再随浏览历史无限累积 DOM）。
@@ -66,12 +58,12 @@
                        没有这层留白会被它盖住（实测重叠 14px；补 25px 后实测净空 11px）。
                        刻意不加 last:min-h-[40vh]：那是整段对话末尾的呼吸位，短小的事件卡套上会
                        留一大片空白（用户反馈）。 -->
-                  <div v-else-if="turn.kind === 'event'" class="event-turn" :data-turn-id="turn.id"
+                  <div v-else-if="turn.kind === 'event'" v-bind="attrs" class="event-turn" :data-turn-id="turn.id"
                     :aria-hidden="isTurnAriaHidden(turn.id)">
                     <EventCard :event="turn" />
                   </div>
-                  <TurnItem v-else :data-turn-id="turn.id" :aria-hidden="isTurnAriaHidden(turn.id)"
-                    :turn="turn" :avatar="userAvater"
+                  <TurnItem v-else v-bind="attrs" :data-turn-id="turn.id" :aria-hidden="isTurnAriaHidden(turn.id)"
+                    :turn="turn" :avatar="userAvater" :preview="!!streamPreview"
                     :sync-locked="syncInProgress"
                     :agent-name="currentAgentName"
                     :agent-avatar="currentSession?.agent?.avatarUrl || currentSession?.avatarUrl" :is-last="index === visibleTurns.length - 1"
@@ -80,10 +72,8 @@
                     @copy="copyMessage" @generate="generateResponse" @regenerate="regenerateResponse"
                     @branch="branchFromTurn"
                     :branching="branchingTurnId === turn.id" :branch-disabled="disableBranch || branchingTurnId !== null"
-                    :session-id="currentSessionId || undefined" />                </template>
-                <!-- <div class="min-h-60"></div> -->
-
-                <!-- 流式输出状态指示 -->
+                    :session-id="currentSessionId || undefined" />
+                </ChatTurnList>
               </template>
             </div>
           </div>
@@ -112,7 +102,7 @@
               <!-- 会话级全局卡：审批卡 / 询问卡（sessionId 唯一锚点，不挂回合）。
                    卡片「忽略」= 不回答并停止当前轮 → 复用停止按钮的取消路径（后端仅有
                    "用户停止"能终结一次待答；此刻输入区已隐藏，这也是唯一的停止入口） -->
-              <SessionCards :session-id="currentSessionId || undefined" @ignore="abortResponse" />
+              <SessionCards v-if="!streamPreview" :session-id="currentSessionId || undefined" @ignore="abortResponse" />
 
               <!-- 编辑模式提示条（弹窗待答时随输入区一并隐藏：圆角外形依附输入框，单独留下不成形） -->
               <div v-if="editMode && !hasPendingAsk" class="max-w-full w-full flex px-4">
@@ -145,7 +135,8 @@
 
               <!-- 弹窗待答时 v-show 隐藏：保持挂载，草稿与编辑器内部状态不丢；
                    display:none 同时退出视觉与可访问树 -->
-              <div v-show="!hasPendingAsk" class="w-full flex items-center relative">
+              <slot v-if="streamPreview" name="preview-controls" />
+              <div v-else v-show="!hasPendingAsk" class="w-full flex items-center relative">
 
                 <ChatInput ref="chatInputRef" :key="composerKey" v-model:value="inputMessage.content" v-model:quotes="inputMessage.quotes" v-model:files="inputMessage.files"
                   :session-id="effectiveSessionId" :agent-id="props.session?.agentId || ''"
@@ -304,6 +295,8 @@ import type { SnipData } from './workspace/FilePreviewPanel.vue'
 
 // 组件导入
 import TurnItem from "./TurnItem.vue";
+import ChatTurnList from './ChatTurnList.vue';
+import { turnVirtualEnabled as preferredVirtualMode } from '@/composables/useTurnVirtualMode'
 import EventCard from "./EventCard.vue";
 import SelectionQuoteButton from './SelectionQuoteButton.vue';
 import ComposerStatusBar from "./ComposerStatusBar.vue";
@@ -459,6 +452,8 @@ const contextTooltip = computed(() => {
 // Props & Emits - 类型化
 const props = defineProps<{
   session: Session | null;
+  /** 独立回放数据。此模式无真实 sessionId，不订阅、不取历史、不创建输入框。 */
+  streamPreview?: { turns: Turn[]; virtual: boolean };
   sessionId?: string;      // 外部传入的会话 ID（优先级高于 session.id）
   readonly?: boolean;      // 只读模式（子 Agent）
   /** 只读模式占位文案覆盖（Bot 会话等旁路宿主用） */
@@ -492,7 +487,10 @@ const emit = defineEmits<{
 defineSlots<{
   /** 右侧 aside 槽位：渲染于滚动条左侧、不随消息滚动；宽度由 asideWidth 控制 */
   aside?: () => VNode[]
+  'preview-controls'?: () => VNode[]
 }>();
+
+const turnVirtualEnabled = computed(() => props.streamPreview?.virtual ?? preferredVirtualMode.value)
 
 // 计算属性 - 类型化
 // 只读视图：配置写入统一走 sessionStore.patchSession/patchSessionSettings，
@@ -511,6 +509,7 @@ const { tokenStats: sharedTokenStats } = useSessionTokenStats(currentSessionIdRe
  * 优先使用 props.sessionId，其次使用 props.session.id
  */
 const effectiveSessionId = computed(() => {
+  if (props.streamPreview) return ''
   return props.sessionId || props.session?.id || '';
 });
 
@@ -561,6 +560,9 @@ const {
 
 // 响应式数据
 const scrollContainerRef = ref<InstanceType<typeof ScrollContainer> | null>(null);
+const turnListRef = ref<InstanceType<typeof ChatTurnList> | null>(null)
+const windowTargetId = ref<string | null>(null)
+let viewportRevision = 0
 const chatInputRef = ref<InstanceType<typeof ChatInput> | null>(null);
 
 // ── 划词引用：助手正文选区 → 浮层「引用」→ 输入框 chip ─────────────
@@ -776,6 +778,8 @@ const {
 
 // isStreaming 需要在滚动逻辑之前定义
 const isStreaming = computed(() => {
+  const sample = props.streamPreview?.turns
+  if (sample) return sample[sample.length - 1]?.state?.isWorking === true
   const sessionId = currentSessionId.value;
   return sessionId ? sessionStore.sessionIsStreaming(sessionId) : false;
 });
@@ -852,13 +856,15 @@ function scrollToBottom() {
   const container = scrollContainerRef.value
   if (!container) return
   // 用户接管：放弃未决的会话位置恢复，避免两套机制抢位置
-  pendingScrollRestore = null
+  cancelViewportAction()
   // 清掉残留滚动意图：刚上滚过时 awayFromBottom 仍在 1.2s 有效期内，
   // 会把按钮驱动的滚动重新判成用户上滚，跟随态被中间落点算回 false
   container.clearUserScrollIntent?.()
   container.setFollowing(true)
-  if (isStreaming.value) {
+  if (isStreaming.value || turnVirtualEnabled.value) {
+    // 远距离平滑滚动会把所有中间窗口逐个挂载；直接同步到新落点。
     container.immediateScrollToBottom()
+    turnListRef.value?.syncOffset()
   } else {
     container.smoothScrollToBottom()
   }
@@ -894,8 +900,9 @@ function handleFollowingChange(following: boolean) {
  * 都可能被旧记忆重放拽回去。
  */
 function handleUserScroll() {
-  if (!showSkeleton.value && pendingScrollRestore && !applyingScrollRestore) {
-    pendingScrollRestore = null;
+  if (turnVirtualEnabled.value) turnListRef.value?.markUserScroll()
+  if (!showSkeleton.value && !applyingScrollRestore && (pendingScrollRestore || windowTargetId.value)) {
+    cancelViewportAction()
   }
 }
 
@@ -959,6 +966,7 @@ function handleScroll() {
   // 扫描全部占位并挂载（800px 估算换成真实高度，凭空再改一次内容高度）；锚点刷新
   // 会每 16ms 读一次 [data-turn-id] 布局。收尾的 content-resize（冻结高度释放）发生在
   // 调整态退出之后，由 handleContentResizeForScrollRestore 正常补一次即可。
+  if (turnVirtualEnabled.value) return
   if (isResizeActivityActive()) return
   // 几何兜底：后台/遮挡时 IntersectionObserver 可能不回调，滚动时按位置补挂占位。
   scheduleMountVisiblePlaceholders()
@@ -1038,7 +1046,7 @@ async function applyScrollRestoreForSession(
       return;
     }
     pendingScrollRestore = { key, state, token, attempts: 0 };
-    if (state.anchorTurnId && visibleTurns.value.some((turn) => turn.id === state.anchorTurnId)) {
+    if (legacyWindow.value && state.anchorTurnId && visibleTurns.value.some((turn) => turn.id === state.anchorTurnId)) {
       const windowIds = initialMountedIdsForScrollRestore(visibleTurns.value, state);
       if (options.preserveMounted) {
         const valid = new Set(visibleTurns.value.map((turn) => turn.id));
@@ -1077,8 +1085,7 @@ function restoreScrollToTurnAnchor(state: ChatSessionScrollMemoryState): boolean
   const offset = state.anchorOffsetPx ?? 0;
   const drift = el.getBoundingClientRect().top - root.getBoundingClientRect().top - offset;
   if (Math.abs(drift) > 1) {
-    container.markLayoutScroll?.();
-    root.scrollTop += drift;
+    container.applyScrollTop(root.scrollTop + drift);
   }
   // 元素存在不等于落点已到达（短内容会被浏览器 clamp），后续 resize 继续尝试锚点。
   return Math.abs(el.getBoundingClientRect().top - root.getBoundingClientRect().top - offset) <= 4;
@@ -1145,12 +1152,14 @@ function handleContentResizeForScrollRestore() {
   // 拖拽分割条/缩放窗口期间宽度逐帧变化，每次都会走到这里；此时扫描占位（对全部占位
   // 做 getBoundingClientRect）纯属浪费——横向变宽不改变垂直可见性，而且会和上一帧的
   // 样式写入交替，插入强制同步布局。稳定后（松手 150ms）尾帧会自然补一次。
-  if (!isResizeActivityActive()) {
+  if (turnVirtualEnabled.value) {
+    // 外层刚完成贴底；非跟随时由行尺寸提交钩子处理，不能在这里提前覆盖旧阅读锚点。
+    if (isFollowingScroll.value) turnListRef.value?.syncOffset()
+  } else if (!isResizeActivityActive()) {
     scheduleMountVisiblePlaceholders()
-    // 调整结束后补一次有界窗口规划：调整期间刻意跳过卸载（宽度未稳定时量到的高度不可用）
     scheduleReclaimTurnWindow()
+    scheduleAnchorRestore()
   }
-  scheduleAnchorRestore()
   if (!pendingScrollRestore || isFollowingScroll.value) return;
   traceSessionOpen(currentSessionId.value, 'scroll:retry');
   applyPendingScrollRestore();
@@ -1163,6 +1172,7 @@ function handleContentResizeForScrollRestore() {
 
 // 直接消费后端 Turn[]（不再打平为扁平消息再按 parentId 归组）
 const activeTurns = computed(() => {
+  if (props.streamPreview) return props.streamPreview.turns
   const sessionId = currentSessionId.value;
   // 已缓存的树先展示、后台校准；isLoading 不再清空列表并把有效位置钳成 0。
   return sessionId ? sessionStore.getTurns(sessionId) || [] : [];
@@ -1262,14 +1272,43 @@ const lazyTurnsEnabled = (() => {
     return true
   }
 })()
+const legacyWindow = computed(() => lazyTurnsEnabled && !turnVirtualEnabled.value)
 const mountedTurnIds = ref<Set<string>>(new Set())
 let prevVisibleTurnIds: string[] = []
 
 /** 已实测的回合步进高度（含外边距）；卸载后作为占位高度 */
 const turnHeightCache = new Map<string, number>()
+function cacheTurnHeight(id: string, height: number) {
+  if (id && Number.isFinite(height) && height > 0) turnHeightCache.set(id, height)
+}
+
+/** 一次定位事务只保留当前目标。先同步实际 scrollTop，再交还自动选窗。 */
+function releaseWindowTarget() {
+  turnListRef.value?.syncOffset()
+  windowTargetId.value = null
+}
+
+function cancelViewportAction() {
+  viewportRevision++
+  windowTargetId.value = null
+  pendingScrollRestore = null
+  contentAnchor = null
+}
+
+/** 当前窗口下的锚点修正，只计入阅读行上方的变化，不依赖总高度。 */
+function alignWindowAnchor(anchor: LazyScrollAnchor) {
+  const container = scrollContainerRef.value
+  const root = container?.getScrollElement()
+  if (!root || !container || !root.clientHeight) return false
+  const el = root.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(anchor.id)}"]`)
+  if (!el) return false
+  const drift = el.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.top
+  if (Math.abs(drift) > 0.5) container.applyScrollTop(root.scrollTop + drift)
+  return true
+}
 
 const isTurnMounted = (turn: Turn): boolean =>
-  !lazyTurnsEnabled || mountedTurnIds.value.has(turn.id)
+  !legacyWindow.value || mountedTurnIds.value.has(turn.id)
 
 const estimatedTurnHeight = (turn: Turn): number =>
   resolvePlaceholderHeight(
@@ -1289,7 +1328,7 @@ const firstMountedTurnIndex = computed(() =>
  * 有界窗口下视口下方必然存在占位，会导致每次到顶都去补挂下方回合、永远拉不到更早历史。
  */
 const hasUnmountedTurnsAbove = computed(() => {
-  if (!lazyTurnsEnabled) return false
+  if (!legacyWindow.value) return false
   const list = visibleTurns.value
   if (list.length === 0) return false
   const first = firstMountedTurnIndex.value
@@ -1307,14 +1346,21 @@ function resetLazyMountForOpen(options: { preserveExisting?: boolean } = {}) {
   const ids = list.map((t) => t.id)
   const validIds = new Set(ids)
   clearMountQueue()
-  if (!lazyTurnsEnabled) {
+  const sessionId = currentSessionId.value
+  const key = sessionId ? scrollMemoryKeyFor(sessionId) : null
+  const memory = key ? loadChatSessionScrollMemory(key) : null
+  if (turnVirtualEnabled.value) {
+    if (!options.preserveExisting) turnHeightCache.clear()
+    else for (const id of turnHeightCache.keys()) if (!validIds.has(id)) turnHeightCache.delete(id)
+    windowTargetId.value = memory && !memory.wasPinnedToBottom
+      ? memory.anchorTurnId ?? null : ids[ids.length - 1] ?? null
+    return
+  }
+  if (!legacyWindow.value) {
     mountedTurnIds.value = new Set(ids)
     prevVisibleTurnIds = ids
     return
   }
-  const sessionId = currentSessionId.value
-  const key = sessionId ? scrollMemoryKeyFor(sessionId) : null
-  const memory = key ? loadChatSessionScrollMemory(key) : null
   const windowIds =
     memory && memory.wasPinnedToBottom === false
       ? initialMountedIdsForScrollRestore(list, memory)
@@ -1375,7 +1421,7 @@ function initialMountedIdsForScrollRestore(
  * 跳转落点与相邻上下文。
  */
 async function mountTurnsAround(turnId: string) {
-  if (!lazyTurnsEnabled) return
+  if (!legacyWindow.value) return
   const list = visibleTurns.value
   const index = list.findIndex((t) => t.id === turnId)
   if (index < 0) return
@@ -1408,11 +1454,8 @@ function mountNextUnmountedBatch(count = 8) {
 // 新回合（流式追加）自动挂载；删除的回合清理；同一会话内不重置已挂载集合。
 // 尾部回合（流式输出所在处）仍同步挂载；load-more 前插的历史整页走分批队列，
 // 避免「一次 patch 挂完一整页」。
-watch(() => visibleTurns.value.map((t) => t.id), (ids) => {
-  if (!lazyTurnsEnabled) {
-    prevVisibleTurnIds = ids
-    return
-  }
+watch(() => legacyWindow.value ? visibleTurns.value.map(t => t.id) : null, (ids) => {
+  if (!ids) return
   const prev = new Set(prevVisibleTurnIds)
   const current = new Set(mountedTurnIds.value)
   const visible = new Set(ids)
@@ -1464,7 +1507,7 @@ const lazyPlaceholderEls = new Map<string, HTMLElement>()
  */
 const AX_ARIA_HIDDEN_ROOT_MARGIN = '150% 0px 150% 0px'
 const ariaHiddenTurnIds = ref<Set<string>>(new Set())
-const ariaObservedTurnEls = new WeakSet<Element>()
+let ariaObservedTurnEls = new WeakSet<Element>()
 let ariaObserver: IntersectionObserver | null = null
 let ariaObserverRoot: HTMLElement | null = null
 
@@ -1515,6 +1558,7 @@ function ensureAriaObserver(): IntersectionObserver | null {
 
 /** 把当前已挂载的 .turn-wrapper 纳入观察（新挂载/会话切换后调用，幂等）。 */
 function observeAriaTurns() {
+  if (turnVirtualEnabled.value) return
   // 滚动容器重建（会话切换/重挂）后旧的 root 已脱离文档，观察器会静默失效：重建一次。
   if (ariaObserver && ariaObserverRoot && !ariaObserverRoot.isConnected) {
     ariaObserver.disconnect()
@@ -1569,7 +1613,7 @@ let anchorRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
 /** 记录当前视口内第一个回合/占位的屏幕位置。 */
 function rememberContentAnchor() {
-  if (showSkeleton.value || (displayedSessionId !== currentSessionId.value && !applyingScrollRestore)) {
+  if (turnVirtualEnabled.value || showSkeleton.value || (displayedSessionId !== currentSessionId.value && !applyingScrollRestore)) {
     contentAnchor = null
     return
   }
@@ -1621,8 +1665,7 @@ function restoreContentAnchor() {
   const currentTop = anchorEl.getBoundingClientRect().top - rootTop
   const delta = currentTop - anchor.top
   if (Math.abs(delta) < 1) return
-  scrollContainerRef.value?.markLayoutScroll?.()
-  root.scrollTop += delta
+  scrollContainerRef.value?.applyScrollTop(root.scrollTop + delta)
   // 回读校正后的位置；若被浏览器钳制（如顶到 0），以实际位置为准
   const afterTop = anchorEl.getBoundingClientRect().top - root.getBoundingClientRect().top
   contentAnchor = {
@@ -1694,8 +1737,8 @@ function drainMountQueue() {
 
 /** 入队（保序去重、跳过已挂载）；关闭分批时退化为整批同步提交。 */
 function enqueueMounts(ids: string[]) {
-  if (!ids.length) return
-  if (!lazyTurnsEnabled || !mountBatchEnabled) {
+  if (!ids.length || !legacyWindow.value) return
+  if (!mountBatchEnabled) {
     commitMount(ids)
     return
   }
@@ -1739,7 +1782,7 @@ function commitMount(ids: string[]) {
  */
 let visibleCheckTimer: ReturnType<typeof setTimeout> | null = null
 function scheduleMountVisiblePlaceholders() {
-  if (!lazyTurnsEnabled || lazyPlaceholderEls.size === 0) return
+  if (!legacyWindow.value || lazyPlaceholderEls.size === 0) return
   if (visibleCheckTimer !== null) return
   visibleCheckTimer = setTimeout(() => {
     visibleCheckTimer = null
@@ -1748,7 +1791,7 @@ function scheduleMountVisiblePlaceholders() {
 }
 
 function mountVisiblePlaceholders() {
-  if (!lazyTurnsEnabled || lazyPlaceholderEls.size === 0) return
+  if (!legacyWindow.value || lazyPlaceholderEls.size === 0) return
   const root = scrollContainerRef.value?.getScrollElement?.()
   if (!root) return
   const rootRect = root.getBoundingClientRect()
@@ -1766,7 +1809,7 @@ function mountVisiblePlaceholders() {
 // ── 有界窗口：卸载视口外的已挂载回合 ──────────────────────────────
 /** 规划并执行一次卸载；返回是否真的卸载了内容。 */
 function reclaimTurnWindow(): boolean {
-  if (!lazyTurnsEnabled) return false
+  if (!legacyWindow.value) return false
   // 调整态期间不做卸载：此刻宽度逐帧变化，量到的高度没有复用价值，
   // 且卸载会与冻结高度/cv 叠加成额外的高度变化。
   if (isResizeActivityActive()) return false
@@ -1837,7 +1880,7 @@ function protectedTurnIds(): Set<string> {
 let turnWindowIdleTimer: ReturnType<typeof setTimeout> | null = null
 /** 滚动停止后延迟规划卸载，避免滚动过程中反复量布局。 */
 function scheduleReclaimTurnWindow() {
-  if (!lazyTurnsEnabled) return
+  if (!legacyWindow.value) return
   if (turnWindowIdleTimer !== null) clearTimeout(turnWindowIdleTimer)
   turnWindowIdleTimer = setTimeout(() => {
     turnWindowIdleTimer = null
@@ -1846,6 +1889,7 @@ function scheduleReclaimTurnWindow() {
 }
 
 function ensureTurnObserver(): IntersectionObserver | null {
+  if (!legacyWindow.value) return null
   if (turnObserver) return turnObserver
   if (typeof IntersectionObserver === 'undefined') return null
   const root = scrollContainerRef.value?.getScrollElement?.() ?? null
@@ -1887,6 +1931,61 @@ const vLazyTurn: Directive<HTMLElement, string> = {
     lazyPlaceholderEls.delete(binding.value)
   },
 }
+
+/** 标题栏 A/B 切换：不重开会话，不替换滚动容器、编辑器或相交的 keyed 行。
+ * 在 Vue patch 前记录此面板自己的位置；切换回来时只恢复屏内/保护行和尾窗。 */
+watch(turnVirtualEnabled, async (enabled) => {
+  const root = scrollContainerRef.value?.getScrollElement?.()
+  const pinned = isFollowingScroll.value
+  const anchor = root && !pinned && root.clientHeight > 0 ? captureLazyAnchor(root) : null
+  const token = ++viewportRevision
+  const list = visibleTurns.value
+  const keep = new Set<string>()
+  if (root) {
+    for (const row of root.querySelectorAll<HTMLElement>('.turn-wrapper[data-turn-id], .event-turn[data-turn-id]')) {
+      const id = row.dataset.turnId!
+      cacheTurnHeight(id, row.getBoundingClientRect().height)
+      keep.add(id)
+    }
+  }
+  clearMountQueue()
+  if (anchorRefreshTimer !== null) clearTimeout(anchorRefreshTimer)
+  if (visibleCheckTimer !== null) clearTimeout(visibleCheckTimer)
+  if (turnWindowIdleTimer !== null) clearTimeout(turnWindowIdleTimer)
+  anchorRefreshTimer = visibleCheckTimer = turnWindowIdleTimer = null
+  contentAnchor = null
+  turnObserver?.disconnect()
+  turnObserver = null
+  ariaObserver?.disconnect()
+  ariaObserverRoot?.removeEventListener('focusin', handleAriaFocusIn)
+  ariaObserver = null
+  ariaObserverRoot = null
+  ariaObservedTurnEls = new WeakSet()
+  ariaHiddenTurnIds.value.clear()
+  if (enabled) {
+    prevVisibleTurnIds = []
+    mountedTurnIds.value = new Set()
+    windowTargetId.value = pinned ? list[list.length - 1]?.id ?? null : anchor?.id ?? null
+  } else {
+    windowTargetId.value = null
+    prevVisibleTurnIds = list.map(turn => turn.id)
+    for (const turn of list.slice(-LAZY_TURNS_INITIAL)) keep.add(turn.id)
+    if (anchor) keep.add(anchor.id)
+    mountedTurnIds.value = keep
+  }
+  await nextTick()
+  if (token !== viewportRevision || panelDisposed) return
+  if (!showSkeleton.value && !pendingScrollRestore) {
+    if (pinned && isFollowingScroll.value) scrollContainerRef.value?.refreshBottomAnchor()
+    else if (anchor) alignWindowAnchor(anchor)
+  }
+  releaseWindowTarget()
+  if (!enabled) {
+    rememberContentAnchor()
+    scheduleMountVisiblePlaceholders()
+    scheduleReclaimTurnWindow()
+  }
+}, { flush: 'pre' })
 
 // 监听轮次变化：仅 handleSendMessage 发送的新消息才标记动画
 watch(() => visibleTurns.value.length, (newLen, oldLen) => {
@@ -2255,6 +2354,8 @@ onMounted(() => {
 
 // 新挂载的回合（懒挂载替换占位、会话切换、流式追加）要纳入 AX 离屏观察。
 // 查询与 WeakSet 判断都很轻（挂载上限 24 个回合），可随更新直接跑。
+// slot 内 mountedTurnIds 的变化只重绘列表子组件，不能仅靠面板的 updated 注册新行。
+watch(mountedTurnIds, observeAriaTurns, { flush: 'post' })
 onUpdated(observeAriaTurns);
 
 onBeforeUnmount(() => {
@@ -2457,6 +2558,18 @@ async function rebaseContextRing(sessionId: string): Promise<void> {
 
 // 监听器
 watch(effectiveSessionId, async (newSessionId, oldSessionId) => {
+  if (props.streamPreview) {
+    // 样本在 setup 前已准备好。直接开尾窗，跳过路由会话的订阅、读页、记忆与补拉。
+    hasMoreMessages.value = false
+    isLoading.value = false
+    resetLazyMountForOpen()
+    await nextTick()
+    if (!panelDisposed) {
+      immediateScrollToBottom()
+      releaseWindowTarget()
+    }
+    return
+  }
   const newId = newSessionId || null;
   const oldId = oldSessionId || null;
   traceSessionOpen(newId, 'panel:watch-fired', { old: oldId ?? 'none' });
@@ -2481,6 +2594,7 @@ watch(
 
 // 监听流式状态变化，在第一次对话完成后生成标题
 watch(() => isStreaming.value, async (newVal, oldVal) => {
+  if (props.streamPreview) return
   // 当流式状态从 true 变为 false 时（即智能体回复完成）
   if (oldVal === true && newVal === false) {
     // 首轮对话完成：可见用户回合恰为一个，且有内容的 assistant 回复。
@@ -2793,9 +2907,7 @@ async function loadMessages(
     }
 
     isLoadingMore.value = true;
-    const scrollElement = scrollContainerRef.value?.getScrollElement?.();
-    const oldScrollHeight = scrollElement?.scrollHeight ?? 0;
-    const oldScrollTop = scrollElement?.scrollTop ?? 0;
+    const requestedCursor = sessionState.pageCursor
     const fetchSpan = perfStart('replay.fetch');
     const page = await fetchEventsPageValidated(sessionId, {
       beforeSeq: options.beforeSeq,
@@ -2803,7 +2915,12 @@ async function loadMessages(
       signal,
     });
     fetchSpan?.end({ initial: 0, events: page.events.length });
-    if (!context.isCurrent()) return false;
+    if (!context.isCurrent() || sessionState.pageCursor !== requestedCursor) return false;
+    // 请求在途时用户可继续阅读、滚回底部，尾部也可能继续生长。只在提交前取当下的阅读行。
+    const root = scrollContainerRef.value?.getScrollElement?.()
+    const anchor = root && page.events.length && !isFollowingScroll.value && !windowTargetId.value
+      ? captureLazyAnchor(root) : null
+    const revision = viewportRevision
     const nextEventLog = [...page.events, ...(sessionState.eventLog || [])];
     // 一次草稿折叠 + 单次 commit：eventLog/分页/turns 同批生效，避免逐事件写响应式树。
     foldEvents(sessionStore, sessionId, nextEventLog, 'load-more', {
@@ -2815,14 +2932,15 @@ async function loadMessages(
       },
     });
     hasMoreMessages.value = page.hasMore;
-    if (page.events.length > 0) {
-      await nextTick();
-      if (!context.isCurrent()) return false;
-      const el = scrollContainerRef.value?.getScrollElement?.();
-      if (el) {
-        scrollContainerRef.value?.markLayoutScroll?.();
-        // 不能只写高度差：请求期间用户可能还停在距顶部非零的位置。
-        el.scrollTop = oldScrollTop + el.scrollHeight - oldScrollHeight;
+    if (anchor) {
+      contentAnchor = null
+      if (turnVirtualEnabled.value) windowTargetId.value = anchor.id
+      await nextTick()
+      if (!context.isCurrent()) return false
+      if (revision === viewportRevision) {
+        if (!isFollowingScroll.value) alignWindowAnchor(anchor)
+        releaseWindowTarget()
+        rememberContentAnchor()
       }
     }
     return true;
@@ -2976,7 +3094,7 @@ async function settleVisibleMountsForPresentation(
   token: number,
   maxRounds = 3,
 ): Promise<number> {
-  if (!lazyTurnsEnabled) return 0
+  if (!legacyWindow.value) return 0
   let mounted = 0
   for (let round = 0; round < maxRounds; round += 1) {
     if (!isCurrentSessionView(sessionId, token)) return mounted
@@ -3041,15 +3159,22 @@ async function runSessionPresentation(
   const mountSpan = perfStart('session.listMount')
   await nextTick()
   if (!isCurrent()) return
-  traceSessionOpen(sessionId, 'panel:list-patched', {
+  const listMetrics = () => ({
     turns: visibleTurns.value.length,
-    mounted: mountedTurnIds.value.size,
+    mounted: turnVirtualEnabled.value ? turnListRef.value?.virtualCount ?? 0 : mountedTurnIds.value.size,
+    virtual: turnVirtualEnabled.value ? 1 : 0,
   })
+  traceSessionOpen(sessionId, 'panel:list-patched', listMetrics())
   await settleVisibleMountsForPresentation(sessionId, token)
   if (!isCurrent()) return
-  mountSpan?.end({ turns: visibleTurns.value.length, mounted: mountedTurnIds.value.size })
+  mountSpan?.end(listMetrics())
   await applyScrollRestoreForSession(sessionId, token, { preserveMounted: sameSessionRefresh })
   if (!isCurrent()) return
+  if (turnVirtualEnabled.value) {
+    releaseWindowTarget()
+    await nextTick()
+    if (!isCurrent()) return
+  }
   await waitForScrollRestoreSettled(sessionId, token, 600)
   if (!isCurrent()) return
   // 恢复后视口可能换到锚点位置；仍在骨架下补挂该位置附近的回合。
@@ -3091,6 +3216,7 @@ async function runSessionPresentation(
 async function handleSessionChange(newSessionId: string | null, oldSessionId: string | null) {
   if (newSessionId === oldSessionId) return;
   const token = ++sessionChangeToken;
+  cancelViewportAction()
   resetSyncState()
   presentationRevision += 1
   cancelHistoryLoad();
@@ -3929,6 +4055,7 @@ defineExpose({
   loadMessages,
   reloadHistory,
   visibleTurns,
+  virtualReadingId: computed(() => turnVirtualEnabled.value ? turnListRef.value?.readingId ?? null : undefined),
   isStreaming,
   scrollToMessage,
   getScrollElement: () => scrollContainerRef.value?.getScrollElement?.() || null, // 提供获取滚动元素的方法
@@ -3966,8 +4093,35 @@ async function scrollToMessage(messageId: string) {
   const targetTurn = visibleTurns.value.find((t) =>
     (t.messages ?? []).some((m) => m.messageId === messageId),
   )
-  if (lazyTurnsEnabled && targetTurn && !mountedTurnIds.value.has(targetTurn.id)) {
+  if (!targetTurn) return
+  cancelViewportAction()
+  const revision = viewportRevision
+  if (turnVirtualEnabled.value) {
+    const port = scrollContainerRef.value
+    if (!port) return
+    port.clearUserScrollIntent()
+    port.setFollowing(false)
+    // 近跳保持正常选窗，避免提前换成目标窗口导致起点消失。远跳和减少动态效果直接定位。
+    const motion = prefersReducedMotion() ? null : turnListRef.value?.animateNearby(targetTurn.id)
+    if (motion) {
+      if (!(await motion)) return
+    } else {
+      windowTargetId.value = targetTurn.id
+      await nextTick()
+      if (panelDisposed || revision !== viewportRevision) return
+      alignWindowAnchor({ id: targetTurn.id, top: 0 })
+      releaseWindowTarget()
+      await nextTick()
+    }
+    if (revision === viewportRevision && !panelDisposed) {
+      const metrics = port.getScrollMetrics()
+      if (metrics && metrics.contentHeight - metrics.viewportHeight - metrics.scrollTop <= 1) port.setFollowing(true)
+    }
+    return
+  }
+  if (legacyWindow.value && !mountedTurnIds.value.has(targetTurn.id)) {
     await mountTurnsAround(targetTurn.id)
+    if (panelDisposed || revision !== viewportRevision) return
   }
 
   // 使用外层容器作为滚动上下文
@@ -4000,6 +4154,7 @@ async function scrollToMessage(messageId: string) {
 
   let corrections = 0
   const correct = () => {
+    if (revision !== viewportRevision || panelDisposed || !targetElement.isConnected) return
     const drift = driftToTarget()
     if (Math.abs(drift) <= 2) return
     if (corrections >= SCROLL_TO_MESSAGE_MAX_CORRECTIONS) return
@@ -4068,6 +4223,14 @@ async function scrollToMessage(messageId: string) {
   font-size: 12px;
   pointer-events: none;
   transform: translateX(-50%);
+}
+
+.history-hint {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 20px;
+  line-height: 20px;
+  pointer-events: none;
 }
 
 /* 懒挂载占位：只占高度，不创建组件树；进入视口附近后替换为 TurnItem。

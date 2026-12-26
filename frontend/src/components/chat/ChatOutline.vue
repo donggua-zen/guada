@@ -58,8 +58,12 @@ const { t } = useI18n()
 // 曾导致本组件 outlineItems 恒为空而永不渲染）
 const props = defineProps<{
   turns: Turn[]
-  /** ChatPanel 实例切片：只消费 getScrollElement / isStreaming，避免引入组件循环依赖 */
-  chatPanelRef: { getScrollElement?: () => HTMLElement | null; isStreaming?: boolean } | null
+  /** undefined = 普通模式，沿用 DOM 观察；null = 虚拟模式，等待第一条可见提问。 */
+  chatPanelRef: {
+    getScrollElement?: () => HTMLElement | null
+    isStreaming?: boolean
+    virtualReadingId?: string | null
+  } | null
 }>()
 
 const emit = defineEmits<{
@@ -345,8 +349,19 @@ function cleanup() {
   }
 }
 
+// 虚拟模式直接使用窗口中的真实阅读行。切换不一定改变 turns，不能等数组变化才清除旧定时器。
+watch(() => props.chatPanelRef?.virtualReadingId, (id, previous) => {
+  if (id === undefined) {
+    if (previous !== undefined) scheduleSetup()
+    return
+  }
+  if (previous === undefined) cleanup()
+  if (id) activeId.value = id
+}, { immediate: true })
+
 function setupObserver() {
   cleanup()
+  if (props.chatPanelRef?.virtualReadingId !== undefined) return
 
   const items = outlineItems.value
   if (items.length === 0) return
@@ -433,7 +448,7 @@ function updateActiveFromScroll() {
 // 调整态结束：按最终布局补一次（动画期间跳过的扫描在这里收敛）。
 // msgEls 为空时沿用轮询的兜底逻辑，安排一次重建，避免白等 500ms。
 watch(isResizeActive, (active) => {
-  if (active) return
+  if (active || props.chatPanelRef?.virtualReadingId !== undefined) return
   if (msgEls.length === 0) scheduleSetup()
   else updateActiveFromScroll()
 })

@@ -450,6 +450,24 @@ function createProjectionDraft(init: ProjectionDraftInit = {}): ProjectionDraft 
   return { state, store, context, ops };
 }
 
+/** 本地预览复用真实折叠器，但游标、统计和计划等副作用留在草稿中，永不提交到应用 store。 */
+export function createIsolatedStreamProjection(history: Iterable<WireStreamEvent>) {
+  const { state, store, context, ops } = createProjectionDraft({ loaded: true });
+  const id = 'local-stream-preview';
+  for (const event of history) applyChunkToStore(store, id, event, 'replay', context);
+  // 历史先用普通对象快速构建，只有播放阶段才像真实 live 一样逐帧更新响应式树。
+  const turns = reactive(state.turns);
+  state.turns = turns;
+  const live = { ...context, draft: false, wrap: LIVE_CONTEXT.wrap };
+  return {
+    turns,
+    push(event: WireStreamEvent) {
+      applyChunkToStore(store, id, event, 'live', live);
+      ops.length = 0;
+    },
+  };
+}
+
 /** 草稿初始 compression 标记：优先读真实 state 切片，缺省回退 store 谓词（与旧路径同口径） */
 function readIsCompressing(
   state: ProjectorSessionState,

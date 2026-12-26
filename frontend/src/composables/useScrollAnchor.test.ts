@@ -422,6 +422,26 @@ function distanceOf(element: FakeScrollElement): number {
   })
 }
 
+describe('测高写入的滚动来源', () => {
+  it('在滚轮意图仍有效时，程序化补偿不会冒充用户到顶，下一次真实位移仍然生效', () => {
+    const el = makeScrollElement({ viewportHeight: 600, contentHeight: 2500, scrollTop: 360 })
+    const onUserScroll = vi.fn()
+    const onNearTop = vi.fn()
+    const anchor = useScrollAnchor({ onUserScroll, onNearTop })
+    anchor.attach(el as unknown as HTMLElement)
+    anchor.markUserIntent('awayFromBottom')
+    anchor.applyScrollTop(60)
+    anchor.handleScroll()
+    expect(onUserScroll).not.toHaveBeenCalled()
+    expect(onNearTop).not.toHaveBeenCalled()
+    anchor.applyScrollTop(75)
+    el.scrollTop = 40
+    anchor.handleScroll()
+    expect(onUserScroll).toHaveBeenCalledOnce()
+    expect(onNearTop).toHaveBeenCalledOnce()
+  })
+})
+
 describe('handleContentResize：跟随态贴底不受宽度变化抑制', () => {
   afterEach(() => {
     vi.useRealTimers()

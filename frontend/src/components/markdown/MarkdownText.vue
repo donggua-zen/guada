@@ -12,7 +12,9 @@
  */
 import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
 import type { RootContent } from 'mdast'
-import { IncrementalMarkdownParser, type PositionedBlock } from '@/utils/markdown/incremental'
+import { IncrementalMarkdownParser } from '@/utils/markdown/incremental'
+import { markdownCodeScope } from '@/utils/markdownCodeDisclosure'
+import { interactionVersion } from '@/utils/turnInteractionState'
 import { parseGfm, parseGfmWithMath } from '@/utils/markdown/parse'
 import MarkdownNode, { type MarkdownRenderContext } from './MarkdownNode'
 import MarkdownImageCard from './MarkdownImageCard.vue'
@@ -22,6 +24,8 @@ const props = defineProps<{
   text: string
   /** 所属会话（图片字节按会话取） */
   sessionId: string
+  /** 仅聊天正文启用代码块的跨挂载记忆。 */
+  codeStateKey?: string
   /** 是否仍在流式中：决定用哪套语法（结算后才启用数学） */
   streaming?: boolean
 }>()
@@ -51,12 +55,24 @@ watch(
 )
 
 /** 冻结块 + 尾部块 */
-const blocks = computed<PositionedBlock[]>(() => {
+const parsed = computed(() => {
   // 依赖 generation 让语法切换后重新计算
   void generation.value
-  const out = parser.update(props.text)
-  return [...out.frozen, ...out.tail]
+  return parser.update(props.text)
 })
+const blocks = computed(() => [...parsed.value.frozen, ...parsed.value.tail])
+
+if (props.codeStateKey) {
+  const version = computed(() => interactionVersion(props.text))
+  const revision = computed(() => parsed.value.generation)
+  provide(markdownCodeScope, {
+    get key() { return props.codeStateKey },
+    get text() { return props.text },
+    get streaming() { return props.streaming === true },
+    get generation() { return revision.value },
+    get version() { return version.value },
+  })
+}
 
 const ctx = computed<MarkdownRenderContext>(() => ({
   sessionId: props.sessionId,
@@ -70,12 +86,12 @@ const ctx = computed<MarkdownRenderContext>(() => ({
  * 与旧实现的 `.md-image-gallery` 行为一致。
  */
 type DisplayBlock =
-  | { kind: 'node'; key: string | number; node: RootContent }
-  | { kind: 'gallery'; key: string; images: Array<{ key: string | number; node: RootContent }> }
+  | { kind: 'node'; key: number; node: RootContent }
+  | { kind: 'gallery'; key: string; images: Array<{ key: number; node: RootContent }> }
 
 const displayBlocks = computed<DisplayBlock[]>(() => {
   const out: DisplayBlock[] = []
-  let run: Array<{ key: string | number; node: RootContent }> = []
+  let run: Array<{ key: number; node: RootContent }> = []
 
   const flush = () => {
     if (run.length === 0) return
@@ -144,7 +160,8 @@ onBeforeUnmount(() => {
         />
       </div>
       <!-- 普通块：递归渲染 -->
-      <MarkdownNode v-else :node="block.node" :ctx="ctx" />
+      <MarkdownNode v-else :node="block.node" :ctx="ctx"
+        :source-base="codeStateKey ? block.key - (block.node.position?.start.offset ?? block.key) : 0" />
     </template>
   </div>
 </template>

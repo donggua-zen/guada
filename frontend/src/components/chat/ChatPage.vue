@@ -33,6 +33,18 @@
                       <span>{{ layoutStore.chatColumnMode === 'wide' ? t('chat.header.narrowChatMode') : t('chat.header.wideChatMode') }}</span>
                     </span>
                   </DropdownMenuItem>
+                  <DropdownMenuItem command="toggle-turn-virtual">
+                    <span class="flex items-center gap-2">
+                      <List16Regular class="w-4 h-4" />
+                      <span>{{ virtualListActionLabel }}</span>
+                    </span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem command="stream-preview">
+                    <span class="flex items-center gap-2">
+                      <PlayCircle16Regular class="w-4 h-4" />
+                      <span>{{ t('chat.streamPreview.title') }}</span>
+                    </span>
+                  </DropdownMenuItem>
                   <DropdownMenuItem command="copy-session-id">
                     <span class="flex items-center gap-2">
                       <Copy16Regular class="w-4 h-4" />
@@ -112,6 +124,18 @@
                         <span class="flex items-center gap-2">
                           <ArrowAutofitWidth20Regular class="w-4 h-4" />
                           <span>{{ layoutStore.chatColumnMode === 'wide' ? t('chat.header.narrowChatMode') : t('chat.header.wideChatMode') }}</span>
+                        </span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem command="toggle-turn-virtual">
+                        <span class="flex items-center gap-2">
+                          <List16Regular class="w-4 h-4" />
+                          <span>{{ virtualListActionLabel }}</span>
+                        </span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem command="stream-preview">
+                        <span class="flex items-center gap-2">
+                          <PlayCircle16Regular class="w-4 h-4" />
+                          <span>{{ t('chat.streamPreview.title') }}</span>
                         </span>
                       </DropdownMenuItem>
                       <DropdownMenuItem command="copy-session-id">
@@ -252,6 +276,7 @@
       <CreateSessionChatPanel @create-session="handleCreateSessionWithMessage" />
     </template>
 
+    <StreamPreviewDialog v-if="streamPreviewOpen" @close="streamPreviewOpen = false" />
     <AssistantSettingsDialog
       v-if="assistantMode"
       v-model:show="assistantSettingsVisible"
@@ -291,6 +316,7 @@ import { useBrowserWebviewStore } from "@/stores/browserWebview";
 import { useTabStore } from "@/stores/tab";
 import { useWorkflowRunsStore } from "@/stores/workflowRuns";
 import { useTitle } from '@/composables/useTitle';
+import { turnVirtualEnabled, toggleTurnVirtualMode } from '@/composables/useTurnVirtualMode';
 import { useBrowserSessionBinding } from '@/composables/useBrowserSessionBinding';
 import { isMobileDevice } from '@/composables/useDevice';
 import { writeTextToClipboard } from '@/utils/clipboard';
@@ -314,7 +340,7 @@ import DropdownMenuItem from "@/components/ui/DropdownMenuItem.vue";
 import {
   ChevronDown16Regular, MoreHorizontal24Regular, Dismiss24Regular,
   Delete16Regular, Copy16Regular, Dismiss16Regular, PuzzlePiece20Regular,
-  ArrowAutofitWidth20Regular, Add16Regular,
+  ArrowAutofitWidth20Regular, List16Regular, Add16Regular, PlayCircle16Regular,
 } from "@vicons/fluent";
 import HeaderOverview from '@/components/icons/HeaderOverview.vue';
 import HeaderWorkspacePanel from '@/components/icons/HeaderWorkspacePanel.vue';
@@ -492,6 +518,8 @@ onMounted(() => document.addEventListener('pointerdown', onDocPointerDown));
 onUnmounted(() => document.removeEventListener('pointerdown', onDocPointerDown));
 
 
+const StreamPreviewDialog = defineAsyncComponent(() => import('./StreamPreviewDialog.vue'))
+const streamPreviewOpen = ref(false)
 const ChatOutline = defineAsyncComponent(() => import("./ChatOutline.vue"));
 
 // 子会话列表（概览"子代理"区与侧边栏标签解析元数据的数据源，支持动态增改）
@@ -1041,6 +1069,10 @@ const handleSelectAgent = async (agent: Agent) => {
   }
 };
 
+const virtualListActionLabel = computed(() =>
+  turnVirtualEnabled.value ? t('chat.header.disableVirtualList') : t('chat.header.enableVirtualList')
+);
+
 /**
  * 更多操作菜单选择处理
  */
@@ -1053,6 +1085,12 @@ async function handleMoreSelect(key: string) {
       // 宽窄对话模式（全局偏好）：翻转 layoutStore.chatColumnMode，
       // CSS 变量联动见 stores/layout.ts 的 watcher
       layoutStore.chatColumnMode = layoutStore.chatColumnMode === 'wide' ? 'narrow' : 'wide';
+      break;
+    case "toggle-turn-virtual":
+      toggleTurnVirtualMode();
+      break;
+    case "stream-preview":
+      streamPreviewOpen.value = true;
       break;
     case "copy-session-id":
       await copySessionId();

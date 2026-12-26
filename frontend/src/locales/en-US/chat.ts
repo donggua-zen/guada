@@ -157,6 +157,24 @@
     branchFailed: 'Failed to branch session',
   },
 
+  streamPreview: {
+    title: 'Streaming preview',
+    hint: 'Local sample only. No model requests or saved messages.',
+    history: 'History turns',
+    mode: 'List mode',
+    virtual: 'Virtual',
+    legacy: 'Standard',
+    speed: 'Playback speed',
+    pause: 'Pause',
+    resume: 'Resume',
+    restart: 'Replay',
+    thinking: 'Simulated thinking',
+    tool: 'Simulated tool call',
+    answer: 'Streaming response',
+    done: 'Completed',
+    paused: 'Paused',
+  },
+
   // ── 头部 ──
   header: {
     closeWorkspace: 'Close Working Directory',
@@ -166,6 +184,8 @@
     clearRecords: 'Clear Records',
     wideChatMode: 'Switch to Wide Chat',
     narrowChatMode: 'Switch to Narrow Chat',
+    enableVirtualList: 'Enable Virtual List',
+    disableVirtualList: 'Disable Virtual List',
     exportRecords: 'Export Records',
     importRecords: 'Import Records',
   },

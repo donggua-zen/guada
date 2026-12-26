@@ -188,13 +188,7 @@ defineExpose({
     /** 布局替换（事件卡就地换状态等）后的显式补底：仅跟随态生效，不抢用户上滚的阅读位置。 */
     refreshBottomAnchor: () => scrollAnchor.refreshBottomAnchor(),
     /** 立即写入 scrollTop（会话恢复用），内部完成记账。 */
-    applyScrollTop: (top: number) => {
-        const el = scrollElement.value;
-        if (!el) return;
-        scrollAnchor.markLayoutScroll();
-        el.scrollTop = top;
-        scrollAnchor.recordScrollTop(el.scrollTop);
-    },
+    applyScrollTop: scrollAnchor.applyScrollTop,
     /** 登记用户滚动意图（组件级导航入口，如大纲跳转）：这类入口没有 wheel/touch/key 经过容器。 */
     markUserIntent: (intent: 'awayFromBottom' | 'towardBottom' | 'unknown') =>
         scrollAnchor.markUserIntent(intent),

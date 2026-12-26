@@ -5,6 +5,7 @@
       class="markdown-content"
       :text="renderedContent"
       :session-id="sessionId"
+      :code-state-key="codeStateKey"
       :streaming="streaming"
       @click="handleClick"
       @preview-image="(urls: string[], index: number) => emit('previewImage', urls, index)"
@@ -48,6 +49,8 @@ const props = withDefaults(defineProps<{
      * （知识库、插件文档等消费方无需关心工作目录）。
      */
     sessionId?: string;
+    /** 仅聊天正文提供：按会话、回合和正文块区分代码块交互。 */
+    codeStateKey?: string;
     /**
      * 可选：图片地址 → 已知原始尺寸。
      *
@@ -85,8 +88,8 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-// 代码块 markup 由 code renderer 产出，行为挂在本组件：所有 markdown 消费方
-// （对话流、思考区、插件文档…）都不必各写一遍委托，也不会出现"按钮按了没反应"。
+// 统一委托复制及普通 Markdown 的展开/折行。提供 codeStateKey 时，MarkdownCode
+// 自己管理展开/折行并阻止那两个按钮冒泡，避免把已恢复的状态切换两次。
 const handleClick = (event: MouseEvent) => {
     delegateMarkdownCodeClick(event, (ok) => {
         if (ok) toast.success(t('chat.turn.codeCopied'));

@@ -13,9 +13,8 @@ import { perfStart } from '@/utils/perf'
  * 旧实现用「scroll 事件里 scrollTop 回退超 10px」反推用户上滚，而内容增高的瞬间
  * ResizeObserver 会抢先贴底，用户上滚与内容增高落在同一帧时启发式直接失效。
  *
- * 本列表未虚拟化，因此相比通用实现少两层：不需要测高补偿裁决、prepend 虚拟锚点、
- * live tail 分离；scroll 事件来源也只分 user / layout 两类——前插平移、会话恢复、
- * 跳转校正都由本模块自己写入且立刻回读入账，不存在「第三方程序化滚动」需要单独归类。
+ * 普通列表和虚拟窗口共用同一写入口。虚拟器只测量和选窗：前插、恢复和行高
+ * 补偿经宿主调用 applyScrollTop；以实际落点识别布局回声，不清除用户滚动意图。
  */
 
 // ── 纯函数区（无 DOM 依赖，可直接单测） ──
@@ -295,6 +294,20 @@ export function useScrollAnchor(options: ScrollAnchorOptions = {}) {
   let touchClientY: number | null = null
   let scrollbarPointerId: number | null = null
   let layoutScrollGuardUntil = 0
+  let expectedLayoutTop: number | null = null
+
+  /** 测高/前插时用户可能仍在滚动。只消费写入本身的回声，不屏蔽后续真实位移。 */
+  function applyScrollTop(top: number): void {
+    const element = scrollElementRef.value
+    if (!element || !Number.isFinite(top)) return
+    const before = element.scrollTop
+    element.scrollTop = top
+    lastObservedScrollTop = element.scrollTop
+    if (before !== lastObservedScrollTop) {
+      markLayoutScroll()
+      expectedLayoutTop = lastObservedScrollTop
+    }
+  }
   /** 组件「已账目」的 scrollTop——scroll 事件读取值或本模块写入后的回读值。 */
   let lastObservedScrollTop = 0
   /** 上一次账目的视口高度：用于区分「容器变小 clamp」与「用户上滚」。 */
@@ -311,6 +324,7 @@ export function useScrollAnchor(options: ScrollAnchorOptions = {}) {
   }
 
   function markLayoutScroll(): void {
+    expectedLayoutTop = null
     layoutScrollGuardUntil = Date.now() + LAYOUT_SCROLL_GUARD_MS
   }
 
@@ -486,7 +500,11 @@ export function useScrollAnchor(options: ScrollAnchorOptions = {}) {
     // 无意图时：本模块/宿主的程序化写入有 250ms guard，归 layout；guard 外的滚动
     // （滚动条拖拽、文本选择自动滚动、嵌套框到边界后的链式滚动）没有输入事件可供
     // 登记，按 user 处理并按落点裁决——否则这类上滚永远无法解除 following。
-    const pendingLayoutWrite = intent === 'none' && Date.now() <= layoutScrollGuardUntil
+    const inLayoutGuard = Date.now() <= layoutScrollGuardUntil
+    const pendingLayoutWrite = inLayoutGuard && (expectedLayoutTop === null
+      ? intent === 'none'
+      : Math.abs(metrics.scrollTop - expectedLayoutTop) < 0.5)
+    expectedLayoutTop = null
     const source: ScrollEventSource = pendingLayoutWrite ? 'layout' : 'user'
     // 容器变小会把 scrollTop 向下钳制：那不是用户上滚（旧实现的「容器变小导致的滚动
     // 不应该视为向上滚动」注释同意）。比较上一次账目的视口高度，事件到达时
@@ -584,9 +602,12 @@ export function useScrollAnchor(options: ScrollAnchorOptions = {}) {
     lastContentWidth = 0
     lastContentHeight = 0
     const capture = { capture: true } as const
-    element.addEventListener('wheel', handleWheel, capture)
-    element.addEventListener('touchstart', handleTouchStart, capture)
-    element.addEventListener('touchmove', handleTouchMove, capture)
+    // 这里只记录意图，不拦截原生滚动。即使虚拟行正在挂载，也无需让合成线程
+    // 等待主线程完成嵌套滚动框检查，用户输入仍在捕获阶段记账。
+    const passiveCapture = { capture: true, passive: true } as const
+    element.addEventListener('wheel', handleWheel, passiveCapture)
+    element.addEventListener('touchstart', handleTouchStart, passiveCapture)
+    element.addEventListener('touchmove', handleTouchMove, passiveCapture)
     element.addEventListener('touchend', handleTouchEnd, capture)
     element.addEventListener('touchcancel', handleTouchEnd, capture)
     element.addEventListener('keydown', handleKeyDown, capture)
@@ -634,6 +655,7 @@ export function useScrollAnchor(options: ScrollAnchorOptions = {}) {
     handleViewportResize,
     refreshBottomAnchor,
     markLayoutScroll,
+    applyScrollTop,
     scrollToBottomImmediate,
     scrollToBottomSmooth,
     getScrollMetrics,

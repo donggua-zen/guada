@@ -157,6 +157,24 @@ export default {
     branchFailed: '分支会话失败',
   },
 
+  streamPreview: {
+    title: '流式输出测试',
+    hint: '仅播放本地样本，不调用模型，不保存会话。',
+    history: '历史轮数',
+    mode: '列表模式',
+    virtual: '虚拟列表',
+    legacy: '普通列表',
+    speed: '播放速度',
+    pause: '暂停',
+    resume: '继续',
+    restart: '重播',
+    thinking: '模拟思考',
+    tool: '模拟工具调用',
+    answer: '输出正文',
+    done: '已完成',
+    paused: '已暂停',
+  },
+
   // ── 头部 ──
   header: {
     closeWorkspace: '关闭工作目录',
@@ -166,6 +184,8 @@ export default {
     clearRecords: '清空记录',
     wideChatMode: '切换为宽版对话',
     narrowChatMode: '切换为窄版对话',
+    enableVirtualList: '启用虚拟列表',
+    disableVirtualList: '关闭虚拟列表',
     exportRecords: '导出记录',
     importRecords: '导入记录',
   },

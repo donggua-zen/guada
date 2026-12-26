@@ -51,6 +51,8 @@ const MarkdownNode = defineComponent({
   props: {
     node: { type: Object as PropType<Node>, required: true },
     ctx: { type: Object as PropType<MarkdownRenderContext>, required: true },
+    // 增量解析输出的 position 相对切片；嵌套围栏也要用正文绝对偏移标识。
+    sourceBase: { type: Number, default: 0 },
   },
   setup(props) {
     // 自引用经模块底部的 MarkdownNodeSelf 后绑定（说明见该处）
@@ -58,7 +60,7 @@ const MarkdownNode = defineComponent({
 
     const renderChildren = (nodes: Node[], ctx = props.ctx): VNode[] =>
       nodes.map((child, index) =>
-        h(Self(), { node: child, ctx, key: nodeKey(child, index) }),
+        h(Self(), { node: child, ctx, sourceBase: props.sourceBase, key: nodeKey(child, index) }),
       )
 
     /**
@@ -67,7 +69,7 @@ const MarkdownNode = defineComponent({
      */
     const nodeKey = (node: Node, index: number): string | number => {
       const offset = node.position?.start.offset
-      return offset === undefined ? `i${index}` : offset
+      return offset === undefined ? `i${index}` : props.sourceBase + offset
     }
 
     return (): VNode | VNode[] | null => {
@@ -133,7 +135,8 @@ const MarkdownNode = defineComponent({
             // 围栏内容补一个换行，保持块级 TeX 源文本的行尾语义。
             return h(MarkdownMath, { value: `${node.value}\n`, displayMode: true })
           }
-          return h(MarkdownCode, { node })
+          const offset = node.position?.start.offset
+          return h(MarkdownCode, { node, sourceOffset: offset === undefined ? undefined : props.sourceBase + offset })
         }
 
         case 'list':
@@ -156,7 +159,7 @@ const MarkdownNode = defineComponent({
             ? children.flatMap((child) =>
                 child.type === 'paragraph'
                   ? renderChildren(childrenOf(child), ctx)
-                  : [h(Self(), { node: child, ctx, key: nodeKey(child, 0) })],
+                  : [h(Self(), { node: child, ctx, sourceBase: props.sourceBase, key: nodeKey(child, 0) })],
               )
             : renderChildren(children)
           return h('li', rendered)

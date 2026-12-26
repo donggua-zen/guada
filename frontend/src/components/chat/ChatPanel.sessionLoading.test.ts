@@ -86,6 +86,7 @@ vi.mock('@/composables/useSessionTokenStats', () => ({
 }))
 vi.mock('@/composables/useSideChat', () => ({ useSideChat: () => ({ createSideChat: vi.fn() }) }))
 vi.mock('@/services/theme-runtime', () => ({ themeOwnsBackground: { value: false } }))
+vi.mock('@/composables/useSpeechSynthesis', () => ({ useSpeechSynthesis: () => ({ speakingTurnId: ref(null) }) }))
 vi.mock('@/composables/useResizeActivity', () => ({ isResizeActivityActive: () => false }))
 vi.mock('@/utils/disclosureState', () => ({ clearDisclosureForTurn: vi.fn() }))
 vi.mock('@/utils/perf', () => ({
@@ -339,6 +340,30 @@ afterEach(async () => {
 })
 
 describe('ChatPanel 会话加载与滚动恢复', () => {
+  it('本地流式预览不绑定真实会话、拉取消息、创建编辑器或改动滚动记忆', async () => {
+    const saved = memory('A', 'real-turn')
+    const item = turn('sample')
+    item.state = { isWorking: true }
+    wrapper = mount(ChatPanel, {
+      props: { session: null, readonly: true, streamPreview: { turns: [item], virtual: false } },
+      attachTo: document.body,
+      slots: { 'preview-controls': '<button data-testid="playback">Pause</button>' },
+      global: { directives: { tooltip: () => {} } },
+    })
+    await settle()
+    expect(wrapper.get('[data-turn-id="sample"]').text()).toBe('sample')
+    expect(wrapper.vm.isStreaming).toBe(true)
+    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="playback"]').exists()).toBe(true)
+    wrapper.unmount()
+    wrapper = undefined
+    expect(fixture.watch).not.toHaveBeenCalled()
+    expect(fixture.unwatch).not.toHaveBeenCalled()
+    expect(fixture.snapshot).not.toHaveBeenCalled()
+    expect(fixture.tail).not.toHaveBeenCalled()
+    expect(fixture.page).not.toHaveBeenCalled()
+    expect(loadChatSessionScrollMemory('A')).toEqual(saved)
+  })
   it('严格等待超过 5s 后先展示缓存，但“正在同步数据”和操作锁定持续到补拉结束', async () => {
     cache('A', 'cached-A')
     memory('A', 'cached-A')
@@ -596,6 +621,28 @@ describe('ChatPanel 会话加载与滚动恢复', () => {
     expect(stateB.pageCursor).toBe(70)
     expect(panel.find('[data-turn-id="current-B"]').exists()).toBe(true)
     expect(fixture.notifyError).not.toHaveBeenCalled()
+  })
+
+  it('分页请求在途继续阅读：保留提交前最新的回合偏移，不用发请求时的 scrollTop', async () => {
+    cache('A', 'reading', true)
+    fixture.store.getSessionState('A').eventLog = eventsFor(['reading'], 18)
+    const page = deferred()
+    fixture.page.mockReturnValueOnce(page.promise)
+    const panel = open('A')
+    await settle()
+    await vi.advanceTimersByTimeAsync(250)
+    const root = panel.get('[data-testid="scroll-root"]').element as HTMLElement
+    panel.getComponent({ name: 'ScrollContainer' }).vm.$emit('following-change', false)
+    root.scrollTop = 40
+    const pending = panel.vm.loadMessages('A', { isInitial: false, beforeSeq: 17 })
+    await settle()
+    root.scrollTop = 540
+    const before = panel.get('[data-turn-id="reading"]').element.getBoundingClientRect().top
+    page.resolve({ events: eventsFor(['older']), endSeq: 3, nextBeforeSeq: null, hasMore: false })
+    expect(await pending).toBe(true)
+    await settle()
+    expect(root.scrollTop).toBe(1340) // 当前 540 + 新增行的步进高 800，而非旧 40
+    expect(panel.get('[data-turn-id="reading"]').element.getBoundingClientRect().top).toBe(before)
   })
 
   it('分页被 resync 接管时立即隐藏 spinner；增量成功及迟到旧页都不复活 spinner 或改分页', async () => {

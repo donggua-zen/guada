@@ -44,6 +44,8 @@ import {
   ChevronDown12Regular,
 } from "@vicons/fluent";
 import type { FileChangeEntry } from "@/composables/useFileChanges";
+import { getDisclosure, setDisclosure } from "@/utils/disclosureState";
+import { interactionVersion, turnPartKey } from "@/utils/turnInteractionState";
 
 const { t } = useI18n();
 
@@ -61,6 +63,8 @@ const EditIcon = () =>
 
 const props = defineProps<{
   changes: FileChangeEntry[];
+  sessionId?: string;
+  turnId?: string;
 }>();
 
 defineEmits<{
@@ -68,7 +72,22 @@ defineEmits<{
   openFile: [entry: FileChangeEntry];
 }>();
 
-const expanded = ref(false);
+// 同一轮重新生成时工具调用可能已替换。只取摘要和调用 ID 做版本，不遍历 diff 正文。
+const persistKey = computed(() => {
+  if (!props.turnId || !props.sessionId) return;
+  const summary = props.changes.map(e => [
+    e.filePath, e.totalAdded, e.totalRemoved, e.operations.map(op => op.toolCallId),
+  ]);
+  return turnPartKey(props.turnId, props.sessionId, "files", interactionVersion(JSON.stringify(summary)));
+});
+const localExpanded = ref(false);
+const expanded = computed({
+  get: () => persistKey.value ? getDisclosure(persistKey.value) ?? false : localExpanded.value,
+  set: (open: boolean) => {
+    if (persistKey.value) setDisclosure(persistKey.value, open);
+    else localExpanded.value = open;
+  },
+});
 
 const totalAdded = computed(() =>
   props.changes.reduce((sum, e) => sum + e.totalAdded, 0),

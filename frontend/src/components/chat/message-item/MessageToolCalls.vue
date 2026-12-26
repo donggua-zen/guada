@@ -185,7 +185,7 @@ const pendingApprovalToolCallIds = computed(
   () =>
     new Set(
       sessionStore
-        .sessionPendingAskQueue(props.sessionId || '')
+        .peekSessionPendingAskQueue(props.sessionId || '')
         .map((ask) => ask.toolCallId)
         .filter((id): id is string => !!id),
     ),
