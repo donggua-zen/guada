@@ -72,6 +72,15 @@
   --gd-color-secondary-text: #fff;
   --gd-color-secondary-text-disabled: #fff;
 
+  /* 项目图标：选择器色板与侧栏、搜索、工具栏共用，同一语义色适配深浅背景。 */
+  --gd-group-icon-neutral: var(--gd-color-text);
+  --gd-group-icon-red: #e33f3a;
+  --gd-group-icon-orange: #c45713;
+  --gd-group-icon-gold: #977400;
+  --gd-group-icon-green: #078444;
+  --gd-group-icon-blue: #0877de;
+  --gd-group-icon-purple: #8746da;
+  --gd-group-icon-pink: #c43e82;
   --gd-color-text: #171717;
   --gd-color-text-gray: #666;
   --gd-color-text-disabled: #9ca3af;
@@ -432,6 +441,13 @@ html.dark {
   /* 正常阅读只用前两档；disabled 留给不可交互内容。
      主文本取 220（#dcdcdc）：APCA Lc ≈ -84.5，落在正文 75–90 的舒适带，
      避开近白文字在深底上的光晕（halation）。 */
+  --gd-group-icon-red: #ff8078;
+  --gd-group-icon-orange: #ffa05e;
+  --gd-group-icon-gold: #e9c454;
+  --gd-group-icon-green: #57d68f;
+  --gd-group-icon-blue: #69b1ff;
+  --gd-group-icon-purple: #b591ff;
+  --gd-group-icon-pink: #f48bbc;
   --gd-color-text: #dcdcdc;
   --gd-color-text-gray: #b0b0b0;
   --gd-color-text-disabled: #858585;

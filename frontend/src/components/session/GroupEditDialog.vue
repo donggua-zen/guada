@@ -2,21 +2,17 @@
   <GdDialog v-model="dialogVisible" :title="dialogTitle" size="sm"
     :close-on-click-modal="false">
     <div class="space-y-4">
-      <!-- 名称 -->
       <div class="space-y-1.5">
-        <label class="text-sm font-medium text-(--gd-color-text)">
-          {{ t('ui.sidebar.groupNameLabel') }}
+        <label :for="nameId" class="text-sm font-medium text-(--gd-color-text)">
+          {{ t(kind === 'project' ? 'ui.sidebar.projectNameLabel' : 'ui.sidebar.groupNameLabel') }}
         </label>
-        <GdInput v-model="name" maxlength="50" show-word-limit autofocus clearable
-          :placeholder="t('ui.sidebar.inputGroupName')" @keyup.enter="handleSave" />
-      </div>
-
-      <!-- 图标 -->
-      <div class="space-y-1.5">
-        <label class="text-sm font-medium text-(--gd-color-text)">
-          {{ t('ui.sidebar.groupIconLabel') }}
-        </label>
-        <GroupIconPicker v-model="icon" />
+        <GdInput :id="nameId" v-model="name" maxlength="50" show-word-limit autofocus clearable
+          :disabled="saving" :placeholder="t(kind === 'project' ? 'ui.sidebar.projectNameLabel' : 'ui.sidebar.inputGroupName')"
+          @keyup.enter="handleSave">
+          <template #prefix>
+            <GroupIconPicker :key="group?.id" v-model="icon" :disabled="saving" />
+          </template>
+        </GdInput>
       </div>
 
       <!-- 工作目录（仅项目；只读，后续新增字段直接追加在此表单内） -->
@@ -45,14 +41,15 @@
 </template>
 
 <script setup lang="ts">
-import GdButton from '@/components/ui/GdButton.vue';
-import GdInput from '@/components/ui/GdInput.vue';
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import GdButton from '@/components/ui/GdButton.vue'
+import GdInput from '@/components/ui/GdInput.vue'
 import GdDialog from '@/components/ui/GdDialog.vue'
 import GroupIconPicker from '@/components/session/GroupIconPicker.vue'
 import { useSessionGroupStore } from '@/stores/sessionGroup'
-import { toast } from '@/components/ui/toastService';
+import { toast } from '@/components/ui/toastService'
+import { rememberGroupEmoji } from '@/utils/groupEmoji'
 import { writeTextToClipboard } from '@/utils/clipboard'
 import type { ProjectGroup, SessionGroup } from '@/types/session'
 
@@ -84,6 +81,7 @@ const dialogVisible = computed({
   set: (value) => emit('update:modelValue', value),
 })
 
+const nameId = useId()
 const name = ref('')
 const icon = ref<string | null>(null)
 const saving = ref(false)
@@ -128,6 +126,7 @@ const canSave = computed(() => {
 const handleSave = async () => {
   if (!canSave.value) return
   const trimmed = name.value.trim()
+  const changedIcon = icon.value !== (props.group?.icon ?? null) ? icon.value : null
   saving.value = true
   try {
     if (props.kind === 'project') {
@@ -166,6 +165,7 @@ const handleSave = async () => {
       }
       toast.success(t('ui.sidebar.groupUpdated'))
     }
+    rememberGroupEmoji(changedIcon)
     emit('saved')
     dialogVisible.value = false
   } finally {
