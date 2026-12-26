@@ -1011,6 +1011,8 @@ html.gd-resizing-moved .turn-wrapper:not(.turn-wrapper--no-cv) {
 
 .user-section .message-item__text {
   margin: 0;
+  /* break-all 仍遵守标点禁则，连续的「！」等无可用断点时允许在气泡边界换行。 */
+  overflow-wrap: anywhere;
 }
 
 /* 用户气泡里的引用 chip（v-html 内容，需 :deep 穿透）。
