@@ -150,7 +150,7 @@ export type DomainEvent =
       type: "compaction/summary";
       seq: number;
       data: {
-        /** 遮蔽末位（分界点）消息 id——前端标记"已压缩"的唯一依据 */
+        /** 模型上下文的遮蔽分界；聊天时间线保留原消息。 */
         shadowedEndId?: string;
         /** 遮蔽消息条数 */
         shadowedCount?: number;

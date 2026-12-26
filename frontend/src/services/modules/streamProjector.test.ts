@@ -446,7 +446,7 @@ describe("StreamProjector 折叠器", () => {
     expect(block.metadata.toolCallsResponse[0].images).toHaveLength(1);
   });
 
-  it("compaction_summary in-turn：标记遮蔽 + 回合内 event 消息束", () => {
+  it("compaction_summary in-turn：只添加回合内事件卡，不改原消息", () => {
     const events: WireStreamEvent[] = [
       { type: "turn_start", turnId: "T1", modelName: "m1" } as any,
       { type: "user_message", messageId: "m_01ARZ3NDEKTSV4RRFFQ69G5FAV", turnId: "T1", userMessage: { id: "m_01ARZ3NDEKTSV4RRFFQ69G5FAV", role: "user", kind: "user", metadata: {}, content: [{ type: "text", contentId: "m_01ARZ3NDEKTSV4RRFFQ69G5FAVc", text: "旧" }] } } as any,
@@ -455,7 +455,9 @@ describe("StreamProjector 折叠器", () => {
     ];
     foldEvents(store as any, "s1", events);
     const turn = store.state.turns.find((t: any) => t.id === "T1");
-    expect(bundleOf(turn, "m_01ARZ3NDEKTSV4RRFFQ69G5FAV").metadata.compacted).toBe(true);
+    const original = bundleOf(turn, "m_01ARZ3NDEKTSV4RRFFQ69G5FAV");
+    expect(original.metadata).not.toHaveProperty("compacted");
+    expect(original.blocks[0].content).toBe("旧");
     const evt = turn.messages.find((m: any) => m.role === "event");
     expect(evt.metadata.eventType).toBe("compaction");
     expect(evt.metadata.compactInfo.summary).toBe("已优化对话历史");
@@ -471,7 +473,10 @@ describe("StreamProjector 折叠器", () => {
       { type: "compaction_summary", shadowedEndId: "m_01ARZ3NDEKTSV4RRFFQ69G5FAW", shadowedCount: 2, summary: "已优化对话历史", messageId: "c_01ARZ3NDEKTSV4RRFFQ69G5FAX" } as any,
     ];
     foldEvents(store as any, "s1", events);
-    expect(store.state.turns[0].messages.every((m: any) => m.metadata?.compacted === true)).toBe(true);
+    expect(store.state.turns[0].messages).toHaveLength(2);
+    for (const message of store.state.turns[0].messages) {
+      expect(message.metadata).not.toHaveProperty("compacted");
+    }
     const evtTurn = store.state.turns.find((t: any) => t.kind === "event");
     expect(evtTurn.messages[0].role).toBe("event");
     expect(evtTurn.messages[0].metadata.compactInfo.summary).toBe("已优化对话历史");
@@ -995,7 +1000,23 @@ describe("StreamProjector 折叠器", () => {
       { type: "user_message", messageId: "T1_u", turnId: "T1", userMessage: { id: "T1_u", role: "user", kind: "user", metadata: {}, content: [{ type: "text", contentId: "T1_uc", text: "旧" }] } } as any,
       { type: "compaction_summary", shadowedMessageIds: ["T1_u"], summary: "旧格式摘要", messageId: "sum_1" } as any,
     ]);
-    expect(bundleOf(store.state.turns[0], "T1_u").metadata.compacted).toBe(true);
+    const turn = store.state.turns[0];
+    expect(bundleOf(turn, "T1_u").metadata).not.toHaveProperty("compacted");
+    expect(bundleOf(turn, "sum_1").metadata.compactInfo).toMatchObject({
+      shadowedMessageIds: ["T1_u"], summary: "旧格式摘要",
+    });
+  });
+
+  it("实时压缩不替换已有消息的 metadata，摘要计数留在卡片上", () => {
+    foldEvents(store as any, "s1", turnPage("T1", "原问题", "原回答"));
+    const user = bundleOf(store.state.turns[0], "T1_u");
+    const metadata = user.metadata;
+    applyLiveChunk(store as any, "s1", {
+      type: "compaction_summary", messageId: "summary", summary: "本轮摘要",
+      shadowedMessageIds: ["T1_u"], shadowedCount: 1,
+    });
+    expect(user.metadata).toBe(metadata);
+    expect(store.state.turns[1].metadata.compactInfo.shadowedCount).toBe(1);
   });
 
   /**

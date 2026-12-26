@@ -620,6 +620,10 @@ describe('handleScroll：无输入滚动回退为 user', () => {
     el.scrollTop = 200
     anchor.handleScroll()
     expect(onUserScroll).toHaveBeenCalledTimes(1)
+    expect(onUserScroll).toHaveBeenLastCalledWith({ scrollTop: 200, viewportHeight: 500, contentHeight: 1000 }, true)
+    el.scrollTop = 250
+    anchor.handleScroll()
+    expect(onUserScroll).toHaveBeenLastCalledWith(expect.objectContaining({ scrollTop: 250 }), false)
   })
 })
 

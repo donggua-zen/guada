@@ -17,7 +17,7 @@
 <script setup lang="ts">
 import { ref, watchEffect, onMounted, onUnmounted } from "vue";
 import { useDebounceFn } from "@vueuse/core";
-import { useScrollAnchor } from "@/composables/useScrollAnchor";
+import { useScrollAnchor, type ScrollMetrics } from "@/composables/useScrollAnchor";
 
 // Props 类型化
 // autoScroll 显式默认为 undefined，而不是 Boolean prop 的隐式 false：
@@ -45,7 +45,7 @@ const emit = defineEmits<{
     /** 内容尺寸变化（完成对账与贴底之后）：父组件用于会话滚动位置恢复的重试。 */
     "content-resize": [entry: ResizeObserverEntry];
     /** 判定为用户滚动（含无输入事件的回退路径）：父组件据此放弃待恢复的位置重放。 */
-    "user-scroll": [];
+    "user-scroll": [metrics: ScrollMetrics, movingUp: boolean];
 }>();
 
 // 滚动条显隐通过 DOM classList 直接操作，不走 Vue 响应式
@@ -63,8 +63,8 @@ const scrollAnchor = useScrollAnchor({
     onNearTop: () => {
         emit("near-top");
     },
-    onUserScroll: () => {
-        emit("user-scroll");
+    onUserScroll: (metrics, movingUp) => {
+        emit("user-scroll", metrics, movingUp);
     },
 });
 

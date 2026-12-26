@@ -30,9 +30,11 @@ __gdPerf.exportJSON()  // 导出 JSON 字符串（可保存做前后对比）
 
 | 指标 | 含义 |
 |---|---|
-| `replay.foldEvents` | 历史事件全量重折耗时；meta：`reason`(initial/load-more/bot)、`events`、`turns` |
+| `replay.foldEvents` | 快照或显式全量重折耗时；meta：`reason`、`events`、`turns` |
+| `replay.prepend` | 向前翻页的前端处理耗时（含跨页检查、投影和提交，不含 DOM）；`events` 是新页事件数，`iterations` 是实际投影数，`fallback` 标记兼容重放原因 |
+| `replay.pageWait` | 触顶后的实际等待；`reused=1` 表示复用了在途或已完成的一页读取 |
 | `live.chunk.<type>` | 每类 SSE chunk 的投影耗时与次数（`text_delta` / `reasoning_delta` / `tool_call_delta`…） |
-| `replay.fetch` | 历史事件页网络耗时；meta：`events`、`initial` |
+| `replay.fetch` | 历史事件页网络耗时；meta：`events`、`initial`、`prefetch` |
 | `replay.stashApply` | 无缓存期间暂存事件的消费耗时 |
 | `session.detailFetch` | 切换会话时拉会话详情（设置/子会话）的耗时 |
 | `session.contextStats` | 打开会话后逆向扫描事件日志填上下文圆环的耗时 |
@@ -186,9 +188,8 @@ v1 已知限制：占位高度是固定 800px 估算（上方挂载时做高度�
 
 重点看：
 
-- `replay.foldEvents` 的 `count` 与 `totalMs`：每次翻页都会把整个 eventLog 从零重折，
-  `meta.events` 应随页数递增——如果 total 呈明显二次增长，就是回放全量重建的成本。
-- `replay.fetch` 与 `replay.foldEvents` 的占比：区分网络还是折叠。
+- `replay.prepend` 的 `iterations`：常规路径只投影新页，前插不应随已加载轮数增加回放次数。`fallback` 不为 `none` 时，检查跨页回合、工具关联或压缩卡键冲突。仍有旧事件头检查与数组浅复制的成本。
+- `replay.fetch` 记录实际读取，`prefetch=1` 表示在接近顶部时发起。对比 `replay.pageWait`（触顶后等待）与 `replay.prepend`，区分网络和数据投影。
 - 长任务与 FPS：判断是否造成主线程卡顿。
 
 ### 2. 流式渲染
@@ -220,7 +221,7 @@ v1 已知限制：占位高度是固定 800px 估算（上方挂载时做高度�
 2. `outline.recompute` —— 与新增内容量不成正比的固定成本（每 delta 全量扫回合）。
 3. `group.build` —— 每 delta 全量重建 DisplayItem/DisplayGroup 对象。
 4. `toolCalls.*` —— 参数增量到达时重复 `partialParse`。
-5. `replay.foldEvents` —— 仅在打开/翻页时发生，但随已加载事件数线性增长、随页数二次增长。
+5. `replay.foldEvents` / `replay.prepend` —— 分别看整页重建和向前翻页；后者重点看兼容重放命中及单页成本。
 
 需要火焰图级别的下钻时，配合 Electron / Chrome DevTools 的 Performance 面板；
 dev 下已设置 `app.config.performance = true`，Vue DevTools 的 Performance 时间线可直接

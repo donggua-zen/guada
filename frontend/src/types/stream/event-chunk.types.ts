@@ -289,7 +289,7 @@ export interface CompressionEndEvent {
 /**
  * 压缩完成（引擎级：压缩落库后广播遮蔽信息）。
  * 与瞬态 compression_start/error 的区别：这是"压缩结果"事件，携带被遮蔽信息与摘要——
- * 前端据此标记"已压缩"消息 + 生成压缩占位（in-turn → 回合内 event 消息；out-of-turn → 独立 event 回合）。
+ * 前端只更新压缩事件卡（回合内 event 消息或独立 event 回合），保留原始对话。
  * 来源：live（协调器压缩成功后 emitStream）与事件页（compaction/summary 重建）。
  * 遮蔽表示：分界点消息 id（shadowedEndId，一个值）+ 条数（shadowedCount）；旧格式 shadowedMessageIds 保留为防御回退。
  */
@@ -297,7 +297,7 @@ export interface CompactionSummaryEvent {
   type: "compaction_summary";
   /** 摘要消息 id（占位标识） */
   messageId?: string;
-  /** 遮蔽末位（分界点）消息 id——前端标记"已压缩"的唯一依据 */
+  /** 模型上下文的遮蔽分界，展示层不据此回写历史消息。 */
   shadowedEndId?: string;
   /** 遮蔽消息条数（折叠计数依据） */
   shadowedCount?: number;

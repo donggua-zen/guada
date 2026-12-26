@@ -277,8 +277,8 @@ export interface ScrollAnchorOptions {
   onNearTop?: () => void
   /** 内容尺寸变化并完成对账后回调：父组件用于恢复会话滚动位置的重试。 */
   onContentResize?: (entry: ResizeObserverEntry) => void
-  /** 判定为用户滚动后回调（含无输入事件的回退路径）：宿主可据此放弃待恢复的位置重放。 */
-  onUserScroll?: () => void
+  /** 真实用户滚动。复用本次读出的几何与方向，预取不再额外量布局。 */
+  onUserScroll?: (metrics: ScrollMetrics, movingUp: boolean) => void
   /** 到顶阈值（px），默认 LOAD_OLDER_TRIGGER_PX。 */
   nearTopThreshold?: number
 }
@@ -513,7 +513,7 @@ export function useScrollAnchor(options: ScrollAnchorOptions = {}) {
 
     if (source === 'user') {
       commitFollowing(resolveFollowingAfterScroll({ following: following.value, metrics, source }))
-      options.onUserScroll?.()
+      options.onUserScroll?.(metrics, metrics.scrollTop < lastObservedScrollTop)
     } else {
       // 本模块刚写入 scrollTop 后派发的那次事件：消费 guard，且账目基线置空
       layoutScrollGuardUntil = 0

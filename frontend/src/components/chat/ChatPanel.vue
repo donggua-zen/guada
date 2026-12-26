@@ -246,9 +246,9 @@ import {
   isSessionHistoryStale,
   type SessionResyncDetail,
 } from "@/utils/sessionResync"
-import {
-  foldEvents,
-} from "@/services/modules/streamProjector"
+import { applyLiveChunk, prependHistoryPage } from '@/services/modules/streamProjector'
+import { acquireOlderPage } from '@/services/modules/olderPageRead'
+import { LOAD_OLDER_TRIGGER_PX, type ScrollMetrics } from '@/composables/useScrollAnchor'
 import { catchUpIncrementally } from "@/services/modules/streamIncremental"
 import { applySessionSnapshot } from "@/services/modules/sessionSnapshot"
 import type { InputMessageState, Session, QueuedMessage, QueuePauseReason, ChatFileView } from '@/types/session';
@@ -712,6 +712,11 @@ interface HistoryLoadContext {
   diagnostics?: HistoryLoadDiagnostics;
 }
 let activeHistoryLoad: HistoryLoadContext | null = null
+let prefetchedPage: ReturnType<typeof acquireOlderPage> | null = null
+function discardPrefetch() {
+  prefetchedPage?.release()
+  prefetchedPage = null
+}
 let pendingResyncToken: number | null = null
 let pendingResyncMeta: SessionResyncDetail | null = null
 /** 每次消息树被补拉/快照提交替换就递增，旧呈现不得再复用或揭盖。 */
@@ -728,7 +733,8 @@ function isCurrentSessionView(sessionId: string, token: number): boolean {
     currentSessionId.value === sessionId && effectiveSessionId.value === sessionId
 }
 
-function cancelHistoryLoad() {
+function cancelHistoryLoad(keepPrefetch = false) {
+  if (!keepPrefetch) discardPrefetch()
   if (activeHistoryLoad?.kind === 'page') isLoadingMore.value = false
   activeHistoryLoad?.controller.abort()
   activeHistoryLoad = null
@@ -739,7 +745,7 @@ function beginHistoryLoad(
   kind: HistoryLoadContext['kind'],
   meta: { startedAt?: number; source?: string; reason?: string } = {},
 ): HistoryLoadContext {
-  cancelHistoryLoad()
+  cancelHistoryLoad(kind === 'page')
   const token = sessionChangeToken
   const controller = new AbortController()
   const context: HistoryLoadContext = {
@@ -899,11 +905,27 @@ function handleFollowingChange(following: boolean) {
  * following-change，因此必须靠这个独立事件清理；否则用户上滚后每次内容 resize
  * 都可能被旧记忆重放拽回去。
  */
-function handleUserScroll() {
+function handleUserScroll(metrics: ScrollMetrics, movingUp: boolean) {
   if (turnVirtualEnabled.value) turnListRef.value?.markUserScroll()
   if (!showSkeleton.value && !applyingScrollRestore && (pendingScrollRestore || windowTargetId.value)) {
     cancelViewportAction()
   }
+  // 只在主动上滚至顶部两屏内预取一页。真正触顶仍由 near-top 处理；预取不改列表和滚动范围。
+  if (!movingUp || !canReadHistory() || metrics.viewportHeight <= 0 ||
+      metrics.scrollTop <= LOAD_OLDER_TRIGGER_PX || metrics.scrollTop > 2 * metrics.viewportHeight) return
+  const id = currentSessionId.value
+  if (!id) return
+  const state = sessionStore.getSessionState(id)
+  if (prefetchedPage?.matches(state)) return
+  discardPrefetch()
+  if (state.loaded && state.pageCursor != null && state.turnsHasMore !== false) {
+    prefetchedPage = requestOlderPage(id, state.pageCursor, true)
+  }
+}
+
+function canReadHistory() {
+  return !isLoading.value && !showSkeleton.value && !applyingScrollRestore && !pendingScrollRestore &&
+    !activeHistoryLoad && hasMoreMessages.value && !isLoadingMore.value && !props.streamPreview
 }
 
 /**
@@ -945,8 +967,7 @@ function handleNearTop() {
   const pageCursor =
     sessionStore.getSessionState(currentSessionId.value)?.pageCursor ?? null;
   if (pageCursor != null) {
-    // 立即设置标记，防止重复触发
-    isLoadingMore.value = true;
+    // 在途互斥由 activeHistoryLoad 负责。预取已完成时不让加载提示闪现一帧。
     loadMoreMessages(currentSessionId.value, pageCursor);
   }
 }
@@ -1452,21 +1473,14 @@ function mountNextUnmountedBatch(count = 8) {
 }
 
 // 新回合（流式追加）自动挂载；删除的回合清理；同一会话内不重置已挂载集合。
-// 尾部回合（流式输出所在处）仍同步挂载；load-more 前插的历史整页走分批队列，
-// 避免「一次 patch 挂完一整页」。
+// 尾部流式回合同步挂载；前插的历史行只在接近视口时才由占位观察器/几何兜底挂载。
 watch(() => legacyWindow.value ? visibleTurns.value.map(t => t.id) : null, (ids) => {
   if (!ids) return
   const prev = new Set(prevVisibleTurnIds)
   const current = new Set(mountedTurnIds.value)
   const visible = new Set(ids)
-  const added: string[] = []
-  for (const id of ids) {
-    if (!prev.has(id) && !current.has(id)) added.push(id)
-  }
-  const tail = new Set(ids.slice(Math.max(0, ids.length - LAZY_TURNS_INITIAL)))
-  const immediate = added.filter((id) => tail.has(id))
-  const queued = added.filter((id) => !tail.has(id))
-
+  const immediate = ids.slice(-LAZY_TURNS_INITIAL).filter(id => !prev.has(id) && !current.has(id))
+  const hasNewRows = ids.length > prevVisibleTurnIds.length
   prevVisibleTurnIds = ids
   const next = new Set(current)
   let changed = false
@@ -1481,7 +1495,7 @@ watch(() => legacyWindow.value ? visibleTurns.value.map(t => t.id) : null, (ids)
     changed = true
   }
   if (changed) mountedTurnIds.value = next
-  if (queued.length) enqueueMounts(queued)
+  if (hasNewRows) void nextTick(scheduleMountVisiblePlaceholders)
 })
 
 // 占位观察：进入视口上下各 800px 即挂载。卸载由 reclaimTurnWindow 统一规划
@@ -1898,10 +1912,12 @@ function ensureTurnObserver(): IntersectionObserver | null {
     const ids: string[] = []
     for (const entry of entries) {
       const id = (entry.target as HTMLElement).dataset.turnId
-      if (!entry.isIntersecting || !id || mountedTurnIds.value.has(id)) {
+      if (!id || mountedTurnIds.value.has(id)) {
         turnObserver?.unobserve(entry.target)
         continue
       }
+      // 新页绝大多数行首报都不相交，必须等它们真正进入预渲染范围再取消观察。
+      if (!entry.isIntersecting || lazyPlaceholderEls.get(id) !== entry.target) continue
       ids.push(id)
       turnObserver?.unobserve(entry.target)
     }
@@ -2684,8 +2700,33 @@ function describeInvalidEventsPage(page: unknown): string {
   return `unexpected ${typeof page}`;
 }
 
+function requestOlderPage(sessionId: string, beforeSeq: number, prefetch: boolean) {
+  return acquireOlderPage(sessionStore.getSessionState(sessionId), beforeSeq, async signal => {
+    const span = perfStart('replay.fetch')
+    const page = await fetchEventsPageValidated(sessionId, { beforeSeq, turns: MESSAGES_PAGE_SIZE, signal })
+    span?.end({ initial: 0, prefetch: Number(prefetch), events: page.events.length })
+    return page
+  })
+}
+
+/** 触顶先接手相同游标的预取，再释放预取引用。多面板共用读取，最后一方离开才取消网络。 */
+async function takeOlderPage(sessionId: string, beforeSeq: number, signal: AbortSignal) {
+  const read = requestOlderPage(sessionId, beforeSeq, false)
+  isLoadingMore.value = read.pending
+  discardPrefetch()
+  const span = perfStart('replay.pageWait')
+  signal.addEventListener('abort', read.release, { once: true })
+  try {
+    return await read.result
+  } finally {
+    span?.end({ reused: Number(read.reused) })
+    signal.removeEventListener('abort', read.release)
+    read.release()
+  }
+}
+
 /**
- * 加载会话消息（前端自折叠：拉事件页 → foldEvents 重建树）
+ * 加载会话消息（打开时快照/补尾，向前翻页单独投影）
  * @param sessionId - 会话 ID
  * @param options - 加载选项
  *   - isInitial: 是否为首次加载（拉最近 N 个回合的事件页）
@@ -2703,10 +2744,12 @@ async function loadMessages(
   // 对外暴露的迟到调用没有权力取消当前会话的有效请求。
   if (!isCurrentSessionView(sessionId, sessionChangeToken)) return false;
   const isInitial = options.isInitial ?? true;
-  // 重同步优先级高于上滚分页：load-more 不能取消在途 resync（否则 loaded 被置 false 后无人重拉）。
-  if (!isInitial && activeHistoryLoad?.kind === 'resync') {
-    isLoadingMore.value = false;
-    return false;
+  // 等待打开、刷新或重同步期间都不可启动翻页。若另一个调用已经在翻页也不可抢占。
+  if (!isInitial) {
+    if (activeHistoryLoad && activeHistoryLoad !== options.context) return false
+    const state = sessionStore.getSessionState(sessionId)
+    if (options.beforeSeq == null || state.pageCursor !== options.beforeSeq ||
+        state.turnsHasMore === false || !state.loaded) return false
   }
   const context = options.context ?? beginHistoryLoad(sessionId, isInitial ? 'reload' : 'page');
   const signal = context.controller.signal;
@@ -2906,31 +2949,19 @@ async function loadMessages(
       }
     }
 
-    isLoadingMore.value = true;
     const requestedCursor = sessionState.pageCursor
-    const fetchSpan = perfStart('replay.fetch');
-    const page = await fetchEventsPageValidated(sessionId, {
-      beforeSeq: options.beforeSeq,
-      turns: MESSAGES_PAGE_SIZE,
-      signal,
-    });
-    fetchSpan?.end({ initial: 0, events: page.events.length });
-    if (!context.isCurrent() || sessionState.pageCursor !== requestedCursor) return false;
+    if (requestedCursor == null) return false
+    const requestedLog = sessionState.eventLog
+    const page = await takeOlderPage(sessionId, requestedCursor, signal)
+    // 在途 live 追加同一日志合法；清空、另一面板的快照/前插或旧代际返回均不可落地。
+    if (!context.isCurrent() || !sessionState.loaded || sessionState.pageCursor !== requestedCursor ||
+        sessionState.eventLog !== requestedLog || sessionStore.getSessionState(sessionId) !== sessionState) return false
     // 请求在途时用户可继续阅读、滚回底部，尾部也可能继续生长。只在提交前取当下的阅读行。
     const root = scrollContainerRef.value?.getScrollElement?.()
     const anchor = root && page.events.length && !isFollowingScroll.value && !windowTargetId.value
       ? captureLazyAnchor(root) : null
     const revision = viewportRevision
-    const nextEventLog = [...page.events, ...(sessionState.eventLog || [])];
-    // 一次草稿折叠 + 单次 commit：eventLog/分页/turns 同批生效，避免逐事件写响应式树。
-    foldEvents(sessionStore, sessionId, nextEventLog, 'load-more', {
-      eventLog: nextEventLog,
-      patch: {
-        pageCursor: page.nextBeforeSeq,
-        turnsHasMore: page.hasMore,
-        lastUpdated: Date.now(),
-      },
-    });
+    if (!prependHistoryPage(sessionStore, sessionId, requestedCursor, page)) return false
     hasMoreMessages.value = page.hasMore;
     if (anchor) {
       contentAnchor = null
@@ -3335,7 +3366,9 @@ function abortResponse() {
 }
 
 async function deleteTurnMessage(turn: Turn) {
-  if (syncInProgress.value) return;
+  const sessionId = currentSessionId.value;
+  const turnId = turn.id;
+  if (syncInProgress.value || !sessionId || !turnId) return;
   try {
     if (
       await confirm(
@@ -3343,11 +3376,12 @@ async function deleteTurnMessage(turn: Turn) {
         t('chat.panel.deleteTurnDesc')
       )
     ) {
-      if (currentSessionId.value) {
-        // 删除本轮对话：按回合 id 整轮遮蔽（前端 turn 结构直接消费）
-        const turnId = turn?.id;
-        await apiService.deleteTurn(currentSessionId.value, turnId);
-        sessionStore.deleteTurnById(currentSessionId.value, turnId);
+      if (currentSessionId.value === sessionId) {
+        await apiService.deleteTurn(sessionId, turnId);
+        // HTTP 删除不保证另有实时帧。和重答的 turn_delete 同路记账，兼容重放不能复活本地已删回合。
+        if (sessionStore.getTurns(sessionId).some(item => item.id === turnId)) {
+          applyLiveChunk(sessionStore, sessionId, { type: 'turn_delete', turnId });
+        }
         // 展开状态按回合 id 前缀存放：回合没了就整批清掉，避免状态表残留
         clearDisclosureForTurn(turnId);
         toast.success(t('common.deleteSuccess'));

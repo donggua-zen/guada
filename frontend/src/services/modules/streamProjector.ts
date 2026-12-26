@@ -24,6 +24,7 @@ import { clearTokenStats, updateTokenStatsFromSSE } from "@/composables/useSessi
 import type { ContextStatsInput } from "@/composables/useSessionTokenStats";
 import { perfStart, perfStartScoped } from "@/utils/perf";
 import { isProactiveSilentText } from "@/utils/messageUtils";
+import { planHistoryPrepend, type OlderEventPage } from "./historyPrepend";
 import type { WireStreamEvent } from "@/types/stream";
 import type { DomainEvent } from "@/types/stream/domain-event.types";
 import type { ContentBlock } from "@/types/stream/content-block.types";
@@ -156,24 +157,6 @@ const LIVE_CONTEXT: FoldContext = {
 /** 领域事件判别（type 含 '/'，如 turn/start；live 事件为 turn_start 等无斜杠） */
 function isDomainEvent(chunk: ProjectorChunk): chunk is DomainEvent {
   return typeof chunk.type === "string" && chunk.type.includes("/");
-}
-
-/**
- * 有序 id 格式（m_/c_ + 26 字符 ULID；c_ < m_ → 检查点恒排序在所有消息之前）。
- * 字符串比较 = 时间序比较（ULID 首 10 字符为毫秒时间戳）。
- */
-const ORDERED_ID_RE = /^[mc]_[0-9A-Z]{26}$/;
-
-/**
- * 判定 messageId 是否 ≤ 分界点 id（有序 ULID 比较）。
- * 遮蔽区 = 头部连续前缀，分界点即末位；messageId <= 分界点 → 已压缩。
- * 仅对有序格式 id 生效；旧格式/占位 id（非 m_/c_<26字符>）一律视为未压缩（防御）。
- */
-function isAtOrBeforeBoundary(messageId: string, boundaryId: string): boolean {
-  if (!ORDERED_ID_RE.test(messageId) || !ORDERED_ID_RE.test(boundaryId)) {
-    return false;
-  }
-  return messageId <= boundaryId;
 }
 
 /**
@@ -882,7 +865,7 @@ function messageToBundle(msg: WireMessage): MessageBundle {
  * 重放路径的秒表锚点校正：把 turn_start 期间置的本地时钟锚点（Date.now()）
  * 覆写成事件落盘时间（JSONL `BaseEvent.time`，前端镜像为 `turn/start.time`）。
  *
- * 起因：历史重放（切会话、刷新、load-more 均经 foldEvents 整树重建）会对每个
+ * 起因：历史重放（切会话、刷新或投影更早一页）会对每个
  * turn/start 重新置 `startedAt = Date.now()`，于是"流式中切走再切回"秒表归零。
  * 事件自带落盘时间，用它即得真实起点，秒表接着原值走。
  *
@@ -1895,7 +1878,7 @@ function applyChunkToStore(
     return;
   }
   if (chunk.type === "compaction_summary") {
-    // 压缩完成（live 或事件页）：标记"已压缩"消息 + 收口压缩卡（不新建卡、不移除消息块）。
+    // 遮蔽只影响后端模型上下文。展示层只更新本次运行的卡片和用量，不回写历史消息。
     // 卡片身份由 summaryMessageId 决定：运行中的占位卡 / 已收口等摘要的卡 / 回放建的同 id 卡
     // 都命中同一张，edit-in-place → 成功路径零高度变化。
     sessionStore.setSessionIsCompressing(sessionId, false);
@@ -1903,10 +1886,7 @@ function applyChunkToStore(
     if (chunk.contextStats) {
       ctx.updateTokenStats(sessionId, chunk.contextStats);
     }
-    const turns = sessionStore.getTurns(sessionId) || [];
-
-    // 1. 卡收口（就地改；命中优先级见 updateCompactionCard）。**不删旧摘要卡**：
-    //    摘要卡同样要"每次运行留一张"，否则只剩最新一次，用户看不出历史什么时候压缩过。
+    // 每次运行各留一张摘要卡，重复事件只富化原卡。
     applyCompactionSummaryCard(sessionStore, sessionId, {
       messageId: chunk.messageId,
       shadowedEndId: chunk.shadowedEndId,
@@ -1915,25 +1895,13 @@ function applyChunkToStore(
       summary: chunk.summary,
       degraded: chunk.degraded,
     }, mode === "live", ctx);
-
-    // 2. 标记被遮蔽消息为已压缩（不物理移除）：新格式按分界点 id（messageId <= shadowedEndId，
-    //    有序 ULID 比较，c_ 检查点前缀恒 ≤ m_ 消息）；旧格式按 shadowedMessageIds 清单（防御回退）。
-    const boundaryId = chunk.shadowedEndId;
-    const legacyIds =
-      chunk.shadowedMessageIds && chunk.shadowedMessageIds.length > 0
-        ? new Set(chunk.shadowedMessageIds)
-        : null;
-    for (const t of turns) {
-      if (!Array.isArray(t.messages)) continue;
-      for (const m of t.messages) {
-        const mid = m.messageId;
-        const shadowed = legacyIds
-          ? legacyIds.has(mid)
-          : boundaryId
-            ? isAtOrBeforeBoundary(mid, boundaryId)
-            : false;
-        if (shadowed) m.metadata = { ...(m.metadata || {}), compacted: true };
-      }
+    return;
+  }
+  // 删除可能是用户在压缩期间独立发起的操作，不代表当前流的压缩已经结束。
+  if (chunk.type === "turn_delete") {
+    if (chunk.turnId) sessionStore.deleteTurnById(sessionId, chunk.turnId);
+    if (ctx.getCurrentTurn(sessionId) === chunk.turnId) {
+      ctx.setCurrentTurn(sessionId, undefined);
     }
     return;
   }
@@ -1983,13 +1951,6 @@ function applyChunkToStore(
       turn.metadata.modelName = chunk.modelName;
     }
     ctx.setCurrentTurn(sessionId, chunk.turnId);
-    return;
-  }
-  if (chunk.type === "turn_delete") {
-    if (chunk.turnId) sessionStore.deleteTurnById(sessionId, chunk.turnId);
-    if (ctx.getCurrentTurn(sessionId) === chunk.turnId) {
-      ctx.setCurrentTurn(sessionId, undefined);
-    }
     return;
   }
   if (chunk.type === "turn_end") {
@@ -2314,7 +2275,7 @@ function isTerminalEvent(type: string): boolean {
 
 /**
  * live 事件应用（记录终态事件到事件数组后定位写 store）。
- * 供常驻接收与"暂存消费"共用，保证事件数组与树一致（load-more re-fold 不丢 live 尾部）。
+ * 供常驻接收与暂存消费共用。eventLog 只记录终态，未闭合块由当前回合树持有。
  * 恒为 live 模式：暂存消费的也是"实时到达但当时无缓存"的事件，副作用（刷计划缓存、维护交互卡）
  * 必须照常执行——刷新后待批卡能恢复正是靠这条路径消费 SSE 补发的 ask_requested。
  *
@@ -2464,7 +2425,7 @@ export function projectChunk(
 }
 
 /**
- * 事件数组折叠（加载/load-more 路径）：在普通对象草稿上把一批事件按序应用——全量重建。
+ * 事件数组全量折叠（显式重建与对拍基准）。历史前插走 prependHistoryPage。
  * 与实时路径共用同一折叠器（applyChunkToStore），保证 replay 页 + live 增量收敛到同一棵树。
  * 调用方需把"已加载事件页 + live 追加事件"合并传入（live 事件已在数组里，re-fold 天然保留）。
  *
@@ -2473,7 +2434,7 @@ export function projectChunk(
  *   副作用；任一步抛错 → 草稿丢弃，真实 store 与全局游标零污染。
  * - 折叠 + transient 复位完成后**单次 commit**（commitSessionProjection）：turns/eventLog/
  *   子代理关联/isCompressing/planEnabled/附加 patch 字段一次写回，随后按原顺序落地延迟副作用。
- * - `opts.eventLog` 存在时一并提交（load-more 合并后的新日志）；缺省不改真实 eventLog（兼容旧调用）。
+ * - `opts.eventLog` 存在时一并提交；缺省不改真实 eventLog（兼容旧调用）。
  * - `opts.patch` 用于同一次 commit 附带分页游标/水位等字段（如 pageCursor/turnsHasMore）。
  */
 export function foldEvents(
@@ -2513,7 +2474,7 @@ export function foldEvents(
     // 历史重放不复活工作态：JSONL 里 turn/start 无 turn/finish（后端重启/断连时终态未落盘）时，
     // 折叠会置 isWorking + startedAt → 重开会话永久卡"正在流式中"。会话当前不在流式中
     // （Bot 本地适配器无此方法，可选调用为 undefined，同样视为非流式）→ 折叠产物一律视为已终止。
-    // 流式中重折（load-more / 打开进行中的会话）跳过复位，live 事件照常接管。
+    // 重建进行中会话时不主动复位，live 事件照常接管。
     if (!sessionStore.sessionIsStreaming?.(sessionId)) {
       resetSessionTurnsTransientState(draft.store, sessionId);
     }
@@ -2556,6 +2517,99 @@ export function foldEvents(
   }
 }
 
+/**
+ * 向前分页只重放新页。完整事件日志仍按时间顺序保留，供快照校准/统计及异常接缝重放。
+ * 数组浅拼接使用 raw 引用：旧 Turn、消息和在飞块的响应式身份不变。
+ * 返回 null = 该页已经过期（例如同一会话的另一面板已经提交）。
+ */
+export function prependHistoryPage(
+  store: ProjectorSessionStore,
+  sessionId: string,
+  beforeSeq: number,
+  page: OlderEventPage,
+): (ProjectionStats & { fallback?: string }) | null {
+  const state = store.getSessionState(sessionId);
+  if (state.pageCursor !== beforeSeq) return null;
+  const span = perfStart("replay.prepend");
+  const cached = toRaw(state.turns ?? store.getTurns(sessionId) ?? []);
+  const newer = toRaw(state.eventLog ?? []);
+  const older = page.events.map(event => toRaw(event));
+  const next = page.nextBeforeSeq;
+  // 0 也是合法游标。不要用事件数推导 seq 连续性：服务端可能过滤继承信封。
+  if (page.hasMore && (next == null || !Number.isSafeInteger(next) || next < 0 || next >= beforeSeq ||
+      (older.length > 0 && next >= older[0].seq))) {
+    throw new Error("历史分页游标未向前推进");
+  }
+  let previous = -1;
+  for (const event of older) {
+    if (!Number.isSafeInteger(event.seq) || event.seq <= previous || event.seq > beforeSeq) {
+      throw new Error("历史分页事件越界或乱序");
+    }
+    previous = event.seq;
+  }
+  if (older.length && newer.length && isDomainEvent(newer[0]) && previous >= newer[0].seq) {
+    throw new Error("历史分页与已加载区间重叠");
+  }
+
+  const plan = planHistoryPrepend(older, newer);
+  const log = [...older, ...newer];
+  const draft = createProjectionDraft();
+  let iterations = 0;
+  for (const event of plan.fallback ? log : older) {
+    // 这些卡在全时间线上只留最新一张；不能让前插的旧提示重新出现。
+    if (!plan.fallback && ((plan.hasNotice && event.type === "context/window_changed") ||
+        (plan.hasError && event.type === "compaction/error"))) continue;
+    applyChunkToStore(draft.store, sessionId, event, "replay", draft.context);
+    iterations++;
+  }
+  // 历史中的未闭合回合不能复活为正在生成。仅清草稿，不触碰真实流式尾部。
+  resetSessionTurnsTransientState(draft.store, sessionId);
+  const prefix = draft.state.turns;
+  const turns = plan.fallback
+    ? reconcilePrependReplay(prefix, cached, plan.turns)
+    : prefix.filter(turn => !plan.deleted.has(turn.id)).concat(cached);
+
+  // 历史翻页无权更新实时状态、token 圆环、待答队列、计划、水位或 currentTurnBySession。
+  // 新日志的子代理关联优先，旧页只能补缺；即使回退重放也不重放延迟副作用。
+  draft.ops.length = 0;
+  const patch: SessionProjectionPatch = {
+    pageCursor: next,
+    turnsHasMore: page.hasMore,
+    lastUpdated: Date.now(),
+  };
+  if (older.length) patch.eventLog = log;
+  if (turns.length !== cached.length || plan.fallback) patch.turns = turns;
+  if (draft.state.subAgentLinksTouched) {
+    patch.subAgentLinks = { ...draft.state.subAgentLinks, ...toRaw(state.subAgentLinks) };
+  }
+  commitProjectionDraft(store, sessionId, draft, patch);
+  const stats = { events: older.length, applied: iterations, iterations, turnsBefore: cached.length, turnsAfter: turns.length };
+  span?.end({ ...stats, fallback: plan.fallback ?? "none" });
+  return { ...stats, fallback: plan.fallback };
+}
+
+/**
+ * 罕见的跨页 resume / 工具结果等才需要完整重放。eventLog 刻意不含 delta、block_state，
+ * 不可用回放产物覆盖在飞回合；若同一轮从旧页续接，只在其前补齐原先缺失的历史消息。
+ */
+function reconcilePrependReplay(rebuilt: Turn[], cached: Turn[], olderIds: Set<string>): Turn[] {
+  const current = new Map(cached.map(turn => [turn.id, turn]));
+  return rebuilt.map(turn => {
+    const original = current.get(turn.id);
+    if (!original) return turn;
+    // 快照可能先重置了回合工作态，再收到 block_state；块仍在飞也必须保留。
+    const active = original.state?.isWorking || original.messages.some(message =>
+      message.blocks.some(block => block.state?.isStreaming || block.state?.isThinking));
+    if (active) {
+      if (!olderIds.has(turn.id)) return original;
+      const seen = new Set(original.messages.map(message => message.messageId));
+      const missing = turn.messages.filter(message => !seen.has(message.messageId));
+      return missing.length ? { ...original, messages: missing.concat(original.messages) } : original;
+    }
+    return deepEqualPlain(original, turn) ? original : turn;
+  });
+}
+
 /** applyEventsIncremental 的可选参数（全部与投影一起单次 commit） */
 export interface IncrementalApplyOptions {
   /** 游标播种：批次从回合中间开始时显式给出宿主回合 id */
@@ -2570,7 +2624,7 @@ export interface IncrementalApplyOptions {
  * 增量应用一批持久化领域事件（断点续传）：**不清树、不 fold**，直接并入现有树。
  *
  * 与 foldEvents 的区别：
- * - foldEvents 是"清空 + 全量重建"（首屏/load-more）；本函数只补缺失尾部。
+ * - foldEvents 是清空后全量重建；prependHistoryPage 向前翻页；本函数只补缺失尾部。
  * - 走 `replay` 模式：不触发 turn_end 的 `clearSessionPendingAsks` / `refreshPlans`
  *   这类实时副作用（否则会把在线待答卡清掉、为每个历史回合打一次计划接口）。
  *
@@ -2617,7 +2671,7 @@ export function applyEventsIncremental(
       loaded: state.loaded ?? false,
       currentTurnId: startTurnId,
     });
-    // 同步进事件数组：load-more 会 re-fold 整个 eventLog，增量批不记账会被"折没"。
+    // 增量事件也要记账，后续前插时据此处理跨页删除和续接。
     // 按 seq 去重（水位保证本批 seq 均 > 已应用，但并发路径可能已追加过同一条）；
     // 重复 seq 仅跳过记账，下面仍按原语义重放树（幂等修复）。
     const knownSeqs = new Set<number>();

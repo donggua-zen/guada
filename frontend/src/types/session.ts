@@ -342,7 +342,7 @@ export interface SessionState {
     turnsHasMore?: boolean
     /**
      * 事件数组（前端自折叠的数据源）：已加载事件页（领域事件）+ live 追加事件（仅终态事件，delta 不记录）。
-     * 树 = fold(eventLog)；load-more 前插旧页后全量 re-fold。
+     * 前插历史页时只拼接日志引用；在飞增量仅存在于回合树，不可用日志覆盖活动回合。
      */
     eventLog?: Array<
       import("@/types/stream").WireStreamEvent | import("@/types/stream/domain-event.types").DomainEvent
