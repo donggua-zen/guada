@@ -1,16 +1,13 @@
 <template>
     <div class="file-item flex items-center relative" :class="{ 'cursor-pointer': clickable }"
         @mouseenter="close_button_visible = true" @click="handleClick" @mouseleave="close_button_visible = false">
-        <!-- 上传进度遮罩层 -->
+        <!-- 上传进度遮罩层：黑色遮罩的覆盖比例随进度从 100% 收到 0%（贴在顶边向上收起，图片自下而上露出） -->
         <div v-if="showProgressOverlay"
-            class="upload-progress-overlay absolute inset-0 bg-black/60 rounded-lg flex items-center justify-center z-10">
-            <div class="text-white text-center">
-                <div class="text-sm font-medium mb-1">{{ progressText }}</div>
-                <div class="w-24 h-1.5 bg-white/30 rounded-full overflow-hidden">
-                    <div class="h-full bg-white transition-all duration-300 ease-out"
-                        :style="{ width: progressPercentage + '%' }"></div>
-                </div>
-            </div>
+            class="upload-progress-overlay absolute inset-0 rounded-lg overflow-hidden z-10"
+            role="progressbar" :aria-label="progressText" aria-valuemin="0" aria-valuemax="100"
+            :aria-valuenow="progressPercentage">
+            <div class="upload-progress-mask absolute inset-x-0 top-0 bg-black/60"
+                :style="{ height: remainingPercentage + '%' }"></div>
         </div>
 
         <template v-if="type === 'image'">
@@ -84,9 +81,14 @@ const showProgressOverlay = computed(() => {
     return isUploading.value && props.uploadProgress !== undefined
 })
 
-// 计算属性：进度百分比
+// 计算属性：进度百分比（夹在 0–100，避免异常值把遮罩撑出界）
 const progressPercentage = computed(() => {
-    return props.uploadProgress ?? 0
+    return Math.min(100, Math.max(0, props.uploadProgress ?? 0))
+})
+
+// 遮罩剩余比例：0% 时盖满缩略图，100% 时完全收起
+const remainingPercentage = computed(() => {
+    return 100 - progressPercentage.value
 })
 
 // 计算属性：进度文本
@@ -132,8 +134,11 @@ const handleClick = (): void => {
 
 <style scoped>
 .upload-progress-overlay {
-    backdrop-filter: blur(2px);
     animation: fadeIn 0.2s ease-in;
+}
+
+.upload-progress-mask {
+    transition: height 0.3s ease-out;
 }
 
 @keyframes fadeIn {
