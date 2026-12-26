@@ -224,6 +224,7 @@ import { useLayoutStore } from '@/stores/layout';
 import { useSessionStore } from '@/stores/session';
 import { useTabStore } from '@/stores/tab';
 import { useWorkspaceTreeStore } from '@/stores/workspaceTree';
+import { notifyHtmlSaved } from '@/utils/htmlBrowser';
 import { usePreviewTabCache, resolveOutgoingSessionId, prunePreviewTabCache, type UnifiedTab } from '@/composables/usePreviewTabCache';
 import { useSideChat } from '@/composables/useSideChat';
 import { usePopup } from '@/composables/usePopup';
@@ -782,7 +783,10 @@ async function closeTab(tab: UnifiedTab): Promise<void> {
         }
     }
     if (tab.type === 'browser' && tab.windowId) {
-        if (window.electronAPI) {
+        if (browserStore.webviews.get(tab.windowId)?.html) {
+            // 本地 HTML 不占用自动化窗口；移除元素即销毁 guest 和主进程中的目录授权。
+            browserStore.removeWebview(tab.windowId)
+        } else if (window.electronAPI) {
             try {
                 await window.electronAPI.closeBrowserWindow(tab.windowId)
             } catch (e) {
@@ -805,6 +809,9 @@ async function closeTab(tab: UnifiedTab): Promise<void> {
  */
 function handleFileChange(event: FileChangeEvent): void {
     treeStore.applyFileChange(event);
+    if (event.sessionId === props.sessionId && event.path && (event.type === 'change' || event.type === 'add')) {
+        notifyHtmlSaved(event.sessionId, event.path);
+    }
 }
 
 let unsubscribeWatcher: (() => void) | null = null;

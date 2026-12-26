@@ -103,8 +103,10 @@ env: {
 - `/api`、`/uploads`、`/static`、`/agents` 由 `protocol.handle` 代理到
   `127.0.0.1:<动态端口>`，并注入主进程内存中的会话 Cookie（`guada-app` 页面永远读不到它，
   后端 `Set-Cookie` 也不会透传给渲染进程）；
-- 工作区 HTML 预览和 Markdown 的相对资源使用独立的 `guada-preview://app` 协议。它支持模块和字体的跨源加载，
-  只转发携带预览票据的文件读取，不使用桌面会话 Cookie。预览 HTML 保持原样，由浏览器按文件所在目录解析相对引用；
+- 聊天内工作区 `.html` / `.htm` 链接默认进入右侧浏览器；右键可选编辑。文件树直接打开源码，编辑器的地球按钮打开页面，浏览器的代码按钮返回当前页面源码。两个标签可以同时存在，保存与文件变更会通知对应页面刷新；
+- 本地 HTML 通过 `BrowserWebviewLayer` 复用浏览器标签、导航和视口，Webview 只在内存分区 `guada-html-preview` 运行，不注入自动化 preload，也不会被普通浏览器的挂载队列认领。主进程将目录票据映射为 `guada-preview://dir-<标识>/<文件名>`，页面和标签栏不暴露票据或本机根路径；
+- 原生 `localStorage` 在本次应用运行内按会话、工作区和入口目录共享，`sessionStorage` 随标签销毁。仅允许读取授权目录及子目录。相对链接与锚点走原生历史记录；用户点击的新窗口、本地页面的 HTTP(S) 外链由宿主转成相应标签，禁止直接创建原生窗口。刷新重新申请目录票据；
+- 默认分区的 `guada-preview://app` 仍为 Markdown 相对资源服务，两条链路均不使用主应用 Cookie。Web 端则在独立浏览器标签加载带沙箱响应头的 HTML，见 `docs/design/auth-provider-architecture.md`。运行 `pnpm run test:workspace-preview:electron` 验证；修改主进程或 preload 后需完整重启桌面端；
 - 事件 / 终端 WebSocket 走 `ws://127.0.0.1:<port>`，`webRequest.onBeforeSendHeaders`
   只对主窗口发往本应用后端的握手注入 Cookie、把 `Origin` 改写为后端源；
 - 开发模式（`USE_STATIC_FRONTEND!=true`）仍加载 `http://localhost:5173`，`/api` 由 Vite

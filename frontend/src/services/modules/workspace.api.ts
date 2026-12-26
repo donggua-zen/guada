@@ -25,7 +25,7 @@ export interface WorkspaceApi {
     options?: { sniff?: boolean },
   ): Promise<WorkspaceFileResponse>;
   getWorkspaceRawFileUrl(sessionId: string, filePath: string): string;
-  getWorkspaceHtmlPreviewUrl(sessionId: string, filePath: string): Promise<string>;
+  getWorkspaceHtmlPreviewUrl(sessionId: string, filePath: string, mode?: 'web' | 'desktop'): Promise<string>;
   deleteWorkspaceFile(sessionId: string, filePath: string): Promise<{ success: boolean; isDirectory?: boolean }>;
   saveWorkspaceFile(sessionId: string, filePath: string, content: string): Promise<{ success: boolean; path: string }>;
   disposeTerminal(terminalId: string): Promise<{ success: boolean; terminalId: string }>;
@@ -66,17 +66,17 @@ export const workspaceApi: WorkspaceApi = {
   },
 
   /**
-   * HTML 预览的 iframe 地址：iframe 拿不到会话 Cookie（也不该拿到），
-   * 因此先用受保护的 preview-ticket 端点换一张短时效票据，再拼进路径。
+   * HTML 浏览器票据绑定入口目录与运行模式；Markdown 的相对资源继续使用原票据。
+   * 桌面端把地址交给主进程代理，不写入页面、标签标题或导航历史。
    */
-  async getWorkspaceHtmlPreviewUrl(this: ApiContext, sessionId: string, filePath: string) {
+  async getWorkspaceHtmlPreviewUrl(this: ApiContext, sessionId: string, filePath: string, mode?: 'web' | 'desktop') {
     const baseUrl = this.baseURL.replace(/\/$/, '');
+    const path = filePath.replace(/\\/g, '/');
     const { ticket } = await this._request<{ ticket: string; expiresAt: number }>(
       `/sessions/${sessionId}/workspace/preview-ticket`,
-      { method: 'POST' },
+      { method: 'POST', ...(mode ? { data: { mode, path } } : {}) },
     );
-    // 保留目录分隔符（包括 Windows 工作区路径），相对引用会自然继承票据和文件所在目录。
-    const encodedPath = filePath.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+    const encodedPath = path.split('/').map(encodeURIComponent).join('/');
     // 静态桌面使用只代理预览文件、不带会话的独立协议。Web / Vite 仍走同源 HTTP。
     const previewOrigin = typeof window !== 'undefined' && window.location.protocol === 'guada-app:'
       ? 'guada-preview://app'

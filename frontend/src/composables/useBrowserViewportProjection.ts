@@ -70,7 +70,8 @@ export function useBrowserViewportProjection(): void {
     if (!api?.setGuestViewport) return;
 
     const updates = collectViewportUpdates(
-      store.allWebviews.map((webview) => ({
+      // HTML 标签的布局尺寸由 BrowserWebviewLayer 直接设置，不注册自动化窗口或 CDP 视口。
+      store.allWebviews.filter(webview => !webview.html).map((webview) => ({
         windowId: webview.windowId,
         size: store.getViewportSize(webview.windowId),
         remote: store.lastRemoteViewports.get(webview.windowId),

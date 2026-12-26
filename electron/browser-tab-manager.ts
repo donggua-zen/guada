@@ -281,6 +281,8 @@ export class BrowserWebviewManager {
     mainWindow.webContents.on(
       "did-attach-webview",
       (_event: any, webviewWC: WebContents) => {
+        // 文件面板有独立的 HTML guest，它不能消耗自动化浏览器等待挂接的 FIFO 槽位。
+        if (webviewWC.session !== session.fromPartition("persist:browser_shared")) return;
         this.handleWebviewAttach(webviewWC);
       },
     );

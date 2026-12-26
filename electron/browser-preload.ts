@@ -287,7 +287,8 @@ window.addEventListener('message', (event) => {
       // CDP 跟踪并交给模型决策（tab.getDialog / tab.handleDialog）。
     })();
   `
-  ;(document.head || document.documentElement).appendChild(script)
+  // 新建网页标签时 Chromium 可能尚未建立根节点，跳过这一步，避免中断 preload。
+  ;(document.head || document.documentElement)?.appendChild(script)
   script.remove()
 })()
 

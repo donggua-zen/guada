@@ -14,6 +14,14 @@ export interface WebviewState {
   preloadUrl: string
   isVisible: boolean
   metadata?: Record<string, unknown>
+  /** 本地 HTML 与普通网页共用标签及视口，实际文档在独立的非自动化分区加载。 */
+  html?: {
+    sessionId: string
+    entry: string
+    path: string
+    suffix: string
+    revision: number
+  }
 }
 
 /**

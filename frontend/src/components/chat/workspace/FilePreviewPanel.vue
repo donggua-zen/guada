@@ -4,7 +4,7 @@
         <div
             class="shrink-0 flex items-center justify-between px-4 py-2 border-b border-gray-100 dark:border-[#2e3035]">
             <div class="flex items-center gap-2 min-w-0">
-                <!-- 预览/源码切换按钮（仅 md/html/svg 有渲染形态），放在左侧高频操作区 -->
+                <!-- 预览/源码切换只用于 Markdown 和 SVG；HTML 文件标签始终是源码编辑器。 -->
                 <div v-if="canTogglePreview"
                     class="flex items-center gap-0.5 bg-gray-100/80 dark:bg-[#242529] rounded-md p-0.5 shrink-0">
                     <button class="preview-mode-btn" :class="{ 'is-active': renderMode === 'rendered' }" v-tooltip="t('chat.workspace.preview')"
@@ -29,8 +29,13 @@
                 <span v-if="externalConflict" class="text-xs text-red-500 ml-2">{{ t('chat.workspace.fileModifiedExternal') }}</span>
             </div>
 
-            <!-- 右侧操作区（右对齐，与 GitChangesPanel 头部同款按钮）：刷新预览 + 目录树显隐开关 -->
+            <!-- 右侧操作区（右对齐，与 GitChangesPanel 头部同款按钮） -->
             <div class="flex items-center gap-1 shrink-0">
+                <button v-if="isHtmlFile && !props.tab.outsideWorkspace" type="button" class="preview-tool-btn"
+                    v-tooltip="t('chat.workspace.openHtmlInBrowser')" :aria-label="t('chat.workspace.openHtmlInBrowser')"
+                    :disabled="!canOpenHtml" @click="handleOpenHtml">
+                    <Globe16Regular class="w-4 h-4" />
+                </button>
                 <!-- 手动刷新预览按钮 -->
                 <button class="preview-tool-btn" v-tooltip="t('chat.workspace.refreshPreview')" @click="handleManualRefresh">
                     
@@ -141,24 +146,19 @@
                     </div>
                 </div>
                 <template v-else-if="previewType === 'text'">
-                    <!-- SVG 渲染模式：<img> 加载（SVG 作为图片不执行脚本），切换按钮与 md/html 同一套。
+                    <!-- SVG 渲染模式：<img> 加载（SVG 作为图片不执行脚本），切换按钮与 Markdown 同一套。
                          必须带 assetPreviewUrl 守卫：否则会先以 src="" 挂载，空 src 会触发一次 error 事件把预览打回错误态 -->
                     <img v-if="isSvgFile && renderMode === 'rendered' && currentAssetUrl && !previewError"
                         :src="currentAssetUrl" @error="onImageError"
                         class="image-preview w-full h-full object-contain p-2" :alt="t('chat.workspace.imageAlt')" />
 
-                    <!-- HTML 预览模式（票据在路径里，iframe 处于不透明源：拿不到会话 Cookie） -->
-                    <iframe v-else-if="isHtmlFile && renderMode === 'rendered'" :src="htmlPreviewSrc" class="w-full border-0"
-                        style="height: 100%;" sandbox="allow-scripts" />
-
                     <!-- Markdown 渲染模式（iframe srcdoc + <base> 让浏览器原生解析相对路径） -->
-                    <iframe v-else-if="isMarkdownFile && renderMode === 'rendered'" :srcdoc="markdownSrcDoc"
+                    <iframe v-else-if="isMarkdownFile && renderMode === 'rendered'" :srcdoc="markdownDocument?.srcdoc ?? ''"
                         ref="markdownIframeRef" @load="onMarkdownIframeLoad"
                         class="w-full border-0" style="height: 100%;background-color: transparent !important;
     color-scheme: light; /* 强制使用浅色模式以确保透明生效 */" allowtransparency="true" sandbox="allow-scripts" />
 
-                    <!-- 编辑模式：md/html/svg 切到源码时，以及所有无渲染形态的文本文件
-                         （.ts/.js/.json/.txt/.log…）都落到这里，统一以可编辑的 CodeMirror 打开（Ctrl+S 保存） -->
+                    <!-- Markdown/SVG 的源码和所有普通文本（包括 HTML）统一使用 CodeMirror。 -->
                     <template v-else>
                         <!-- 外部冲突横幅 -->
                         <div v-if="externalConflict" class="conflict-banner">
@@ -167,7 +167,7 @@
                             <button class="conflict-banner-btn primary" @click="handleConflictSave">{{ t('chat.workspace.externalConflictSave') }}</button>
                         </div>
                         <CodeMirrorEditor v-if="selectedFile" ref="editorRef" :model-value="editContent"
-                            :extension="selectedFile.extension" @update:model-value="editContent = $event" @save="handleSaveFile" />
+                            :extension="selectedFile.extension" @update:model-value="handleEditorChange" @save="handleSaveFile" />
                     </template>
                 </template>
             </template>
@@ -179,6 +179,7 @@
         </div>
 
         <!-- 右键上下文菜单 -->
+        <HtmlLinkMenu v-if="htmlMenu" :target="htmlMenu" @close="htmlMenu = null" />
         <ContextMenu :visible="contextMenuVisible" :x="contextMenuX" :y="contextMenuY"
             :items="contextMenuItems" @close="contextMenuVisible = false" />
     </div>
@@ -188,14 +189,17 @@
 import { getApiErrorStatus, getErrorMessage } from '@/utils/errorMessage'
 import { decidePreviewRefresh } from '@/utils/previewRefresh'
 import { recordMarkdownScroll, consumeMarkdownScrollRestore } from '@/composables/useMarkdownScrollState'
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { notifyHtmlSaved, openHtmlInBrowser, resolveHtmlLink } from '@/utils/htmlBrowser'
+import HtmlLinkMenu, { type HtmlLinkTarget } from '@/components/ui/HtmlLinkMenu.vue'
+import { openModal } from '@/components/ui/modalService'
 
 import GdButton from '@/components/ui/GdButton.vue';
 import { toast } from '@/components/ui/toastService';
 
 import { useI18n } from 'vue-i18n'
 import { apiService } from '@/services/ApiService'
-import { Eye20Filled, Eye20Regular, Code20Filled, Code20Regular, ArrowClockwise20Regular, TextboxAlignTopRotate9020Regular, DocumentCopy16Regular, Add16Regular, Copy16Regular, ArrowSync16Regular } from '@vicons/fluent'
+import { Eye20Filled, Eye20Regular, Code20Filled, Code20Regular, ArrowClockwise20Regular, TextboxAlignTopRotate9020Regular, DocumentCopy16Regular, Add16Regular, Copy16Regular, ArrowSync16Regular, Globe16Regular } from '@vicons/fluent'
 import { useStorage } from '@vueuse/core'
 import { Finder, WindowsExplorer } from '@/components/icons'
 import { writeTextToClipboard } from '@/utils/clipboard'
@@ -211,6 +215,7 @@ import CodeMirrorEditor from './CodeMirrorEditor.vue'
 import ContextMenu, { type ContextMenuItem } from '@/components/ui/ContextMenu.vue'
 import WorkspaceTreePanel from './WorkspaceTreePanel.vue'
 import { useWorkspaceTreeStore } from '@/stores/workspaceTree'
+import { useTabStore } from '@/stores/tab'
 import type { UnifiedTab } from '@/composables/usePreviewTabCache'
 
 interface SelectedFile {
@@ -288,22 +293,24 @@ const assetPreviewUrl = ref('')
  * blob 必须把整个文件读进内存，大文件会直接卡死页面。
  */
 const imageBlobUrl = ref('')
-const htmlPreviewUrl = ref('')
 /** Markdown 渲染时 <base> 指向的目录地址（含预览票据） */
 const markdownBaseUrl = ref('')
-const htmlPreviewVersion = ref(0)
 const fileContentHash = ref('')
+/** SSE 静默刷新时不显示加载占位，但不能同时用尚未校验的旧版本保存并打开。 */
+const refreshingText = ref(false)
 /** 手动刷新计数：并入直出 URL 的版本参数，使元素真正重新请求（缓存击穿） */
 const localRefreshCount = ref(0)
 /** <video>/<audio> 元素引用（切走标签时暂停，避免隐藏面板继续出声） */
 const mediaElRef = ref<HTMLMediaElement | null>(null)
 
-// 文件加载/切换时，同步编辑内容（冲突时不覆盖）
-watch([() => selectedFile.value?.path, () => fileContent.value], () => {
-    if (externalConflict.value) return
-    editContent.value = fileContent.value
-    saveStatus.value = 'saved'
-})
+function handleEditorChange(content: string): void {
+    editContent.value = content
+    if (!isHtmlFile.value) return
+    const dirty = content !== fileContent.value
+    // 首次编辑就固定临时标签，避免另一条聊天文件链接复用它而丢掉草稿。
+    if (dirty && props.tab.isPreview) useTabStore().pinTab(props.tab.key)
+    if (saveStatus.value !== 'saving') saveStatus.value = dirty ? 'unsaved' : 'saved'
+}
 
 // 缓存的工作目录绝对路径（用于 Electron file:// URL 拼接）
 const cachedWorkspacePath = ref<string | null>(props.workspacePath)
@@ -313,7 +320,7 @@ watch(() => props.workspacePath, (val) => {
     if (val) cachedWorkspacePath.value = val
 })
 
-// 预览/源码模式：全局查看偏好（localStorage 持久化），只对 md/html/svg 有渲染形态的文件生效。
+// 预览/源码模式：全局查看偏好（localStorage 持久化），只对 Markdown 和 SVG 生效。
 // 必须双向同步：面板实例随文件标签常驻，若只写回不监听，各标签会冻结在挂载那一刻的模式，
 // 表现为"同一类文件在不同标签里行为不一致"。
 const globalDefaultMode = useStorage<'rendered' | 'source'>('filePreviewMode', 'rendered')
@@ -333,7 +340,8 @@ const isStale = ref(false)
 const contextMenuVisible = ref(false)
 const contextMenuX = ref(0)
 const contextMenuY = ref(0)
-const contextMenuItems = ref<ContextMenuItem[]>([])
+const contextMenuItems = shallowRef<ContextMenuItem[]>([])
+const htmlMenu = shallowRef<HtmlLinkTarget | null>(null)
 
 // Markdown iframe 选区文本（由 iframe postMessage 同步）
 const iframeSelection = ref('')
@@ -361,7 +369,12 @@ const isSvgFile = computed(() => {
     return (selectedFile.value.extension || '').toLowerCase() === '.svg'
 })
 
-const canTogglePreview = computed(() => isMarkdownFile.value || isHtmlFile.value || isSvgFile.value)
+const canTogglePreview = computed(() => isMarkdownFile.value || isSvgFile.value)
+const canOpenHtml = computed(() => isHtmlFile.value && props.isActive && !!props.sessionId
+    && !props.tab.outsideWorkspace && !!props.tab.path && selectedFile.value?.path === props.tab.path
+    && previewType.value === 'text' && !previewLoading.value && !refreshingText.value
+    && !previewError.value && !fileNotFound.value && !isStale.value
+    && !externalConflict.value && saveStatus.value !== 'saving')
 
 /** 当前生效的后缀：探测回填后以 selectedFile 为准，未加载时退回标签值 */
 const currentExtension = computed(() => selectedFile.value?.extension || props.tab.extension || '')
@@ -373,12 +386,6 @@ const currentExtension = computed(() => selectedFile.value?.extension || props.t
 const isAssetPreview = computed(() => previewType.value !== 'text'
     || (isSvgFile.value && renderMode.value === 'rendered'))
 
-const htmlPreviewSrc = computed(() => {
-    if (!htmlPreviewUrl.value) return ''
-    const separator = htmlPreviewUrl.value.includes('?') ? '&' : '?'
-    return `${htmlPreviewUrl.value}${separator}_v=${htmlPreviewVersion.value}`
-})
-
 const markdownHtml = computed(() => {
     if (!selectedFile.value || !fileContent.value) return ''
     return parseMarkdown(fileContent.value)
@@ -386,13 +393,15 @@ const markdownHtml = computed(() => {
 
 const { isDark: isDarkMode } = useTheme()
 
-const markdownSrcDoc = computed(() => {
-    if (!markdownHtml.value || !props.sessionId) return ''
+const markdownDocument = computed(() => {
+    // 不透明源 iframe 的相对资源通过带票据的 <base> 加载；链接操作只取原始属性。
+    if (!markdownHtml.value || !props.sessionId || !markdownBaseUrl.value) return null
 
-    // <base> 必须是带预览票据的目录地址：iframe 处于不透明源（无 allow-same-origin），
-    // 拿不到会话 Cookie，相对子资源只能靠票据路径鉴权。
-    if (!markdownBaseUrl.value) return ''
-    return buildMarkdownSrcDoc(markdownHtml.value, markdownBaseUrl.value, isDarkMode.value)
+    // iframe 导航前后 WindowProxy 可相同。给每份 srcdoc 单独的脚本许可和消息标记，
+    // 只信任该文档内置脚本从真实手势发出的消息，不信任 Markdown 自带的脚本。
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+    const srcdoc = buildMarkdownSrcDoc(markdownHtml.value, markdownBaseUrl.value, isDarkMode.value, '', nonce)
+    return { nonce, srcdoc }
 })
 
 // ── 工具方法 ──
@@ -536,11 +545,14 @@ function isCurrentLoad(generation: number, sessionId: string): boolean {
 }
 
 async function loadFilePreview(): Promise<void> {
-    if (!props.sessionId || props.tab.type !== 'file') return
     // 新一次预览开始：作废所有在途加载（旧响应不得再回写状态）
     loadGeneration++
+    refreshingText.value = false
+    externalConflict.value = false
+    saveStatus.value = 'saved'
+    fileContent.value = editContent.value = ''
     // 空态标签（path 为空）：显示"新建标签页"提示，不加载内容
-    if (!props.tab.path) {
+    if (!props.sessionId || props.tab.type !== 'file' || !props.tab.path) {
         selectedFile.value = null
         previewLoading.value = false
         previewError.value = ''
@@ -612,33 +624,28 @@ async function loadFilePreview(): Promise<void> {
         return
     }
 
-    await prepareTextExtras(tab.path!)
+    if (isMarkdownFile.value || isSvgFile.value) {
+        const generation = loadGeneration
+        await prepareTextExtras(tab.path!)
+        if (generation !== loadGeneration) return
+    }
     await loadFileContent(tab.path!)
 }
 
-/**
- * 文本类渲染前的额外准备：
- * - HTML 走 iframe：先换取短时效预览票据拼进路径（iframe 拿不到会话 Cookie）；
- * - SVG 渲染态按图片取字节；
- * - Markdown 渲染态的 <base> 指向带票据的目录地址。
- */
+/** SVG 渲染按图片取字节，Markdown 的 <base> 指向带票据的目录地址。 */
 async function prepareTextExtras(filePath: string): Promise<void> {
-    if (isHtmlFile.value) {
-        try {
-            htmlPreviewUrl.value = await apiService.getWorkspaceHtmlPreviewUrl(props.sessionId!, filePath)
-        } catch (error) {
-            console.error('Failed to mint html preview ticket:', error)
-            previewError.value = t('chat.workspace.loadFileFailed')
-        }
-    } else if (isSvgFile.value) {
+    if (isSvgFile.value) {
         // SVG 按图片处理（取字节 → blob）
         await applyAssetUrl(filePath, 'image')
     } else if (isMarkdownFile.value) {
+        const file = selectedFile.value
         try {
-            const fileUrl = await apiService.getWorkspaceHtmlPreviewUrl(props.sessionId!, filePath)
-            // base 指向 md 所在目录（去掉最后一段文件名）；相对图片/链接都带上票据
+            const fileUrl = await apiService.getWorkspaceHtmlPreviewUrl(props.sessionId, filePath)
+            if (file !== selectedFile.value) return
+            // base 指向 md 所在目录（去掉最后一段文件名）；相对图片原生加载，链接读取原始属性。
             markdownBaseUrl.value = fileUrl.replace(/[^/]+$/, '')
         } catch (error) {
+            if (file !== selectedFile.value) return
             console.error('Failed to mint markdown preview ticket:', error)
             previewError.value = t('chat.workspace.loadFileFailed')
         }
@@ -715,6 +722,10 @@ function applyTextContent(content: string, mimeType: string): void {
     selectedFile.value!.content = content
     selectedFile.value!.mimeType = mimeType
     fileContent.value = content
+    if (!externalConflict.value) {
+        editContent.value = content
+        saveStatus.value = 'saved'
+    }
 }
 
 /** 只重建资源 URL（不发内容请求）：外部文件变更、手动刷新时用 */
@@ -729,6 +740,7 @@ async function loadFileContent(filePath: string, force = false, skipLoading = fa
     const generation = ++loadGeneration
     const sessionId = props.sessionId
 
+    refreshingText.value = true
     if (!skipLoading) {
         previewLoading.value = true
     }
@@ -742,22 +754,21 @@ async function loadFileContent(filePath: string, force = false, skipLoading = fa
         // 会话已切换（或又发起了新的加载）：丢弃迟到响应
         if (!isCurrentLoad(generation, sessionId)) return
 
-        const newHash = hashString(response.content)
-
-        if (!force && fileContentHash.value && newHash === fileContentHash.value) {
-            previewLoading.value = false
+        if (!force && fileContentHash.value && hashString(response.content) === fileContentHash.value) return
+        // 发出静默刷新后才开始编辑，迟到的响应也不能覆盖新输入。
+        if (isHtmlFile.value && saveStatus.value === 'unsaved') {
+            externalConflict.value = true
             return
         }
-
         applyTextContent(response.content, response.mimeType)
         // 不回写空后缀：探测回填的真实后缀（如无后缀的 .md）不能被覆盖掉
         if (response.extension) selectedFile.value!.extension = response.extension
-
-        if (isHtmlFile.value && renderMode.value === 'rendered') {
-            htmlPreviewVersion.value++
-        }
     } catch (error) {
         if (!isCurrentLoad(generation, sessionId)) return
+        if (isHtmlFile.value && saveStatus.value === 'unsaved') {
+            externalConflict.value = true
+            return
+        }
         const status = getApiErrorStatus(error)
         const msg = getErrorMessage(error)
         if (status === 404 || msg.includes('not found') || msg.includes('does not exist') || msg.includes('ENOENT')) {
@@ -769,16 +780,17 @@ async function loadFileContent(filePath: string, force = false, skipLoading = fa
         }
         console.error('Failed to load file:', error)
     } finally {
-        // 只清理本次加载的 loading：有更新的加载时保持它的状态；
-        // 会话已切走但还没发起新加载时也应收起 spinner
-        if (generation === loadGeneration) previewLoading.value = false
+        if (generation === loadGeneration) {
+            previewLoading.value = false
+            refreshingText.value = false
+        }
     }
 }
 
 // ── 操作方法 ──
 
 function handleManualRefresh(): void {
-    if (!selectedFile.value) return
+    if (!selectedFile.value || (isHtmlFile.value && saveStatus.value === 'saving')) return
     // 有未保存编辑：先标记冲突，不覆盖用户内容（与外部变更路径一致）
     if (saveStatus.value === 'unsaved') {
         externalConflict.value = true
@@ -792,28 +804,96 @@ function handleManualRefresh(): void {
     // 工作区外文件的文本分支只有提示，没有可刷新的内容接口（避免白发一次必然 403 的请求）；
     // 图片/音视频/pdf 已在上面的直出分支处理
     if (props.tab.outsideWorkspace) return
-    loadFileContent(selectedFile.value.path, true, false)
+    void loadFileContent(selectedFile.value.path, true)
 }
 
-// 保存文件（Ctrl+S 触发）
-async function handleSaveFile(content: string): Promise<void> {
-    if (!selectedFile.value || !props.sessionId) return
-    const filePath = selectedFile.value.path
+function handleOpenHtml(): void {
+    if (!canOpenHtml.value || !selectedFile.value) return
+    const { path, name } = selectedFile.value
+    const { sessionId } = props
+    if (saveStatus.value === 'saved') {
+        void openHtmlInBrowser(path, sessionId)
+        return
+    }
+
+    const generation = loadGeneration
+    const content = editContent.value
+    const canSave = () => isCurrentLoad(generation, sessionId) && canOpenHtml.value
+        && props.tab.path === path && editContent.value === content && saveStatus.value === 'unsaved'
+    void openModal({
+        title: t('chat.workspace.openHtmlInBrowser'),
+        content: t('chat.workspace.htmlSaveBeforeOpen', { name }),
+        icon: 'warning',
+        size: 'xs',
+        showCancel: true,
+        confirmText: t('chat.workspace.htmlSaveAndOpen'),
+        cancelText: t('common.cancel'),
+        closeOnClickModal: false,
+        // 等 openModal 返回时离场动画已结束；在确认按钮回调中同步预开 Web 标签。
+        beforeConfirm: () => {
+            if (canSave()) {
+                void openHtmlInBrowser(path, sessionId, '', async () => {
+                    if (!canSave() || !await handleSaveFile(content)) return false
+                    return isCurrentLoad(generation, sessionId) && canOpenHtml.value && props.tab.path === path
+                })
+            }
+            return true
+        },
+    })
+}
+
+/** Ctrl+S 和「保存并打开」共用；只有冲突横幅的显式覆盖操作允许写入冲突文件。 */
+async function handleSaveFile(content: string, overwriteConflict = false): Promise<boolean> {
+    const file = selectedFile.value
+    const { sessionId, contentVersion } = props
+    if (!file || !sessionId || file.path !== props.tab.path || props.tab.outsideWorkspace
+        || saveStatus.value === 'saving') return false
+    const html = isHtmlFile.value
+    if (html && (refreshingText.value || (externalConflict.value && !overwriteConflict))) return false
+
+    const generation = loadGeneration
+    const current = () => file === selectedFile.value && props.tab.path === file.path
+        && sessionId === props.sessionId && !props.tab.outsideWorkspace && (!html || generation === loadGeneration)
+    const originalEdit = editContent.value
     saveStatus.value = 'saving'
     try {
-        await apiService.saveWorkspaceFile(props.sessionId, filePath, content)
-        saveStatus.value = 'saved'
+        const result = await apiService.saveWorkspaceFile(sessionId, file.path, content)
+        if (!current()) return false
+        if (!result.success) throw new Error(t('chat.workspace.saveFailed'))
+        if (html) {
+            // 保存本身也会触发 SSE。写入期间不让静默刷新覆盖编辑器，收到变更后再核对磁盘。
+            if (props.contentVersion !== contentVersion) {
+                const version = props.contentVersion
+                const disk = await apiService.getWorkspaceFile(sessionId, file.path)
+                if (!current()) return false
+                if (version !== props.contentVersion || disk.content !== content) {
+                    saveStatus.value = 'unsaved'
+                    externalConflict.value = true
+                    return false
+                }
+            }
+            file.content = fileContent.value = content
+            fileContentHash.value = hashString(content)
+            if (editContent.value === originalEdit) editContent.value = content
+            notifyHtmlSaved(sessionId, file.path)
+        }
+        // 保存期间又有输入，不能丢弃新编辑或打开较早的磁盘版本。
+        saveStatus.value = html && editContent.value !== content ? 'unsaved' : 'saved'
         externalConflict.value = false
         toast.success(t('chat.workspace.saveSuccess'))
+        return saveStatus.value === 'saved'
     } catch (e) {
+        if (!current()) return false
         saveStatus.value = 'unsaved'
+        if (html && props.contentVersion !== contentVersion) externalConflict.value = true
         toast.error(getErrorMessage(e) || t('chat.workspace.saveFailed'))
+        return false
     }
 }
 
 // 冲突处理：覆盖本地（放弃编辑，重新加载外部内容）
 async function handleConflictReload(): Promise<void> {
-    if (!selectedFile.value) return
+    if (!selectedFile.value || saveStatus.value === 'saving') return
     externalConflict.value = false
     saveStatus.value = 'saved'
     await loadFileContent(selectedFile.value.path, true, false)
@@ -821,8 +901,7 @@ async function handleConflictReload(): Promise<void> {
 
 // 冲突处理：覆盖外部（保存当前编辑）
 async function handleConflictSave(): Promise<void> {
-    externalConflict.value = false
-    await handleSaveFile(editContent.value)
+    await handleSaveFile(editContent.value, true)
 }
 
 function onImageError(): void {
@@ -921,17 +1000,38 @@ function onMarkdownMessage(e: MessageEvent): void {
     if (!markdownIframeRef.value || e.source !== markdownIframeRef.value.contentWindow) return
 
     const data = e.data
-    if (data.type === 'md-preview-link' && data.url) {
-        import('@/utils/workspacePreview').then(({ openLink }) => openLink(data.url))
+    if (data.type === 'md-preview-link' || data.type === 'md-preview-contextmenu') {
+        const path = selectedFile.value?.path
+        if (!props.isActive || !path || path !== props.tab.path || props.tab.outsideWorkspace
+            || !isMarkdownFile.value || renderMode.value !== 'rendered'
+            || !markdownDocument.value || data.nonce !== markdownDocument.value.nonce) return
+
+        const url = typeof data.url === 'string' ? data.url : ''
+        const html = url ? resolveHtmlLink(url, path) : null
+        if (data.type === 'md-preview-link') {
+            if (!url || navigator.userActivation?.isActive === false) return
+            if (html) void openHtmlInBrowser(html.path, props.sessionId, html.suffix)
+            else void import('@/utils/workspacePreview').then(({ openLink }) => openLink(url))
+            return
+        }
+
+        // 将 iframe 内坐标转换为父页面坐标。
+        if (!Number.isFinite(data.x) || !Number.isFinite(data.y)) return
+        const rect = markdownIframeRef.value.getBoundingClientRect()
+        const x = rect.left + data.x
+        const y = rect.top + data.y
+        if (html) {
+            contextMenuVisible.value = false
+            htmlMenu.value = { ...html, sessionId: props.sessionId, x, y }
+        } else {
+            showContextMenu(x, y, typeof data.text === 'string' ? data.text : '')
+        }
     } else if (data.type === 'md-preview-selection') {
         iframeSelection.value = data.text || ''
-    } else if (data.type === 'md-preview-contextmenu') {
-        // 将 iframe 内坐标转换为父页面坐标
-        const rect = markdownIframeRef.value.getBoundingClientRect()
-        showContextMenu(rect.left + data.x, rect.top + data.y, data.text || '')
     } else if (data.type === 'md-preview-dismiss-menu') {
         // iframe 内的点击/滚动不会冒泡到父页面，需由此显式关闭菜单
         contextMenuVisible.value = false
+        htmlMenu.value = null
     } else if (data.type === 'md-preview-scroll') {
         // 记录最后滚动位置：文档被 srcdoc 更新整体重建时用于 load 后恢复
         recordMarkdownScroll(selectedFile.value?.path || '', {
@@ -994,6 +1094,7 @@ function buildSnipData(selectedText: string, startLine?: number, endLine?: numbe
 
 /** 显示右键上下文菜单 */
 function showContextMenu(x: number, y: number, selectedText: string, startLine?: number, endLine?: number) {
+    htmlMenu.value = null
     const hasSelection = selectedText.trim().length > 0
     const items: ContextMenuItem[] = []
 
@@ -1053,7 +1154,7 @@ function showContextMenu(x: number, y: number, selectedText: string, startLine?:
     contextMenuVisible.value = true
 }
 
-/** 右键事件处理（编辑器区域；md/html iframe 内的右键由 postMessage 触发，不走这里） */
+/** 编辑器区域右键；Markdown iframe 内的右键由 postMessage 触发。 */
 function handleContextMenu(event: MouseEvent) {
     // 编辑器选区优先：CodeMirror 自己管理选区，window.getSelection() 拿不到
     const info = editorRef.value?.getSelectionInfo()
@@ -1078,6 +1179,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+    loadGeneration++
+    selectedFile.value = null
     window.removeEventListener('message', onMarkdownMessage)
     // 释放图片 blob 引用：面板关闭后不再有消费者
     releaseHeldImage()
@@ -1087,6 +1190,8 @@ onBeforeUnmount(() => {
 
 watch(() => props.isActive, async (active) => {
     if (!active) {
+        htmlMenu.value = null
+        contextMenuVisible.value = false
         // 非激活面板只是 CSS 隐藏、DOM 仍在：视频/音频不暂停会继续出声
         mediaElRef.value?.pause()
         return
@@ -1103,6 +1208,8 @@ watch(() => props.isActive, async (active) => {
 })
 
 watch(() => props.contentVersion, (newVer, oldVer) => {
+    // 保存响应会核对写入期间发生的变更；此时开启新加载会抢先覆盖尚未提交的新编辑。
+    if (isHtmlFile.value && saveStatus.value === 'saving') return
     // 注意不能用 oldVer === 0 当作「无需处理」：面板打开时该路径往往还没有变更记录（版本 0），
     // 此后第一次外部修改就是 0 → 1，丢弃它会让首个变更永远不刷新。是否已加载才是正确判据。
     const action = decidePreviewRefresh({
@@ -1128,15 +1235,17 @@ watch(() => props.contentVersion, (newVer, oldVer) => {
     else loadFileContent(props.tab.path!, false, true)
 })
 
-// tab.path 变化（空占位标签选中文件 / 在当前标签页切换其他文件）：
-// 原地更新路径时不重建组件，需手动触发重新加载预览
-watch(() => props.tab.path, (newPath, oldPath) => {
-    if (newPath === oldPath) return
+// 切换会话、路径或工作区归属后，旧菜单、确认回调和在途响应都不能再操作当前文件。
+watch([() => props.sessionId, () => props.tab.path, () => props.tab.outsideWorkspace], () => {
+    htmlMenu.value = null
+    contextMenuVisible.value = false
+    isStale.value = false
+    hasLoaded.value = props.isActive
     if (props.isActive) {
-        hasLoaded.value = true
-        loadFilePreview()
+        void loadFilePreview()
     } else {
-        isStale.value = true
+        loadGeneration++
+        selectedFile.value = null
     }
 })
 </script>

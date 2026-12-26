@@ -15,6 +15,43 @@ describe("PreviewTicketService", () => {
     expect(ticket).toMatch(/^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
     expect(expiresAt).toBeGreaterThan(Date.now());
     expect(service.verify(ticket, "session-1")).toBe(true);
+    expect(service.verifyAndRead(ticket, "session-1")?.scope).toBeUndefined();
+  });
+
+  it.each(["web", "desktop"] as const)("%s 票据绑定目录和会话，满 30 分钟立即失效", (mode) => {
+    const clock = jest.spyOn(Date, "now").mockReturnValue(123456789);
+    try {
+      const scope = { mode, root: "站点 #1/pages", workspaceId: "workspace" };
+      const { ticket, expiresAt } = service.mint("session-1", scope);
+      expect(expiresAt).toBe(Date.now() + 30 * 60 * 1000);
+      expect(service.verifyAndRead(ticket, "session-2")).toBeNull();
+      clock.mockReturnValue(expiresAt - 1);
+      expect(service.verifyAndRead(ticket, "session-1")?.scope).toEqual(scope);
+      clock.mockReturnValue(expiresAt);
+      expect(service.verifyAndRead(ticket, "session-1")).toBeNull();
+      expect(service.verify(ticket, "session-1")).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("不能修改模式、目录、工作区或删除 scope 来改变已签发票据的权限", () => {
+    const scope = { mode: "desktop" as const, root: "site", workspaceId: "workspace" };
+    const { ticket } = service.mint("s", scope);
+    const [version, body, signature] = ticket.split(".");
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString());
+    for (const changed of [{ ...scope, mode: "web" }, { ...scope, root: "." },
+      { ...scope, workspaceId: "other" }, undefined]) {
+      const forged = Buffer.from(JSON.stringify({ ...payload, scope: changed })).toString("base64url");
+      expect(service.verifyAndRead(`${version}.${forged}.${signature}`, "s")).toBeNull();
+    }
+  });
+
+  it("格式错误的 scope 不能降级成普通票据", () => {
+    for (const scope of [null, {}, { mode: 'web' }, { mode: 'other', root: '.', workspaceId: 'w' }]) {
+      const { ticket } = service.mint("s", scope as any);
+      expect(service.verifyAndRead(ticket, "s")).toBeNull();
+    }
   });
 
   it("票据不能跨会话复用", () => {

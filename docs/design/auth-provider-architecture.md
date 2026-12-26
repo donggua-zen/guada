@@ -126,12 +126,12 @@ AuthGuard ─▶ CredentialExtractor ─▶ AuthenticatorService ─▶ 验证�
 - CSRF：写请求且带会话 Cookie 时校验 `Sec-Fetch-Site` / `Origin`；
   `Authorization` 天然免疫。`SameSite=Strict` 是主防线，中间件是纵深。
 
-### 预览 iframe
+### 工作区预览
 
-预览内容不可信，不能拿会话 Cookie。HTML/Markdown 渲染前由受保护的
-`POST /sessions/:id/workspace/preview-ticket` 换一张 HMAC 票据（绑定会话、30 分钟、
-进程级随机密钥），拼在路径里；iframe `sandbox` 去掉 `allow-same-origin`，
-响应带 `CSP: sandbox allow-scripts` 与 `nosniff`。票据泄露只影响该会话的预览文件且很快过期。
+工作区网页不可信。受保护的 `POST /sessions/:id/workspace/preview-ticket` 签发 30 分钟 HMAC 票据，服务重启失效。请求 HTML 时必须传 `{mode: 'web' | 'desktop', path: '目录/index.html'}`，由后端查验入口并绑定会话、真实工作区、入口目录及模式；每次文件读取都验证票据和路径，包含子资源和后续页面。Markdown 的相对资源保留空 POST 入口，使用独立沙箱。响应禁止嗅探、禁止发送 Referer。不要记录或对外分享带票据的 URL。
+
+- Web：响应头 `sandbox allow-scripts allow-popups` 保持不透明源。点击时先开空白新标签并断开 opener，拿到票据后替换页面，被拦截时提供可手动点击的链接和编辑入口。授权目录内每份 HTML 响应都增加独立、非持久化的 Storage 兼容脚本；不修改源文件，不放宽作者 CSP，允许脚本的范围仍受原页面策略限制。
+- 桌面：HTTP 端仍返回 `sandbox allow-scripts`。主进程只接受主窗口为自己专用分区的 guest 发起的导航，在分区内部把目录票据映射为独立来源。仅该分区内的 HTML 响应改为 `sandbox allow-scripts allow-same-origin allow-popups`；原生弹窗一律拒绝，仅把用户触发的合法目标交回宿主创建浏览器标签，不向本地 HTML 暴露应用凭据或自动化接口。
 
 ### 部署要求
 

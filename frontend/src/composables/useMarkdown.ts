@@ -408,16 +408,21 @@ export default useMarkdown;
  * @param extraCss 追加到 head 末尾的额外样式（可选）。知识库预览用它注入
  *   "与对话区一致"的滚动条样式：iframe 内的滚动条是 Chromium 默认样式，
  *   不注入的话位置/宽度/显隐行为都和 `.scroll-container` 不一样。
+ * @param workspaceNonce 工作区文档独有的随机值。只允许内置脚本转发用户的链接操作，
+ *   不允许 Markdown 内嵌脚本或 iframe 导航后的其它页面伪造打开请求。
  */
 export function buildMarkdownSrcDoc(
   html: string,
   baseUrl: string,
   isDark: boolean,
   extraCss = '',
+  workspaceNonce = '',
 ): string {
+  const nonce = escapeHtmlAttribute(workspaceNonce);
   return `<!DOCTYPE html><html class="${isDark ? "dark" : ""}"><head>
 <meta charset="utf-8">
-<base href="${baseUrl}">
+${nonce ? `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${nonce}'">` : ''}
+<base href="${escapeHtmlAttribute(baseUrl)}">
 <style>${styleCssRaw}</style>
 <style>${markdownCssRaw}</style>
 <style>${hljsCssRaw}</style>
@@ -438,11 +443,14 @@ html,body{
 ${extraCss ? `<style>${extraCss}</style>` : ""}
 </head>
 <body style="padding:16px;overflow-x:auto;overflow-y:auto;height:100%;">
-<div class="markdown-text">
-${html}
-</div>
-<script>
+<script${nonce ? ` nonce="${nonce}"` : ''}>
 (function(){
+  var workspaceNonce = document.currentScript.nonce;
+  // 使用原始属性，禁止把 <base> 中的预览票据拼进链接或右键菜单。
+  function linkUrl(target){
+    var link = target.closest('a[data-url],a[href]');
+    return link && (link.dataset.url || link.getAttribute('href'));
+  }
   // 代码块头部操作：复制 / 折行切换 / 展开收起（与主界面同一套 class 约定）
   document.addEventListener('click', function(e){
     var block = e.target.closest('.custom-code-block');
@@ -467,12 +475,12 @@ ${html}
   });
   // 链接点击 → postMessage 通知父页面
   document.addEventListener('click', function(e){
-    var link = e.target.closest('a[data-url]') || e.target.closest('a[href]');
-    if(!link) return;
+    var url = linkUrl(e.target);
+    if(url == null) return;
     e.preventDefault();
-    var url = link.dataset.url || link.getAttribute('href');
+    if(workspaceNonce && (!e.isTrusted || e.button !== 0)) return;
     if(url && url !== '#'){
-      parent.postMessage({ type: 'md-preview-link', url: url }, '*');
+      parent.postMessage({ type: 'md-preview-link', url: url, nonce: workspaceNonce }, '*');
     }
   });
   // 选区追踪：mouseup/keyup 时发送选中文本
@@ -483,11 +491,16 @@ ${html}
   }
   document.addEventListener('mouseup', sendSelection);
   document.addEventListener('keyup', sendSelection);
-  // 右键菜单 → 通知父页面（携带选区文本和坐标）
+  // 右键菜单 → 通知父页面（携带选区文本、坐标及原始链接）
   document.addEventListener('contextmenu', function(e){
+    if(workspaceNonce){
+      e.preventDefault();
+      if(!e.isTrusted) return;
+    }
     var sel = window.getSelection();
     var text = sel ? sel.toString() : '';
-    parent.postMessage({ type: 'md-preview-contextmenu', text: text, x: e.clientX, y: e.clientY }, '*');
+    parent.postMessage({ type: 'md-preview-contextmenu', text: text, x: e.clientX, y: e.clientY,
+      url: workspaceNonce ? linkUrl(e.target) : null, nonce: workspaceNonce }, '*');
   });
   // iframe 内的点击/滚动不会冒泡到父页面，父页面上的右键菜单因此点不掉；
   // 捕获阶段上报，让父页面在用户于预览区内操作时关闭菜单。
@@ -518,6 +531,9 @@ ${html}
   }
 })();
 <\/script>
+<div class="markdown-text">
+${html}
+</div>
 </body></html>`;
 }
 

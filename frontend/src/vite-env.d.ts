@@ -75,13 +75,15 @@ interface ImportMeta {
 /** Electron <webview> 自定义元素 */
 interface ElectronWebviewElement extends HTMLElement {
   isReady?: boolean
-  canGoBack: boolean
-  canGoForward: boolean
+  canGoBack(): boolean
+  canGoForward(): boolean
+  isLoading(): boolean
   goBack(): void
   goForward(): void
   reload(): void
   stop(): void
   loadURL(url: string): Promise<void>
+  getWebContentsId(): number
   setAudioMuted(muted: boolean): void
 }
 

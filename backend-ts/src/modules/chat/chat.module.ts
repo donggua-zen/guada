@@ -104,7 +104,7 @@ import { TagParserPipeline } from "./parsers/tag-parser-pipeline.service";
     ClaudeImportService,
     // 计划历史（转录扫描：计划身份 = submit_plan 的 toolCallId，列表含状态）
     PlanHistoryService,
-    // HTML 预览票据（iframe 用，见 preview-ticket.service）
+    // 工作区 HTML 浏览器与 Markdown 相对资源使用的短时预览票据
     PreviewTicketService,
 
     // 标签解析器管道

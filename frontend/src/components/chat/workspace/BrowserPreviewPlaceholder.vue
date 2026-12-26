@@ -49,6 +49,7 @@
           class="address-input"
           type="text"
           :placeholder="t('chat.workspace.inputUrlPlaceholder')"
+          :readonly="!!htmlTab"
           autocomplete="none"
           spellcheck="false"
           @focus="addressFocused = true"
@@ -56,7 +57,12 @@
           @keydown.enter="navigateToUrl"
         />
         <span v-if="store.isLoading" class="loading-spinner"></span>
-        <button
+        <button v-if="htmlTab" type="button" class="address-external-btn"
+          v-tooltip="t('chat.workspace.editHtml')" :aria-label="t('chat.workspace.editHtml')"
+          @click="previewFile(htmlTab.path, htmlTab.sessionId)">
+          <Code16Regular width="16" height="16" />
+        </button>
+        <button v-else
           type="button"
           class="address-external-btn"
           v-tooltip="t('chat.workspace.openInExternalBrowser')"
@@ -166,7 +172,9 @@
 
 <script setup lang="ts">
 import CheckIcon from '@/assets/icons/ui/check.svg?component'
+import { previewFile } from '@/utils/workspacePreview'
 import {
+  Code16Regular,
   ArrowUpRight16Regular,
   ChevronLeft12Regular,
   ChevronRight12Regular,
@@ -187,6 +195,7 @@ import GdInputNumber from '@/components/ui/GdInputNumber.vue';
 
 const { t } = useI18n()
 const store = useBrowserWebviewStore()
+const htmlTab = computed(() => store.activeWebview?.html)
 
 const placeholderRef = ref<HTMLElement>()
 const addressBarRef = ref<HTMLInputElement>()
@@ -312,15 +321,20 @@ function updateRect(): void {
 
 function goBack(): void {
   const wv = store.activeWebviewEl as ElectronWebviewElement | null
-  if (wv && wv.canGoBack) wv.goBack()
+  if (wv && store.canGoBack) wv.goBack()
 }
 
 function goForward(): void {
   const wv = store.activeWebviewEl as ElectronWebviewElement | null
-  if (wv && wv.canGoForward) wv.goForward()
+  if (wv && store.canGoForward) wv.goForward()
 }
 
 function refresh(): void {
+  if (htmlTab.value) {
+    // 本地页刷新重新获取目录票据，过期时也能继续浏览当前子页面。
+    htmlTab.value.revision++
+    return
+  }
   const wv = store.activeWebviewEl as ElectronWebviewElement | null
   if (wv) wv.reload()
 }
@@ -338,6 +352,7 @@ function releasePointerLock(): void {
 }
 
 async function navigateToUrl(): Promise<void> {
+  if (htmlTab.value) return // 这是可复制的工作区路径，不能送给搜索引擎。
   const wv = store.activeWebviewEl as ElectronWebviewElement | null
   if (!wv) return
 
@@ -384,7 +399,7 @@ watch(
   () => store.activeWebview?.url,
   (url) => {
     // 地址栏未聚焦时自动同步当前 URL
-    if (!addressFocused.value) {
+    if (!addressFocused.value || htmlTab.value) {
       // about: 内部页显示为空，提示用户输入
       addressInput.value = url && !url.startsWith('about:') ? url : ''
     }

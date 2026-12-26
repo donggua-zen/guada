@@ -30,6 +30,7 @@ import log from "electron-log";
 import { BrowserWebviewManager } from "./browser-tab-manager";
 import { DesktopSessionJar } from "./desktop-session-jar";
 import { WORKSPACE_PREVIEW_SCHEME, serveWorkspacePreview } from "./workspace-preview";
+import { installHtmlPreviewSession, protectHtmlPreviewWebviews } from "./html-preview-guest";
 import {
   BridgeServer,
   generatePipePath,
@@ -1847,7 +1848,7 @@ async function proxyToBackend(request: Request, url: URL): Promise<Response> {
 
   const targetUrl = `http://127.0.0.1:${backendPort}${url.pathname}${url.search}`;
   const headers = new Headers(request.headers);
-  // 只有应用页面自身的同源请求才带会话 Cookie。沙箱预览 iframe（HTML/Markdown）
+  // 只有应用页面自身的同源请求才带会话 Cookie。Markdown 的沙箱预览 iframe
   // 是不透明源，其请求在 Chromium 里标记为 cross-site：不能给它注入凭据，
   // 并把 Origin 固定为 null，让后端 CSRF 拒掉任何写操作。
   // （预览子资源靠路径里的票据鉴权，不需要 Cookie。）
@@ -2226,6 +2227,8 @@ function createWindow() {
     // macOS：红绿灯与 40px 高标题行垂直对齐（默认位置偏上）
     trafficLightPosition: { x: 14, y: 13 },
   });
+
+  protectHtmlPreviewWebviews(mainWindow.webContents);
 
   // 设置应用菜单
   setupApplicationMenu();
@@ -3850,6 +3853,7 @@ app.whenReady().then(async () => {
     registerGuadaAppProtocol();
     // 后端启动/重启后端口可能变化，按请求读取，不能在注册时捕获初始值。
     protocol.handle(WORKSPACE_PREVIEW_SCHEME.scheme, (request) => serveWorkspacePreview(request, backendPort));
+    installHtmlPreviewSession(() => backendPort, () => mainWindow?.webContents);
     installDesktopWsCookieInjection();
     // 语音输入：只允许主窗口的音频采集（拒绝摄像头与其他权限）。
     // 必须在 createWindow 之前安装，首个 getUserMedia 才能命中该策略。

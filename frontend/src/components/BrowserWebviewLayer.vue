@@ -6,7 +6,10 @@
       :inert="isWebviewInteractive(wv.windowId) ? undefined : true"
       :aria-hidden="isWebviewInteractive(wv.windowId) ? undefined : 'true'"
       :style="getWebviewStyle(wv.windowId)">
-      <webview
+      <!-- 文件浏览器与普通网页共享定位、视口、标签同步和导航栏，不共用登录态或自动化 preload。 -->
+      <WorkspaceHtmlPreview v-if="wv.html" :window-id="wv.windowId" :tab="wv.html"
+        @attach="setWebviewRef(wv.windowId, $event)" @navigation="syncActiveNavigation(wv.windowId)" />
+      <webview v-else
         :ref="(el: Element | ComponentPublicInstance | null) => setWebviewRef(wv.windowId, el as HTMLElement | null)"
         :partition="wv.partition" :preload="wv.preloadUrl" allowpopups
         @did-navigate="onNavigate($event, wv.windowId)" @did-navigate-in-page="onNavigateInPage($event, wv.windowId)"
@@ -41,6 +44,7 @@ import type {
 import { useLayoutStore } from '@/stores/layout'
 import { useTabStore } from '@/stores/tab'
 import { getAutoShowSidebar } from '@/utils/workspacePreview'
+import WorkspaceHtmlPreview from './chat/workspace/WorkspaceHtmlPreview.vue'
 import { isValidViewportSize } from '@/utils/browserViewport'
 import { useBrowserViewportProjection } from '@/composables/useBrowserViewportProjection'
 import { t } from '@/locales'
@@ -154,8 +158,9 @@ function syncNavState(el: HTMLElement): void {
   const wv = el as ElectronWebviewElement
   try {
     store.setNavState({
-      canGoBack: !!wv.canGoBack,
-      canGoForward: !!wv.canGoForward,
+      canGoBack: wv.canGoBack(),
+      canGoForward: wv.canGoForward(),
+      isLoading: wv.isLoading(),
     })
   } catch {
     // webview 属性可能尚未就绪
@@ -288,16 +293,18 @@ function onNavigate(event: ElectronWebviewNavigateEvent, windowId: string): void
   if (event?.url) {
     store.updateWebview(windowId, { url: event.url })
   }
-  // 导航完成后同步导航按钮状态
+  syncActiveNavigation(windowId)
+}
+
+function syncActiveNavigation(windowId: string) {
   const el = webviewEls.get(windowId)
-  if (el && windowId === store.activeWindowId) {
-    syncNavState(el)
-  }
+  if (el && windowId === store.activeWindowId) syncNavState(el)
 }
 
 function onNavigateInPage(event: ElectronWebviewNavigateEvent, windowId: string): void {
   if (event?.isMainFrame && event?.url) {
     store.updateWebview(windowId, { url: event.url })
+    syncActiveNavigation(windowId)
   }
 }
 
@@ -343,7 +350,7 @@ function onStopLoading(_event: unknown, windowId: string): void {
 watch(
   () => store.activeWindowId,
   (windowId, previousWindowId) => {
-    if (previousWindowId && previousWindowId !== windowId) {
+    if (previousWindowId && previousWindowId !== windowId && !previousWindowId.startsWith('html_')) {
       void window.electronAPI?.releaseBrowserInput?.(previousWindowId, {
         focusHost: false,
       })
@@ -356,7 +363,7 @@ watch(
   () => store.previewRect,
   (rect) => {
     const windowId = store.activeWindowId
-    if (!rect && windowId) {
+    if (!rect && windowId && !store.activeWebview?.html) {
       void window.electronAPI?.releaseBrowserInput?.(windowId, {
         focusHost: false,
       })

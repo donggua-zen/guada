@@ -25,6 +25,16 @@ describe('工作区 HTML 预览地址', () => {
     )
   })
 
+  it.each(['desktop', 'web'] as const)('浏览器模式 %s 只用工作区路径申请目录票据', async mode => {
+    const request = vi.fn().mockResolvedValue({ ticket: 'v1.test.example' })
+    const ctx = { baseURL: '/api/v1', _request: request } as unknown as ApiContext
+    const url = await workspaceApi.getWorkspaceHtmlPreviewUrl.call(ctx, 's1', 'demo\\a #1.html', mode)
+    expect(request).toHaveBeenCalledWith('/sessions/s1/workspace/preview-ticket', {
+      method: 'POST', data: { mode, path: 'demo/a #1.html' },
+    })
+    expect(url).toBe('/api/v1/sessions/s1/workspace/html-preview/v1.test.example/demo/a%20%231.html')
+  })
+
   it('Windows 路径不把目录分隔符编码到文件名里', async () => {
     const ctx = { baseURL: '/api/v1', _request: vi.fn().mockResolvedValue({ ticket: 't' }) } as unknown as ApiContext
     expect(await workspaceApi.getWorkspaceHtmlPreviewUrl.call(ctx, 's1', 'site\\demo\\index.html'))

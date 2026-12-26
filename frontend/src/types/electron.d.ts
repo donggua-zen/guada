@@ -134,6 +134,9 @@ export interface ElectronAPI {
     backendPort: number | null
   }>
   getBackendPort: () => Promise<number | null>
+  /** 只允许主窗口将工作区票据 URL 加载到自己的独立 HTML 预览 guest。 */
+  loadWorkspaceHtmlPreview: (guestId: number, source: string, relativeUrl?: string) => Promise<boolean>
+  onWorkspaceHtmlLink: (callback: (guestId: number, url: string) => void) => () => void
   /** 同步查询后端就绪状态（阻塞，用于 Vue 挂载前确定初始值）；port 为后端实际监听端口（未就绪时为 null） */
   getBackendStatusSync: () => { ready: boolean; port: number | null }
   showNotification: (payload: {

@@ -4,11 +4,10 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 /**
  * HTML 预览票据
  *
- * 预览 iframe 不能带请求头，也不该拿到会话 Cookie（它的内容不可信）。这里签发一张
- * 绑定会话、有时效的票据，放在预览 URL 的路径里：
+ * 预览内容不可信，不应依赖会话 Cookie 或可伪造的请求头。票据放在预览 URL 路径里：
  * - 由受保护的 POST 端点签发（只有已登录的浏览器拿得到）；
  * - 每次预览重新签发，30 分钟过期；服务重启即失效（密钥为进程级随机值）；
- * - 与登录令牌无关：泄露一张票据只能读到该会话工作区里的预览文件，且很快过期。
+ * - 必须匹配会话。HTML 入口另签入预览模式和目录；无 scope 的旧用法供 Markdown 引用资源。
  *
  * 形状：`v1.<base64url(payload)>.<base64url(HMAC-SHA256)>`，签名覆盖 payload。
  */
@@ -24,12 +23,21 @@ export interface PreviewTicket {
   expiresAt: number;
 }
 
+export interface PreviewScope {
+  mode: "web" | "desktop";
+  /** 服务端从已验证的入口推导的相对目录；工作区根为 . */
+  root: string;
+  /** 绑定真实工作区，避免会话换目录后复用；票据不包含本机绝对路径。 */
+  workspaceId: string;
+}
+
 interface TicketPayload {
   v: 1;
   /** 会话 id：票据只对该会话有效 */
   sid: string;
   /** 过期时间（epoch ms） */
   exp: number;
+  scope?: PreviewScope;
 }
 
 @Injectable()
@@ -37,42 +45,48 @@ export class PreviewTicketService {
   /** 进程级随机密钥：重启后旧票据全部失效（预览本身就是短生命周期资源） */
   private readonly key = randomBytes(32);
 
-  mint(sessionId: string): PreviewTicket {
+  mint(sessionId: string, scope?: PreviewScope): PreviewTicket {
     const payload: TicketPayload = {
       v: 1,
       sid: sessionId,
       exp: Date.now() + TICKET_TTL_MS,
+      scope,
     };
     const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
     const signature = this.sign(body);
     return { ticket: `${TICKET_VERSION}.${body}.${signature}`, expiresAt: payload.exp };
   }
 
-  /** 校验票据：签名、格式、会话绑定、有效期 */
   verify(ticket: string, sessionId: string): boolean {
-    if (typeof ticket !== "string" || !TICKET_PATTERN.test(ticket)) return false;
-    const parts = ticket.split(".");
-    if (parts.length !== 3) return false;
-    const [, body, signature] = parts;
+    return this.verifyAndRead(ticket, sessionId) !== null;
+  }
+
+  /** 校验成功才返回声明。无效票据不能当作没有 scope 的旧票据使用。 */
+  verifyAndRead(ticket: string, sessionId: string): TicketPayload | null {
+    if (typeof ticket !== "string" || !TICKET_PATTERN.test(ticket)) return null;
+    const [, body, signature] = ticket.split(".");
     const expected = this.sign(body);
     if (
       signature.length !== expected.length ||
       !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
     ) {
-      return false;
+      return null;
     }
     let payload: TicketPayload;
     try {
       payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
     } catch {
-      return false;
+      return null;
     }
-    return (
-      payload?.v === 1 &&
-      payload.sid === sessionId &&
-      Number.isFinite(payload.exp) &&
-      payload.exp > Date.now()
-    );
+    if (payload?.v !== 1 || payload.sid !== sessionId ||
+        !Number.isFinite(payload.exp) || payload.exp <= Date.now()) return null;
+    const { scope } = payload;
+    if (scope !== undefined && (
+      (scope?.mode !== "web" && scope?.mode !== "desktop") ||
+      typeof scope.root !== "string" || !scope.root ||
+      typeof scope.workspaceId !== "string" || !scope.workspaceId
+    )) return null;
+    return payload;
   }
 
   private sign(body: string): string {

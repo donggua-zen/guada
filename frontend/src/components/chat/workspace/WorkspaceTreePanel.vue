@@ -59,7 +59,8 @@ import { ref, computed, watch, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { apiService } from '@/services/ApiService';
 import { usePopup } from '@/composables/usePopup';
-import { ArrowClockwise16Regular, Copy16Regular, Edit16Regular, Delete16Regular, Add16Regular } from '@vicons/fluent';
+import { openHtmlInBrowser } from '@/utils/htmlBrowser';
+import { ArrowClockwise16Regular, Copy16Regular, Edit16Regular, Delete16Regular, Add16Regular, Globe16Regular } from '@vicons/fluent';
 import { VsCode, WindowsExplorer, Finder } from '@/components/icons';
 import { getFileIcon } from '@/composables/useFileIcon';
 import ContextMenu, { type ContextMenuItem } from '@/components/ui/ContextMenu.vue';
@@ -256,6 +257,17 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
             onClick: handleInsertToInput,
         },
     ];
+    const node = contextMenu.value.node;
+    if (node && !node.isDirectory && /\.html?$/i.test(node.name)) {
+        // 树节点已经是文件系统路径，不按 URL 解码（文件名可能包含 #、%）。
+        const { path } = node;
+        const sessionId = props.sessionId;
+        items.unshift({
+            label: t('chat.workspace.openHtmlInBrowser'),
+            icon: Globe16Regular,
+            onClick: () => { void openHtmlInBrowser(path, sessionId) },
+        });
+    }
     if (isElectron) {
         items.push({
             label: t(isMac ? 'chat.workspace.openInFinder' : 'chat.workspace.openInExplorerShort'),
@@ -303,6 +315,8 @@ function closeContextMenu() {
     contextMenu.value.visible = false;
     contextMenu.value.node = null;
 }
+
+watch(() => props.sessionId, closeContextMenu);
 
 /**
  * 安全写入剪贴板（实现见 utils/clipboard，失败时提示）

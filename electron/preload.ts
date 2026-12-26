@@ -13,6 +13,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // IPC 通信方法
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),
   getBackendPort: () => ipcRenderer.invoke('get-backend-port'),
+  loadWorkspaceHtmlPreview: (guestId: number, source: string, relativeUrl?: string) =>
+    ipcRenderer.invoke('workspace-preview:load', guestId, source, relativeUrl),
+  onWorkspaceHtmlLink: (callback: (guestId: number, url: string) => void) => {
+    const listener = (_event: unknown, guestId: number, url: string) => callback(guestId, url)
+    ipcRenderer.on('workspace-preview:link', listener)
+    return () => ipcRenderer.removeListener('workspace-preview:link', listener)
+  },
   getBackendStatusSync: () => ipcRenderer.sendSync('get-backend-status-sync'),
   showNotification: (payload: {
     title: string

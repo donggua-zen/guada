@@ -9,20 +9,25 @@
       :stream-ink-source="streamInkSource"
       :streaming="streaming"
       @click="handleClick"
+      @contextmenu="handleContextMenu"
       @preview-image="(urls: string[], index: number) => emit('previewImage', urls, index)"
+      v-bind="$attrs"
     />
     <!-- 旧链路：marked → HTML 字符串 → DiffDOM（保留作回退） -->
-    <div v-else class="markdown-content" @click="handleClick" @keydown="handleKeydown" @load.capture="handleImageEvent"
-        @error.capture="handleImageEvent">
+    <div v-else class="markdown-content" @click="handleClick" @contextmenu="handleContextMenu"
+        @keydown="handleKeydown" @load.capture="handleImageEvent" @error.capture="handleImageEvent" v-bind="$attrs">
         <div ref="markdownContainerRef"></div>
     </div>
+    <HtmlLinkMenu v-if="htmlMenu && htmlMenu.sessionId === sessionId" :target="htmlMenu" @close="htmlMenu = null" />
 </template>
 <script setup lang="ts">
-import { watch, ref, onMounted, computed, onBeforeUnmount } from 'vue';
+import { watch, ref, shallowRef, onMounted, computed, onBeforeUnmount } from 'vue';
 
 import { useI18n } from 'vue-i18n';
 import { useMarkdown, delegateMarkdownCodeClick, createMarkedInstance } from "../../composables/useMarkdown";
 import { workspacePathFromHref } from '@/utils/localPath';
+import { openHtmlInBrowser, resolveHtmlLink } from '@/utils/htmlBrowser';
+import HtmlLinkMenu, { type HtmlLinkTarget } from './HtmlLinkMenu.vue';
 import { useDiffDOM } from "../../composables/useDiffDOM";
 import { useThrottledValue } from "../../composables/useThrottledValue";
 import { createGroupedBlockRenderer, type GroupedRenderResult } from "../../utils/markdownImageBlocks";
@@ -39,6 +44,9 @@ import { toast } from '@/components/ui/toastService';
 // 图片卡片样式必须跟着组件走：卡片是 v-html 注入的节点，scoped 样式够不到，
 // 放在组件里可保证任何消费方（对话流 / 临时预览页 / 未来新入口）都不会漏引入。
 import '@/assets/markdown-images.css';
+
+// 菜单是按需挂载的兄弟节点；调用方的样式、引用选区标记和事件仍只落在正文根节点。
+defineOptions({ inheritAttrs: false });
 
 const props = withDefaults(defineProps<{
     content: string;
@@ -90,6 +98,25 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n()
+const htmlMenu = shallowRef<HtmlLinkTarget | null>(null);
+
+/** Electron 原地址在 data-url，Web 读原始 href；anchor.href 已按 /chat/ 页面基址补全。 */
+function linkHref(target: Element): string {
+    const link = target.closest<HTMLAnchorElement>('a[data-url], a[href]');
+    return link?.dataset.url ?? link?.getAttribute('href') ?? '';
+}
+
+function handleContextMenu(event: MouseEvent) {
+    const sessionId = props.sessionId;
+    const target = event.target as Element;
+    if (!sessionId || event.defaultPrevented || target.closest('.markdown-image-card, img')) return;
+    const link = resolveHtmlLink(linkHref(target));
+    if (!link) return;
+    // 不按 button 过滤：移动端长按也会派发 contextmenu。
+    event.preventDefault();
+    event.stopPropagation();
+    htmlMenu.value = { ...link, sessionId, x: event.clientX, y: event.clientY };
+}
 
 // 统一委托复制及普通 Markdown 的展开/折行。提供 codeStateKey 时，MarkdownCode
 // 自己管理展开/折行并阻止那两个按钮冒泡，避免把已恢复的状态切换两次。
@@ -102,17 +129,21 @@ const handleClick = (event: MouseEvent) => {
     const target = event.target as HTMLElement;
     const card = target.closest<HTMLElement>('.markdown-image-card');
     if (!card) {
-        // 仅会话正文有工作目录。Electron 将原地址放在 data-url，Web 要读原始 href，
-        // 不能用已按 /chat/ 页面基址补全的 anchor.href。
         const sessionId = props.sessionId;
         if (!sessionId || event.defaultPrevented) return;
-        const link = target.closest<HTMLAnchorElement>('a[data-url], a[href]');
-        if (!link) return;
-        const path = workspacePathFromHref(link.dataset.url ?? link.getAttribute('href') ?? '');
+        const href = linkHref(target);
+        if (!href) return;
+        const html = resolveHtmlLink(href);
+        const path = html?.path ?? workspacePathFromHref(href);
         if (!path) return;
         event.preventDefault();
         event.stopPropagation(); // 避免 document 级外链委托再次打开
-        void import('@/utils/workspacePreview').then(({ previewFile }) => previewFile(path, sessionId));
+        if (html) {
+            // Web 在用户点击的同步调用栈里预开标签页，不能等动态 import。
+            void openHtmlInBrowser(path, sessionId, html.suffix);
+        } else {
+            void import('@/utils/workspacePreview').then(({ previewFile }) => previewFile(path, sessionId));
+        }
         return;
     }
     // 图片嵌在 Markdown 链接里时也优先预览，不触发链接跳转

@@ -143,7 +143,7 @@ async function revealWorkspaceAndOpen(tabInput: {
  * 但它们的消息会话 id 与 sessionStore.activeSessionId（主会话）不同。
  * 仅放行仍挂在当前主会话侧边栏标签上的子会话；其它来源会话仍视为过期链接拒绝。
  */
-function isPreviewSourceAllowed(sourceSessionId: string, activeSessionId: string): boolean {
+export function isPreviewSourceAllowed(sourceSessionId: string, activeSessionId: string): boolean {
     if (!sourceSessionId || sourceSessionId === activeSessionId) return true
     return useTabStore().tabs.some(
         (tab) =>

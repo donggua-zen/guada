@@ -19,7 +19,7 @@ import {
 } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { Public } from "../auth/public.decorator";
-import { PreviewTicketService } from "./preview-ticket.service";
+import { PreviewTicketService, type PreviewScope } from "./preview-ticket.service";
 import { SessionService } from "./session.service";
 import { SideChatService } from "./side-chat.service";
 import { WorkspaceService } from "../../common/services/workspace.service";
@@ -37,6 +37,8 @@ import { resolveAttachmentResponseHeaders } from '../../common/utils/attachment-
 import { resolveServingMimeType, isKnownExtension } from '../../common/utils/media-type.util';
 import { sniffFileHead, decodeTextWithEncoding, type FileSniffResult } from '../../common/utils/file-sniff.util';
 import { buildDirectoryTreeBounded } from './workspace-tree.util';
+import { decodePreviewPath, isPreviewPath, resolvePreviewFile } from './desktop-preview-path';
+import { injectHtmlPreviewStorage } from './html-preview-storage';
 
 /** 预览类资源（位图/音视频/pdf）上限：浏览器按 Range 分块取，此处仅兜底防呆 */
 const MAX_PREVIEW_ASSET_SIZE = 2 * 1024 * 1024 * 1024;
@@ -764,14 +766,9 @@ export class SessionsController {
   }
 
   /**
-   * HTML 预览端点 — 专为 iframe 预览设计
-   *
-   * 鉴权用 URL 路径里的预览票据（PreviewTicketService），既不是会话 Cookie，
-   * 也不是登录令牌：
-   * - 票据由受保护的 POST .../workspace/preview-ticket 签发，绑定会话、30 分钟过期；
-   * - iframe 以 sandbox="allow-scripts"（不含 allow-same-origin）加载，预览内容
-   *   处于不透明源，拿不到会话 Cookie，也无法借用同源身份调用 API；
-   * - URL 中票据后是完整文件路径；浏览器按文档所在目录解析相对资源，自然保留票据。
+   * 预览地址只认路径中的短期票据，不使用会话 Cookie 或登录令牌。
+   * 票据后保留完整工作区相对路径，让页面、相对导航和子资源天然共用一份授权。
+   * 新标签和 iframe 一样由响应 CSP 强制不透明源；仅 Web HTML 票据额外允许弹窗。
    */
   @Get("sessions/:id/workspace/html-preview/:ticket/*filePath")
   @Public()
@@ -781,45 +778,26 @@ export class SessionsController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    // Express 5 通配符 *filePath 在多段路径下仅捕获最后一段，
-    // 从原始 URL 提取完整路径以确保 pvz/index.html 等多段路径正确解析
+    const grant = this.previewTicket.verifyAndRead(ticket, id);
+    if (!grant) {
+      throw new HttpException("Invalid or expired preview ticket", HttpStatus.UNAUTHORIZED);
+    }
+
+    // 从原始 URL 提取完整路径，校验前不能让路径归一化丢失段信息。
     const marker = `/workspace/html-preview/${ticket}/`;
     const urlPath = (req.originalUrl || req.url || '').split('?')[0];
     const markerIdx = urlPath.indexOf(marker);
     const filePath = markerIdx !== -1
-      ? decodeURIComponent(urlPath.substring(markerIdx + marker.length))
+      ? decodePreviewPath(urlPath.substring(markerIdx + marker.length))
       : '';
-
-    if (!filePath) {
-      throw new HttpException("File path is required", HttpStatus.BAD_REQUEST);
-    }
-
-    if (!this.previewTicket.verify(ticket, id)) {
-      throw new HttpException("Invalid or expired preview ticket", HttpStatus.UNAUTHORIZED);
-    }
+    if (!filePath) throw new BadRequestException('File path is required');
 
     const session = await this.sessionService.getSessionById(id);
-    if (!session) {
-      throw new HttpException("Session not found", HttpStatus.NOT_FOUND);
-    }
-
-    // 确定工作目录路径
+    if (!session) throw new NotFoundException('Session not found');
     const workspaceDir = await this.workspaceService.resolveSessionWorkspaceDir(session);
-
-    // 解析文件路径并安全检查
-    const resolvedPath = this.workspaceService.resolveFilePath(filePath, workspaceDir);
-    if (!resolvedPath.startsWith(workspaceDir + path.sep) && resolvedPath !== workspaceDir) {
-      throw new HttpException("Access denied: File is outside workspace directory", HttpStatus.FORBIDDEN);
-    }
-
-    if (!fs.existsSync(resolvedPath)) {
-      throw new HttpException("File not found", HttpStatus.NOT_FOUND);
-    }
-
-    const stat = fs.statSync(resolvedPath);
-    if (stat.isDirectory()) {
-      throw new HttpException("Cannot read directory as file", HttpStatus.BAD_REQUEST);
-    }
+    const { resolvedPath, stat } = await resolvePreviewFile(
+      workspaceDir, filePath, grant.scope, req.headers['x-guada-preview-root'],
+    );
 
     // 检查文件大小（媒体/位图/pdf 按预览上限放行，其余维持 10MB）
     const ext = path.extname(filePath).toLowerCase();
@@ -832,12 +810,22 @@ export class SessionsController {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     if (mimeType === 'text/html') {
-      // 原样流式返回，不能用工作区根目录的 <base> 覆盖子目录或作者自己的基址。
-      res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+      const web = grant.scope?.mode === 'web';
+      res.setHeader('Content-Security-Policy', web ? 'sandbox allow-scripts allow-popups' : 'sandbox allow-scripts');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
+      // 每份 Web 文档独立安装内存 Storage，不修改源文件、作者的 base 或 CSP。
+      if (web) {
+        const html = await fsPromises.readFile(resolvedPath, 'utf8');
+        res.send(injectHtmlPreviewStorage(html));
+        return;
+      }
     } else {
       res.setHeader('Content-Type', mimeType);
+      // SVG / XML 也可能被作为独立的可执行文档打开，不能取得应用同源权限。
+      if (mimeType === 'image/svg+xml' || mimeType === 'application/xml') {
+        res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+      }
       // 模块、字体、crossorigin 资源等由不透明源加载。只在票据和路径校验通过后
       // 为预览资源允许匿名读取，不修改全局 CORS，也不允许携带凭据。
       if (PREVIEW_CORS_EXTENSIONS.has(ext) || /^(image|audio|video)\//.test(mimeType)) {
@@ -863,17 +851,30 @@ export class SessionsController {
     });
   }
 
-  /**
-   * 签发 HTML 预览票据（受全局守卫保护：只有已登录的会话能拿到）。
-   * 票据绑定会话 id，只对该会话的工作区预览有效。
-   */
+  /** 由全局守卫保护。HTML 只接受实际入口，不能直接指定授权目录或有效期。 */
   @Post("sessions/:id/workspace/preview-ticket")
-  async createPreviewTicket(@Param("id") id: string) {
+  async createPreviewTicket(
+    @Param("id") id: string,
+    @Body() body?: { mode: PreviewScope['mode']; path: string },
+    @Headers('content-length') contentLength?: string,
+  ) {
     const session = await this.sessionService.getSessionById(id);
-    if (!session) {
-      throw new HttpException("Session not found", HttpStatus.NOT_FOUND);
+    if (!session) throw new NotFoundException('Session not found');
+
+    // Markdown 的空 POST 在 express.json 下可能被读成 {}；显式提交的 {} 或残缺参数不回退旧票据。
+    if ((body === undefined && contentLength === undefined) ||
+        (contentLength === '0' && Object.keys(body ?? {}).length === 0)) {
+      return this.previewTicket.mint(id);
     }
-    return this.previewTicket.mint(id);
+    if (!body || (body.mode !== 'web' && body.mode !== 'desktop') || Object.keys(body).length !== 2 ||
+        !isPreviewPath(body.path) || !/\.html?$/i.test(body.path)) {
+      throw new BadRequestException('Expected a preview mode and a relative HTML file path');
+    }
+    const { mode, path: entry } = body;
+    const workspaceDir = await this.workspaceService.resolveSessionWorkspaceDir(session);
+    const { stat, workspaceId } = await resolvePreviewFile(workspaceDir, entry);
+    this.assertServableSize('text/html', stat.size);
+    return this.previewTicket.mint(id, { mode, root: path.posix.dirname(entry), workspaceId });
   }
 
   @Delete("sessions/:id/workspace/file")
