@@ -982,6 +982,18 @@ if (!gotTheLock) {
 // 判断是否为开发模式（根据是否打包，而不是 NODE_ENV）
 const isDev = !app.isPackaged;
 
+// dev:prod-debug 也未打包，但使用正式数据。仅独立开发实例换系统图标，不占用未读 overlay。
+const useDevIcons = isDev && GUADA_DEV_DATA;
+const systemIconDir = useDevIcons
+  ? path.resolve(__dirname, "..", "dev-icons")
+  : path.join(isDev ? path.resolve(__dirname, "../..") : process.resourcesPath, "build-resources");
+const windowIconPath = path.join(systemIconDir, process.platform === "linux" ? "icon.png" : "icon.ico");
+const trayLabel = useDevIcons ? "GuaDa DEV" : "GuaDa";
+if (useDevIcons && process.platform === "win32") {
+  // 两个源码实例都是 electron.exe，分开任务栏分组，避免共用首个窗口的图标。
+  app.setAppUserModelId("com.guada.app.dev");
+}
+
 // 旧数据目录（Electron 默认 userData）
 const DEFAULT_USER_DATA = app.getPath("userData");
 // 新数据目录（用户主目录下的 .guada；dev 模式隔离到 .guada-dev，与正式数据解耦）
@@ -1601,13 +1613,8 @@ async function startBackend(): Promise<void> {
 
 // 创建系统托盘图标
 function createTray() {
-  // 开发环境：electron/dist/main.js 在 electron/dist/ 下，向上两级到项目根目录
-  // 生产环境：build-resources 在 resources/ 下
   const isMac = process.platform === "darwin";
-  const iconName = process.platform === "win32" ? "icon.ico" : isMac ? "menubar-iconTemplate.png" : "icon.png";
-  const iconPath = isDev
-    ? path.join(__dirname, "..", "..", "build-resources", iconName)
-    : path.join(process.resourcesPath, "build-resources", iconName);
+  const iconPath = isMac ? path.join(systemIconDir, "menubar-iconTemplate.png") : windowIconPath;
 
   // macOS 菜单栏使用 Template 图标（自动适配深色/浅色菜单栏）
   const trayIcon = nativeImage.createFromPath(iconPath);
@@ -1616,7 +1623,7 @@ function createTray() {
   }
 
   tray = new Tray(trayIcon);
-  tray.setToolTip("GuaDa");
+  tray.setToolTip(trayLabel);
 
   updateTrayMenu();
 
@@ -2196,10 +2203,7 @@ function createWindow() {
       symbolColor: "#ffffff",
       height: TITLEBAR_HEIGHT,
     },
-    // 窗口图标按平台取：Linux 只认 PNG（传 .ico 会静默无图标），macOS 由 .icns 接管
-    icon: isDev
-      ? path.join(__dirname, "..", "build-resources", process.platform === "linux" ? "icon.png" : "icon.ico")
-      : path.join(process.resourcesPath, "build-resources", process.platform === "linux" ? "icon.png" : "icon.ico"),
+    icon: windowIconPath,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -2495,7 +2499,7 @@ function setupIpcHandlers() {
         if (stats.running > 0) parts.push(`${stats.running} 个任务运行中`);
         if (stats.unread > 0) parts.push(`${stats.unread} 条未读`);
         tray.setToolTip(
-          `GuaDa${parts.length > 0 ? ` - ${parts.join("，")}` : ""}`,
+          `${trayLabel}${parts.length > 0 ? ` - ${parts.join("，")}` : ""}`,
         );
       }
       // 更新托盘菜单
@@ -3873,6 +3877,11 @@ app.whenReady().then(async () => {
       preloadPath: path.join(__dirname, "pet-preload.js"),
       positionFile: path.join(app.getPath("userData"), "pet-window.json"),
     });
+
+    // macOS 的 BrowserWindow.icon 不控制 Dock；正式版沿用应用包自带的图标。
+    if (useDevIcons && process.platform === "darwin") {
+      app.dock?.setIcon(path.join(systemIconDir, "icon.png"));
+    }
 
     // 立即创建窗口，不用等后端启动
     createWindow();
