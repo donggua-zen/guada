@@ -56,9 +56,10 @@ async function fetchAndCachePlans(
  * 打开计划面板（右侧工作区标签）：先把工作区侧栏打开，再刷新缓存，最后打开/激活面板标签。
  *
  * 必须显式打开侧栏：侧栏是 `v-if="workspaceVisible && mainSession"`，而 workspaceVisible
- * 按会话存、默认 false——关着的时候"打开标签"只改了 tab store，界面上什么都没发生，
- * 用户看到的就是点了没反应。仓内其它从聊天区开侧栏的入口都是这个序列
- * （workspacePreview.previewFile / ChatPage 子代理 / TurnItem diff / OverviewPanel git）。
+ * 按会话存、默认 false（内存态，刷新即失，与标签快照同生命周期）——关着的时候"打开标签"
+ * 只改了 tab store，界面上什么都没发生，用户看到的就是点了没反应。仓内其它从聊天区开侧栏的
+ * 入口都是这个序列（workspacePreview.previewFile / ChatPage 子代理 / TurnItem diff /
+ * OverviewPanel git）。
  * 侧栏是懒挂载，从关到开要多等一帧，否则 openPlanTab 落进还没渲染的侧栏。
  *
  * 面板常驻可开（有无计划都可进入，空态提示"暂无计划"）。

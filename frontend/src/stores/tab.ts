@@ -44,7 +44,7 @@ export const useTabStore = defineStore('tab', () => {
 
     /**
      * diff 标签的运行时数据源：tab.key → FileChangeEntry。
-     * 刻意不进 UnifiedTab（标签会被 previewTabCache 序列化到 localStorage，
+     * 刻意不进 UnifiedTab（标签会被 previewTabCache 存进内存态快照，
      * 而 entry 携带 oldText/newText 可能很大）；标签只存骨架，内容留在这里。
      */
     const diffEntries = new Map<string, FileChangeEntry>()

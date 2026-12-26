@@ -605,7 +605,7 @@ function handleSubAgentEnded(event: SessionEvent) {
  * （ChatPage.vue 模板 v-if="layoutStore.workspaceVisible && mainSession"），
  * 而它挂载时会执行一次 immediate 会话 watch —— 该 watch 在 oldSessionId 为
  * undefined 时判定为「会话切换」，调用 tabStore.clearAll() 清空标签，随后
- * restorePreviewCache() 再从 localStorage 恢复旧快照。
+ * restorePreviewCache() 再从内存态快照恢复旧标签。
  * 若在本 tick 内直接 openSubAgentTab，标签会被 clearAll 吃掉，表现为
  * 「只打开了侧边栏，子代理标签没自动打开」。
  * nextTick 让 openSubAgentTab 排在挂载之后执行，与概览面板打开

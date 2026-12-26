@@ -58,15 +58,23 @@ export const useLayoutStore = defineStore('layout', () => {
   // 侧边栏宽度（持久化；SidebarLayout 拖拽把手调整，emit 前已按其钳制范围取整）
   const sidebarWidth = useStorage('sidebarWidth', 285)
 
-  // 工作目录可见性（会话级，持久化，按 sessionId 记录各会话自己的开关）
-  const workspaceVisibleBySession = useStorage<Record<string, boolean>>('workspaceVisibleBySession', {})
+  // 工作目录可见性（会话级，内存态，按 sessionId 记录各会话自己的开关）
+  //
+  // 刻意不持久化：工作区标签快照本身是内存态（usePreviewTabCache，刷新即失），
+  // 只记住「打开」会得到一个开着却没有任何标签的空面板（落在起始页）。
+  // 两者共用同一生命周期——同一页面生命周期内切走再切回仍记得，刷新后一律回到关闭。
+  const workspaceVisibleBySession = ref<Record<string, boolean>>({})
 
   // 当前归属会话（运行时，跟随 sessionStore.activeSessionId，不持久化）
   const workspaceVisibleSessionId = ref<string | null>(null)
 
-  // 清理旧版全局开关键（默认开启 → 已改为会话级存储，默认关闭）
+  // 清理旧版开关键：
+  // - workspaceVisible：全局单键（已改为会话级存储）
+  // - workspaceVisibleBySession：会话级持久化键（已改为内存态，见上）。useStorage 初始化时
+  //   写过默认值，老用户键里可能还留着 {sid:true}，不清掉就是永久脏数据
   try {
     localStorage.removeItem('workspaceVisible')
+    localStorage.removeItem('workspaceVisibleBySession')
   } catch {
     /* localStorage 不可用时忽略 */
   }

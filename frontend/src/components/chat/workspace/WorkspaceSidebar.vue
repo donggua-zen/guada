@@ -540,7 +540,7 @@ async function createBrowserTab(): Promise<void> {
 // 浏览器 store → tabStore 同步由常驻的 BrowserWebviewLayer（MainLayout 层）负责，
 // 工作区隐藏时同样保持同步；本组件的会话 watch 只在切换窗口内独占标签迁移。
 
-// ── 预览标签缓存：保存当前会话状态到 localStorage ──
+// ── 预览标签缓存：保存当前会话状态到内存态快照（刷新即失，不落盘） ──
 
 // diff 标签仅存运行时 Map、不持久化；序列化缓存时剔除，避免还原出无内容的死标签
 function buildTabCacheSnapshot(): { activeTabKey: string | null; tabs: UnifiedTab[] } {
@@ -605,7 +605,7 @@ function supplementSessionBrowserTabs(sessionId: string): void {
     }
 }
 
-// ── 预览标签缓存：从 localStorage 恢复会话状态 ──
+// ── 预览标签缓存：从内存态快照恢复会话状态 ──
 /**
  * 从缓存恢复会话标签状态。
  *
