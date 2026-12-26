@@ -67,7 +67,9 @@
     <!-- Assistant 部分（有可渲染内容时） -->
     <!-- ============================================ -->
     <template v-if="hasAssistantDisplay">
-      <div class="assistant-section">
+      <!-- 通知回合（user 区是扁平胶囊，没有气泡内距）单独放宽一档上间距：
+           默认的 8px 是给有包裹感的用户气泡配的，胶囊贴 8px 会显得和头像挤在一起。 -->
+      <div class="assistant-section" :class="{ 'assistant-section--after-notice': isNotificationTurn }">
         <!-- 表头：只有存在非事件内容时才出现。纯事件回合（如维护性压缩、通知头回合）
              不该凭空多出一个空的助手头像行。 -->
         <div v-if="hasAssistantContent" class="text-xs text-gray-400 mb-3">
@@ -968,6 +970,11 @@ html.gd-resizing-moved .turn-wrapper:not(.turn-wrapper--no-cv) {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+}
+
+/* 通知回合：上面是胶囊（chip 无气泡内距），8px 会让胶囊与头像行贴在一起 */
+.assistant-section--after-notice {
+  margin-top: 16px;
 }
 
 .assistant-section .message-item__card {
