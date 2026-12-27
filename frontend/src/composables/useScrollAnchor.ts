@@ -245,7 +245,7 @@ export function nestedScrollerConsumesWheelInDirection(input: {
  * 容器，必须让聊天区登记意图——否则聊天区实际上滚了却仍是 following=true，下一次
  * 流式 resize 会把视图拽回底部（上滚很吃力的根因之一）。
  */
-function nestedScrollerConsumesWheel(
+export function nestedScrollerConsumesWheel(
   target: EventTarget | null,
   container: HTMLElement,
   deltaY: number,

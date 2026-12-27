@@ -217,6 +217,107 @@ describe('ChatTurnList 实际虚拟窗口', () => {
     expect(wrapper.findAll('article').every(row => row.element.style.position === 'absolute')).toBe(true)
   })
 
+  it('上滚新挂载的超长回合在首帧就避开阅读行，不等待 RO 或写回滚动位置', async () => {
+    await open()
+    // 第 300 行原本在视口上方；再上滚少许使第 298 行第一次进入预渲染窗口。
+    const start = 20 + 300 * 525
+    await userScroll(start + 560)
+    expect(find(298).exists()).toBe(false)
+    const writes = vi.spyOn(port, 'applyScrollTop')
+    const firstMeasure = vi.fn(() => new DOMRect(0, 0, 700, 11839))
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.turnId === 't298' ? firstMeasure() : new DOMRect(0, 0, 700, 500)
+    })
+    try {
+      await userScroll(start + 70)
+      // 此时没有派发 ResizeObserver，也没有等下一次 rAF。估值 500px 绝不能用于这次绘制。
+      expect(firstMeasure).toHaveBeenCalledOnce()
+      expect(screenY(298) + 11839 + 25).toBe(screenY(299))
+      expect(screenY(300)).toBe(-70)
+      expect(writes).not.toHaveBeenCalled()
+      await userScroll(start + 20)
+      expect(screenY(300)).toBe(-20)
+      await measure(298, 11839)
+      expect(screenY(300)).toBe(-20)
+      expect(firstMeasure).toHaveBeenCalledOnce()
+      expect(writes).not.toHaveBeenCalled()
+      root.dispatchEvent(new Event('scrollend'))
+      await vi.waitFor(() => expect(writes).toHaveBeenCalledTimes(1))
+      expect(root.scrollTop).toBe(start + 20 + 11839 - 500)
+      expect(screenY(300)).toBe(-20)
+    } finally {
+      rect.mockRestore()
+      writes.mockRestore()
+    }
+  })
+
+  it('多屏高度差在接近顶部的下一次上滚输入交接，保持原生滚速且不重复写入', async () => {
+    await open()
+    const writes = vi.spyOn(port, 'applyScrollTop')
+    const wheel = async (deltaY: number, ctrlKey = false) => {
+      const event = new WheelEvent('wheel', { deltaY, ctrlKey, cancelable: true })
+      root.dispatchEvent(event)
+      await nextTick()
+      expect(event.defaultPrevented).toBe(false)
+    }
+    try {
+      await userScroll(4 * 525 + 120)
+      await measure(2, 11839)
+      await wheel(-120)
+      await userScroll(970)
+      const top = screenY(2)
+      await wheel(120)
+      await wheel(-120, true)
+      // 嵌套滚动框还可以往上滚时，输入属于它，不应结算外层位移。
+      const nested = document.createElement('div')
+      nested.style.overflowY = 'auto'
+      Object.defineProperties(nested, { scrollHeight: { value: 800 }, clientHeight: { value: 200 } })
+      nested.scrollTop = 150
+      find(2).element.appendChild(nested)
+      nested.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
+      // 即使走完预定的两帧，反向输入、缩放和内层滚动都不该触发外层写回。
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      expect(writes).not.toHaveBeenCalled()
+      await wheel(-120)
+      expect(writes).not.toHaveBeenCalled()
+      await userScroll(920)
+      await vi.waitFor(() => expect(writes).toHaveBeenCalledOnce())
+      expect(screenY(2)).toBe(top + 50)
+      expect(root.scrollTop).toBe(920 + 11839 - 500)
+      await userScroll(root.scrollTop - 120)
+      expect(screenY(2)).toBe(top + 170)
+      root.dispatchEvent(new Event('scrollend'))
+      await nextTick()
+      expect(writes).toHaveBeenCalledOnce()
+    } finally {
+      writes.mockRestore()
+    }
+  })
+
+  it('长回复补偿后接近原滚动上限：归还真实滚动范围时不回跳，scrollend 不重复补偿', async () => {
+    await open()
+    const start = 4 * 525 + 20 + 70
+    await userScroll(start)
+    const writes = vi.spyOn(port, 'applyScrollTop')
+    try {
+      await measure(2, 11839)
+      expect(writes).not.toHaveBeenCalled()
+      await userScroll(530)
+      const top = screenY(2)
+      expect(writes).not.toHaveBeenCalled()
+      await userScroll(480)
+      expect(screenY(2)).toBe(top + 50)
+      expect(root.scrollTop).toBe(480 + 11839 - 500)
+      expect(writes).toHaveBeenCalledOnce()
+      root.dispatchEvent(new Event('scrollend'))
+      await nextTick()
+      expect(screenY(2)).toBe(top + 50)
+      expect(writes).toHaveBeenCalledOnce()
+    } finally {
+      writes.mockRestore()
+    }
+  })
+
   it('上方行异步变高只补上方的高度，阅读行自身向下增长不移动视口', async () => {
     await open()
     const start = 300 * 525 + 20 + 120

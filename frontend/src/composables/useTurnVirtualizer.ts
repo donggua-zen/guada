@@ -4,6 +4,7 @@ import type { Turn } from '@/types/message'
 import { isHiddenBlock } from '@/utils/messageUtils'
 import { isInTurnJobNoticeBundle } from '@/utils/jobNotice'
 import { isResizeActivityActive } from '@/composables/useResizeActivity'
+import { nestedScrollerConsumesWheel } from '@/composables/useScrollAnchor'
 import { useSpeechSynthesis } from '@/composables/useSpeechSynthesis'
 
 /** 只从宿主读滚动元素，所有写操作经过 ScrollContainer 记账。 */
@@ -56,6 +57,11 @@ export function useTurnVirtualizer(props: TurnListOptions, host: Ref<HTMLElement
   function markUserScroll() {
     stopNavigation?.()
     userMoving = true
+  }
+
+  // 必须在触达物理或逻辑顶点前归还滚动空间。等 scrollTop 已钳到 0 再回写会吞掉滚轮余量。
+  function atHeldBoundary(top: number, height: number) {
+    return held.value !== 0 && Math.min(top, top + held.value) <= height
   }
 
   function releaseOffset(top: number) {
@@ -121,8 +127,7 @@ export function useTurnVirtualizer(props: TurnListOptions, host: Ref<HTMLElement
         reportOffset = notify
         const cleanup = observeElementOffset(instance, (offset, scrolling) => {
           const logical = offset + held.value
-          // 接近头部提前还原真实可滚范围，避免负偏移留下顶部空白或错过到顶分页。
-          if (!scrolling || (held.value && Math.min(offset, logical) <= (instance.scrollRect?.height ?? 0))) {
+          if (!scrolling || atHeldBoundary(offset, instance.scrollRect?.height ?? 0)) {
             releaseOffset(offset)
           }
           notify(Math.max(0, logical), scrolling)
@@ -255,7 +260,7 @@ export function useTurnVirtualizer(props: TurnListOptions, host: Ref<HTMLElement
     const el = scrollElement()
     if (!el || !el.clientHeight || Math.abs(el.scrollTop - anchor.scrollTop) > 1) return
     held.value += delta
-    if (Math.min(el.scrollTop, el.scrollTop + held.value) <= el.clientHeight) {
+    if (atHeldBoundary(el.scrollTop, el.clientHeight)) {
       releaseOffset(el.scrollTop)
       return
     }
@@ -312,6 +317,12 @@ export function useTurnVirtualizer(props: TurnListOptions, host: Ref<HTMLElement
       if (!(node instanceof HTMLElement) || !node.dataset.turnId) continue
       const index = Number(node.dataset.index)
       if (!force && attached.get(node) === index) continue
+      // 滚动中 TanStack 只登记 RO，首个异步回调还会被延到下一帧。此时刚从上方
+      // 挂进来的长回复若仍从估算的 top 排版，会穿过后续回合盖住视口。仅对新挂载
+      // 的节点用同一测量函数预填一次真实尺寸；后续高度变化仍由库的 RO 接管。
+      if (instance.isScrolling && !attached.has(node) && node.isConnected) {
+        instance.resizeItem(index, instance.options.measureElement(node, undefined, instance))
+      }
       attached.set(node, index)
       instance.measureElement(node)
     }
@@ -366,11 +377,29 @@ export function useTurnVirtualizer(props: TurnListOptions, host: Ref<HTMLElement
     // 已挂载行由库逐行观测。屏外行的上一次尺寸仅作估计，回到窗口后重测。
     const observer = new ResizeObserver(updateMargin)
     observer.observe(root)
+    // 连续滚轮输入接近顶部时，在输入交付后的下一帧归还多屏的差值。
+    // 与 wheel 同帧回写时 Chromium 偶尔会继续追赶校准前的旧目标。
+    let wheelFrame: number | undefined
+    const onWheel = (event: WheelEvent) => {
+      if (!userMoving || held.value <= 0 || event.deltaY >= 0 || event.ctrlKey || event.defaultPrevented) return
+      const height = el.clientHeight
+      if (!height || held.value <= height || el.scrollTop > 2 * height || nestedScrollerConsumesWheel(event.target, el, event.deltaY)) return
+      if (wheelFrame !== undefined) cancelAnimationFrame(wheelFrame)
+      wheelFrame = requestAnimationFrame(() => {
+        wheelFrame = requestAnimationFrame(() => {
+          wheelFrame = undefined
+          if (userMoving && held.value > height && el.scrollTop <= 2 * height) releaseOffset(el.scrollTop)
+        })
+      })
+    }
+    el.addEventListener('wheel', onWheel, { passive: true })
     document.addEventListener('selectionchange', readInteractions)
     document.addEventListener('focusin', readInteractions)
     document.addEventListener('focusout', readInteractions)
     cleanup(() => {
       observer.disconnect()
+      if (wheelFrame !== undefined) cancelAnimationFrame(wheelFrame)
+      el.removeEventListener('wheel', onWheel)
       document.removeEventListener('selectionchange', readInteractions)
       document.removeEventListener('focusin', readInteractions)
       document.removeEventListener('focusout', readInteractions)
