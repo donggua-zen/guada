@@ -1,4 +1,4 @@
-import { IsOptional, IsString, IsObject, ValidateNested } from "class-validator";
+import { IsBoolean, IsOptional, IsString, IsObject, ValidateNested } from "class-validator";
 import { Type } from "class-transformer";
 import { SessionSettingsDto } from "./session-settings.dto";
 
@@ -16,6 +16,11 @@ export class CreateSessionDto {
   @IsOptional()
   @IsString()
   title?: string;
+
+  /** 只给新建聊天页的占位标题自动命名，不推断导入、定时任务等显式标题。 */
+  @IsOptional()
+  @IsBoolean()
+  autoTitle?: boolean;
 
   @IsOptional()
   @IsString()

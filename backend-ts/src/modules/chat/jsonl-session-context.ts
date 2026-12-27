@@ -86,6 +86,7 @@ import { applyToolPolicy } from '../plugins/utils/tool-policy.util';
 import { RemoteBindingStateService } from '../remote-workspace/remote-binding-state.service';
 import { SESSION_STORE_TOKEN } from './session-store.facade';
 import type { SessionStoreFacade } from './session-store.facade';
+import { pickTitleInput } from './session-title.util';
 import { mintPlanModeEpoch } from '../../common/utils/plan-mode-epoch.util';
 import { normalizeSandboxMode } from '../../common/services/sandbox-policy';
 import { wrapSystemReminder } from '../../common/utils/system-reminder.util';
@@ -749,7 +750,7 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
       /** 显式消息来源（P4b：队列投递写入；缺省折叠时按 kind 推导） */
       source?: import('../../common/types/conversation.types').MessageSource;
     },
-  ): Promise<{ messageId: string; userMessage: any }> {
+  ): Promise<{ messageId: string; userMessage: any; autoTitleInput?: string }> {
     const replaceTurnId = options?.replaceTurnId;
     // 注入检测（模式叙事 / 绑定变更）共用一次可见视图读取：两者都以「上一条真实 user 消息」为基准
     const prevUserMsg = pickBaselineUserMessage(
@@ -823,6 +824,12 @@ export class JsonlSessionContext implements ISessionContext, CompactionDataSourc
     // 新 user 消息已入态：增量更新快照（返回值为 fold 后权威节点 + 写入后版本号），O(k)
     await this.appendToSnapshot([userMessage as Message], revision);
 
+    // 只在新建聊天的首条消息落库后提供标题素材。复用写入前的历史基准，
+    // 不为标题额外全量读历史；重答、注入消息和没有正文的附件不能触发。
+    if (this.sessionType === 'web' && this.session.data?.titleRevision === 0 && !prevUserMsg && !replaceTurnId) {
+      const autoTitleInput = pickTitleInput([userMessage]);
+      if (autoTitleInput) return { messageId, userMessage, autoTitleInput };
+    }
     return { messageId, userMessage };
   }
 

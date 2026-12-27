@@ -1012,6 +1012,25 @@ describe('JsonlSessionContext 写侧注入块（消息伴随信息）', () => {
     }));
   }
 
+  it('只有新聊天的首条真实消息提供标题素材，历史会话、重答和已有标题不触发', async () => {
+    const pending = { data: { titleRevision: 0 } };
+    for (const { session, previous, replaceTurnId, expected } of [
+      { session: pending, previous: false, replaceTurnId: undefined, expected: 'x' },
+      { session: pending, previous: true, replaceTurnId: undefined, expected: undefined },
+      { session: pending, previous: false, replaceTurnId: 'turn1', expected: undefined },
+      { session: { data: { titleRevision: 1 } }, previous: false, replaceTurnId: undefined, expected: undefined },
+      { session: {}, previous: false, replaceTurnId: undefined, expected: undefined },
+      { session: { ...pending, sessionType: 'side_chat' }, previous: false, replaceTurnId: undefined, expected: undefined },
+    ]) {
+      const { ctx, messageStore } = createContext({ session });
+      makeStoreReturnValidUserMessage(messageStore);
+      if (previous) messageStore.loadContext.mockResolvedValue([makeMsg('u_old')]);
+      await ctx.initialize();
+      const saved = await ctx.addUserMessage('x', [], { replaceTurnId });
+      expect(saved.autoTitleInput).toBe(expected);
+    }
+  });
+
   function storeOptions(messageStore: any): any {
     return (messageStore.addUserMessage as jest.Mock).mock.calls[0][3];
   }

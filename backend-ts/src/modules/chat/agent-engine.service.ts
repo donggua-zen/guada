@@ -40,6 +40,7 @@ import {
   SYNTHETIC_TOOL_INTERRUPTED_TEXT,
   toolResultCallIdOf,
 } from "../../common/utils/tool-pairing.util";
+import { SESSION_TITLE_REQUESTED } from "./session-title.util";
 import { SessionLlmRequestBuilder } from "./session-llm-request.builder";
 import { beginStep, type StepHandle } from "./step-recorder";
 import { resolvePreflightMaxTokens } from "../llm-core/utils/output-budget.util";
@@ -1036,6 +1037,13 @@ export class AgentEngine {
             ...(userMessage?.source ? { source: userMessage.source } : {}),
           },
         );
+        if (userMsgResult?.autoTitleInput) {
+          // 服务端已落库；不依赖前端是否仍在看该会话，也不等待标题模型返回。
+          this.eventBus.emit(SESSION_TITLE_REQUESTED, {
+            sessionId: sessionContext.sessionId,
+            input: userMsgResult.autoTitleInput,
+          });
+        }
         if (userMsgResult?.userMessage) {
           await sessionContext.publishStream({
             type: "user_message",

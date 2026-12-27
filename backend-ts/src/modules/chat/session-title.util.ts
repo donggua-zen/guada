@@ -28,6 +28,8 @@ Title rules:
 - Do not use markdown, numbering, quotes, trailing punctuation, or explanations.
 - Return exactly one valid JSON object with no surrounding text: {"title":"..."}`;
 
+export const SESSION_TITLE_REQUESTED = "session.title_requested";
+
 export const MAX_TITLE_INPUT_CHARS = 1200;
 export const MAX_TITLE_CHARS = 100;
 export const TITLE_MAX_OUTPUT_TOKENS = 5000;
@@ -35,7 +37,7 @@ export const TITLE_MAX_OUTPUT_TOKENS = 5000;
 function textOf(content: readonly ContentBlock[] | undefined): string {
   if (!Array.isArray(content)) return "";
   return content
-    .map((block) => (block.type === "text" ? block.text : ""))
+    .map((block) => (block.type === "text" && block.origin !== "system" ? block.text : ""))
     .join("")
     .trim();
 }

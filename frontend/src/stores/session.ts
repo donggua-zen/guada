@@ -22,6 +22,23 @@ const compareSessionsByActivity = (a: Session, b: Session): number => {
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 
+/** 无版本的旧会话/局部投影按 0 处理；版本仅对同一会话的标题生效。 */
+const titleRevision = (value: unknown): number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0
+
+/** 旧快照仍可更新模型、分组等字段，但不能把已确认的标题和版本一起回滚。 */
+const withLatestTitle = (existing: Session | undefined, incoming: Session): Session => {
+    if (!existing) return incoming
+    const current = titleRevision(existing.data?.titleRevision)
+    const next = titleRevision(incoming.data?.titleRevision)
+    if (!current || next > current || (next === current && incoming.title === existing.title)) return incoming
+    return {
+        ...incoming,
+        title: existing.title,
+        data: incoming.data ? { ...incoming.data, titleRevision: current } : existing.data,
+    }
+}
+
 /**
  * 会话状态 Store
  * 采用 "单一 Map + 分组视图" 架构，sessionsMap 是所有会话的唯一数据源
@@ -237,7 +254,7 @@ export const useSessionStore = defineStore('session', () => {
      */
     const setChatSidebar = (list: Session[]): void => {
         for (const session of list) {
-            sessionsMap.value.set(session.id, session)
+            sessionsMap.value.set(session.id, withLatestTitle(sessionsMap.value.get(session.id), session))
         }
     }
 
@@ -256,7 +273,7 @@ export const useSessionStore = defineStore('session', () => {
             // 移动前已在可见集合中：仅当落到不同窗口才 +1（目录模式改 groupId 不换桶）
             growVisibleCount(session, visibleWindowKey(existing))
         }
-        sessionsMap.value.set(session.id, session)
+        sessionsMap.value.set(session.id, withLatestTitle(existing, session))
     }
 
     /**
@@ -268,7 +285,7 @@ export const useSessionStore = defineStore('session', () => {
     const mergeSession = (session: Session): void => {
         const existing = sessionsMap.value.get(session.id)
         if (existing) {
-            Object.assign(existing, session)
+            Object.assign(existing, withLatestTitle(existing, session))
         } else {
             setSession(session)
         }
@@ -290,7 +307,7 @@ export const useSessionStore = defineStore('session', () => {
         }
         const wasVisible = isVisibleInGroup(existing)
         const previousKey = wasVisible ? visibleWindowKey(existing) : undefined
-        Object.assign(existing, session)
+        Object.assign(existing, withLatestTitle(existing, session))
         if (!isVisibleInGroup(existing)) return
         if (!wasVisible) {
             growVisibleCount(existing)
@@ -312,6 +329,8 @@ export const useSessionStore = defineStore('session', () => {
         const session = sessionsMap.value.get(sessionId)
         if (!session) return
         for (const key of Object.keys(patch) as Array<keyof typeof patch>) {
+            // 无版本的本地 patch 不能覆盖已确认的标题。
+            if (key === 'title' && titleRevision(session.data?.titleRevision)) continue
             if (patch[key] !== undefined) {
                 (session as unknown as Record<string, unknown>)[key] = patch[key]
             }
@@ -1040,18 +1059,15 @@ export const useSessionStore = defineStore('session', () => {
         getSessionState(sessionId).inputMessage = content
     }
 
-    /**
-     * 更新会话标题
-     * @param sessionId - 会话 ID
-     * @param title - 新标题
-     */
-    const updateSessionTitle = (sessionId: string, title: string): void => {
-        // 同步更新 sessionsMap（会话列表/侧边栏标题的唯一数据源；
-        // SessionState 不再存 title 副本——旧 state.title 从无读取方）
+    /** 只回写重命名响应的标题和版本；并发 PUT 以服务端版本而非响应顺序为准。 */
+    const updateSessionTitle = (sessionId: string, title: string, revision?: number): void => {
         const session = sessionsMap.value.get(sessionId)
-        if (session) {
-            session.title = title
-        }
+        if (!session) return
+        const current = titleRevision(session.data?.titleRevision)
+        const next = titleRevision(revision)
+        if (current && next <= current) return
+        session.title = title
+        if (next) session.data = { ...session.data, titleRevision: next }
     }
 
     /**

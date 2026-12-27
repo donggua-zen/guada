@@ -78,6 +78,8 @@ const SESSION_SNAPSHOT_FIELDS = [
 ] as const;
 
 function sameSessionSnapshot(left: Session, right: Session): boolean {
+  // 即使标题文字未变，也要接收新版号以挡住迟到的旧快照。
+  if ((left.data?.titleRevision ?? 0) !== (right.data?.titleRevision ?? 0)) return false;
   for (const field of SESSION_SNAPSHOT_FIELDS) {
     if (
       JSON.stringify((left as unknown as Record<string, unknown>)[field]) !==

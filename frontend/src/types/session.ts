@@ -478,6 +478,8 @@ export interface CreateSessionRequest {
     agentId: string
     modelId?: string
     title?: string
+    /** 标题是新建时的占位文本；首条用户消息落库后可自动命名一次。 */
+    autoTitle?: boolean
     settings?: Partial<SessionSettings>
     /** 自定义工作目录；null → 后端自动生成临时目录 */
     workspacePath?: string | null

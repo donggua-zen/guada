@@ -73,8 +73,10 @@ export interface SessionMetaPort {
 
   /** 创建会话行（缺 id 由驱动铸造；parentId 存在时驱动负责解析 rootId） */
   create(input: CreateSessionInput): Promise<SessionRow>;
-  /** 部分更新（undefined 保持原值，null 显式置空）；未命中返回 null */
+  /** 部分更新；修改 web 会话标题时同一写入递增 data.titleRevision（含同名确认）。 */
   update(id: string, patch: Partial<SessionRow>): Promise<SessionRow | null>;
+  /** 仅当原始标题未变、且从未改名或生成过时写入一次；校验与写入必须原子完成。 */
+  applyGeneratedTitle(id: string, expectedTitle: string | null, title: string): Promise<boolean>;
   /** 仅刷新最后活跃时间（每条消息一次）；返回实际写入的 ISO 时间，不存在时返回 null */
   updateLastActiveAt(id: string): Promise<string | null>;
   /** 仅回填模型引用，不触碰 updatedAt / lastActiveAt（启动迁移用） */

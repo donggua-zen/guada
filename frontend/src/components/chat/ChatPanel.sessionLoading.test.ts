@@ -66,9 +66,6 @@ vi.mock('@/services/modules/StreamEventHub', () => ({ streamEventHub: {
   hasPendingGap: () => false, cleanup: vi.fn(), clearStreamGap: vi.fn(),
 } }))
 vi.mock('@/composables/useSessionEvents', () => ({ useSessionEvents: () => ({ refreshQueue: vi.fn() }) }))
-vi.mock('@/composables/useSessionChat', () => ({ useSessionChat: () => ({
-  hasGeneratedTitle: ref(false), resetTitleFlag: vi.fn(), generateTitleIfNeeded: vi.fn(),
-}) }))
 vi.mock('@/composables/useTextQuoteSelection', () => ({ useTextQuoteSelection: () => ({
   visible: ref(false), position: ref(null), text: ref(''), dismiss: vi.fn(),
 }) }))

@@ -754,6 +754,7 @@ const sendMessage = async (payload?: { content?: string; files?: ChatFileView[];
     agentId: currentSession.value.agentId,
     modelId: currentModelId.value,
     title: autoTitle(),
+    autoTitle: true,
     settings: currentSession.value.settings,
     workspacePath: currentSession.value.workspacePath || null,
     groupId: currentSession.value.groupId || null

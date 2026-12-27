@@ -257,7 +257,6 @@ import type { Agent } from '@/types/agent';
 import type { Turn, TurnContent, MessageBundle } from '@/types/message';
 
 // 导入新创建的 composables
-import { useSessionChat } from '@/composables/useSessionChat'
 import { useSessionEvents } from '@/composables/useSessionEvents'
 import { useTextQuoteSelection } from '@/composables/useTextQuoteSelection'
 import type { ChatSettingsOverride, ChatStreamParams, ChatStreamResponse } from '@/services/modules/ChatStreamService'
@@ -552,12 +551,6 @@ const hasPendingAsk = computed(() =>
   sessionStore.sessionPendingAskQueue(currentSessionId.value || '').length > 0
 );
 const isLoading = ref(true);
-// 使用 useSessionChat composable
-const {
-  hasGeneratedTitle,
-  resetTitleFlag,
-  generateTitleIfNeeded
-} = useSessionChat(sessionStore, apiService)
 
 // 响应式数据
 const scrollContainerRef = ref<InstanceType<typeof ScrollContainer> | null>(null);
@@ -2577,27 +2570,6 @@ watch(
   { immediate: true },
 );
 
-// 监听流式状态变化，在第一次对话完成后生成标题
-watch(() => isStreaming.value, async (newVal, oldVal) => {
-  if (props.streamPreview) return
-  // 当流式状态从 true 变为 false 时（即智能体回复完成）
-  if (oldVal === true && newVal === false) {
-    // 首轮对话完成：可见用户回合恰为一个，且有内容的 assistant 回复。
-    // 只数真实用户回合——压缩占位等 kind:'event' 回合不应把自动标题卡死。
-    const userTurns = visibleTurns.value.filter((t) => !!userOfTurn(t));
-    const firstTurn = userTurns[0];
-    const firstExchangeDone =
-      userTurns.length === 1 &&
-      !!firstTurn &&
-      (firstTurn.messages || []).some(
-        (m) => m.role === 'assistant' && m.blocks?.some((b) => hasVisibleText(b?.content)),
-      );
-    if (firstExchangeDone && !hasGeneratedTitle.value) {
-      await generateTitleIfNeeded(currentSessionId.value!, currentSession);
-    }
-  }
-}, { immediate: true });
-
 
 /**
   * 加载会话配置和消息（首次加载，只加载最近 N 条）
@@ -3253,7 +3225,6 @@ async function handleSessionChange(newSessionId: string | null, oldSessionId: st
   scrollContainerRef.value?.clearUserScrollIntent?.();
   // 先使旧加载失效再释放订阅，迟到结果就不能把 unwatch 后的 loaded 重新置 true。
   syncWatchedSession(newSessionId);
-  resetTitleFlag();
   currentSessionId.value = newSessionId;
   if (!newSessionId) {
     showSkeleton.value = false;

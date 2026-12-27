@@ -26,6 +26,13 @@ function message(opts: {
 }
 
 describe("pickTitleInput", () => {
+  it("不把用户消息尾部的系统注入、远程绑定和技能内容当成标题素材", () => {
+    const first = message({ id: "u", text: "修复登录问题" });
+    first.content.push({ type: "text", text: "系统注入，不是用户输入", origin: "system" });
+    expect(pickTitleInput([first])).toBe("修复登录问题");
+    expect(pickTitleInput([{ ...first, content: first.content.slice(1) }])).toBeNull();
+  });
+
   it("取首条真实用户输入的文本，折叠空白与截断", () => {
     const input = pickTitleInput([
       message({

@@ -2052,19 +2052,11 @@ const handleRenameSession = async (session: Session) => {
     })
 
     if (result) {
-      const newTitle = result
-
-      // 更新对话数据
-      const updatedSession = {
-        title: newTitle
-      }
-
-      // 调用 API 更新对话
-      await apiService.updateSession(session.id, updatedSession)
+      const updated = await apiService.updateSession(session.id, { title: result })
       bumpLocalSidebarMutation()
 
-      // 更新统一数据源中的标题
-      sessionStore.updateSessionTitle(session.id, newTitle)
+      // 仅采纳服务端确认的标题和版本，避免整份响应覆盖同时修改的设置。
+      sessionStore.updateSessionTitle(session.id, updated?.title ?? result, updated?.data?.titleRevision)
 
       toast.success(t('ui.sidebar.sessionRenamed'))
     }

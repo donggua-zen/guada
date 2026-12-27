@@ -54,12 +54,14 @@ import { resolveContextWindowBudget } from "./compaction/window-budget";
 import { WorkspaceWatcherService } from "../../common/services/workspace-watcher.service";
 import { SessionStreamManager } from "./session-stream.manager";
 import { WorkRegistryService } from "../work/work-registry.service";
+import { OnEvent } from "@nestjs/event-emitter";
 import { EventBusService } from "../../common/events/event-bus.service";
 import { StreamStatusChangedEvent } from "../../common/events/stream.events";
 import { SessionReplayService } from "./session-replay.service";
 import { mergePlanModeSettings } from "./plan-mode-settings.util";
 import { normalizeSandboxMode } from "../../common/services/sandbox-policy";
 import {
+  SESSION_TITLE_REQUESTED,
   SESSION_TITLE_SYSTEM_PROMPT,
   buildTitleUserMessage,
   cleanGeneratedTitle,
@@ -824,6 +826,8 @@ export class SessionService {
     }
 
     // 继承智能体配置
+    // 0 标记首条消息后可自动命名的临时标题。旧会话、导入、分支和定时任务均不主动重命名。
+    const extra = data.data && typeof data.data === "object" ? data.data : null;
     const sessionData = {
       agentId: mainAgentId,
       title: title || agent.name,
@@ -834,7 +838,7 @@ export class SessionService {
       workspacePath: finalWorkspacePath,
       groupId: data.groupId || null,
       // 通用扩展字段（导入来源等）：不索引，原样落 SessionRow.data
-      data: data.data && typeof data.data === "object" ? data.data : null,
+      data: data.autoTitle === true ? { ...extra, titleRevision: 0 } : extra,
       sessionType: "web",
     };
 
@@ -1444,10 +1448,22 @@ export class SessionService {
     }
   }
 
-  /**
-   * 生成会话标题
-   */
-  async generateTitle(sessionId: string) {
+  /** 用户消息已落库才启动；独立于发送请求和前端连接，切换会话不取消。 */
+  @OnEvent(SESSION_TITLE_REQUESTED)
+  onTitleRequested({ sessionId, input }: { sessionId: string; input: string }) {
+    return RequestContext.run({ sessionId, requestId: randomUUID() }, () =>
+      this.generateTitle(sessionId, input),
+    );
+  }
+
+  /** 兼容旧客户端的 generate-title 请求；同一会话同一时刻最多发起一次模型调用。 */
+  private readonly generatingTitles = new Set<string>();
+
+  async generateTitle(sessionId: string, firstInput?: string) {
+    if (this.generatingTitles.has(sessionId)) {
+      return { title: "", skipped: true, reason: "already_generating" };
+    }
+    this.generatingTitles.add(sessionId);
     let session: any = null;
     try {
       // 验证会话归属权
@@ -1473,6 +1489,12 @@ export class SessionService {
         };
       }
 
+      // 拒绝已被手动或自动定名的会话；只有本轮显式标记过的占位标题才由后台主动命名。
+      const revision = session.data?.titleRevision;
+      if ((revision ?? 0) !== 0 || (firstInput !== undefined && revision !== 0)) {
+        return { title: session.title, skipped: true, reason: "title_already_set" };
+      }
+
       // 解析模型：标题模型优先；失效/未配置时回退会话模型 → 智能体模型。
       const resolved = await this.resolveAuxiliaryModel(sessionId, {
         fallbackWhenTitleModelUnresolved: true,
@@ -1490,9 +1512,8 @@ export class SessionService {
       }
       const { model, source: modelSource } = resolved;
 
-      // 标题只取首条真实用户输入（非 assistant/tool-result/注入通知），
-      // 折叠空白并截断到 1200 字符，避免标题基于工具输出或后续回复。
-      const titleInput = pickTitleInput(
+      // 自动触发直接使用本次已入库的首条真实正文；只有兼容旧版的 HTTP 请求需要重读历史。
+      const titleInput = firstInput ?? pickTitleInput(
         await this.contextManager.loadContext({ sessionId }),
       );
       if (!titleInput) {
@@ -1581,9 +1602,13 @@ export class SessionService {
         };
       }
 
-      // 更新会话标题
-      await this.sessionStore.update(sessionId, { title: newTitle });
-      // 自动标题没有 session.updated 事件：通知其它端重拉侧栏
+      // 模型执行期间可能已手动改名。最终由存储层原子决定是否仍可覆盖占位标题。
+      const applied = await this.sessionStore.applyGeneratedTitle(sessionId, session.title, newTitle);
+      if (!applied) {
+        const latest = await this.sessionStore.get(sessionId);
+        return { title: latest?.title ?? "", skipped: true, reason: "title_changed" };
+      }
+      // 自动标题没有 session.updated 事件：通知所有端重拉侧栏，不产生未读提示。
       this.sidebarState?.touch("session-auto-title");
 
       this.logger.log(
@@ -1607,6 +1632,8 @@ export class SessionService {
         reason: "error",
         error: error.message,
       };
+    } finally {
+      this.generatingTitles.delete(sessionId);
     }
   }
 

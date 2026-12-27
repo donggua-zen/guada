@@ -25,6 +25,7 @@ export const SESSION_DETAIL_FIELDS = [
 ] as const;
 
 export function sameSessionDetail(left: Session, right: Session): boolean {
+  if ((left.data?.titleRevision ?? 0) !== (right.data?.titleRevision ?? 0)) return false;
   return SESSION_DETAIL_FIELDS.every(
     (field) =>
       JSON.stringify((left as unknown as Record<string, unknown>)[field]) ===

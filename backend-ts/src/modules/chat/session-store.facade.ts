@@ -121,6 +121,10 @@ export class SessionStoreFacade {
     return this.meta.update(id, patch);
   }
 
+  applyGeneratedTitle(id: string, expectedTitle: string | null, title: string): Promise<boolean> {
+    return this.meta.applyGeneratedTitle(id, expectedTitle, title);
+  }
+
   updateLastActiveAt(id: string): Promise<string | null> {
     return this.meta.updateLastActiveAt(id);
   }

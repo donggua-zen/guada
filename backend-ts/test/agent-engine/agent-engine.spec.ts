@@ -87,6 +87,31 @@ describe('AgentEngine - completions', () => {
     });
   });
 
+  it('用户消息落库后、主模型请求前立即发出标题任务，主回合无需等待标题', async () => {
+    const mocks = createAllMocks({ llmChunks: loadChunksFromJsonl(path.join(__dirname, 'fixtures/chunks-text-only.jsonl')) });
+    const order: string[] = [];
+    mocks.sessionContext.addUserMessage.mockImplementation(async () => {
+      await Promise.resolve();
+      order.push('saved');
+      return { messageId: 'u1', userMessage: { id: 'u1' }, autoTitleInput: '首条问题' };
+    });
+    const emit = jest.fn(() => { order.push('title'); return new Promise(() => {}); });
+    const engine = new AgentEngine(mocks.toolExecutor as any, mocks.llmService as any, {
+      emit,
+      serial: async (_e: string, _p: unknown, fallback: () => unknown) => {
+        if (order.length === 2) order.push('pre-step');
+        return fallback();
+      },
+      parallel: async () => [],
+    } as any);
+    await engine.run(mocks.sessionContext, { content: '首条问题' });
+    expect(emit).toHaveBeenCalledWith('session.title_requested', {
+      sessionId: mocks.sessionContext.sessionId, input: '首条问题',
+    });
+    expect(order).toEqual(['saved', 'title', 'pre-step']);
+    expect(mocks.publishedEvents.some(event => event.type === 'text_delta')).toBe(true);
+  });
+
   describe('Text Streaming', () => {
     it('应该正确流式输出纯文本内容', async () => {
       const chunks = loadChunksFromJsonl(

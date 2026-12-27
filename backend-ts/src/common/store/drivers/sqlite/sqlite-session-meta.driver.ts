@@ -481,6 +481,12 @@ export class SqliteSessionMetaDriver implements SessionMetaPort, OnModuleDestroy
         (merged as any)[key] = value;
       }
     }
+    // 标题的版本与 updatedAt 分开：发消息、切换模型等操作也会更新 updatedAt。
+    // 即使用户改回原文或直接确认同名，也应阻止在途自动标题再写入。
+    if (current.sessionType === 'web' && patch.title !== undefined) {
+      const revision = current.data?.titleRevision;
+      merged.data = { ...merged.data, titleRevision: Number.isSafeInteger(revision) ? revision + 1 : 1 };
+    }
     merged.updatedAt = new Date().toISOString();
     // workspacePath 一旦变更，派生键必须同步重算（当前接口不允许改路径，属防御分支）
     merged.workspaceKey = merged.workspacePath
@@ -493,6 +499,18 @@ export class SqliteSessionMetaDriver implements SessionMetaPort, OnModuleDestroy
       )
       .run(...(metaToBindings(merged) as any[]));
     return merged;
+  }
+
+  async applyGeneratedTitle(id: string, expectedTitle: string | null, title: string): Promise<boolean> {
+    await this.startup();
+    // 不把模型调用前读到的整行写回。版本和原文同时匹配才可提交，也不会复活已删除的会话。
+    const result = this.db!.prepare(`
+      UPDATE sessions SET title = ?, updated_at = ?,
+        data = json_set(coalesce(data, '{}'), '$.titleRevision', 1)
+      WHERE id = ? AND session_type = 'web' AND title IS ?
+        AND coalesce(json_extract(data, '$.titleRevision'), 0) = 0
+    `).run(title, new Date().toISOString(), id, expectedTitle);
+    return result.changes === 1;
   }
 
   /** 仅刷新最后活跃时间（每条消息一次；返回实际写入的时间戳） */

@@ -347,7 +347,7 @@ export interface ISessionContext {
       blocks?: import('../../common/types/conversation.types').ContentBlock[];
       source?: import('../../common/types/conversation.types').MessageSource;
     },
-  ): Promise<{ messageId: string; userMessage: any }>;
+  ): Promise<{ messageId: string; userMessage: any; autoTitleInput?: string }>;
 
   /** 生成唯一 ID（通用：attachmentId/turnId 等非消息 id） */
   generateId(): string;
