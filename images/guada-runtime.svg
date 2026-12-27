@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1260" height="490" viewBox="0 0 1260 490" role="img" aria-labelledby="title desc">
+  <title id="title">GuaDa 的任务执行链路</title>
+  <desc id="desc">桌面、Web、Android、聊天机器人和定时任务把请求交给 Agent 引擎。引擎调用模型和受权限约束的工具，并将进度返回对应入口。会话事件使用 JSONL，知识库使用 SQLite。</desc>
+  <defs>
+    <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="3" cy="3" r="1.35" fill="#D6DBEB"/>
+    </pattern>
+    <linearGradient id="core" x2="1" y2="1">
+      <stop stop-color="#202039"/><stop offset="1" stop-color="#3E3265"/>
+    </linearGradient>
+    <g id="arrow" fill="none" stroke="#6558B8" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M0 0H99M90 -9L99 0L90 9"/>
+    </g>
+    <g id="duplex" fill="none" stroke="#9189B7" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M-12 0V38M-19 31L-12 38L-5 31M12 38V0M5 7L12 0L19 7"/>
+    </g>
+    <g id="bullet"><circle r="6"/></g>
+  </defs>
+  <rect width="1260" height="490" rx="24" fill="#F5F7FC"/>
+  <rect width="1260" height="490" rx="24" fill="url(#grid)"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif" font-size="24" fill="#2C3349">
+    <!-- Only the logical boundaries are shown. Code-level entry points live in README.md. -->
+    <g transform="translate(32 91)">
+      <rect width="300" height="308" rx="20" fill="#FFF" stroke="#CAD6ED" stroke-width="2"/>
+      <rect x="22" y="22" width="44" height="44" rx="12" fill="#E8EFFF"/>
+      <path d="M35 33H53Q57 33 57 37V47Q57 51 53 51H43L36 57V51Q31 51 31 47V37Q31 33 35 33ZM38 40H50M38 45H45" fill="none" stroke="#385DC1" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+      <text x="78" y="53" font-size="27" font-weight="700">任务入口</text>
+      <path d="M24 85H276" stroke="#E4E8F1" stroke-width="2"/>
+      <g fill="#6086DD">
+        <use href="#bullet" x="36" y="123"/><use href="#bullet" x="36" y="171"/>
+        <use href="#bullet" x="36" y="219"/><use href="#bullet" x="36" y="267"/>
+      </g>
+      <text x="58" y="132">桌面端与 Web</text>
+      <text x="58" y="180">Android 客户端</text>
+      <text x="58" y="228">IM 机器人</text>
+      <text x="58" y="276">定时任务</text>
+    </g>
+    <g transform="translate(928 91)">
+      <rect width="300" height="308" rx="20" fill="#FFF" stroke="#BFDFDB" stroke-width="2"/>
+      <rect x="22" y="22" width="44" height="44" rx="12" fill="#DCF7F1"/>
+      <path d="M41 33C39 24 50 24 48 33H55V41C64 39 64 49 55 47V55H48C50 46 39 46 41 55H33V47C42 49 42 39 33 41V33Z" fill="none" stroke="#097967" stroke-width="2.5" stroke-linejoin="round"/>
+      <text x="78" y="53" font-size="27" font-weight="700">工具与工作区</text>
+      <path d="M24 85H276" stroke="#E4E8F1" stroke-width="2"/>
+      <g fill="#25A58E">
+        <use href="#bullet" x="36" y="123"/><use href="#bullet" x="36" y="171"/>
+        <use href="#bullet" x="36" y="219"/><use href="#bullet" x="36" y="267"/>
+      </g>
+      <text x="58" y="132">文件与终端</text>
+      <text x="58" y="180">浏览器与桌面</text>
+      <text x="58" y="228">知识库与插件</text>
+      <text x="58" y="276">SSH · Docker · WSL</text>
+    </g>
+    <g text-anchor="middle">
+      <g fill="#524A88" font-size="21" font-weight="600">
+        <text x="398" y="199">请求</text><text x="398" y="309">进度</text>
+        <text x="862" y="199">调用</text><text x="862" y="309">结果</text>
+        <use href="#arrow" x="348" y="218"/><use href="#arrow" transform="translate(447 272) rotate(180)"/>
+        <use href="#arrow" x="812" y="218"/><use href="#arrow" transform="translate(911 272) rotate(180)"/>
+      </g>
+      <rect x="462" y="24" width="336" height="66" rx="17" fill="#F0EDFF" stroke="#D0C8F0" stroke-width="2"/>
+      <text x="630" y="66" fill="#514593" font-weight="650">本地或在线模型</text>
+      <use href="#duplex" x="630" y="96"/>
+      <rect x="462" y="140" width="336" height="210" rx="22" fill="url(#core)"/>
+      <path d="M504 173Q519 172 523 154Q526 171 542 173Q526 176 523 192Q519 176 504 173Z" fill="#FF79AA" transform="translate(-2 13)"/>
+      <text x="647" y="196" font-size="32" font-weight="700" fill="#FFFEFF">Agent 引擎</text>
+      <path d="M491 216H769" stroke="#625982" stroke-width="1.5"/>
+      <g fill="#F1EEFF" font-size="23">
+        <text x="630" y="252">会话调度 · 上下文组装</text>
+        <text x="630" y="289">子代理 · 工作流编排</text>
+        <text x="630" y="326">权限检查 · 按需审批</text>
+      </g>
+      <use href="#duplex" x="630" y="356"/>
+      <rect x="398" y="400" width="464" height="66" rx="17" fill="#FFF" stroke="#D2D6E4" stroke-width="2"/>
+      <text x="630" y="442" font-size="23" font-weight="600">会话事件 JSONL　·　知识库 SQLite</text>
+    </g>
+  </g>
+</svg>
