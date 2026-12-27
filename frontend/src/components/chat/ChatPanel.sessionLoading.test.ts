@@ -15,6 +15,7 @@ import {
   resetChatSessionScrollMemory,
   saveChatSessionScrollMemory,
 } from '@/composables/chatSessionScrollMemory'
+import { cancelModal, finishModal, handleModalVisibility, modalStack, submitModal } from '@/components/ui/modalService'
 import ChatPanel from './ChatPanel.vue'
 
 const fixture = vi.hoisted(() => ({
@@ -25,6 +26,8 @@ const fixture = vi.hoisted(() => ({
   watch: vi.fn(),
   unwatch: vi.fn(),
   notifyError: vi.fn(),
+  chat: vi.fn(),
+  flushSession: vi.fn(),
   scrollWrites: [] as Array<{ top: number; turnIds: string[]; skeletonVisible: boolean }>,
 }))
 
@@ -39,6 +42,7 @@ vi.mock('vue', async (importOriginal) => {
   }
 })
 vi.mock('@/services/ApiService', () => ({ apiService: {
+  chat: fixture.chat,
   requestSessionSnapshot: fixture.snapshot,
   fetchSessionEventsTail: fixture.tail,
   fetchSessionEvents: fixture.page,
@@ -54,7 +58,7 @@ vi.mock('@/stores/capabilities', () => ({ useCapabilitiesStore: () => ({ normali
 vi.mock('@/stores/imageViewer', () => ({ useImageViewerStore: () => ({ close: vi.fn() }) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
-vi.mock('@/composables/usePopup', () => ({ usePopup: () => ({ confirm: vi.fn() }) }))
+vi.mock('@/locales', () => ({ t: (key: string) => key }))
 vi.mock('@/components/ui/toastService', () => ({ toast: {}, notify: { error: fixture.notifyError } }))
 vi.mock('@/utils/markdownImageLoader', () => ({ releaseSessionImageUrls: vi.fn() }))
 vi.mock('@/utils/clipboard', () => ({ writeTextToClipboard: vi.fn() }))
@@ -77,7 +81,7 @@ vi.mock('@/composables/useMessageOperations', () => ({
   }),
 }))
 vi.mock('@/composables/useSessionSettingsSync', () => ({ useSessionSettingsSync: () => ({
-  scheduleSave: vi.fn(), flushSession: vi.fn().mockResolvedValue(undefined),
+  scheduleSave: vi.fn(), flushSession: fixture.flushSession,
 }) }))
 vi.mock('@/composables/useSessionTokenStats', () => ({
   useSessionTokenStats: () => ({ tokenStats: ref(null) }),
@@ -216,6 +220,7 @@ function makeStore() {
     setAppliedSeq: (id: string, seq: number) => { getSessionState(id).appliedSeq = seq },
     resetAppliedSeq: (id: string, seq?: number) => { getSessionState(id).appliedSeq = seq },
     sessionIsStreaming: () => false, sessionIsCompressing: () => false,
+    setStreamStatus: vi.fn(), peekStreamStatus: vi.fn(),
     setSessionIsCompressing: vi.fn(), setSessionPlanEnabled: vi.fn(), sessionPlanEnabled: () => false,
     bumpCompactionCardEpoch: (id: string) => {
       const state = getSessionState(id)
@@ -327,16 +332,101 @@ beforeEach(() => {
   fixture.watch.mockReset()
   fixture.unwatch.mockReset().mockReturnValue(true)
   fixture.notifyError.mockClear()
+  fixture.chat.mockReset().mockResolvedValue({})
+  fixture.flushSession.mockReset().mockResolvedValue(undefined)
 })
 
 afterEach(async () => {
   wrapper?.unmount()
+  for (const entry of [...modalStack]) finishModal(entry)
   wrapper = undefined
   await settle()
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
+})
+
+describe('ChatPanel 重新生成确认', () => {
+  async function prepare() {
+    cache('A', 'turn-1', true)
+    const panel = open('A')
+    await panel.setProps({ session: { ...session('A'), modelId: 'model-1' } })
+    await settle()
+    const item = panel.getComponent({ name: 'TurnItem' })
+    const original = item.props('turn') as Turn
+    // 此夹具的 toUserMessageView 直接返回传入的用户消息。
+    Object.assign(original.messages[0]!, { content: '原来的问题' })
+    fixture.scrollWrites.length = 0
+    return () => item.vm.$emit('regenerate', original)
+  }
+
+  async function accept() {
+    const entry = modalStack[0]!
+    await submitModal(entry)
+    finishModal(entry)
+    await settle()
+  }
+
+  it.each(['cancel', 'close'])('%s：不滚动、不更改发送状态、不替换原回合', async action => {
+    const click = await prepare()
+    click()
+    expect(modalStack).toHaveLength(1)
+    const entry = modalStack[0]!
+    expect(entry.options).toMatchObject({
+      title: 'chat.panel.regenerateConfirmTitle', content: 'chat.panel.regenerateConfirmDesc',
+      icon: 'warning', danger: true, confirmText: 'chat.messageActions.regenerate',
+      showCancel: true, closeOnClickModal: false,
+    })
+    if (action === 'cancel') cancelModal(entry)
+    else handleModalVisibility(entry, false)
+    finishModal(entry)
+    await settle()
+    expect(fixture.scrollWrites).toHaveLength(0)
+    expect(fixture.flushSession).not.toHaveBeenCalled()
+    expect(fixture.store.setStreamStatus).not.toHaveBeenCalled()
+    expect(fixture.chat).not.toHaveBeenCalled()
+    expect(fixture.store.getTurns('A')).toMatchObject([{ id: 'turn-1' }])
+  })
+
+  it.each(['chat', 'bot'])('%s：重复点击只打开一个弹窗，确认后仅重发一次原提问', async route => {
+    const click = await prepare()
+    const sendHandler = vi.fn().mockResolvedValue({})
+    if (route === 'bot') await wrapper!.setProps({ sendHandler })
+    click()
+    click()
+    await settle()
+    expect(modalStack).toHaveLength(1)
+    expect(fixture.flushSession).not.toHaveBeenCalled()
+    expect(sendHandler).not.toHaveBeenCalled()
+    expect(fixture.chat).not.toHaveBeenCalled()
+    await accept()
+    const send = route === 'bot' ? sendHandler : fixture.chat
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: 'A', userMessage: expect.objectContaining({ content: '原来的问题', replaceTurnId: 'turn-1' }),
+      settingsOverride: expect.objectContaining({ modelId: 'model-1' }),
+    }))
+    expect(fixture.flushSession).toHaveBeenCalledBefore(send)
+    expect(route === 'bot' ? fixture.chat : sendHandler).not.toHaveBeenCalled()
+  })
+
+  it.each(['切换会话', '新回合到达', '卸载面板'])('弹窗期间%s，旧确认失效', async scenario => {
+    const click = await prepare()
+    click()
+    if (scenario === '切换会话') {
+      cache('B', 'turn-2', true)
+      await switchTo('B')
+      await switchTo('A')
+    } else if (scenario === '新回合到达') {
+      fixture.store.getTurns('A').push(turn('turn-2'))
+    } else {
+      wrapper!.unmount()
+      wrapper = undefined
+    }
+    await accept()
+    expect(fixture.chat).not.toHaveBeenCalled()
+    expect(fixture.store.setStreamStatus).not.toHaveBeenCalled()
+  })
 })
 
 describe('ChatPanel 会话加载与滚动恢复', () => {

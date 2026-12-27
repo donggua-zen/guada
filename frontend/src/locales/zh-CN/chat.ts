@@ -151,6 +151,8 @@ export default {
     clearChatDesc: '确定要删除所有聊天记录吗？此操作不可撤销。',
     deleteTurnTitle: '删除本轮对话',
     deleteTurnDesc: '确定要删除本轮对话吗？提问与回答将一并删除。此操作不可撤销。',
+    regenerateConfirmTitle: '重新生成本轮回答？',
+    regenerateConfirmDesc: '本轮回答和工作记录将被删除，无法恢复。系统会重新发送原提问。\n\n已执行的操作不会撤销，修改过的文件也不会还原。',
     branchConfirmTitle: '分支新会话',
     branchConfirmDesc: '分支只复制主对话，工作流、子代理等历史信息不跟随复制。原会话不受影响。',
     branchSuccess: '已分支为新会话',

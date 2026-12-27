@@ -151,6 +151,8 @@
     clearChatDesc: 'Are you sure you want to delete all chat history? This action cannot be undone.',
     deleteTurnTitle: 'Delete This Turn',
     deleteTurnDesc: 'Are you sure you want to delete this turn? The question and its answer will both be removed. This action cannot be undone.',
+    regenerateConfirmTitle: 'Regenerate this response?',
+    regenerateConfirmDesc: 'This response and its work history will be permanently deleted. Your original message will be sent again.\n\nFile changes and other actions already taken will not be undone.',
     branchConfirmTitle: 'Branch Session',
     branchConfirmDesc: 'Only the main conversation is copied. Workflow and sub-agent history will not be carried over. The original session is unaffected.',
     branchSuccess: 'Branched into a new session',

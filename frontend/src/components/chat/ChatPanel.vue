@@ -3985,64 +3985,73 @@ function generateResponse(turn: Turn) {
   enterEditMode(toUserMessageView(user), turn.id)
 }
 
-/**
- * 重新生成响应（整轮次重答：删除旧轮次 + 正常回答流程，overwrite 模式）
- * TurnItem 已直接传入整轮 turn,用户块与回合外壳 id 均从 turn 直接取(零反查),
- * replaceTurnId = turn.id 触发后端 turn/delete 旧轮次 + 新建回合。
- */
-function regenerateResponse(turn: Turn) {
-  if (syncInProgress.value) return;
+// 覆盖式重答会先删除旧轮次。确认框和发起请求期间都不接受第二次点击。
+let regeneratePending = false;
+
+async function regenerateResponse(turn: Turn) {
+  const sid = currentSessionId.value;
+  const token = sessionChangeToken;
+  const replaceTurnId = turn?.id;
+  if (!sid || !replaceTurnId || regeneratePending) return;
+
+  // 等待确认、保存配置期间可能切换会话、收到新一轮或进入同步，旧确认不能再用。
+  const canRegenerate = () => {
+    const last = visibleTurns.value[visibleTurns.value.length - 1];
+    return isCurrentSessionView(sid, token) && !props.readonly && !syncInProgress.value
+      && !sendPending.value && !isStreaming.value && last?.id === replaceTurnId && !last.state?.isWorking;
+  };
+  if (!canRegenerate()) return;
   const session = currentSession.value;
   if (session && !session.modelId && !session.agent?.modelId) {
     toast.warning(t('chat.panel.modelRequired'));
     return;
   }
-  const user = (turn?.messages || []).find(
-    (m) => m.role === "user" && !isHiddenBlock(m),
-  );
+  const user = userOfTurn(turn);
   if (!user) return;
-  // 用户消息束 → 可见视图：跨块聚合可见正文/附件；注入块（origin='system' 系统提示、
-  // kb-ref KB 引用）不入正文——重答只重发用户原始输入，系统注入由后端按当前模式重新派生
-  const view = toUserMessageView(user);
-  if (!view) return;
-  const userContent = view.content;
-  const files = toPayloadFileRefs(view.files || []);
-  // KB 引用重发：kb-ref 块是唯一事实源（与 chips/编辑回填同源），历史数据回退 metadata
-  const knowledgeBaseIds = collectReferencedKbs(user).map((kb) => kb.id);
 
-  const replaceTurnId = turn.id;
+  regeneratePending = true;
+  try {
+    const confirmed = await confirm(
+      t('chat.panel.regenerateConfirmTitle'),
+      t('chat.panel.regenerateConfirmDesc'),
+      { type: 'warning', danger: true, confirmText: t('chat.messageActions.regenerate') },
+    );
+    if (!confirmed || !canRegenerate()) return;
 
-  nextTick(async () => {
-    // 重答同「发消息」：取回跟随并贴底（新回合从底部重新长起）
-    scrollContainerRef.value?.setFollowing(true);
-    immediateScrollToBottom();
-    const sid = currentSessionId.value;
-    if (!sid) return;
-
-    // 发送链路独立:只调发起接口(重答=replaceTurnId 触发 turn/delete+新建),
-    // 不订阅、不处理事件;事件由常驻接收链路(唯一 receiver)消费。
-    // 与普通发送一致：先 flush 配置，再带回合级快照，避免“改完模型马上重答”仍用旧值。
-    // Bot 会话必须走 sendHandler（/bot-admin/sessions/:id/messages），否则会绕过 Bot 侧
-    // 的 agent/model enrich，行为与正常发送不一致。
+    // 只重发用户原始输入；系统注入由后端重新派生，附件和知识库引用沿用原消息。
+    const view = toUserMessageView(user);
+    if (!view) return;
     const settingsOverride = buildSettingsOverride(sid);
-    sessionStore.setStreamStatus(sid, "pending");
     await flushSession(sid);
+    if (!canRegenerate()) return;
+
     const payload: ChatStreamParams = {
       sessionId: sid,
       userMessage: {
-        content: userContent,
-        files,
+        content: view.content,
+        files: toPayloadFileRefs(view.files || []),
         replaceTurnId,
-        knowledgeBaseIds,
+        knowledgeBaseIds: collectReferencedKbs(user).map((kb) => kb.id),
       },
       ...(Object.keys(settingsOverride).length > 0 ? { settingsOverride } : {}),
     };
+    scrollContainerRef.value?.setFollowing(true);
+    immediateScrollToBottom();
+    sessionStore.setStreamStatus(sid, 'pending');
+    // Bot 会话沿用自己的发送入口，保留 agent/model 补全。
     if (props.sendHandler) {
       await props.sendHandler(payload);
     } else {
       await apiService.chat(payload);
     }
-  });
+  } catch (error) {
+    if (sessionStore.peekStreamStatus(sid) === 'pending') {
+      sessionStore.setStreamStatus(sid, 'idle');
+    }
+    notify.error(t('chat.panel.sendMessageFailed'), getErrorMessage(error));
+  } finally {
+    regeneratePending = false;
+  }
 }
 
 // 将方法暴露给父组件
