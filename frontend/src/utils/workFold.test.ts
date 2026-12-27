@@ -2,9 +2,9 @@ import { describe, it, expect } from "vitest";
 import type { DisplayGroup, DisplayItem } from "./messageUtils";
 import { planWorkFold, isPlanGroup, isContentGroup } from "./workFold";
 
-/** TurnItem 在工作记录之外单独展示这些结束提示。 */
+/** 有独立错误/恢复提示的异常收尾；用户主动停止单独走平铺。 */
 const noticeReasons = [
-  "error", "network_error", "timeout", "rate_limited", "user_cancel", "interrupted", "content_filtered",
+  "error", "network_error", "timeout", "rate_limited", "interrupted", "content_filtered",
 ];
 
 let seq = 0;
@@ -160,8 +160,28 @@ describe("planWorkFold：运行与收尾", () => {
     expect(plan.tailGroups).toEqual([]);
   });
 
-  it("只有思考也能在取消后收起；没有内容或只有正文时不生成空入口", () => {
-    const end = (groups: DisplayGroup[]) => planWorkFold({ groups, isStreaming: false, finishReason: "user_cancel" });
+  it.each([
+    { scene: "只有思考", groups: [processGroup([])] },
+    { scene: "工具执行中", groups: [contentGroup("正在检查"), processGroup()] },
+    { scene: "已输出部分正文", groups: [processGroup(), contentGroup("当前结果")] },
+    { scene: "计划卡收尾", groups: [processGroup(), processGroup(["submit_plan"])] },
+    { scene: "独立卡片收尾", groups: [processGroup(), { ...processGroup(["ask_user"]), isCollapsible: false }] },
+  ])("手动终止（$scene）：全部分组保持原顺序，不生成工作记录入口", ({ groups }) => {
+    const plan = planWorkFold({ groups, isStreaming: false, finishReason: "user_cancel" });
+    expect(plan).toMatchObject({
+      enabled: false, reason: "user-cancel", historyGroups: [], tailGroups: groups, tailStartIndex: 0,
+    });
+  });
+
+  it("恢复执行时优先显示运行态，不沿用上次的手动终止", () => {
+    const groups = [contentGroup("检查中"), processGroup()];
+    expect(planWorkFold({ groups, isStreaming: true, finishReason: "user_cancel" })).toMatchObject({
+      enabled: false, reason: "streaming", historyGroups: [], tailGroups: groups, tailStartIndex: 0,
+    });
+  });
+
+  it("意外中断仍可收起思考；没有内容或只有正文时不生成空入口", () => {
+    const end = (groups: DisplayGroup[]) => planWorkFold({ groups, isStreaming: false, finishReason: "interrupted" });
     const thinking = processGroup([]);
     expect(end([thinking])).toMatchObject({ enabled: true, historyGroups: [thinking], tailGroups: [] });
     expect(end([])).toMatchObject({ enabled: false, reason: "nothing-to-fold" });

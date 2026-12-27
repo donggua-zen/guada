@@ -86,7 +86,7 @@
         </div>        <div class="message-item__card">
           <!-- 展示分组：content / think / tool / 事件卡（顺序 = 消息顺序）。
                单组渲染与展开状态由 ProcessGroupView 承担（同一份结构也要在工作段折叠区内复用）。 -->
-          <!-- 正常或异常结束后收起过程。若停在工具/思考中，终止提示仍显示在下方。 -->
+          <!-- 手动停止与流式中都保持平铺；其他回合的终止提示独立于工作记录。 -->
           <div v-if="fold.enabled" class="work-history">
             <!-- 入口行：纯文案 + 右端箭头。
                  箭头常显（与分组标题不同，它是这一行的唯一指示），收起朝右（-90°）、展开朝下；
@@ -132,9 +132,15 @@
      LLM 在产出任何内容前即报错（如 402 / 网络错误）时回合内无 assistant 块，
      若在门内则错误提示永不显示。finishReason/errorDetail
      来自 turn.metadata（streamProjector.turn_end 写入，持久化后同样可用）。 -->
-    <template v-if="assistantMetadata?.finishReason">
+    <template v-if="!streamingState.isStreaming && assistantMetadata?.finishReason">
+      <!-- 主动停止保留原有过程，在末尾内联提示；不按旧的传输错误文案推断原因。 -->
+      <div v-if="assistantMetadata.finishReason === 'user_cancel'"
+        class="mt-2 text-sm text-(--gd-color-text-gray)">
+        {{ stoppedLabel }}
+      </div>
+
       <!-- 错误提示（network_error 为新归一化原因；历史遗留的 terminated 裸错误走 errorAlertKind 兜底） -->
-      <GdAlert v-if="errorAlertKind === 'network'" :title="t('chat.turn.networkError')" type="warning" class="mt-2">
+      <GdAlert v-else-if="errorAlertKind === 'network'" :title="t('chat.turn.networkError')" type="warning" class="mt-2">
         <div>{{ t('chat.turn.networkErrorHint') }}</div>
         <div v-if="assistantMetadata.errorDetail" class="mt-1 text-xs text-(--gd-color-text-gray)">
           {{ assistantMetadata.errorDetail }}
@@ -156,12 +162,6 @@
         :title="t('chat.turn.rateLimitedPaused')" type="warning" class="mt-2">
         {{ assistantMetadata.errorDetail || t('chat.turn.rateLimitedPaused') }}
       </GdAlert>
-
-      <!-- 用户终止提示 -->
-      <div v-if="assistantMetadata.finishReason === 'user_cancel'"
-        class="mt-2 text-sm text-(--gd-color-text-gray)">
-        {{ t('chat.turn.manuallyTerminated') }}
-      </div>
 
       <!-- 中断收尾提示：冷加载/自愈把停在中断点的回合闭合（工具配对已补齐），
            而不是失败——用户需要知道"这条回复是被打断的，可以继续" -->
@@ -507,8 +507,8 @@ const isLastActive = (groupIndex: number): boolean => {
   return streamingState.value.isStreaming && groupIndex === activeGroupIndex.value;
 };
 
-// ── 工作段折叠（已结束的回合默认收起工作过程）─────────────────
-// 正文、计划卡和回合级提示留在外面。中断时如果只有工作步骤，tailGroups 可以为空。
+// ── 工作段折叠（手动停止除外）─────────────────
+// 正文、计划卡和回合级提示留在外面。异常中断时如果只有工作步骤，tailGroups 可以为空。
 const fold = computed(() =>
   planWorkFold({
     groups: displayGroups.value,
@@ -523,18 +523,21 @@ const historyGroups = computed(() => fold.value.historyGroups);
 /** 折叠区外的组（锚点及其后） */
 const tailGroups = computed(() => fold.value.tailGroups);
 
-/** 折叠入口文案：已工作 {duration}；无权威耗时时只说「已处理」 */
-const workedLabel = computed(() => {
-  const duration = formatTurnDuration(props.turn?.metadata?.totalDurationMs, t);
-  return duration ? t('chat.turn.workedFor', { duration }) : t('chat.turn.worked');
-});
+/** 折叠入口和停止提示共用已落库的用时；历史数据没有用时时只显示状态。 */
+const finishedDuration = computed(() => formatTurnDuration(props.turn?.metadata?.totalDurationMs, t));
+const workedLabel = computed(() => finishedDuration.value
+  ? t('chat.turn.workedFor', { duration: finishedDuration.value })
+  : t('chat.turn.worked'));
+const stoppedLabel = computed(() => finishedDuration.value
+  ? t('chat.turn.manuallyTerminatedAfter', { duration: finishedDuration.value })
+  : t('chat.turn.manuallyTerminated'));
 
 const historyKey = computed(() => disclosureKey(props.turn.id, WORK_HISTORY_KEY));
 
 /** 用户对折叠区的显式选择；undefined = 未操作过，按派生值（默认收起） */
 const historyOverride = computed(() => getDisclosure(historyKey.value));
 
-// 回合结束后默认收起过程，正文或终止提示仍可见；用户点开后尊重其选择。
+// 仅在允许折叠时使用：默认收起，用户点开后尊重其选择。
 const historyOpen = computed(() => historyOverride.value ?? false);
 
 /**

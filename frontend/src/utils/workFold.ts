@@ -1,6 +1,6 @@
 /**
- * 工作段折叠（「已工作 N 秒」）。正常和异常收尾都保留末尾的正文或计划卡，
- * 将之前的工作收起。中途停在思考/工具上时，回合级终止提示也能作为落点。
+ * 工作段折叠（「已工作 N 秒」）。运行中和用户手动停止时保持平铺。
+ * 正常完成或异常结束时保留末尾的正文或计划卡；失败提示也可作为落点。
  */
 import type { DisplayGroup } from './messageUtils';
 import { getToolRenderer } from './toolDisplay';
@@ -8,10 +8,10 @@ import { getToolRenderer } from './toolDisplay';
 /** TurnItem 在折叠区外独立显示的提示。仅在没有末尾正文/计划卡时使用。 */
 const FINISH_WITH_NOTICE: ReadonlySet<string> = new Set([
   'error', 'network_error', 'timeout', 'rate_limited',
-  'user_cancel', 'interrupted', 'content_filtered',
+  'interrupted', 'content_filtered',
 ]);
 
-export type WorkFoldReason = 'foldable' | 'streaming' | 'no-anchor' | 'nothing-to-fold';
+export type WorkFoldReason = 'foldable' | 'streaming' | 'user-cancel' | 'no-anchor' | 'nothing-to-fold';
 
 export interface WorkFoldPlan {
   enabled: boolean;
@@ -60,6 +60,17 @@ export function planWorkFold(input: {
   const lastIndex = groups.length - 1;
   const last = groups[lastIndex]!;
   const hasAnswer = isContentGroup(last) || isPlanGroup(last);
+
+  // 主动停止保留用户刚看到的全部过程，即使已有正文或计划卡。恢复执行时以工作态为准。
+  if (isStreaming || finishReason === 'user_cancel') {
+    return {
+      ...EMPTY_PLAN,
+      reason: isStreaming ? 'streaming' : 'user-cancel',
+      tailGroups: [...groups],
+      anchorIndex: hasAnswer ? lastIndex : -1,
+    };
+  }
+
   // 没有回答，也没有独立的终止提示：不能让整个回合只剩一行「已工作」。
   if (!hasAnswer && !FINISH_WITH_NOTICE.has(finishReason ?? '')) {
     return { ...EMPTY_PLAN, reason: 'no-anchor', tailGroups: [...groups] };
@@ -70,14 +81,9 @@ export function planWorkFold(input: {
   const anchorIndex = foldAll ? -1 : lastIndex;
   const tailStartIndex = foldAll ? groups.length : lastIndex;
 
-  // 恢复流式时即使还带着旧的结束原因也要平铺；只有锚点时不制造空入口。
-  if (isStreaming || tailStartIndex === 0) {
-    return {
-      ...EMPTY_PLAN,
-      reason: tailStartIndex === 0 ? 'nothing-to-fold' : 'streaming',
-      tailGroups: [...groups],
-      anchorIndex,
-    };
+  // 只有锚点时不制造空入口。
+  if (tailStartIndex === 0) {
+    return { ...EMPTY_PLAN, tailGroups: [...groups], anchorIndex };
   }
 
   return {
