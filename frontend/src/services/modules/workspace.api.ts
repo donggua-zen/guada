@@ -16,7 +16,14 @@ export interface WorkspaceFileResponse {
   detectedExtension?: string;
 }
 
+export interface WorkspaceFileSearchResult {
+  /** 按相关性排列的工作区相对路径，目录分隔符统一为 /。 */
+  paths: string[];
+  truncated: boolean;
+}
+
 export interface WorkspaceApi {
+  searchWorkspaceFiles(sessionId: string, query: string, signal?: AbortSignal): Promise<WorkspaceFileSearchResult>;
   getWorkspaceTree(sessionId: string): Promise<{ tree: WorkspaceNode[]; truncated?: boolean }>;
   getWorkspaceChildren(sessionId: string, dirPath: string): Promise<{ children: WorkspaceNode[]; truncated?: boolean }>;
   getWorkspaceFile(
@@ -33,6 +40,12 @@ export interface WorkspaceApi {
 }
 
 export const workspaceApi: WorkspaceApi = {
+  async searchWorkspaceFiles(this: ApiContext, sessionId: string, query: string, signal?: AbortSignal) {
+    return this._request<WorkspaceFileSearchResult>(
+      `/sessions/${encodeURIComponent(sessionId)}/workspace/search`,
+      { params: { q: query }, signal },
+    );
+  },
   async getWorkspaceTree(this: ApiContext, sessionId: string) {
     return await this._request<{ tree: WorkspaceNode[]; truncated?: boolean }>(
       `/sessions/${sessionId}/workspace/tree`,

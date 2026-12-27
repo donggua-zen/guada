@@ -33,6 +33,33 @@ export function resolveExternalBrowserTarget(raw: string): ExternalBrowserTarget
     return null
 }
 
+/**
+ * 起始页同时接受文件名和网址。只给明确的主机补协议，避免把 README.md、
+ * app.vue、package.json 等当成网址。其他域名可显式输入 http(s)://。
+ */
+export function resolveWorkspaceAddress(raw: string): ExternalBrowserTarget | null {
+    const value = raw.trim()
+    if (/^file:\/\//i.test(value)) return resolveExternalBrowserTarget(value)
+
+    let target = value
+    if (!/^https?:\/\//i.test(value)) {
+        if (/[\s\\]/.test(value)) return null
+        const host = value.split(/[/?#]/, 1)[0].replace(/:\d+$/, '')
+        const local = /^(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|\[[\da-f:]+\])$/i.test(host)
+        const domain = /^www\..+\.[a-z]{2,}$/i.test(host)
+            || /\.(?:com|org|net|cn|io|dev|app|ai|co|edu|gov|me|info|xyz|cloud|site|uk|jp|de|fr|tv)$/i.test(host)
+        if (!local && !domain) return null
+        target = `${local ? 'http' : 'https'}://${value}`
+    }
+    try {
+        const url = new URL(target)
+        if (url.username || url.password || url.hostname.startsWith('.') || url.hostname.includes('..')) return null
+        return { kind: 'url', value: url.href }
+    } catch {
+        return null
+    }
+}
+
 async function openUrlExternally(url: string): Promise<ExternalOpenResult> {
     const shell = typeof window !== 'undefined' ? window.electronAPI ?? window.guadaMobile : undefined
     if (shell) {

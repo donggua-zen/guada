@@ -4,6 +4,15 @@ import { workspaceApi } from './workspace.api'
 
 afterEach(() => { vi.unstubAllGlobals() })
 
+it('文件搜索传递原始关键词和取消信号，由请求层编码查询参数', async () => {
+  const request = vi.fn().mockResolvedValue({ paths: ['src/文件 #1&2.ts'], truncated: false })
+  const ctx = { _request: request } as unknown as ApiContext
+  const { signal } = new AbortController()
+  const result = await workspaceApi.searchWorkspaceFiles.call(ctx, 's1', '文件 #1&2', signal)
+  expect(request).toHaveBeenCalledWith('/sessions/s1/workspace/search', { params: { q: '文件 #1&2' }, signal })
+  expect(result.paths).toEqual(['src/文件 #1&2.ts'])
+})
+
 describe('工作区 HTML 预览地址', () => {
   it.each([
     ['http:', ''],

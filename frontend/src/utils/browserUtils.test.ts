@@ -4,11 +4,40 @@ import { IS_WINDOWS_PATH_STYLE } from './localPath'
 import {
   openExternalBrowserTarget,
   resolveExternalBrowserTarget,
+  resolveWorkspaceAddress,
 } from './browserUtils'
 
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+describe('工作区搜索地址识别', () => {
+  it.each([
+    [' https://example.com/app?id=3#top ', 'https://example.com/app?id=3#top'],
+    ['HTTP://localhost:8080', 'http://localhost:8080/'],
+    ['localhost:5173/src', 'http://localhost:5173/src'],
+    ['127.0.0.1:3000', 'http://127.0.0.1:3000/'],
+    ['[::1]:8080/', 'http://[::1]:8080/'],
+    ['example.com:443/path', 'https://example.com/path'],
+    ['www.example.co.uk', 'https://www.example.co.uk/'],
+  ])('%s 可作为网址访问', (input, value) => {
+    expect(resolveWorkspaceAddress(input)).toEqual({ kind: 'url', value })
+  })
+
+  it.each([
+    '', 'file', 'src/index.ts', 'README.md', 'app.vue', 'package.json', 'test.spec.ts', '.env.local',
+    '目录/子文件.html', 'D:\\app\\index.html', './example.com', 'user@example.org',
+    'https://', 'https://foo:99999', 'javascript:alert(1)', 'data:text/html,hi', 'ftp://example.com',
+  ])('%s 不作为网址访问', value => {
+    expect(resolveWorkspaceAddress(value)).toBeNull()
+  })
+
+  it('file URL 还原到文件路径，不交给浏览器', () => {
+    expect(resolveWorkspaceAddress('file:///folder/index%20app.ts')).toEqual({
+      kind: 'file', value: '/folder/index app.ts',
+    })
+  })
 })
 
 describe('resolveExternalBrowserTarget', () => {

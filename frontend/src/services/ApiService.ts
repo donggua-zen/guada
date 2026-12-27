@@ -176,6 +176,8 @@ class ApiService {
         return response.data ?? null;
       },
       (error) => {
+        // 即时搜索等操作会主动取消旧请求；取消不代表后端断连。
+        if (axios.isCancel(error)) throw error;
         console.error("API 请求失败:", error);
 
         if (
@@ -254,7 +256,7 @@ class ApiService {
       });
       return response as T;
     } catch (error) {
-      console.error(`API 请求失败：${endpoint}`, error);
+      if (!axios.isCancel(error)) console.error(`API 请求失败：${endpoint}`, error);
       throw error;
     }
   }

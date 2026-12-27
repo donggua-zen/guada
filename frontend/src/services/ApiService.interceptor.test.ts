@@ -81,6 +81,22 @@ describe("parseJsonBody(JSON body 解析器)", () => {
 });
 
 describe("响应拦截器兜底(fake adapter 端到端)", () => {
+  it('搜索被主动取消时保留取消异常，不误报后端断连', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(apiService.searchWorkspaceFiles('s1', 'index', controller.signal))
+        .rejects.toMatchObject({ code: 'ERR_CANCELED' });
+      expect(errors).not.toHaveBeenCalled();
+      expect(warnings).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+      warnings.mockRestore();
+    }
+  });
+
   it("200 + HTML 注入 → reject ApiError,message 含 body 摘要", async () => {
     setFakeAdapter("<html>gateway page</html>");
     await expect(

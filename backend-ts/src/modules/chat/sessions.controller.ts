@@ -37,6 +37,7 @@ import { resolveAttachmentResponseHeaders } from '../../common/utils/attachment-
 import { resolveServingMimeType, isKnownExtension } from '../../common/utils/media-type.util';
 import { sniffFileHead, decodeTextWithEncoding, type FileSniffResult } from '../../common/utils/file-sniff.util';
 import { buildDirectoryTreeBounded } from './workspace-tree.util';
+import { searchWorkspaceFilesBounded } from './workspace-file-search.util';
 import { decodePreviewPath, isPreviewPath, resolvePreviewFile } from './desktop-preview-path';
 import { injectHtmlPreviewStorage } from './html-preview-storage';
 
@@ -437,6 +438,17 @@ export class SessionsController {
       0,
     );
     return { tree: nodes, truncated };
+  }
+
+  @Get("sessions/:id/workspace/search")
+  async searchWorkspaceFiles(
+    @Param("id") id: string,
+    @Query("q") query: unknown,
+    @Req() req?: Request,
+  ) {
+    const { workspacePath } = await this.getWorkspacePath(id);
+    // 输入变化时前端会取消旧请求；连接断开后无需继续扫描。
+    return searchWorkspaceFilesBounded(workspacePath, query, () => req?.socket?.destroyed);
   }
 
   @Get("sessions/:id/workspace/file")

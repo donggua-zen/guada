@@ -1,7 +1,8 @@
 <template>
-  <!-- 无活动标签或点击 + 时显示；所有入口仍由父组件处理实际跳转。 -->
+  <!-- 无活动标签或点击 + 时显示；下方快捷入口由父组件处理实际跳转。 -->
   <div class="workspace-start-page">
     <section class="start-content" :aria-labelledby="`${pageId}-title`">
+      <WorkspaceSearch ref="search" :key="sessionId" :session-id="sessionId" />
       <h2 :id="`${pageId}-title`" class="start-heading">{{ t('common.open') }}</h2>
       <ul class="start-list">
         <li v-for="item in items" :key="item.id" class="start-item" :data-action="item.id" @click="item.open">
@@ -27,7 +28,8 @@
 </template>
 
 <script setup lang="ts">
-import { useId } from 'vue';
+import { useId, useTemplateRef } from 'vue';
+import WorkspaceSearch from './WorkspaceSearch.vue';
 import { useI18n } from 'vue-i18n';
 import {
   Folder24Regular,
@@ -41,6 +43,10 @@ import {
   ChatMultiple24Regular,
 } from '@vicons/fluent';
 import GdButton from '@/components/ui/GdButton.vue';
+
+defineProps<{ sessionId: string }>();
+const search = useTemplateRef('search');
+defineExpose({ focusSearch: () => search.value?.focus() });
 
 const { t } = useI18n();
 const pageId = useId();

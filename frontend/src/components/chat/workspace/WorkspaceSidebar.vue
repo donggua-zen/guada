@@ -76,22 +76,20 @@
                         <span v-else-if="tab.type === 'diff'" class="tab-favicon tab-git">
                             <Code20Regular class="w-3.5 h-3.5"  />
                         </span>
-                        <span class="tab-title" :class="{ 'is-preview': tab.isPreview }">{{ truncateTabTitle(tabTitle(tab)) }}</span>
-                        <span class="tab-close"
-                            @click.stop="closeTab(tab)">
-                            
-                                <Dismiss12Regular class="w-2.5 h-2.5"  />
-                            
-                        </span>
+                        <button type="button" class="tab-title" :class="{ 'is-preview': tab.isPreview }"
+                            :aria-pressed="activeTabKey === tab.key">{{ tabTitle(tab) }}</button>
+                        <button type="button" class="tab-close" :aria-label="`${t('chat.workspace.closeTab')} ${tabTitle(tab)}`"
+                            @click.stop="closeTab(tab)" @dblclick.stop>
+                            <Dismiss12Regular class="size-3" />
+                        </button>
                     </div>
                 </div>
 
                 <!-- 起始页按钮：打开起始页（无任何标签时同样显示该页） -->
-                <button v-tooltip:bottom="t('chat.workspace.newTab')" class="sidebar-tool-btn no-drag" @click="tabStore.openNewTab()">
-                        
-                            <Add16Regular class="w-3.5 h-3.5"  />
-                        
-                    </button>
+                <button type="button" v-tooltip:bottom="t('chat.workspace.newTab')" :aria-label="t('chat.workspace.newTab')"
+                    class="sidebar-tool-btn no-drag" @click="openStartPage">
+                    <Add16Regular class="size-4" />
+                </button>
             </div>
 
             <!-- 弹性占位（拖拽区域） -->
@@ -126,7 +124,8 @@
             <!-- 左侧主内容：按激活标签渲染（file / git / browser / 空态） -->
             <div class="flex-1 min-w-0 relative">
                 <!-- 起始页：无任何标签 或 点击 + 号时显示（不占用标签栏） -->
-                <WorkspaceStartPage v-if="showStartPage" @open-file="onNewTabOpenFile" @open-terminal="onNewTabOpenTerminal"
+                <WorkspaceStartPage v-if="showStartPage && sessionId" ref="startPageRef" :session-id="sessionId"
+                    @open-file="onNewTabOpenFile" @open-terminal="onNewTabOpenTerminal"
                     @open-browser="onNewTabOpenBrowser" @open-git="onNewTabOpenGit" @open-subagents="onNewTabOpenSubagents"
                     @open-workflow="onNewTabOpenWorkflow" @open-plan="onNewTabOpenPlan"
                     @open-trajectory="onNewTabOpenTrajectory" @open-side-chat="onNewTabOpenSideChat" />
@@ -198,6 +197,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onUnmounted, nextTick } from 'vue';
+import { useResizeObserver } from '@vueuse/core';
 import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar';
 import WindowControls from '@/components/WindowControls.vue';
 import TitlebarPluginIcons from '@/components/plugins/TitlebarPluginIcons.vue';
@@ -409,6 +409,14 @@ const activeTabKey = computed(() => tabStore.activeTabKey);
 const tabBarRef = ref<HTMLElement | null>(null);
 // 起始页显示条件：无激活标签（空态或点击 + 号）
 const showStartPage = computed(() => !activeTabKey.value);
+const startPageRef = ref<InstanceType<typeof WorkspaceStartPage> | null>(null);
+
+// 仅主动点击「+」时聚焦；自动展开面板或切会话不能抢走聊天输入框的焦点。
+async function openStartPage(): Promise<void> {
+    tabStore.openNewTab();
+    await nextTick();
+    startPageRef.value?.focusSearch();
+}
 
 // ── 终端标签：常驻挂载 + 懒挂载 ──
 // 注意：本段必须在 useTabStore()/activeTabKey 之后（immediate watcher 在 setup 期就执行，
@@ -439,11 +447,17 @@ async function onNewTabOpenPlan(): Promise<void> {
     await openSessionPlanPanel(props.sessionId);
 }
 
-// ── 浏览器标签操作 ──
-
-function truncateTabTitle(title: string, maxLen = 12): string {
-    return title.length <= maxLen ? title : title.substring(0, maxLen) + '...';
+// 标签缩到下限后才会溢出；切换和缩窄面板时，最小幅度滚动到当前标签。
+function revealActiveTab(): void {
+    const bar = tabBarRef.value;
+    if (bar && bar.scrollWidth > bar.clientWidth) {
+        bar.querySelector('.browser-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
 }
+watch(activeTabKey, revealActiveTab, { flush: 'post' });
+useResizeObserver(tabBarRef, revealActiveTab);
+
+// ── 浏览器标签操作 ──
 
 function onFaviconImageError(event: Event, tab: UnifiedTab): void {
     console.warn('[Favicon] sidebar image failed', {
@@ -460,8 +474,8 @@ function onFaviconImageError(event: Event, tab: UnifiedTab): void {
 function onTabBarWheel(e: WheelEvent): void {
     if (!tabBarRef.value) return;
     const el = tabBarRef.value;
-    // 仅当内容溢出时才拦截
-    if (el.scrollWidth <= el.clientWidth) return;
+    // 触控板原生横滑与缩放不拦截，只将纵向滚轮转换为横向滚动。
+    if (el.scrollWidth <= el.clientWidth || e.ctrlKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
     e.preventDefault();
     el.scrollLeft += e.deltaY;
 }
@@ -990,11 +1004,12 @@ onUnmounted(() => {
     cursor: not-allowed;
 }
 
-/* ── 浏览器标签 ── */
+/* ── 工作区标签 ── */
 .browser-tabs-scroll {
+    gap: 4px;
+    padding: 0 6px 0 8px;
+    scroll-padding-inline: 8px 6px;
     scrollbar-width: none;
-    /* 8px：与 .browser-tab 的水平内边距呼应，避免激活标签的圆角白底贴住面板左缘/分割线 */
-    padding: 0 8px;
 }
 
 .browser-tabs-scroll::-webkit-scrollbar {
@@ -1002,40 +1017,20 @@ onUnmounted(() => {
 }
 
 .browser-tab {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 4px;
-    padding: 1px 8px;
-    height: 26px;
-    width: 120px;
-    min-width: 120px;
-    max-width: 120px;
-    flex: 0 0 120px;
+    gap: 5px;
+    padding: 0 6px 0 10px;
+    height: 28px;
+    /* 空间足够时 + 紧跟末项；不足时等比例收缩，达到下限后由外层横滑。 */
+    width: 160px;
+    min-width: 92px;
+    flex: 0 1 auto;
     box-sizing: border-box;
-    border-radius: 6px;
+    border-radius: 8px;
     cursor: pointer;
-    flex-shrink: 0;
     transition: background 0.15s;
-    position: relative;
-}
-/* 分隔竖线：短直线，垂直居中，不随标签圆角弯曲。
-   仅未选中标签右侧显示；选中标签两侧都无线。 */
-.browser-tab:not(.active)::after {
-    content: "";
-    position: absolute;
-    right: 0;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 1px;
-    height: 12px;
-    border-radius: 0;
-    background: var(--gd-color-border, rgba(0, 0, 0, 0.1));
-}
-/* 紧贴选中标签右侧的线不显示（选中右侧无线） */
-.browser-tab.active + .browser-tab:not(.active)::after,
-/* 紧贴选中标签左侧的线不显示（选中左侧无线） */
-.browser-tab:not(.active):has(+ .browser-tab.active)::after {
-    display: none;
 }
 
 .browser-tab:hover {
@@ -1074,14 +1069,15 @@ onUnmounted(() => {
 }
 
 .tab-title {
+    cursor: inherit;
+    text-align: left;
     font-size: 13px;
-    line-height: 1;
+    line-height: 20px;
     color: var(--gd-color-text-gray);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
-    /* 撑满剩余空间，让关闭按钮始终右对齐 */
     flex: 1 1 auto;
 }
 
@@ -1114,23 +1110,33 @@ onUnmounted(() => {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 16px;
-    height: 16px;
-    border-radius: 4px;
-    color: var(--gd-color-text);
-    flex-shrink: 0;
-    opacity: 0.7;
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    color: var(--gd-color-text-gray);
+    cursor: pointer;
+    /* 隐藏时把按钮区域让给标题，标签本身的宽度和位置保持不变。 */
+    position: absolute;
+    right: 6px;
+    opacity: 0;
+    pointer-events: none;
     transition: opacity 0.15s, background 0.15s, color 0.15s;
 }
 
+.browser-tab:is(.active, :hover, :focus-within) .tab-title {
+    margin-right: 23px; /* 18px 按钮 + 5px 间距 */
+}
+
 .browser-tab:hover .tab-close,
-.browser-tab.active .tab-close {
+.browser-tab.active .tab-close,
+.tab-close:focus-visible {
     opacity: 1;
+    pointer-events: auto;
 }
 
 .tab-close:hover {
-    background: rgba(239, 68, 68, 0.1);
-    color: #ef4444;
+    background: var(--gd-color-surface-subtle-hover);
+    color: var(--gd-color-text);
 }
 
 /* ── 悬浮目录树面板（预览模式下） ── 视觉风格对齐 GdPopover */
