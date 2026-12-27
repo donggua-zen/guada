@@ -201,7 +201,7 @@
                   <!-- 工作中：TurnItem 同款点阵动画（currentColor 着色，沿用蓝色语义） -->
                   <ThinkingStatus v-if="getSessionWorking(session.id)" :show-text="false" class="text-blue-500" />
                   <div v-else-if="getSessionUnread(session.id) && (session.id !== currentSessionId || windowInactive)"
-                    class="w-1 h-1 rounded-full bg-emerald-500" />
+                    class="size-[7px] rounded-full bg-emerald-500" />
                   <div v-else class="w-1 h-1 rounded-full bg-gray-400 opacity-50" />
                 </div>
 
