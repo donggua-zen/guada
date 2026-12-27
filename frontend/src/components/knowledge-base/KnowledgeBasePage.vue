@@ -307,6 +307,7 @@ import { BookOpen48Regular, ArrowLeft24Filled, Add16Regular, Search16Regular, Do
 import PageHeader from '@/components/PageHeader.vue'
 import { apiService } from '@/services/ApiService'
 import { openInExternalBrowser } from '@/utils/browserUtils'
+import { guideUrl } from '@/utils/guideLinks'
 import CardAvatar from '@/components/ui/CardAvatar.vue'
 import GdDialog from '@/components/ui/GdDialog.vue'
 import KBSetupStatus from './KBSetupStatus.vue'
@@ -1042,7 +1043,7 @@ function checkAndAutoCloseModal(allTasks: UploadTask[]) {
  * 打开使用说明文档
  */
 const handleOpenDocs = () => {
-  openInExternalBrowser('https://ai.dingd.cn/docs/knowledge')
+  openInExternalBrowser(guideUrl('knowledge'))
 }
 
 /**

@@ -129,6 +129,7 @@ import { apiService } from '@/services/ApiService'
 import { notify } from '@/components/ui/toastService';
 import type { OcrGroupSettings } from '@/types/service'
 import { openInExternalBrowser } from '@/utils/browserUtils'
+import { guideUrl } from '@/utils/guideLinks'
 import { useI18n } from 'vue-i18n'
 import GdInput from '@/components/ui/GdInput.vue';
 import GdInputNumber from '@/components/ui/GdInputNumber.vue';
@@ -185,7 +186,7 @@ watch(() => ({
 
 // 打开 OCR 使用说明
 const openOcrDocs = () => {
-  openInExternalBrowser('https://ai.dingd.cn/docs/ocr')
+  openInExternalBrowser(guideUrl('knowledge--ocr'))
 }
 
 // 打开 DeepSeek API Key 获取页

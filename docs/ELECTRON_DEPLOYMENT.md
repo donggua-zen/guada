@@ -759,8 +759,9 @@ GitCode 补传完成后运行：
 node scripts/sync-official-update-config.mjs
 ```
 
-脚本会从 GitCode 的 `latest.yml` 读取文件名、sha512、大小，写入
-`../ai_web/backend/config.json` 的 `downloads.win`（含 `blockmapUrl`），并更新版本号与
+[同步脚本](../scripts/sync-official-update-config.mjs)默认使用本仓库同级的 `ai_web` 官网工程，
+可用 `--config` 指定其他配置文件。脚本从 GitCode 的 `latest.yml` 读取文件名、sha512、大小，
+写入官网工程 `backend/config.json` 的 `downloads.win`（含 `blockmapUrl`），并更新版本号与
 发布日期。写入前会等待并校验安装包、`.blockmap`、`latest.yml` 三者都可达（最多约 2 分钟），
 任何一项缺失都会中止，避免客户端读不到 feed 回退整包。随后部署 ai_web 后端使
 `check_update` 返回新数据：

@@ -1,7 +1,6 @@
 # AI Sandbox
 
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
-![CI](https://github.com/OWNER/ai-sandbox/actions/workflows/ci.yml/badge.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)
 ![C++](https://img.shields.io/badge/C%2B%2B-17-orange.svg)
 
@@ -165,7 +164,7 @@ proc.on('exit', (code) => {
 
 ## 原理
 
-详见 [DESIGN.md](DESIGN.md)。
+GuaDa 的权限设置见[权限与审批](https://ai.dingd.cn/wiki/#permissions)。下文的 Windows 沙盒机制已停用，现行实现见 [Windows 命令策略](../docs/windows-command-policy.md)。
 
 ### Windows: Restricted Token + ACL
 
@@ -218,4 +217,4 @@ proc.on('exit', (code) => {
 
 ## License
 
-本项目采用 [Apache-2.0](LICENSE) 许可协议。
+本项目采用 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) 许可协议。

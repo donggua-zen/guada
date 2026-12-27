@@ -17,6 +17,7 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="https://ai.dingd.cn/#showcase">演示</a> ·
   <a href="https://ai.dingd.cn/wiki/">文档</a> ·
+  <a href="https://afdian.com/a/guada">赞助</a> ·
   <a href="README.en.md">English</a>
 </p>
 
@@ -86,7 +87,7 @@ GuaDa 把对话、文件、浏览器和终端放进同一个工作区。你可�
 
 **豆豆是 GuaDa 内置的个人助理**，可以按时间、标题和消息内容查找会话，按你的要求在原会话中继续处理任务。另开的任务会出现在侧栏里，你可以查看进度、补充要求或叫停。
 
-- **独立的长期记忆**　试着说「记住，周报先写风险，再写进展，模板在 `docs/周报模板.md`」。新对话也能沿用这条约定，你可以随时查看、更正或让豆豆忘记。
+- **独立的长期记忆**　试着说「记住，周报先写风险，再写进展，模板用我工作区里的 `周报模板.md`」。新对话也能沿用这条约定，你可以随时查看、更正或让豆豆忘记。
 - **定时跟进与主动提醒**　让豆豆每周五汇总项目会话，按约定的格式起草周报。定时任务或后台工作结束后，它会判断是否值得提醒你，没有新进展就不打扰。
 - **管理智能体和工具**　用对话创建或复制智能体，指定可用的工具和技能，检查 MCP 配置或测试连接。
 - **微信、飞书私聊**　在「通道」中绑定账号，出门后也能直接问豆豆「刚才的测试跑完了吗？」。在「豆豆设置 → 主动消息」里可以单独选择桌面通知、微信或飞书推送。
@@ -229,6 +230,11 @@ pnpm run dev:electron
 
 <p align="center">
   如果 GuaDa 帮你完成了手头的工作，欢迎在 <a href="https://github.com/donggua-zen/guada">GitHub</a> 或 <a href="https://gitee.com/zhendongdong/guada_ai">Gitee</a> 点一颗 Star ⭐
+</p>
+
+<p align="center">
+  💗 <a href="https://afdian.com/a/guada"><strong>在爱发电支持 GuaDa</strong></a><br>
+  你的赞助能帮助我们适配新模型、测试不同系统上的安装与升级、完善使用文档。
 </p>
 
 ---

@@ -82,6 +82,7 @@ import { useBotLiveSync } from '@/composables/useBotLiveSync'
 import { getPendingSessionSettings, useSessionSettingsSync } from '@/composables/useSessionSettingsSync'
 import { getApiErrorStatus, getErrorMessage } from '@/utils/errorMessage'
 import { openInExternalBrowser } from '@/utils/browserUtils'
+import { guideUrl } from '@/utils/guideLinks'
 import PageHeader from '@/components/PageHeader.vue'
 import BotConversationTitleInfo from './BotConversationTitleInfo.vue'
 import BotConversationSidebar from './BotConversationSidebar.vue'
@@ -437,7 +438,7 @@ function openQr(bot: BotInstance) {
 }
 
 function openDocs() {
-  openInExternalBrowser('https://ai.dingd.cn/docs/bot')
+  openInExternalBrowser(guideUrl('bots'))
 }
 
 /** 机器人增删改/启停后，groups 里的 online 与 botInstances 都要重新对齐 */
