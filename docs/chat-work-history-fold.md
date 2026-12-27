@@ -18,46 +18,26 @@
 
 集中在纯函数 `frontend/src/utils/workFold.ts` 的 `planWorkFold()`，组件只负责渲染与交互。
 
-### 锚点（谁留在折叠区外）
+### 谁留在折叠区外
 
-只有两类分组可以当锚点：
+只要回合已结束，无论正常完成、主动停止、意外中断还是请求失败，都默认收起工作过程。**回合级提示始终在工作记录之外**，不用展开就能看到错误或停止原因。
 
-| 锚点 | 判定 | 理由 |
-| --- | --- | --- |
-| 最终正文 | 最后一个分组 `type === 'content'` | 正文就是回答本身 |
-| 计划卡 | 最后一个分组含 plan renderer 工具（`submit_plan` / `ExitPlanMode`） | 计划正文是待审阅的产物，折进去等于默认不可见 |
+| 结束时的内容 | 收起后的显示 |
+| --- | --- |
+| 末尾是正文 | 留下最后一段正文，即使只输出了一部分；之前的过程可展开 |
+| 末尾是计划卡（`submit_plan` / `ExitPlanMode`） | 保留计划卡，之前的过程可展开。若批准后已有新的正文，计划卡随之前的工作收起 |
+| 中断时停在思考或工具步骤 | 有独立终止提示时，所有工作都可以收进「已工作」，下方保留终止提示 |
+| 异常结束时末尾是独立卡片或事件 | 保留末项，只收起之前的工作 |
 
-**只有「最后一个是计划」才豁免。** 用户批准计划后模型会继续输出最终正文，那时计划
-就不是最后一个分组了，正常跟着前面的工作一起折叠。
+`finishReason` 不再决定正文或计划卡之前的过程能否折叠。它只在没有这两种收尾时用于判断是否有独立提示：`error`、`network_error`、`timeout`、`rate_limited`、`user_cancel`、`interrupted`、`content_filtered`。例如，用户在执行命令时停止，默认能看到「已工作 …」和「已手动终止」，点击前者即可查看已执行的步骤。
 
-### 不折叠的四种情形
-
-宁可平铺展示，也不把内容藏起来：
+### 不折叠的情形
 
 | 情形 | reason | 说明 |
 | --- | --- | --- |
-| 以工具调用收尾 | `no-anchor` | 没有正文/计划锚点。折叠后整轮只剩一行「已工作」，什么都看不到 |
-| 流式中 | `streaming` | 内容正在长，收起会让人看不到进度 |
-| 异常终态 | `abnormal` | 中断/失败时保留的部分输出正是用户要看的上下文 |
-| 锚点就是第一个分组 | `nothing-to-fold` | 没有可折叠的工作，不制造空入口 |
-
-### 异常终态白名单
-
-只有以下 `finishReason` 允许折叠（`isFoldableFinishReason`）：
-
-```text
-stop / tool_calls / tool-calls / plan_rejected
-```
-
-`plan_rejected` 列入白名单：用户驳回计划是一次**完整的业务结论**，不是半截输出。
-
-其余全部视为异常，包括 `error`、`network_error`、`timeout`、`rate_limited`、
-`user_cancel`、`interrupted`、`max_iterations`、`handoff`、`stream_recovery_discarded`、
-`content_filtered`（上游内容安全终止：`content_filter` / `refusal` / `safety` 等归一）。
-**未列入白名单的新原因同样按异常处理**——宁可平铺，也不藏上下文。
-
-缺省（`undefined` / 空串）按正常处理：`turn/finish` 由后端每次收口必写，缺失只出现在
-极旧的历史数据。
+| 流式中或恢复执行 | `streaming` | 全部平铺，旧的结束原因不影响进度展示 |
+| 没有正文或计划收尾，也没有终止提示 | `no-anchor` | 例如正常工具交接，避免整个回合只剩折叠入口 |
+| 没有任何分组，或只有需要保留的末项 | `nothing-to-fold` | 不制造空入口；未输出任何内容就失败时只显示错误提示 |
 
 ## 交互
 
@@ -66,22 +46,22 @@ stop / tool_calls / tool-calls / plan_rejected
 - 时长取 `turn.metadata.totalDurationMs`（服务端整轮耗时，刷新后仍在），经
   `utils/turnDuration.ts` 格式化——与操作栏的时长徽标共用同一实现，同一轮回复在
   两个位置必然同格式。
-- 入口行与分组标题同一套规格：图标 ↔ 箭头 hover 互换、`aria-expanded`、`Enter`/`Space` 可切换。
+- 入口行的箭头紧跟时长文案，支持点击或按 `Enter` / `Space` 切换，`aria-expanded` 标记当前状态。
 - 默认收起；用户点开后写入 `disclosureState`（键 `<turnId>\0work-history`），回合被
   有界窗口回收再挂载仍保持展开，刷新后回到默认收起。
-- 高度动画 150ms（`grid-template-rows: 0fr → 1fr`）；估算超过 60 行时瞬时切换，
-  避免为逐帧重排大子树付费。
+- 「已工作」下方的工作记录整体使用 200ms 高度动画（`grid-template-rows: 0fr → 1fr`）；内部过程组继续使用各自的展开策略。
 - 收起态不挂载子树（`shouldMountGroupBody`），动画期间保持挂载以免 0fr 当场塌掉。
 
 ## 结构
 
 ```text
 TurnItem.vue
-├── .work-history              ← 折叠区（fold.enabled 时才挂载）
-│   ├── 入口行（图标 + 已工作 N 秒 + 箭头）
+├── .work-history              ← 仅在 fold.enabled 时挂载
+│   ├── 入口行（已工作 N 秒 + 箭头）
 │   └── .work-history__collapsible
 │       └── ProcessGroupView × N   ← fold.historyGroups
-└── ProcessGroupView × M       ← fold.tailGroups（锚点及其后）
+├── ProcessGroupView × M       ← fold.tailGroups（仅有终止提示时可为空）
+└── 回合级状态提示              ← 不依赖是否有助手消息或工作记录
 ```
 
 单组渲染抽在 `components/chat/ProcessGroupView.vue`：折叠区内与区外要用同一份结构，
@@ -127,8 +107,7 @@ TurnItem.vue
 
 ## 测试
 
-- `utils/workFold.test.ts`：锚点两类、中间正文进折叠区、以工具收尾不折叠、
-  流式中/异常不折叠、只有锚点不折叠、白名单与缺省语义。
+- `utils/workFold.test.ts`：正常和异常收尾、部分正文及计划卡的保留、工具中断、空回合、流式恢复和缺省结束原因。
 - `utils/turnDuration.test.ts`：0.1s 舍入、59.96s 走分秒分支、分秒档、无值与负数。
 - `utils/messageUtils.test.ts`：独立渲染工具（计划卡 / 待办 / 询问 / 子代理）切断过程组、
   同块并行整项独立不拆行。

@@ -1,13 +1,11 @@
 import { describe, it, expect } from "vitest";
 import type { DisplayGroup, DisplayItem } from "./messageUtils";
-import { planWorkFold, isFoldableFinishReason, isPlanGroup, isContentGroup } from "./workFold";
+import { planWorkFold, isPlanGroup, isContentGroup } from "./workFold";
 
-/**
- * 工作段折叠判定。
- *
- * 核心语义：最后一个锚点（正文 / 计划卡）留在折叠区外，它之前的工作整体收起；
- * 以工具收尾、流式中、异常终态都不折叠。
- */
+/** TurnItem 在工作记录之外单独展示这些结束提示。 */
+const noticeReasons = [
+  "error", "network_error", "timeout", "rate_limited", "user_cancel", "interrupted", "content_filtered",
+];
 
 let seq = 0;
 
@@ -128,7 +126,7 @@ describe("planWorkFold：折叠锚点", () => {
   });
 });
 
-describe("planWorkFold：不该折叠的时机", () => {
+describe("planWorkFold：运行与收尾", () => {
   it("流式中不折叠（内容还在长）", () => {
     const groups = [processGroup(["read"]), contentGroup()];
     const plan = planWorkFold({ groups, isStreaming: true });
@@ -144,43 +142,53 @@ describe("planWorkFold：不该折叠的时机", () => {
   });
 
   it.each([
-    "error",
-    "network_error",
-    "timeout",
-    "rate_limited",
-    "user_cancel",
-    "interrupted",
-    "max_iterations",
-    "handoff",
-    "stream_recovery_discarded",
-    // 上游内容安全终止：正文可能半截或为空，保留上下文可见
-    "content_filtered",
-  ])("异常终态 %s 不折叠（保留中断上下文）", (finishReason) => {
-    const groups = [processGroup(["read"]), contentGroup()];
+    ...noticeReasons, "max_iterations", "handoff", "stream_recovery_discarded", "some_future_reason",
+    "stop", "tool_calls", "tool-calls", "plan_rejected", undefined, null, "", "   ",
+  ])("%s 收尾：折叠过程，保留最后一段正文（包括半截回复）", (finishReason) => {
+    const groups = [processGroup([]), contentGroup("正在检查"), processGroup(), contentGroup("已检查到")];
     const plan = planWorkFold({ groups, isStreaming: false, finishReason });
-
-    expect(plan.enabled).toBe(false);
-    expect(plan.reason).toBe("abnormal");
-    expect(plan.historyGroups).toHaveLength(0);
-    expect(plan.tailGroups).toHaveLength(2);
+    expect(plan).toMatchObject({ enabled: true, reason: "foldable", anchorIndex: 3, tailStartIndex: 3 });
+    expect(plan.historyGroups).toEqual(groups.slice(0, 3));
+    expect(plan.tailGroups).toEqual([groups[3]]);
   });
 
-  it.each(["stop", "tool_calls", "tool-calls", "plan_rejected"])("正常收尾 %s 折叠", (finishReason) => {
-    const groups = [processGroup(["read"]), contentGroup()];
+  it.each(noticeReasons)("%s 停在工具调用时：已有步骤全部可展开，外部显示结束提示", (finishReason) => {
+    const groups = [contentGroup("正在检查"), processGroup(["read"])];
     const plan = planWorkFold({ groups, isStreaming: false, finishReason });
-    expect(plan.enabled).toBe(true);
-  });
-});
-
-describe("isFoldableFinishReason", () => {
-  it("缺省按正常处理（旧数据每次收口必写，缺失只出现在极旧历史）", () => {
-    expect(isFoldableFinishReason(undefined)).toBe(true);
-    expect(isFoldableFinishReason(null)).toBe(true);
-    expect(isFoldableFinishReason("")).toBe(true);
-    expect(isFoldableFinishReason("   ")).toBe(true);
+    expect(plan).toMatchObject({ enabled: true, reason: "foldable", anchorIndex: -1, tailStartIndex: 2 });
+    expect(plan.historyGroups).toEqual(groups);
+    expect(plan.tailGroups).toEqual([]);
   });
 
-  it("未知原因按异常处理（不折叠，宁可平铺）", () => {
-    expect(isFoldableFinishReason("some_future_reason")).toBe(false);
+  it("只有思考也能在取消后收起；没有内容或只有正文时不生成空入口", () => {
+    const end = (groups: DisplayGroup[]) => planWorkFold({ groups, isStreaming: false, finishReason: "user_cancel" });
+    const thinking = processGroup([]);
+    expect(end([thinking])).toMatchObject({ enabled: true, historyGroups: [thinking], tailGroups: [] });
+    expect(end([])).toMatchObject({ enabled: false, reason: "nothing-to-fold" });
+    const text = contentGroup("回复中断在这里");
+    expect(end([text])).toMatchObject({ enabled: false, historyGroups: [], tailGroups: [text] });
+  });
+
+  it.each(["submit_plan", "ExitPlanMode", "ask_user"])("中断时保留末尾的独立卡片 %s", name => {
+    const step = processGroup();
+    const card = { ...processGroup([name]), isCollapsible: false };
+    const plan = planWorkFold({ groups: [step, card], isStreaming: false, finishReason: "interrupted" });
+    expect(plan).toMatchObject({ enabled: true, historyGroups: [step], tailGroups: [card], anchorIndex: 1 });
+  });
+
+  it("恢复流式时，即使还有旧的结束原因也要重新平铺", () => {
+    const groups = [contentGroup("正在检查"), processGroup()];
+    const input = { groups, finishReason: "network_error" };
+    expect(planWorkFold({ ...input, isStreaming: false }).enabled).toBe(true);
+    expect(planWorkFold({ ...input, isStreaming: true })).toMatchObject({
+      enabled: false, historyGroups: [], tailGroups: groups, tailStartIndex: 0,
+    });
+  });
+
+  it.each(["stop", "tool_calls", "handoff", "some_future_reason", undefined])("%s 仅有工具且无结束提示时保留原展示", finishReason => {
+    const groups = [processGroup()];
+    expect(planWorkFold({ groups, isStreaming: false, finishReason })).toMatchObject({
+      enabled: false, reason: "no-anchor", historyGroups: [], tailGroups: groups,
+    });
   });
 });

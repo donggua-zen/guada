@@ -86,7 +86,7 @@
         </div>        <div class="message-item__card">
           <!-- 展示分组：content / think / tool / 事件卡（顺序 = 消息顺序）。
                单组渲染与展开状态由 ProcessGroupView 承担（同一份结构也要在工作段折叠区内复用）。 -->
-          <!-- 工作段折叠区：锚点（最终正文 / 计划卡）之前的所有工作整体收起 -->
+          <!-- 正常或异常结束后收起过程。若停在工具/思考中，终止提示仍显示在下方。 -->
           <div v-if="fold.enabled" class="work-history">
             <!-- 入口行：纯文案 + 右端箭头。
                  箭头常显（与分组标题不同，它是这一行的唯一指示），收起朝右（-90°）、展开朝下；
@@ -507,14 +507,8 @@ const isLastActive = (groupIndex: number): boolean => {
   return streamingState.value.isStreaming && groupIndex === activeGroupIndex.value;
 };
 
-// ── 工作段折叠（把最终回答之前的过程收进折叠区）─────────────────
-/**
- * 折叠切分：最后一个锚点组（正文 / 计划卡）留在折叠区外，它之前的工作组整体收起。
- * 判定全部在纯函数里（utils/workFold），组件只负责渲染与交互。
- *
- * tailIndex 是 flow 内的位置，用来在模板里标出「谁是锚点」——不能用 groupIndex 比较，
- * 因为折叠区与折叠区外是两段各自循环的列表。
- */
+// ── 工作段折叠（已结束的回合默认收起工作过程）─────────────────
+// 正文、计划卡和回合级提示留在外面。中断时如果只有工作步骤，tailGroups 可以为空。
 const fold = computed(() =>
   planWorkFold({
     groups: displayGroups.value,
@@ -540,12 +534,7 @@ const historyKey = computed(() => disclosureKey(props.turn.id, WORK_HISTORY_KEY)
 /** 用户对折叠区的显式选择；undefined = 未操作过，按派生值（默认收起） */
 const historyOverride = computed(() => getDisclosure(historyKey.value));
 
-/**
- * 折叠区是否展开。
- *
- * 派生值为 false（完成态默认收起）：判定为可折叠时轮次已经结束，用户看到的就是
- * 「最终答复 + 一行已工作」。用户在会话内点开过就尊重其选择，直到它被写回。
- */
+// 回合结束后默认收起过程，正文或终止提示仍可见；用户点开后尊重其选择。
 const historyOpen = computed(() => historyOverride.value ?? false);
 
 /**
@@ -1102,7 +1091,9 @@ html.gd-resizing-moved .turn-wrapper:not(.turn-wrapper--no-cv) {
   margin-top: 0;
 }
 
-/* 展开后若末项是正文，延续正文之间的 8px；若后接计划卡，其上边距仍为 16px。 */
+/* 没有末尾答复时，与下方终止提示的 8px 上边距合计 16px。
+   展开后若末项是正文，延续正文之间的 8px；若后接计划卡，其上边距仍为 16px。 */
+.work-history:last-child,
 .work-history:has(> .work-history__collapsible.is-expanded .work-history__inner > .message-item__text:last-child) {
   margin-bottom: 8px;
 }
