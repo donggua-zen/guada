@@ -20,7 +20,7 @@
   <a href="README.en.md">English</a>
 </p>
 
-## <img src="./images/headings/workspace.svg" align="center" alt="">工作台一览
+## 💻 工作台一览
 
 GuaDa 把对话、文件、浏览器和终端放进同一个工作区。你可以在桌面端直接处理本地项目，也可以把 Web 版部署到自己的服务器或 NAS。
 
@@ -55,7 +55,7 @@ GuaDa 把对话、文件、浏览器和终端放进同一个工作区。你可�
   <sub>macOS 桌面端实拍，点击查看原图 · <a href="./images/screenshots/">全部截图</a> · <a href="https://ai.dingd.cn/changelog">更新日志</a></sub>
 </p>
 
-## <img src="./images/headings/features.svg" align="center" alt="">核心能力
+## 🧩 核心能力
 
 ![GuaDa 核心能力：豆豆个人助理、知识库、聊天机器人、网页访问、AI 生图与语音插件、Android 原生客户端。](./images/guada-ecosystem.png)
 
@@ -101,7 +101,9 @@ GuaDa 把对话、文件、浏览器和终端放进同一个工作区。你可�
 
 [SSH 主机](docs/统一工作目录操作接口-合并远程工作目录方案.md) · [Docker 容器](docs/docker容器工作区方案.md) · [WSL](docs/wsl工作区方案.md)
 
-## <img src="./images/headings/start.svg" align="center" alt="">快速开始
+<a name="快速开始"></a>
+
+## 🚀 快速开始
 
 ### 桌面端
 
@@ -151,7 +153,7 @@ docker compose --env-file backend-ts/.env up -d --build
 
 [Docker 快速开始](DOCKER_QUICKSTART.md) · [端口与持久化配置](docs/DOCKER_DEPLOYMENT.md) · [故障排查](docs/TROUBLESHOOTING.md)
 
-## <img src="./images/headings/engine.svg" align="center" alt="">工作原理
+## 🧠 工作原理
 
 桌面端、Web、Android 和聊天机器人把任务交给同一套 Agent 引擎。引擎按会话调度请求，调用你配置的模型，再根据工作区权限执行工具、收集结果，直到完成任务或需要你确认。
 
@@ -164,7 +166,7 @@ docker compose --env-file backend-ts/.env up -d --build
 | 模型与扩展 | [模型接入](docs/models.md) · [插件 API](docs/plugin-api.md) · [Skills](docs/skills.md) · [MCP](backend-ts/src/modules/mcp-servers/) |
 | 数据与权限 | [会话持久化](backend-ts/src/common/persistence/) · [知识库](backend-ts/src/modules/knowledge-base/) · [命令审批](docs/windows-command-policy.md) |
 
-## <img src="./images/headings/faq.svg" align="center" alt="">常见问题
+## 💡 常见问题
 
 **需要自己提供模型吗？**
 
@@ -186,7 +188,7 @@ docker compose --env-file backend-ts/.env up -d --build
 
 在 [Compose 配置](docker-compose.yml)中，把前端的 IPv4 和 IPv6 映射改为同一个空闲端口，保留容器端口 `80`，再用原命令启动。
 
-## <img src="./images/headings/develop.svg" align="center" alt="">参与开发
+## 🔧 参与开发
 
 按[开发环境说明](CONTRIBUTING.md#环境准备)准备好 Node.js 和 pnpm，克隆仓库后启动桌面开发版：
 
@@ -203,7 +205,7 @@ pnpm run dev:electron
 - **改进内核**　从 [NestJS 模块](backend-ts/src/modules/)找到对应实现，提交 Pull Request 前请阅读[贡献指南](CONTRIBUTING.md)。
 - **反馈问题**　在 [GitHub Issues](https://github.com/donggua-zen/guada/issues) 或 [Gitee Issues](https://gitee.com/zhendongdong/guada_ai/issues) 附上系统、版本和复现步骤。请先隐去密钥和个人信息。
 
-## <img src="./images/headings/community.svg" align="center" alt="">社区交流
+## 💬 社区交流
 
 <table width="100%">
   <tr>
