@@ -337,8 +337,8 @@
   --gd-md-inline-code-bg: color-mix(in srgb, #e6e6e6 50%, transparent); /* 行内码：50% 透明胶囊底 */
   --gd-md-scrollbar-thumb: rgba(0, 0, 0, 0.2); /* 代码块/表格滚动条滑块 */
   --gd-md-code-header-text: var(--gd-md-text-secondary);
-  /* 加粗字重旋钮：Qoder 用 500；中文在 500 下偏"灰"，需要更实感时覆盖成 600 */
-  --gd-md-strong-weight: 500;
+  /* Windows 微软雅黑 UI 的 500 与正文 400 使用同一字形，600 才会选中粗体。 */
+  --gd-md-strong-weight: 600;
   /* 对话列宽（消息列 max-width）：markdown.css 的预览 iframe 与 ChatPanel 的 .chat-column 共用。
      ChatPage.vue 的 MSG_MAX_WIDTH 在 setup 时用 getComputedStyle 读同一个值，不再各写一份字面量。 */
   --gd-chat-column-width: 744px;

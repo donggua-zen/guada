@@ -10,6 +10,7 @@ import hljsCssRaw from "highlight.js/styles/foundation.css?raw";
 import styleCssRaw from "@/style.css?raw";
 import { codeActionSvg } from "@/components/icons/codeActionIcons";
 import { writeTextToClipboard } from "@/utils/clipboard";
+import { markedCjkFriendlyStrong } from "@/utils/markdown/cjkFriendlyStrong";
 
 // 导入语言包
 import javascript from "highlight.js/lib/languages/javascript";
@@ -210,7 +211,7 @@ export function delegateMarkdownCodeClick(
  * 创建 Marked 实例
  */
 export function createMarkedInstance(options?: MarkdownOptions): Marked {
-  const marked = new Marked();
+  const marked = new Marked(markedCjkFriendlyStrong);
 
   const renderer: Partial<CustomRenderer> = {
     table(table: Tokens.Table): string {

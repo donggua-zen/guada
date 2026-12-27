@@ -1,15 +1,8 @@
 /**
- * 让星号强调能在「中文紧贴标点」的场景下生效。
- *
- * CommonMark 的强调规则要求定界符两侧满足空白/标点条件，
- * 于是 `**加粗**，` 这种中文里很常见的写法会被判为不成立（右定界符前是汉字、
- * 后面紧跟中文逗号，两侧都不算「空白」）。中文 UI 里这会让大量加粗失效。
- *
- * 这里在原有判定之外，额外允许两种模式：
- * - 开：前面是 CJK 字符、后面是标点（`汉字**加粗**，`）
- * - 闭：前面是标点、后面是 CJK 字符
+ * `这是**“重点”**示例` 的两对星号都夹在汉字和标点之间，CommonMark
+ * 默认不能按预期配对。聊天（micromark）与预览（Marked）对双星号放宽这两处边界。
  */
-
+import { Tokenizer as MarkedTokenizer, type MarkedExtension } from 'marked'
 import { attention } from 'micromark-core-commonmark'
 import { unicodePunctuation } from 'micromark-util-character'
 import { classifyCharacter } from 'micromark-util-classify-character'
@@ -92,4 +85,25 @@ const cjkFriendlyStrongExtension: Extension = {
  */
 export function cjkFriendlyStrong(): Extension {
   return cjkFriendlyStrongExtension
+}
+
+/** 只调整 Marked 判断星号边界的上下文，配对、嵌套和取原文仍由它处理。 */
+export const markedCjkFriendlyStrong: MarkedExtension = {
+  tokenizer: {
+    emStrong(src, maskedSrc, prevChar) {
+      // `是**“`：允许标点作为加粗内容的首字符，其他情况按默认规则。
+      if (!src.startsWith('**') || !prevChar || !cjkCharacter.test(prevChar)) return false
+      return MarkedTokenizer.prototype.emStrong.call(this, src, maskedSrc)
+    },
+  },
+  hooks: {
+    emStrongMask(maskedSrc) {
+      if (!maskedSrc.includes('**')) return maskedSrc
+      // `”**示`：在匹配闭合星号的掩码里把标点视为普通文字。不要覆盖 * / _
+      // 定界符；按 UTF-16 等长替换，确保 emoji 后的 token 偏移仍能正确切回原文。
+      return maskedSrc.replace(/(?![*_])[\p{P}\p{S}](?=\*{2,}([^*\s]))/gu, (mark, next: string) =>
+        cjkCharacter.test(next) ? 'a'.repeat(mark.length) : mark,
+      )
+    },
+  },
 }
