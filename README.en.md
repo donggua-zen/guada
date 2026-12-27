@@ -22,7 +22,8 @@
   <a href="#-documentation"><b>📚 Documentation</b></a> ·
   <a href="#-faq"><b>❓ FAQ</b></a> ·
   <a href="https://gitee.com/zhendongdong/guada_ai/issues"><b>💬 Feedback</b></a> ·
-  <a href="#-community"><b>🤝 Community</b></a>
+  <a href="#-community"><b>🤝 Community</b></a> ·
+  <a href="https://afdian.com/a/guada"><b>💗 Sponsor</b></a>
 </p>
 
 <p align="center">
@@ -246,6 +247,8 @@ pnpm run dev
 
 ## 📚 Documentation
 
+[Open the GuaDa User Guide](https://ai.dingd.cn/en/wiki/) · [Connect a model](https://ai.dingd.cn/en/wiki/#models) · [Try your first task](https://ai.dingd.cn/en/wiki/#quickstart)
+
 | Scenario | Document |
 |------|------|
 | Docker quick start | [DOCKER_QUICKSTART.md](DOCKER_QUICKSTART.md) |
@@ -382,6 +385,11 @@ Issues and pull requests are welcome. Before you start, please read [CONTRIBUTIN
 
 <p align="center" style="margin-top: 30px;">
   <a href="https://gitee.com/zhendongdong/guada_ai"><b>⭐ Give a Star to Support the Project</b></a> (Your encouragement is the fuel for continuous updates ❤️)
+</p>
+
+<p align="center">
+  💗 <a href="https://afdian.com/a/guada"><strong>Support GuaDa on Afdian</strong></a><br>
+  Your sponsorship helps us integrate new models, test installs and upgrades across platforms, and improve the docs.
 </p>
 
 ---

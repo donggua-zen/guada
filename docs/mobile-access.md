@@ -100,8 +100,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dis
 /opt/guada-relay/bin/guada-relay client remove --id desktop --data-dir /opt/guada-relay/data
 ```
 
-健康检查：`GET /__relay/health`。更多部署方式（Docker、systemd、环境变量表）见
-`../guada/guada-relay/README.md`。
+健康检查：`GET /__relay/health`。更多部署方式和参数说明见 [GuaDa Relay 部署与参数文档](https://ai.dingd.cn/plugins/guada-relay/guide.html)。
 
 ### 桌面端配置
 

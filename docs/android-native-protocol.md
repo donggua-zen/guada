@@ -397,7 +397,7 @@ GET https://ai.dingd.cn/api/check_update?version=<versionName>&platform=android&
 - `hasUpdate` 优先按 `versionCode` 比较（必须单调递增）；缺 `versionCode` 时回退 semver。
 - 下载/详情地址只允许 `https://ai.dingd.cn`、`https://gitcode.com`、`*.gitcode.com`（开发构建额外允许本地 http）。
 - 检查频率：启动、每 1 小时定时、回前台补查；设置页可手动检查。
-- 官网接口/配置格式变更必须同步本文档与 `../guada/android/docs/app-update.md`。
+- 官网接口或配置格式变更时，必须同步更新本文档和独立 Android 工程的更新说明（`guada/android/docs/app-update.md`）。
 
 ## 10. 客户端本地契约（非后端接口，但会随协议变化）
 

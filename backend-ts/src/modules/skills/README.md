@@ -209,5 +209,6 @@ dependencies:                 # 可选，依赖的其他 Skills
 
 ## 相关文档
 
-- [Skills 集成框架设计方案](../../docs/skills-integration-framework-design.md)
-- [Anthropic Skills Protocol](https://docs.anthropic.com/skills)
+- [GuaDa 技能使用指南](https://ai.dingd.cn/wiki/#skills)
+- [Skills 技能框架](../../../../docs/skills.md)
+- [Agent Skills 开放规范](https://github.com/agentskills/agentskills/blob/main/docs/specification.mdx)

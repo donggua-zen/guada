@@ -336,6 +336,7 @@ import { groupSkills } from '@/utils/pluginGroups'
 import { resolveSelectedProject, toProjectOptions } from '@/utils/skillsProjectScope'
 import MarkdownContent from '@/components/ui/MarkdownContent.vue'
 import { openInExternalBrowser } from '@/utils/browserUtils'
+import { guideUrl } from '@/utils/guideLinks'
 import GdDialog from '@/components/ui/GdDialog.vue'
 import GdSelect from '@/components/ui/GdSelect.vue'
 import PluginListRow from './PluginListRow.vue'
@@ -968,7 +969,7 @@ async function handleUninstallSkill(skillId: string) {
  * 打开 Skills 使用说明文档
  */
 function handleOpenSkillsDocs() {
-    openInExternalBrowser('https://ai.dingd.cn/docs/skills')
+    openInExternalBrowser(guideUrl('skills'))
 }
 
 // 插件注册/卸载/启停时后端广播 plugins_changed：技能列表按插件启停过滤，

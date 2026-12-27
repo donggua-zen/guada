@@ -195,6 +195,7 @@ import { useBotStore } from '@/stores/bot'
 import { useKnowledgeBaseStore } from '@/stores/knowledgeBase'
 import { apiService } from '@/services/ApiService'
 import { openInExternalBrowser } from '@/utils/browserUtils'
+import { botGuideUrl } from '@/utils/guideLinks'
 import { getModelThinkingEfforts, getThinkingEffortLabelWithKey } from '@/utils/modelUtils'
 import type { BotInstance, PlatformMetadata } from '@/types/bot'
 import type { Agent } from '@/types/agent'
@@ -264,14 +265,6 @@ const selectedPlatform = computed<PlatformMetadata | undefined>(() => {
   return botStore.platforms.find(p => p.platform === formData.value.platform)
 })
 
-// 配置教程链接
-const configDocUrl = computed(() => {
-  if (formData.value.platform) {
-    return `https://ai.dingd.cn/docs/bot/${formData.value.platform}`
-  }
-  return 'https://ai.dingd.cn/docs/bot/start'
-})
-
 // 配置教程按钮文案
 const configDocButtonText = computed(() => {
   if (formData.value.platform && selectedPlatform.value) {
@@ -282,7 +275,7 @@ const configDocButtonText = computed(() => {
 
 // 打开配置教程页面
 const openConfigDoc = () => {
-  openInExternalBrowser(configDocUrl.value)
+  openInExternalBrowser(botGuideUrl(formData.value.platform))
 }
 
 // 表单数据

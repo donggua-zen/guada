@@ -28,6 +28,7 @@ import { apiService } from '../../services/ApiService'
 import { usePopup } from '../../composables/usePopup'
 import { toast } from '@/components/ui/toastService';
 import { openInExternalBrowser } from '@/utils/browserUtils'
+import { guideUrl } from '@/utils/guideLinks'
 import { useSelectedAgent } from '../../composables/useSelectedAgent'
 import type { Agent } from '@/types/agent'
 
@@ -84,7 +85,7 @@ const startNewChat = (agent: Agent): void => {
 }
 
 const openDocs = (): void => {
-  openInExternalBrowser('https://ai.dingd.cn/docs/assistant')
+  openInExternalBrowser(guideUrl('agents'))
 }
 
 const handleSaved = async (): Promise<void> => {
