@@ -149,6 +149,18 @@ describe('SessionOrchestrationService', () => {
       });
     });
 
+    it('注册失败后提示检查原会话，不依赖通知或重复委派', async () => {
+      jobRegistry.start.mockImplementationOnce(() => {
+        throw new Error('registry unavailable');
+      });
+      const result = await service.delegateTask({ task: '检查项目' });
+      expect(result.jobId).toBeNull();
+      expect(result.note).toContain('No completion notice');
+      expect(result.note).toContain('inspect_session');
+      expect(result.note).toContain('read_transcript');
+      expect(chatRunner.startStream).toHaveBeenCalledTimes(1);
+    });
+
     it('回合异常结算 failed', async () => {
       await service.delegateTask({ task: '检查项目' });
       streamCallbacks.onError(new Error('network_error'));

@@ -132,10 +132,10 @@ export class WorkNoticeBuilder {
       // P1-5 known/TODO: 单通道下正文只存在于通知；这里读取失败意味着本次
       // 通知没有正文，outbox 投递后仍会 markObserved，内容将不可再取。
       // 暂不修复；未来需让 builder 返回 degraded 并由 outbox 决定是否延迟/重试。
-      if (work.source === "subagent" || work.source === "session") {
-        readFailureHint = `\nThe work record has expired; work_read ${work.address} still resolves the latest output.`;
-      } else if (work.logFilePath) {
-        readFailureHint = `\nRead the log file directly: ${work.logFilePath}`;
+      if (work.logFilePath) {
+        readFailureHint = `\nIf you need the missing output, read the log file: ${work.logFilePath}`;
+      } else {
+        readFailureHint = `\nOutput could not be included. If needed, try work_read ${work.address} once to recover it.`;
       }
     }
 
@@ -147,9 +147,7 @@ export class WorkNoticeBuilder {
     let readHint = "";
     if (worksVisible && !pointerNote) {
       if (!outputSection) {
-        readHint =
-          readFailureHint ||
-          `\nUse work_read ${work.address} to read the output.`;
+        readHint = readFailureHint || "\nNo new output. No further read is needed.";
       } else if (outputTruncated) {
         readHint = `\nEarlier output was truncated; read the log file if you need it.`;
       } else {

@@ -8,6 +8,7 @@ import { isToolkitAllowedByRoleConfig } from "../plugins/utils/role-toolkit-filt
 import { AgentFileStore } from "../agents/agent-file.store";
 import { CommandContext } from "../commands/interfaces/command-provider.interface";
 import { ASSISTANT_AGENT_ID } from "../personal-assistant/personal-assistant.constants";
+import { WORK_COMPLETION_HINT } from "../work/work.prompt";
 import langZh from "./sub-agent.lang.zh.json";
 import langEn from "./sub-agent.lang.en.json";
 
@@ -111,7 +112,7 @@ export class SubAgentPlugin extends PluginBase {
       name: "subagent_spawn",
       description: `Create a sub-agent with its own context and tools to handle an independent, parallelizable task (broad research, multi-file analysis, or isolated coding work). It cannot see this conversation, so put all needed background, paths, constraints, and expected output in \`task\`.
 Once delegated, do not repeat that work yourself. In plan mode, tell sub-agents in \`task\` to stay read-only (they do not inherit plan mode).
-Foreground (default) waits and returns the result. Background returns a session id immediately (its work address); track it with work_read / work_stop, continue with work_send, and you will be notified when it finishes. Do not busy-poll; wait only when blocked.`,
+Foreground (default) waits and returns the result. Background returns a session id immediately (its work address). ${WORK_COMPLETION_HINT} Use work_send for follow-up instructions or work_stop to cancel.`,
       inputSchema: z.object({
         name: z
           .string()
@@ -163,9 +164,9 @@ Foreground (default) waits and returns the result. Background returns a session 
         const linkMeta = subAgentLinkMeta(result.subSessionId, args.name);
         if (result.status === "running") {
           const reason = result.error ? ` (${result.error})` : "";
-          const jobHint = ` Use work_read ${result.jobId} to read the result, work_send to continue its conversation, or work_stop to cancel.`;
+          const jobHint = result.jobId ? ` ${WORK_COMPLETION_HINT}` : "";
           return {
-            content: `[Sub-agent running. Session ID: ${result.jobId}${reason}.${jobHint}]`,
+            content: `[Sub-agent running. Session ID: ${result.jobId ?? result.subSessionId}${reason}.${jobHint}]`,
             meta: { ...linkMeta, jobId: result.jobId },
           };
         }
@@ -270,7 +271,7 @@ Foreground (default) waits and returns the result. Background returns a session 
           "## Operating Rules",
           "   - Keep write boundaries disjoint: never assign the same file to multiple sub-agents.",
           "   - Do not duplicate delegated work; while a sub-agent runs in the background, do meaningful non-overlapping work.",
-          "   - The system notifies you when background work finishes. Do not busy-poll or sleep on it; call work_read with wait_ms only when genuinely blocked.",
+          `   - ${WORK_COMPLETION_HINT} Treat interim updates as provisional. If only the final reply is needed, let the notice resume the session.`,
           "   - When a sub-agent returns a result, verify it against files, tests, or the deliverable before relying on it.",
           "   - Transparency management: you must not assume the user knows execution details; summarize and present sub-task results clearly.",
         ];

@@ -27,6 +27,7 @@ import type { PluginContext } from "../plugins/types/plugin.types";
 import { RemoteWorkspaceService } from "./remote-workspace.service";
 import { RemoteAgentManager } from "./remote-workspace-agent-manager";
 import { RemoteTransferService } from "./remote-transfer.service";
+import { TRANSFER_HINT } from "../work/work.prompt";
 import langZh from "./remote-workspace.lang.zh.json";
 import langEn from "./remote-workspace.lang.en.json";
 
@@ -121,11 +122,11 @@ export class RemoteWorkspacePlugin extends PluginBase {
     // ── remote_transfer：本地 ↔ 远端文件传输（分块，1MB/块）──
     sshKit.registerTool({
       name: "remote_transfer",
-      description: `Transfer files between local and remote SSH server.
+      description: `Transfer files between local and remote workspaces.
 - Upload: {"action":"upload","connection":"xxx","local_path":"...","remote_path":"..."}
 - Download: {"action":"download","connection":"xxx","remote_path":"...","local_path":"..."}
-Large transfers take a while: if a transfer exceeds 5 minutes it switches to a background job and returns a Job ID. Use work_read on that id for live progress (percent, speed, elapsed, ETA) and work_stop to abort; the transfer keeps running across turns, so do not re-issue it.
-Set background=true to skip the wait and get the Job ID immediately.`,
+Transfers normally switch to background after 5 minutes. Set background=true for long transfers that need monitoring from the start.
+For a background transfer, keep the returned work address. ${TRANSFER_HINT} Use work_stop to abort.`,
       inputSchema: z.object({
         action: z.enum(["upload", "download"]),
         connection: z
@@ -137,7 +138,7 @@ Set background=true to skip the wait and get the Job ID immediately.`,
           .boolean()
           .optional()
           .describe(
-            "Return immediately with a background Job ID instead of waiting up to 5 minutes",
+            "Request a background transfer and its work address immediately for monitoring. If registration fails, the transfer continues in the foreground.",
           ),
       }),
       execute: async (args: any, ctx: PluginContext, signal?: AbortSignal) => {

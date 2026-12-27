@@ -321,7 +321,7 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
       name: ASSISTANT_CAPABILITY_SKILL_ID,
       description: ASSISTANT_BUTLER_SKILL_DESCRIPTION,
       content: ASSISTANT_BUTLER_SKILL,
-      version: '1.1.0',
+      version: '1.2.0',
       tags: ['assistant', 'session', 'butler', 'delegate', 'takeover'],
     });
 
@@ -330,7 +330,7 @@ export class PersonalAssistantCapabilitiesPlugin extends PluginBase {
       description: 'Session butler usage',
       content: () => `## Session butler
 - When the user asks to summarize recent work, find or review a session, call skill_learn("assistant-butler") first, then use assistant_session.
-- To create a visible task session, use assistant_dispatch(action="delegate_task"). It returns the target session id (its work address); follow up with work_read / work_send / work_stop.
+- To create a visible task session, use assistant_dispatch(action="delegate_task"). Keep the session id for progress checks and follow-ups. Registered work reports completion automatically.
 - To continue an existing Web session, use assistant_dispatch(action="takeover_session"). The default is to queue until the current turn ends; only use interrupt when the user explicitly asks.
 - Do not take over your own session, sub-agent sessions, side chats, or bot sessions; do not escalate delegated session permissions.`,
     });
@@ -531,7 +531,7 @@ PREREQUISITE: call skill_learn("assistant-butler") before using this tool. It is
 
 Actions: delegate_task, takeover_session.
 
-- delegate_task creates a normal web session, starts the first turn, and returns the target session id (its work address) immediately. Use work_read/work_send/work_stop or read_transcript to follow up.
+- delegate_task creates a web session and returns its id immediately. For registered work, prefer the completion notice. Use work_read for necessary status checks, work_send for follow-up instructions or work_stop to cancel. If work=-, inspect the existing session instead.
 - takeover_session sends a message into an existing web session. If it is busy, the default is to queue until the current turn ends; only use delivery="interrupt" when the user explicitly asks to interrupt.
 
 PREREQUISITE: call skill_learn("assistant-butler") before using this tool. It is the only source of truth for action parameters and safety rules.`,

@@ -209,6 +209,20 @@ describe("RemoteAgent.execute error wording", () => {
     expect(text).not.toContain("did not return in time");
   });
 
+  test.each([
+    ["/tmp/guada-logs/p1.out", "Use read"],
+    [undefined, "use run_command"],
+  ])("后台命令按需查询进度，日志路径 %s", async (logFile, expected) => {
+    const agent = new RemoteAgent({} as RpcClient, {});
+    jest.spyOn(agent, "executeRaw").mockResolvedValue({
+      kind: "backgrounded", output: "", exitCode: null, uptimeMs: 60000, logFile,
+    });
+    const text = await agent.execute("echo hi");
+    expect(text).toContain(expected);
+    expect(text).toContain("Space out checks");
+    expect(text).not.toMatch(/tail -f|remote_bash|remote_read/);
+  });
+
   test("传输类失败(断连) → 保留\"未按时返回\"提示", async () => {
     server.on("connection", () => {
       /* 静默:不回复,靠断连触发 */

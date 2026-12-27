@@ -157,10 +157,9 @@ Use these only when the user explicitly asks to create/delegate work or to conti
 
 - Creates a **visible web session**, sets it to \`workspace-write\`, starts the first turn, and returns immediately:
   \`delegated session=<id> title=<...> work=<id>\`.
-- Follow up with \`work_read\` (result), \`work_send\` (additional instruction), \`work_stop\` (cancel), or \`read_transcript\` (detail).
-- Do NOT wait inside this call; the Work notification arrives when the turn finishes.
-- The target session id doubles as the Work address while this backend process is alive. Assistant delegations are **not persisted**: after a restart the address no longer resolves, so re-delegate the task (or use \`assistant_session search_sessions\` / \`read_transcript\` on the session).
-- If the result has \`work=-\`, the work registry was unavailable; use \`read_transcript\`.
+- For registered work, prefer the automatic completion notice. Use \`work_read\` for status when the user asks or a delay may need attention. Treat interim updates as provisional.
+- Space out checks. Use \`read_transcript\` for specific details, \`work_send\` for additional instructions and \`work_stop\` to cancel.
+- The session id doubles as the Work address until the backend restarts. After a restart or if \`work=-\`, check the existing session with \`inspect_session\` or \`read_transcript\` as needed. Verify its status before delegating again.
 - Hidden agents and the personal-assistant agent itself cannot be delegated to. Do not raise permissions to \`danger-full-access\`.
 
 ### takeover_session
@@ -225,8 +224,8 @@ Use these only when the user explicitly asks to create/delegate work or to conti
 
 **Delegate a task**
 1. \`delegate_task\` with the user's task and an optional title/agent.
-2. Report the new session id/title and work address. Do not wait inline.
-3. When the work notification arrives, \`work_read\` for the result; use \`work_send\` for a follow-up or \`work_stop\` to cancel.
+2. Report the new session id/title and work address. Continue independent work while the task runs.
+3. Use the result or log reference in the completion notice directly. If no notice is available, check the existing session at reasonable intervals.
 4. Use \`read_transcript\` when the user wants the detailed process, not just the result.
 
 **Continue a session**

@@ -1005,7 +1005,7 @@ export class SubAgentManager implements OnModuleInit {
         delivery: "started",
         result,
         detail:
-          "new turn accepted; the reply will arrive in the completion notice (use work_read to read it)",
+          "new turn accepted; the reply will arrive in the completion notice",
       };
     } finally {
       this.startingRuns.delete(params.sessionId);

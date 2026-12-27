@@ -117,6 +117,14 @@ describe("WorkNoticeBuilder", () => {
     expect(built.skip).toBe(true);
   });
 
+  it("正常完成但没有增量输出：不引导模型再次读取", async () => {
+    const { builder } = makeBuilder({ output: { text: "" } });
+    const built = await builder.build(work());
+    const text = (built.payload!.blocks[0] as any).text;
+    expect(text).toContain("No new output");
+    expect(text).not.toContain("work_read");
+  });
+
   it("读取失败：释放 claim，降级为纯状态通知", async () => {
     const { builder, registry } = makeBuilder({
       readError: new Error("disk gone"),
@@ -128,6 +136,7 @@ describe("WorkNoticeBuilder", () => {
       runId: "run-1",
     });
     expect(built.contentClaim).toBeUndefined();
+    expect((built.payload!.blocks[0] as any).text).toContain("try work_read job-1 once");
     expect(built.payload?.blocks[0]).toMatchObject({
       type: "text",
       text: expect.not.stringContaining("hello from work"),

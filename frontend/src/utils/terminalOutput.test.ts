@@ -65,6 +65,14 @@ describe("parseTerminalResult", () => {
     expect(info!.body).toBe("uploading big.iso");
   });
 
+  it("remote_transfer 识别 Work address 并剥离后台监控提示", () => {
+    const text =
+      "[Transfer moved to background. Work address: job-tr456, uptime: 00:00. Progress: 0B. The transfer keeps running across turns. Completion will be reported automatically. Use work_read for bytes transferred, speed and ETA when needed. Space out checks and do not re-issue an active transfer.]";
+    expect(parseTerminalResult(text)).toMatchObject({
+      jobId: "job-tr456", uptimeText: "00:00", backgrounded: true, body: "",
+    });
+  });
+
   it("历史会话：旧文案 processId 兼容提取", () => {
     const text =
       'node server.js\n[Process moved to background, processId: 12345, uptime: 1m 2s. Use job_output job-x to read the output (or job_kill to stop it).]';
@@ -107,6 +115,19 @@ describe("parseTerminalResult", () => {
     expect(info!.backgrounded).toBe(true);
     expect(info!.exitCode).toBeUndefined();
     expect(info!.body).toBe("partial out");
+  });
+
+  it.each([
+    "Completion will be reported automatically. Check progress for user updates or when intervention may help. Avoid rapid polling.",
+    "Automatic notification is not guaranteed. Use bounded waits if you need the result.",
+  ])("work_read 仅剥离紧靠末次状态行的监控提示，保留命令正文 (%s)", (hint) => {
+    const body = "[Work hint: from stdout]\npartial output";
+    const text = `${body}\n[Work hint: ${hint}]\n[status: running]`;
+    expect(parseTerminalResult(text)).toMatchObject({
+      body,
+      backgrounded: true,
+      processStatus: "running",
+    });
   });
 
   it("新契约：process poll 完成（status 行含 exit code）", () => {

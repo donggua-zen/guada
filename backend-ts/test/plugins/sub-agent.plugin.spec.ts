@@ -62,7 +62,7 @@ function makePlugin(agents: any[] = []) {
     findById: jest.fn(async (id: string) => agents.find((a) => a.id === id)),
   };
   const subAgentManager: any = { spawn: jest.fn() };
-  return { plugin: new SubAgentPlugin(subAgentManager, agentStore), agentStore };
+  return { plugin: new SubAgentPlugin(subAgentManager, agentStore), agentStore, subAgentManager };
 }
 
 describe("SubAgentPlugin 注册契约", () => {
@@ -102,6 +102,26 @@ describe("SubAgentPlugin 注册契约", () => {
     // 决策钉子：子代理不继承计划模式，只读要求写进任务描述，
     // 描述不得声称"子代理自身只读运行"（该声称与实现不符）
     expect(description).not.toContain("sub-agents run read-only");
+  });
+
+  it("后台子代理：描述、指南和启动回执均引导使用自动通知，保留可续聊的地址", async () => {
+    const { plugin, subAgentManager } = makePlugin();
+    const { api, captured } = makeApi();
+    await plugin.onLoad(api);
+    const ctx = { session: { sessionType: "web", getSettings: () => ({ generic: true }) } };
+    subAgentManager.spawn.mockResolvedValue({
+      status: "running", subSessionId: "session-1", jobId: "session-1",
+    });
+    const tool = captured.tools[0];
+    const result = await tool.execute({ name: "调研", task: "查一下", mode: "background" }, ctx);
+    const guide = await captured.prompts[0].content(ctx);
+    for (const text of [tool.description, guide, result.content]) {
+      expect(text).toContain("automatically");
+      expect(text).toContain("Check progress");
+      expect(text).toContain("Avoid rapid polling");
+    }
+    expect(result.content).toContain("Session ID: session-1");
+    expect(result.meta.link.subSessionId).toBe("session-1");
   });
 
   it("agentId 为可选：省略时走 generic，schema 不再拒绝", async () => {

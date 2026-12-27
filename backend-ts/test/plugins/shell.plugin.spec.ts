@@ -272,6 +272,19 @@ describe('ShellPlugin', () => {
       expect(String(result.content)).toContain('[exit code: 0');
     });
 
+    it.each([true, false])('本地进程转后台（background=%s）：保留地址，允许按需监控', async (background) => {
+      const { tool, ctx, pm } = await setupPolicy({});
+      (pm.execute as jest.Mock).mockResolvedValueOnce({
+        kind: 'backgrounded', jobId: 'job-local', processId: 'p1', output: 'ready', uptimeMs: 61000,
+      });
+      const result = await tool.execute({ command: 'git status', background }, ctx);
+      expect(result.content).toContain('Job ID: job-local, uptime: 1m 1s');
+      expect(result.content).toContain('reported automatically');
+      expect(result.content).toContain('Check progress');
+      expect(result.content).toContain('Avoid rapid polling');
+      expect(result.meta).toMatchObject({ backgrounded: true, jobId: 'job-local' });
+    });
+
     it('工作档：普通命令（黑名单模式下）直接执行，不打扰用户', async () => {
       const { tool, ctx, ask, pm } = await setupPolicy({ approval: 'once' });
 
@@ -528,6 +541,9 @@ describe('ShellPlugin', () => {
       );
       expect(String(result.content)).toContain('Job ID: job-remote-1');
       expect(String(result.content)).not.toContain('Job ID: r:conn:p1');
+      expect(result.content).toContain('reported automatically');
+      expect(result.content).toContain('Check progress');
+      expect(result.content).toContain('/tmp/guada-logs/p1.out');
       expect(result.meta.jobId).toBe('job-remote-1');
     });
 
@@ -556,6 +572,7 @@ describe('ShellPlugin', () => {
       );
       expect(String(result.content)).toContain('processId: r:conn:p2');
       expect(String(result.content)).not.toContain('Job ID:');
+      expect(result.content).not.toContain('reported automatically');
       expect(result.meta.jobId).toBeUndefined();
     });
   });

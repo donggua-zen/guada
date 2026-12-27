@@ -1189,7 +1189,7 @@ export class RemoteAgent {
         `[Command did not return in time (${e?.message || e}). ` +
         `It may still be running in the background on the remote server. ` +
         `Its output (if any) is written to the agent's log directory (guada-logs under the remote temp dir) — ` +
-        `inspect it with remote_bash ('ls -la "$TMPDIR"/guada-logs' or 'tail -f').]`
+        `inspect it with glob/read in the remote workspace before retrying.]`
       );
     }
 
@@ -1200,18 +1200,17 @@ export class RemoteAgent {
       return parts.join("\n\n");
     }
     // 超时转后台 / background:进程仍在远端运行,输出写入远端日志文件,
-    // 不阻塞后续命令;AI 用 remote_read 读日志文件监控进度
+    // 不阻塞后续命令，按需读取远端日志，避免开启新的常驻进程。
     const parts: string[] = [];
     if (result.output) parts.push(`Partial output:\n---\n${this.sanitizeOutput(result.output)}\n---`);
     if (result.logFile) {
       parts.push(
         `[Command is still running in the background on the remote server. Output is being written to log file: ${result.logFile}. ` +
-          `Use remote_read (file_path: "${result.logFile}") or remote_bash ('tail -f ${result.logFile}') to read the log. ` +
-          `Other commands are not blocked and can be executed normally.]`,
+          `Use read in the remote workspace to check progress as needed. Space out checks and continue independent work.]`,
       );
     } else {
       parts.push(
-        `[Command is still running in the background on the remote server. Use remote_bash to run 'ps -ef' or 'tail -f' to check progress.]`,
+        `[Command is still running on the remote server. If needed, use run_command in that workspace for a targeted process status check. Space out checks.]`,
       );
     }
     return parts.join("\n\n");

@@ -42,6 +42,7 @@ import {
   parseRemoteProcessId,
 } from "../remote-workspace/agent-workspace-provider";
 import { isTransportError } from "../remote-workspace/rpc";
+import { WORK_COMPLETION_HINT } from "../work/work.prompt";
 import langZh from "./shell.lang.zh.json";
 import langEn from "./shell.lang.en.json";
 
@@ -150,7 +151,7 @@ export class ShellPlugin extends PluginBase {
 - Commands run in the foreground by default; the tool waits for completion and returns the output
 - Foreground commands that exceed **1 minute** will automatically switch to background mode
 - Prefer single-line commands when possible; for multi-line or long commands, write them to a script file first, then execute the script
-- Background mode (explicit or after the 60s foreground timeout) returns a stable **job id**; manage it with the job tools.
+- Managed background commands return a stable **job id**. ${WORK_COMPLETION_HINT}
 - **Remote workspaces**: commands with a \`workspace\` parameter run via POSIX sh on that remote server (\`encoding\` decodes raw output bytes agent-side); the 60s foreground timeout switches to background there too.`,
       inputSchema: z.object({
         command: z
@@ -188,7 +189,7 @@ export class ShellPlugin extends PluginBase {
           .boolean()
           .optional()
           .describe(
-            "Whether to run in background mode immediately. Defaults to false. When true, returns process ID immediately without waiting.",
+            "Run in the background immediately for parallel work or early progress checks. Returns a job id for managed commands. Defaults to false.",
           ),
         workspace: workspaceParamField,
       }),
@@ -302,9 +303,7 @@ export class ShellPlugin extends PluginBase {
           meta.uptimeMs = execResult.uptimeMs;
         } else {
           const body = execResult.output || "(no output)";
-          const jobHint = execResult.jobId
-            ? ` Use work_read ${execResult.jobId} to read the output, work_send to write stdin, or work_stop to stop it.`
-            : "";
+          const jobHint = execResult.jobId ? ` ${WORK_COMPLETION_HINT}` : "";
           const bgMsg = background
             ? `[Process moved to background. Job ID: ${execResult.jobId ?? execResult.processId}, uptime: ${formatDuration(execResult.uptimeMs)}.${jobHint}]`
             : `[Command exceeded ${this.BACKGROUND_THRESHOLD_MS / 1000}s, switched to background. Job ID: ${execResult.jobId ?? execResult.processId}, uptime: ${formatDuration(execResult.uptimeMs)}.${jobHint}]`;
@@ -338,30 +337,24 @@ export class ShellPlugin extends PluginBase {
       allowedInPlanMode: true,
     });
 
-    // ── Prompt ──
-    // 后台作业的完整语义（完成通知时机 / job 工具用法 / wait_ms / 通知抑制）以
-    // jobs 提示词段与 work_read 描述为准，这里只保留 Shell 侧的独特建议。
+    // 通用监控策略由 Work 提示词提供，这里补充 Shell 的信号和进程生命周期。
     shellKit.registerPrompt({
       frequency: "STATIC",
       description: "Shell tool usage instructions and safety reminders",
       content: (ctx: PluginContext) => {
-        const isNotSubAgent = ctx?.session?.sessionType !== "sub_agent";
+        const isSubAgent = ctx?.session?.sessionType === "sub_agent";
         return [
           "# Shell Tool Usage Instructions",
           "",
           "## Background Task Best Practices",
-          "- Prefer foreground execution first to check initial output and verify normal startup",
-          "- Use work_stop to terminate a background job that is no longer needed",
-          ...(isNotSubAgent
-            ? [
-                "- After switching to background, you can work on other tasks in parallel, or end the current turn and wait for system notifications",
-              ]
-            : []),
+          "- Prefer foreground execution for commands whose results you need immediately.",
+          "- Use work_stop to terminate a background job that is no longer needed.",
+          isSubAgent
+            ? "- Ending your turn stops local background processes; do not leave required commands unfinished."
+            : "- For managed jobs, use work_read to check readiness, input prompts or suspected stalls. A quiet command may still be making progress.",
         ].join("\n");
       },
     });
-
-    // ── 工具提示词注册完成（回合续跑钩子已迁移为类方法 @OnEvent(HOOKS.TURN_STOPPING)）──
   }
 
   // ── 附加（远程）工作目录支持 ──
@@ -684,15 +677,15 @@ export class ShellPlugin extends PluginBase {
     }
 
     const jobHint = jobId
-      ? ` Use work_read ${jobId} to read the output or work_stop to stop it.`
-      : ` This host or agent cannot manage background jobs, so it is not addressable via work_read/work_stop.`;
+      ? ` ${WORK_COMPLETION_HINT} Remote log (workspace="${target.connectionName}"): ${logPath}`
+      : ` This host or agent cannot manage background jobs, so it is not addressable via work_read/work_stop. If needed, read the remote log with the read tool (workspace="${target.connectionName}"): ${logPath}`;
     // 只有真正注册成功的 job 才配叫 Job ID；否则退回旧的 processId 文案。
     // 把 r:<连接>:<pid> 冒充 Job ID 会让模型拿它去 work_read，必然 unknown job。
     const jobRef = jobId ? `Job ID: ${jobId}` : `processId: ${pid}`;
     const moved = args.background === true
       ? `[Process moved to background. ${jobRef}.`
       : `[Command exceeded ${this.BACKGROUND_THRESHOLD_MS / 1000}s on the remote server, switched to background. ${jobRef}.`;
-    const content = `${outputText}${truncatedNote}\n${moved}${jobHint} Output is written to the remote log file: ${logPath} — read it with the read tool (workspace="${target.connectionName}").]`;
+    const content = `${outputText}${truncatedNote}\n${moved}${jobHint}]`;
     meta.backgrounded = true;
     meta.processId = pid;
     if (jobId) meta.jobId = jobId;

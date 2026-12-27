@@ -7,6 +7,12 @@ import { isToolkitAllowedByRoleConfig } from "../plugins/utils/role-toolkit-filt
 import { WorkRegistryService } from "./work-registry.service";
 import { WorkRecoveryService } from "./work-recovery.service";
 import type { WorkSnapshot } from "./work.types";
+import {
+  backgroundWorkPrompt,
+  MONITORING_HINT,
+  runningWorkHint,
+  WORK_REPLY_HINT,
+} from "./work.prompt";
 import { createAbortError } from "../llm-core/utils/abort-error.util";
 import langZh from "./work.lang.zh.json";
 import langEn from "./work.lang.en.json";
@@ -89,16 +95,13 @@ export class WorkPlugin extends PluginBase {
 
     kit.registerTool({
       name: "work_read",
-      description: `Read a background work item's output.
+      description: `Read progress, status or output for one background job or session. ${MONITORING_HINT}
 
-- \`target\` is the address returned by the tool that started the work: \`job-<uuid>\` for shell/remote/transfer, or a session id for subagents and delegated sessions.
-- Each call returns the output that arrived since your last read (the first call returns the tail/last turn). No cursor parameter is needed.
-- The single-read limit depends on the work type (e.g. shell/remote 64 KB, transcript sources like subagents have a larger limit). For byte-log work, if more than one read's worth is waiting, the earliest part is skipped and only the newest part is returned; the note tells you how much was skipped. When output is truncated or too large to inline, the response includes a complete log file path when available — read that file with the read tool (offset/limit) to get the omitted content.
-- If nothing new arrived since your last read, the body is "(no new output since last read)" — that is not an error.
-- wait_ms blocks up to that many milliseconds for a terminal status (omit or 0 = return immediately; max 10min). A timed-out wait returns [status: running] and leaves the work alive.
-- Reading a terminal work item marks it observed and suppresses the completion notice; reading a running item is only a snapshot.
-- For transcript work (subagent / delegated session), reads are per completed turn; a partial turn is returned after it completes.
-- Every response ends with [status: ...].`,
+- Shell logs are incremental (first read returns the tail). Transfers return a fresh progress snapshot. Sub-agent and delegated session reads can contain partial updates until the turn ends.
+- For active jobs, wait_ms waits for completion or the chosen interval, then reads the current output. A timeout leaves the job running. Space out further checks based on progress and risk.
+- Prefer the completion notice when only the final result matters. If no notice is guaranteed, check back as needed for the result.
+- Reading a terminal result suppresses its completion notice. The [status: ...] marker identifies the current state.
+- Output limits vary by source. Byte logs return the newest part and report skipped bytes. If truncated, use the supplied log path with the read tool (offset/limit) for missing content.`,
       inputSchema: z.object({
         target: z
           .string()
@@ -111,7 +114,7 @@ export class WorkPlugin extends PluginBase {
           .nonnegative()
           .optional()
           .describe(
-            "Block up to this many milliseconds for a terminal status (omit or 0 = return immediately; max 10min).",
+            `Wait up to this many milliseconds for completion before reading (omit or 0 = immediate, max ${WAIT_MAX_MS}). Choose the next interval based on expected duration and progress.`,
           ),
       }),
       execute: async (args, ctx, signal) => {
@@ -166,7 +169,7 @@ export class WorkPlugin extends PluginBase {
     kit.registerTool({
       name: "work_list",
       description:
-        "List this session's background work (running and recently finished) with addresses, sources, statuses, and log paths.",
+        "List running and recent work to find an address or review multiple jobs. For progress on a known job, prefer work_read over repeatedly listing all work.",
       inputSchema: z.object({}),
       execute: async (_args, ctx, signal) => {
         const ownerSessionId = ctx?.session.sessionId || "";
@@ -255,8 +258,9 @@ export class WorkPlugin extends PluginBase {
 
 - Shell / remote-shell jobs: \`input\` is written to the process's stdin **verbatim** — include a trailing "\\n" yourself when the program expects a line.
 - stdin here is a pipe, not a terminal: "\\x04" does not produce EOF and "\\x03" does not raise SIGINT — use work_stop to end an interactive program.
-- Sub-agent links: a running sub-agent queues the message into its session queue and starts a new turn at the next tool-batch boundary; an idle/finished sub-agent starts a new turn immediately. The receipt only says the turn was accepted — read the reply from the completion notice, or call work_read(wait_ms) to wait for it.
-- Delegated session links: if the target turn is running, the message is queued; if idle, a new turn starts immediately. The receipt is an acceptance, not a reply.
+- Sub-agent links: a running sub-agent queues the message and starts a new turn at the next tool-batch boundary; an idle/finished sub-agent starts a new turn immediately.
+- Delegated session links: if the target turn is running, the message is queued; if idle, a new turn starts immediately.
+- For either session type the receipt only confirms acceptance. ${WORK_REPLY_HINT}
 - Other work sources do not accept input and fail with a clear error.`,
       inputSchema: z.object({
         target: z.string().describe("Work address returned by the tool that started it."),
@@ -314,11 +318,10 @@ export class WorkPlugin extends PluginBase {
         const detail = receipt.detail ? ` ${receipt.detail}` : "";
         switch (receipt.delivery) {
           case "queued":
-            return `queued ${bytes} bytes for work ${work.address}; it will start a new turn when the current one ends (at the tool-batch boundary).${detail}${hint}`;
+            return `queued ${bytes} bytes for work ${work.address}; it will start a new turn when the current one ends (at the tool-batch boundary).${detail} ${WORK_REPLY_HINT}${hint}`;
           case "started":
-            // accept-only：本次调用只确认新回合已被接受，回复走通知 / work_read。
-            // receipt.detail 与此处措辞重复，不再拼进正文。
-            return `sent ${bytes} bytes to work ${work.address}; a new turn was accepted. The reply will arrive in the completion notice; use work_read ${work.address} to read it.${hint}`;
+            // accept-only：只确认新回合已被接受，不重复拼接执行器的 receipt.detail。
+            return `sent ${bytes} bytes to work ${work.address}; a new turn was accepted. ${WORK_REPLY_HINT}${hint}`;
           default:
             return `sent ${bytes} bytes to work ${work.address}${detail}${hint}`;
         }
@@ -334,12 +337,7 @@ export class WorkPlugin extends PluginBase {
     kit.registerPrompt({
       frequency: "STATIC",
       description: "Background work usage instructions",
-      content: `# Background Work Usage
-
-- Tools that start background work return a stable **address**: \`job-<uuid>\` for shell/remote/transfer, or a session id for subagents/delegated sessions.
-- The system notifies you in-session when work finishes; do not busy-poll or sleep on it.
-- work_list lists this session's work; work_read returns the output since your last read (pass wait_ms only when genuinely blocked); work_send feeds input verbatim — include "\\n" yourself for keyboard-style input — and only confirms acceptance, so read the reply from the completion notice or work_read; work_stop cancels work that no longer matters.
-- Before giving a final answer, account for every still-relevant work item: use the output in its completion notice, and work_stop the ones that are no longer needed.`,
+      content: (ctx) => backgroundWorkPrompt(ctx?.session?.sessionType === "sub_agent"),
     });
   }
 
@@ -382,9 +380,11 @@ export class WorkPlugin extends PluginBase {
             ? `\n[Note: Output was truncated. The complete log is saved at: ${logFilePath}. Read it with the read tool for full content.]`
             : `\n[Note: Output was truncated; only part of it is shown.]`
           : "";
+    const runningHint =
+      work.status === "running" ? `[Work hint: ${runningWorkHint(work)}]\n` : "";
     const statusLine = `[status: ${work.status}${exit}]`;
     return {
-      content: `${body}${truncatedNote}\n${statusLine}${log}`,
+      content: `${body}${truncatedNote}\n${runningHint}${statusLine}${log}`,
       meta: {
         card: "terminal",
         backgrounded: work.status === "running",

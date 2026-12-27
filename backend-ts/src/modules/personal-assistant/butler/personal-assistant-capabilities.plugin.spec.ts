@@ -15,6 +15,7 @@ import {
   ASSISTANT_MEMORY_TOOL_NAME,
 } from '../personal-assistant.constants';
 import { PersonalAssistantCapabilitiesPlugin } from './personal-assistant-capabilities.plugin';
+import { ASSISTANT_SYSTEM_PROMPT } from '../personal-assistant.prompt';
 import { SessionInsightsService } from './session-insights.service';
 import { SessionOrchestrationService } from './session-orchestration.service';
 import {
@@ -162,6 +163,23 @@ describe('PersonalAssistantCapabilitiesPlugin', () => {
     expect(kitDef.id).toBe(ASSISTANT_CAPABILITY_KIT_ID);
     expect(kitDef.loadMode).toBe('eager');
     expect(kitDef.visibleTo).toEqual([ASSISTANT_AGENT_ID]);
+  });
+
+  it('助理角色、管家指南与委派工具均允许按需检查，未注册时回到原会话', async () => {
+    const { plugin, api, kit } = setup();
+    await plugin.onLoad(api);
+    const skill = kit.registerSkill.mock.calls[0][0].content;
+    const prompt = kit.registerPrompt.mock.calls[0][0].content();
+    const dispatch = kit.registerTool.mock.calls
+      .map(([tool]) => tool)
+      .find(tool => tool.name === ASSISTANT_CAPABILITY_DISPATCH_TOOL_NAME);
+    for (const text of [ASSISTANT_SYSTEM_PROMPT, skill, prompt, dispatch.description]) {
+      expect(text).not.toMatch(/do not poll|do not wait inline/i);
+      expect(text).toMatch(/check progress|progress checks|work_read/i);
+    }
+    expect(skill).toContain('work=-');
+    expect(skill).toContain('before delegating again');
+    expect(dispatch.description).toContain('work=-');
   });
 
   it('注册 MCP 管理 kit：eager + 只对助理智能体可见', async () => {

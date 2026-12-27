@@ -2,6 +2,7 @@ import { WorkRegistryService } from "../work/work-registry.service";
 import { WorkSourceRegistry, registerCoreWorkSources } from "../work/work-source.registry";
 import type { WorkAddress } from "../work/work.types";
 import { RemoteTransferService } from "./remote-transfer.service";
+import { TRANSFER_STALL_MS } from "./transfer-progress";
 
 const MB = 1024 * 1024;
 
@@ -138,7 +139,9 @@ describe("RemoteTransferService", () => {
       /^\[Transfer exceeded .*switched to background\. Work address: job-/,
     );
     expect(text).toContain("Progress: 5.0MB / 10.0MB (50%)");
-    expect(text).toContain("work_read");
+    expect(text).toContain("reported automatically");
+    expect(text).toContain("work_read for bytes transferred, speed and ETA");
+    expect(text).toContain("do not re-issue an active transfer");
 
     const jobId = jobIdOf(text);
     const snap = registry.get(jobId, "s1")!;
@@ -182,6 +185,7 @@ describe("RemoteTransferService", () => {
 
     const text = await service.run(input({ background: true }));
     expect(text).toContain("Transfer moved to background");
+    expect(text).toContain("Space out checks");
     const jobId = jobIdOf(text);
     expect(registry.get(jobId, "s1")?.status).toBe("running");
   });
@@ -251,11 +255,13 @@ describe("RemoteTransferService", () => {
     ).resolves.toBe("Uploaded: x (1 bytes)");
   });
 
-  it("下载：进度回调带 totalBytes，报告用 download 字面量", async () => {
+  it("下载：重复检查同一任务可看到速度变化和停滞信号，不会重复下载", async () => {
     let release!: (text: string) => void;
+    let report!: (bytes: number, total: number) => void;
     const download = jest.fn(
-      (_r: string, _l: string, _s: AbortSignal, onProgress: any) => {
-        onProgress?.(2 * MB, 8 * MB);
+      (_r: string, _l: string, _s: AbortSignal, onProgress: typeof report) => {
+        report = onProgress;
+        report(2 * MB, 8 * MB);
         return new Promise<string>((resolve) => {
           release = resolve;
         });
@@ -278,6 +284,22 @@ describe("RemoteTransferService", () => {
     expect(registry.get(jobId, "s1")?.label).toBe(
       "remote_transfer download out.iso → conn1",
     );
+
+    const now = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(now + 2_000);
+    try {
+      report(4 * MB, 8 * MB);
+      const moving = await registry.readIncremental(jobId, "s1");
+      expect(moving.output.text).toContain("(50.0%)");
+      expect(moving.output.text).toMatch(/speed: [\d.]+[KM]B\/s.*eta:/);
+      clock.mockReturnValue(now + 2_000 + TRANSFER_STALL_MS + 1);
+      const slow = await registry.readIncremental(jobId, "s1");
+      expect(slow.output.text).toContain("no progress for");
+      expect(slow.work.status).toBe("running");
+      expect(download).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
 
     release("Downloaded: /data/out.iso → /tmp/out.iso (8388608 bytes)");
     await waitFor(() => registry.get(jobId, "s1")?.status === "completed");

@@ -257,7 +257,7 @@ export class SessionOrchestrationService {
         ? {}
         : {
             note:
-              'Background job registry is unavailable; use assistant_session read_transcript to check progress.',
+              'No completion notice is available. Use assistant_session inspect_session for status or read_transcript for details. Space out checks.',
           }),
     };
   }
@@ -726,7 +726,7 @@ export class SessionOrchestrationService {
       : {
           delivery: 'started',
           detail:
-            'new turn accepted; the reply will arrive in the completion notice (use work_read to read it)',
+            'new turn accepted; the reply will arrive in the completion notice',
         };
   }
 

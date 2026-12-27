@@ -15,6 +15,7 @@
 import * as path from "path";
 import { Injectable, Logger, Optional } from "@nestjs/common";
 import { WorkRegistryService } from "../work/work-registry.service";
+import { TRANSFER_HINT } from "../work/work.prompt";
 import { sliceJobText } from "../work/work-output.util";
 import type { WorkAddress, WorkOutcome } from "../work/work.types";
 import { createAbortError } from "../llm-core/utils/abort-error.util";
@@ -278,8 +279,7 @@ export class RemoteTransferService {
     const progress = `Progress: ${formatBytes(transferred)}${total ? ` / ${formatBytes(total)}` : ""}${percent}.`;
     return (
       `[Transfer ${reason}. Work address: ${jobId}, uptime: ${formatDuration(task.getElapsedMs())}. ` +
-      `${progress} Use work_read ("${jobId}") for live percent/speed/ETA, or work_stop to abort. ` +
-      `The transfer keeps running after this turn ends; do not re-run it.]`
+      `${progress} The transfer keeps running across turns. ${TRANSFER_HINT}]`
     );
   }
 }
