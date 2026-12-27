@@ -12,7 +12,7 @@ import {
 /**
  * 这些用例覆盖「引用计数 + 尾延迟」的核心语义。
  *
- * 测试环境是 node（见 vite.config.ts 的 test.environment），没有 DOM；这里装一个最小
+ * 默认测试环境是 Node，没有 DOM；这里装一个最小
  * document 桩，只实现本模块用到的 documentElement.classList.toggle。
  */
 

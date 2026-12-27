@@ -416,7 +416,16 @@ pnpm run test:coverage
 
 ### 前端
 
-前端暂无自动化测试。请确保 `vue-tsc --noEmit` 通过。
+前端使用 Vitest，默认读取 `frontend/vitest.config.ts`，不加载应用的构建清理和类型声明生成插件。在仓库根目录运行：
+
+```bash
+pnpm --dir frontend test                 # 全量测试
+pnpm --dir frontend test:watch           # 监听模式
+pnpm --dir frontend test ChatPanel.sessionLoading  # 按文件名筛选
+pnpm --dir frontend typecheck            # 类型检查
+```
+
+测试文件放在 `frontend/src/` 下，命名为 `*.test.ts`。默认使用 Node 环境；需要 DOM 时，在文件首行添加 `// @vitest-environment jsdom`。
 
 ### 测试要求
 

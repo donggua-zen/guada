@@ -1,14 +1,10 @@
-import { defineConfig } from 'vitest/config'
-import vue from '@vitejs/plugin-vue'
-import path from 'path'
+import { defineConfig, type PluginOption } from 'vite'
 import tailwindcss from '@tailwindcss/vite'
 import { visualizer } from 'rollup-plugin-visualizer'
 import clean from 'vite-plugin-clean'
-
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
-import svgLoader from 'vite-svg-loader'
-import type { PluginOption } from 'vite'
+import { srcAlias, svgPlugin, vuePlugin } from './vite.shared'
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -16,27 +12,16 @@ export default defineConfig({
   // 因此资源一律用根绝对路径（不再为 file:// 生成 ./ 相对路径）。
   base: '/',
   plugins: [
-    vue({
-      template: {
-        compilerOptions: {
-          isCustomElement: (tag: string) => tag === 'webview',
-        },
-      },
-    }),
+    vuePlugin(),
     tailwindcss(),
-    // 图标资源：import X from './x.svg?component' 编译为 Vue 组件（保留 currentColor 继承）。
-    // 必须显式 defaultImport: 'url' —— 插件 v5 默认把裸 .svg 导入也当成组件，
-    // 而 useFileIcon.ts 等 28 处裸导入期待 URL 字符串（<img :src>），否则请求会变成 [object Object]。
-    // svgo 关闭：默认优化会删掉 viewBox —— 图标靠 CSS 覆盖成 16/18px，没有 viewBox 就不缩放，
-    // 内容会被裁切；同时它会烘焙 transform 并改写 stroke-width（设置齿轮的 0.88 缩放）。
-    svgLoader({ svgo: false, defaultImport: 'url' }),
+    svgPlugin(),
     visualizer({
       open: false,
       gzipSize: true,
       brotliSize: true,
       filename: 'stats.html'
     }) as PluginOption,
-    clean({ cleanOnceBeforeBuildPatterns: ['**/*', '!some-important-file.txt'] }) as PluginOption,
+    clean({ targetFiles: ['dist'] }) as PluginOption,
     AutoImport({
       dts: 'src/types/auto-imports.d.ts',
     }),
@@ -44,11 +29,7 @@ export default defineConfig({
       dts: 'src/types/components.d.ts',
     }),
   ],
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
-    },
-  },
+  resolve: { alias: srcAlias },
   server: {
     // 允许局域网真机访问（手机联调移动端适配）；不影响桌面 localhost 访问
     host: true,
@@ -78,10 +59,5 @@ export default defineConfig({
         changeOrigin: true
       }
     }
-  },
-  test: {
-    // 纯逻辑/store 单测,node 环境即可;组件测试(如需要)再切 jsdom
-    environment: 'node',
-    include: ['src/**/*.test.ts'],
   },
 })
