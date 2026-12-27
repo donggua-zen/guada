@@ -9,17 +9,16 @@
 | 场景 | 中文 | English |
 | --- | --- | --- |
 | 启动和运行中回执 | 用户需要进度，或及时干预可能有帮助时，主动检查。避免高频轮询。 | Check progress for user updates or when intervention may help. Avoid rapid polling. |
-| 还有其他工作 | 继续处理互不依赖的工作。优先通过完成通知获取最终结果。 | Continue independent work. Prefer completion notices for final results. |
+| 默认行为 | 后台任务完成时会自动通知。继续处理互不依赖的工作。 | Background work reports completion automatically. Continue independent work. |
 | 可以主动监控的情况 | 用返回的任务或会话 ID 调用 `work_read`，了解进度、服务是否就绪、是否需要输入或是否可能停滞。即使有自动通知，用户要求监控或及时干预有价值时，仍应主动检查。 | Use work_read with the returned job or session id for progress updates, readiness checks, pending input or suspected stalls. Even with notifications, monitor proactively when requested or when early intervention matters. |
 | 检查间隔 | 根据预计耗时、进度和风险选择间隔。需要等结果才能继续时，用 `wait_ms` 安排下一次检查。进展稳定时拉长间隔，异常变慢时提早检查。 | Choose intervals based on expected duration, progress and risk. When blocked, use wait_ms between checks. Lengthen intervals as progress stabilizes and check sooner if it slows unexpectedly. |
 | 避免空转 | 避免高频轮询、反复短等待和用 Shell 循环休眠。 | Avoid rapid polling, repeated short waits and shell sleep loops. |
-| 主会话结束本轮 | 只剩明确会自动通知的结果，且无需继续监控时，简述待完成事项并结束本轮。收到通知后会话会恢复。 | When only a promised completion notice is pending and no monitoring is needed, briefly state what remains and end this turn. The notice will resume the session. |
+| 主会话结束本轮 | 只剩最终结果待返回且无需继续监控时，简述待完成事项并结束本轮。完成通知会恢复会话。 | When only the final result is pending and no monitoring is needed, briefly state what remains and end this turn. The completion notice will resume the session. |
 | 子代理的本地进程 | 结束本轮会停止子代理的本地后台进程。优先前台执行。对必须完成的本地任务，保持当前回合，用有时限的 `work_read` 等待，直到完成或需要干预。 | Ending your turn stops your local background processes. Prefer foreground execution. For required local jobs, stay in this turn and use bounded work_read waits until they finish or need intervention. |
 | 读取输出 | Shell 日志增量返回，首次读取尾部。传输任务每次返回最新快照。子代理和委派会话在结束前可能只返回部分进展。 | Shell logs are incremental (first read returns the tail). Transfers return a fresh progress snapshot. Sub-agent and delegated session reads can contain partial updates until the turn ends. |
 | 等待超时 | 活跃任务完成或达到等待时限后，读取当前输出。等待超时后任务仍会运行。 | For active jobs, wait_ms waits for completion or the chosen interval, then reads the current output. A timeout leaves the job running. |
-| 没有可靠通知 | 如果不能保证收到通知，根据需要再次查询结果。 | If no notice is guaranteed, check back as needed for the result. |
-| 恢复的会话 | `wait_ms` 可能立即返回。需要多次检查时应留出间隔。不能保证自动通知。 | Recovered session. wait_ms may return immediately. Space out any necessary checks. Automatic notification is not guaranteed. |
-| 核实结果 | 直接使用完成通知中的结果或日志。按提示补取缺失的输出，验证后再报告成功。 | Use the result or log in a completion notice directly. Recover missing output as directed and verify the result before claiming success. |
+| 恢复的会话 | `wait_ms` 可能立即返回。需要多次检查时应留出间隔。 | Recovered session. wait_ms may return immediately. Space out any necessary checks. |
+| 核实结果 | 直接使用完成通知中的结果或日志。按需补取缺失的输出，验证后再报告成功。 | Use the result or log in a completion notice directly. Fetch missing output only if needed. Verify the result before claiming success. |
 
 ## 下载、命令与委派
 

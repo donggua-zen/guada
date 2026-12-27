@@ -99,9 +99,8 @@ export class WorkPlugin extends PluginBase {
 
 - Shell logs are incremental (first read returns the tail). Transfers return a fresh progress snapshot. Sub-agent and delegated session reads can contain partial updates until the turn ends.
 - For active jobs, wait_ms waits for completion or the chosen interval, then reads the current output. A timeout leaves the job running. Space out further checks based on progress and risk.
-- Prefer the completion notice when only the final result matters. If no notice is guaranteed, check back as needed for the result.
 - Reading a terminal result suppresses its completion notice. The [status: ...] marker identifies the current state.
-- Output limits vary by source. Byte logs return the newest part and report skipped bytes. If truncated, use the supplied log path with the read tool (offset/limit) for missing content.`,
+- Output limits vary by source. Byte logs return the newest part and report skipped bytes. If you need omitted content, use the read tool with the supplied log path and offset/limit.`,
       inputSchema: z.object({
         target: z
           .string()
@@ -373,11 +372,11 @@ export class WorkPlugin extends PluginBase {
     const truncatedNote =
       dropped > 0
         ? logFilePath
-          ? `\n[Note: ${formatBytes(dropped)} of output was skipped (only the latest part is shown). The complete log is saved at: ${logFilePath}. Read it with the read tool for full content.]`
+          ? `\n[Note: ${formatBytes(dropped)} of output was skipped (only the latest part is shown). The complete log is saved at: ${logFilePath}. Read it with the read tool if needed.]`
           : `\n[Note: ${formatBytes(dropped)} of output was skipped; only the latest part is shown.]`
         : output.truncated
           ? logFilePath
-            ? `\n[Note: Output was truncated. The complete log is saved at: ${logFilePath}. Read it with the read tool for full content.]`
+            ? `\n[Note: Output was truncated. The complete log is saved at: ${logFilePath}. Read it with the read tool if needed.]`
             : `\n[Note: Output was truncated; only part of it is shown.]`
           : "";
     const runningHint =

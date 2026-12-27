@@ -605,7 +605,7 @@ export class ShellPlugin extends PluginBase {
 
     const truncatedNote =
       execResult.truncated && execResult.logFilePath
-        ? `\n[Note: Output was truncated. The complete log is saved on the remote server at: ${execResult.logFilePath}. Read it with the read tool (workspace="${target.connectionName}").]`
+        ? `\n[Note: Output was truncated. The complete log is saved on the remote server at: ${execResult.logFilePath}. Read it with the read tool (workspace="${target.connectionName}") if needed.]`
         : "";
     const meta: Record<string, any> = {
       card: "terminal",

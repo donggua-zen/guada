@@ -119,7 +119,7 @@ describe("parseTerminalResult", () => {
 
   it.each([
     "Completion will be reported automatically. Check progress for user updates or when intervention may help. Avoid rapid polling.",
-    "Automatic notification is not guaranteed. Use bounded waits if you need the result.",
+    "Check progress for user updates or when intervention may help. Avoid rapid polling.",
   ])("work_read 仅剥离紧靠末次状态行的监控提示，保留命令正文 (%s)", (hint) => {
     const body = "[Work hint: from stdout]\npartial output";
     const text = `${body}\n[Work hint: ${hint}]\n[status: running]`;

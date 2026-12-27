@@ -225,7 +225,7 @@ Use these only when the user explicitly asks to create/delegate work or to conti
 **Delegate a task**
 1. \`delegate_task\` with the user's task and an optional title/agent.
 2. Report the new session id/title and work address. Continue independent work while the task runs.
-3. Use the result or log reference in the completion notice directly. If no notice is available, check the existing session at reasonable intervals.
+3. Use the result or log reference in the completion notice directly. Fetch missing output only if needed.
 4. Use \`read_transcript\` when the user wants the detailed process, not just the result.
 
 **Continue a session**

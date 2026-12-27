@@ -32,22 +32,27 @@ describe("WorkPlugin 后台任务提示", () => {
     expect(main).toContain("end this turn");
     expect(main).toContain("resume the session");
     expect(main).toContain("no monitoring is needed");
+    expect(main).toContain("When only the final result is pending");
     expect(child).not.toContain("end this turn");
     expect(child).toContain("stops your local background processes");
     expect(child).toContain("bounded work_read waits");
     for (const text of [main, child]) {
+      expect(text).toContain("Background work reports completion automatically");
       expect(text).toContain("Even with notifications");
       expect(text).toContain("Lengthen intervals");
       expect(text).toContain("bytes transferred over time");
       expect(text).toContain("does not prove a stall");
+      expect(text).toContain("Fetch missing output only if needed");
+      expect(text).toContain("Verify the result before claiming success");
     }
     expect(tools.work_list.description).toContain("prefer work_read");
     expect(tools.work_read.description).toContain("fresh progress snapshot");
-    expect(tools.work_read.description).toContain("no notice is guaranteed");
+    expect(tools.work_read.description).toContain("If you need omitted content");
     const wait = tools.work_read.inputSchema.shape.wait_ms.description;
     expect(wait).toContain("next interval");
     for (const text of [main, child, wait, ...Object.values(tools).map(t => t.description)]) {
       expect(text).not.toMatch(/do not poll|read once|one-off work_read|do not repeat after a timeout/i);
+      expect(text).not.toMatch(/no notice is guaranteed|notification is not guaranteed|if the tool explicitly says|recover missing output as directed/i);
     }
   });
 
@@ -75,9 +80,9 @@ describe("WorkPlugin 后台任务提示", () => {
   });
 
   it.each([
-    { source: "plugin:sample:download", recovered: false, guidance: "bounded waits" },
+    { source: "plugin:sample:download", recovered: false, guidance: "Check progress" },
     { source: "subagent", recovered: true, guidance: "wait_ms may return immediately" },
-  ])("不向 $source 承诺自动通知", async ({ source, recovered, guidance }) => {
+  ])("$source 的运行提示只补充监控建议，保留插件自己的通知说明", async ({ source, recovered, guidance }) => {
     const registry = {
       beginReadIntent: jest.fn(), endReadIntent: jest.fn(),
       readIncremental: jest.fn().mockResolvedValue({
@@ -88,8 +93,7 @@ describe("WorkPlugin 后台任务提示", () => {
     const ctx = { session: { sessionId: "owner-1" } };
     const result = await tools.work_read.execute({ target: "target-1" }, ctx);
     expect(result.content).toContain(guidance);
-    expect(result.content).toContain("notification is not guaranteed");
-    expect(result.content).not.toContain("reported automatically");
+    expect(result.content).not.toMatch(/notification|reported automatically|bounded waits/i);
   });
 });
 

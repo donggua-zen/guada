@@ -203,7 +203,7 @@ describe("WorkNoticeBuilder", () => {
     expect(text).toContain(`file size: ${size} bytes`);
     expect(text).toContain("total lines: 601");
     expect(text).toContain(
-      `Read the full output with a file read tool: ${logFile}`,
+      `If needed, read the relevant parts of the log with the read tool: ${logFile}`,
     );
 
     await fs.rm(dir, { recursive: true, force: true });

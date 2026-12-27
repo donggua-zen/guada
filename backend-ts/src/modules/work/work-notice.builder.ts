@@ -103,7 +103,7 @@ export class WorkNoticeBuilder {
           pointerNote =
             `\nOutput too large to inline (file size: ${result.output.size} bytes, ` +
             `total lines: ${totalLines ?? "unknown"}). ` +
-            `Read the full output with a file read tool: ${logFilePath}`;
+            `If needed, read the relevant parts of the log with the read tool: ${logFilePath}`;
           outputTruncated = true;
         } else {
           // 没有可读文件（transcript/snapshot）：保留尾部，避免几十 KB 正文。
