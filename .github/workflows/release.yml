@@ -12,7 +12,7 @@
 #   - 手动触发（Actions 页面 Run workflow）：只构建 + 上传 artifact
 #
 # 产物：
-#   - macOS arm64：GuaDa-<版本>-arm64.dmg（macos-latest = macOS 26 arm64）
+#   - macOS arm64：GuaDa-<版本>-arm64.dmg（macos-15 arm64）
 #   - macOS x64（Intel）：GuaDa-<版本>-x64.dmg（macos-15-intel）
 #   - Windows x64：GuaDa Setup <版本>.exe（nsis 安装包）
 #   Windows 未签名；mac 带自签名证书（未公证），首次安装的放行步骤见
@@ -51,9 +51,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Apple Silicon：macos-latest 当前即 macOS 26 arm64
+          # Apple Silicon：macos-latest（macOS 26 arm64）容量紧张，
+          # 多次出现排队超 15 分钟被取消（not acquired by Runner），改用 macos-15 arm64
           - arch: arm64
-            runner: macos-latest
+            runner: macos-15
           # Intel：macos-13 已退役，Intel 的标准 runner 现为 macos-15-intel
           # （更新的 macOS 26 x64 镜像是 macos-26-intel）
           - arch: x64
