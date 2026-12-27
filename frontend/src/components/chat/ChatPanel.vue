@@ -3199,6 +3199,9 @@ async function runSessionPresentation(
   traceSessionOpen(sessionId, 'panel:list-patched', listMetrics())
   await settleVisibleMountsForPresentation(sessionId, token)
   if (!isCurrent()) return
+  // nextTick 只保证 Vue 补丁已提交，不保证异步行测量已交付。先在骨架下补齐当前
+  // 窗口的实测高度，再利用 applyScrollRestoreForSession 开头的 nextTick 等坐标生效。
+  if (skeletonActive && turnVirtualEnabled.value) turnListRef.value?.measureForReveal()
   mountSpan?.end(listMetrics())
   await applyScrollRestoreForSession(sessionId, token, { preserveMounted: sameSessionRefresh })
   if (!isCurrent()) return
@@ -3226,6 +3229,18 @@ async function runSessionPresentation(
   }
   await nextTick()
   if (!isCurrent()) return
+  // 从目标窗口切回按视口选窗时，短回合可能再补进几行，前缀高度随之改变。
+  // 在揭盖前对齐实际底部；保留上翻意图和非贴底阅读记忆，不等待下一次 RO。
+  if (skeletonActive && turnVirtualEnabled.value && isFollowingScroll.value) {
+    const container = scrollContainerRef.value
+    const metrics = container?.getScrollMetrics()
+    if (metrics && metrics.viewportHeight > 0 && metrics.contentHeight - metrics.viewportHeight - metrics.scrollTop > 1) {
+      container?.refreshBottomAnchor()
+      turnListRef.value?.syncOffset()
+      await nextTick()
+      if (!isCurrent()) return
+    }
+  }
   // 同一次提交里去掉占位、展示已完成折叠/挂载/恢复的内容；静默呈现不触碰骨架。
   const paintedSpan = perfStart('session.listPainted')
   if (skeletonActive) showSkeleton.value = false

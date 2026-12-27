@@ -17,9 +17,10 @@ const turn = (n: number): Turn => ({
 const root = document.createElement('div')
 const observed = new Map<Element, ResizeObserverCallback>()
 let wrapper: VueWrapper
+const following = ref(false)
 const port = {
   getScrollElement: () => root,
-  isFollowing: () => false,
+  isFollowing: () => following.value,
   applyScrollTop: (value: number) => { root.scrollTop = value },
 }
 
@@ -41,6 +42,7 @@ beforeEach(() => {
     }
   })
   speaking.value = null
+  following.value = false
   root.scrollTop = 0
 })
 
@@ -109,7 +111,61 @@ describe('ChatTurnList 实际虚拟窗口', () => {
     expect(find(1).exists()).toBe(false)
   })
 
-  it('只让逻辑尾行撑高容器，流式增高和结束折叠不改前缀高度', async () => {
+  it('贴底首屏在 RO 回调前就由真实内容撑开相邻行，迟到的测量不再改写尾行坐标', async () => {
+    following.value = true
+    await open([turn(0), turn(1), turn(2)])
+    const host = (wrapper.element as HTMLElement).style
+    const first = find(0).element as HTMLElement
+    const middle = find(1).element as HTMLElement
+    const tail = find(2).element as HTMLElement
+    expect(host.height).toBe('')
+    expect(host.paddingTop).toBe('20px')
+    expect(first.style.marginTop).toBe('0px')
+    for (const node of [middle, tail]) {
+      expect(node.style.position).toBe('relative')
+      expect(node.style.marginTop).toBe('25px')
+      expect(node.style.top).toBe('')
+    }
+    await measure(1, 1472)
+    expect(host.paddingTop).toBe('20px')
+    expect(find(2).element).toBe(tail)
+    following.value = false
+    await nextTick()
+    expect(middle.style.position).toBe('absolute')
+    expect(tail.style.marginTop).toBe('0px')
+    expect(host.paddingTop).toBe(`${20 + 500 + 25 + 1472 + 25}px`)
+    expect(find(2).element).toBe(tail)
+  })
+
+  it('贴底只合并连续尾窗，不把稀疏保护行挤到最后一行上方', async () => {
+    following.value = true
+    speaking.value = 't4'
+    await open()
+    await wrapper.setProps({ targetId: 't599' })
+    expect(wrapper.findAll('article').map(r => r.text())).toEqual(['t4', 't597', 't598', 't599'])
+    expect((find(4).element as HTMLElement).style.position).toBe('absolute')
+    expect((find(597).element as HTMLElement).style.marginTop).toBe('0px')
+    expect((wrapper.element as HTMLElement).style.paddingTop).toBe(`${20 + 597 * 525}px`)
+  })
+
+  it('骨架下的布局滚动尚无 scrollend 时，揭盖校准可同步修复过期的行高', async () => {
+    await open()
+    root.scrollTop = 400
+    root.dispatchEvent(new Event('scroll'))
+    await wrapper.setProps({ targetId: 't300' })
+    const row = find(299).element as HTMLElement
+    const rect = vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 700, 1472))
+    const prev = screenY(300)
+    const list = wrapper.vm as InstanceType<typeof ChatTurnList>
+    list.measureForReveal()
+    await nextTick()
+    expect(rect).toHaveBeenCalledOnce()
+    expect(screenY(300)).toBe(prev + 1472 - 500)
+    expect(root.scrollTop).toBe(400)
+    rect.mockRestore()
+  })
+
+  it('离底阅读仅尾行撑高容器，流式增高和结束折叠不改前缀高度', async () => {
     await open([turn(0), turn(1)])
     const host = (wrapper.element as HTMLElement).style
     const tail = find(1).element as HTMLElement

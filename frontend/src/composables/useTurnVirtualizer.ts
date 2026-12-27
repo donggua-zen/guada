@@ -302,15 +302,32 @@ export function useTurnVirtualizer(props: TurnListOptions, host: Ref<HTMLElement
     } else {
       alignReading(items.value)
     }
+    measureRows(root)
+  }
+
+  function measureRows(root: HTMLElement, force = false) {
     const instance = engine.value
     instance.measureElement(null) // 只清理已脱离文档的旧行
     for (const node of root.children) {
       if (!(node instanceof HTMLElement) || !node.dataset.turnId) continue
       const index = Number(node.dataset.index)
-      if (attached.get(node) === index) continue
+      if (!force && attached.get(node) === index) continue
       attached.set(node, index)
       instance.measureElement(node)
     }
+  }
+
+  /**
+   * 骨架下的恢复不是用户滚动。旧内容移除或容器钳位产生的 scroll 也会令库进入
+   * isScrolling，跳过新行的同步首测。只在首屏定位前结束这次布局滚动，并补测
+   * 当前小窗口；正常手势继续走异步 RO，不能逐帧读布局或提前结算 held。
+   */
+  function measureForReveal() {
+    const root = host.value
+    const el = scrollElement()
+    if (!props.virtual || !root || !el?.clientHeight || userMoving || held.value || settleTop !== null) return
+    if (engine.value.isScrolling) reportOffset?.(el.scrollTop, false)
+    measureRows(root, true)
   }
 
   function readInteractions() {
@@ -366,5 +383,5 @@ export function useTurnVirtualizer(props: TurnListOptions, host: Ref<HTMLElement
     stopNavigation?.()
     reportOffset = undefined
   })
-  return { items, total, rowOrigin, readingId, syncOffset, markUserScroll, animateNearby }
+  return { items, total, rowOrigin, readingId, syncOffset, measureForReveal, markUserScroll, animateNearby }
 }

@@ -13,6 +13,7 @@ import * as state from './turnInteractionState'
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@vicons/fluent', () => ({ ChevronDown12Regular: { render: () => null } }))
 vi.mock('@/services/ApiService', () => ({ apiService: {} }))
+vi.mock('@/utils/htmlBrowser', () => ({ resolveHtmlLink: () => null, openHtmlInBrowser: vi.fn() }))
 vi.mock('@/components/ui/toastService', () => ({ toast: {} }))
 vi.mock('@/utils/toolDisplay', () => ({}))
 vi.mock('@/composables/useFileIcon', () => ({}))

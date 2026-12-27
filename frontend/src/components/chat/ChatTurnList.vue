@@ -14,39 +14,45 @@ import { TURN_GAP_PX, useTurnVirtualizer, type TurnListOptions } from '@/composa
 
 const props = defineProps<TurnListOptions>()
 const host = ref<HTMLElement | null>(null)
-const { items, total, rowOrigin, readingId, syncOffset, markUserScroll, animateNearby } = useTurnVirtualizer(props, host)
+const { items, total, rowOrigin, readingId, syncOffset, measureForReveal, markUserScroll, animateNearby } = useTurnVirtualizer(props, host)
 
-// 只让逻辑末项撑高容器，不能把历史窗口的最后一个 DOM 节点当成对话末尾。
-// 包括上翻时被保护的工作行；不按 isWorking 切换，避免收尾折叠时又等一帧测高。
-const tail = computed(() => {
-  const last = items.value[items.value.length - 1]
-  return last?.index === props.turns.length - 1 ? last : null
+// 贴底窗口从最后一行向前找连续区间，整段参与自然布局。冷启动时上一行的实测高度
+// 可能比估值晚一帧；让浏览器排相邻行，不用过期的 start 把下一行压进上一行正文。
+// 遇到离散保护行即停。上翻阅读仍只让逻辑末项自然撑高，历史锚点由虚拟器补偿。
+const flowStart = computed(() => {
+  const windowRows = items.value
+  let first = windowRows.length - 1
+  if (windowRows[first]?.index !== props.turns.length - 1) return null
+  if (props.container?.isFollowing()) {
+    while (first > 0 && windowRows[first - 1]!.index + 1 === windowRows[first]!.index) first--
+  }
+  return windowRows[first]!
 })
 
 const listStyle = computed<CSSProperties>(() => {
   if (!props.virtual) return { display: 'contents' }
-  if (!tail.value) return { position: 'relative', height: `${total.value}px` }
-  // 前缀仍用虚拟坐标。末项的真实增高随布局直接传给 ScrollContainer，绘制前即可贴底。
+  if (!flowStart.value) return { position: 'relative', height: `${total.value}px` }
   return {
     position: 'relative',
-    paddingTop: `${Math.max(0, tail.value.start - rowOrigin.value)}px`,
+    paddingTop: `${Math.max(0, flowStart.value.start - rowOrigin.value)}px`,
     paddingBottom: `${TURN_GAP_PX}px`,
   }
 })
 
 const rows = computed(() => {
   if (!props.virtual) return props.turns.map((turn, index) => ({ turn, index, attrs: {} }))
+  const first = flowStart.value?.index
   return items.value.map(({ index, start }) => ({
     turn: props.turns[index]!, index,
     attrs: {
       'data-index': index,
-      // flow-root 与绝对定位一样阻止子元素外距穿透，保证转为历史行时实测高度不变。
-      style: index === tail.value?.index
-        ? { position: 'relative', display: 'flow-root', marginTop: 0, marginBottom: 0 }
+      // 行间距不参与 border-box 测高；与虚拟坐标的 gap 同源，切换时不重复计入。
+      style: first !== undefined && index >= first
+        ? { position: 'relative', display: 'flow-root', marginTop: index === first ? 0 : `${TURN_GAP_PX}px`, marginBottom: 0 }
         : { position: 'absolute', top: `${start - rowOrigin.value}px`, left: 0, marginTop: 0, marginBottom: 0 },
     },
   }))
 })
 
-defineExpose({ readingId, syncOffset, markUserScroll, animateNearby, virtualCount: computed(() => items.value.length) })
+defineExpose({ readingId, syncOffset, measureForReveal, markUserScroll, animateNearby, virtualCount: computed(() => items.value.length) })
 </script>
