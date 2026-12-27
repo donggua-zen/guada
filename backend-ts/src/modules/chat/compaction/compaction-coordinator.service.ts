@@ -52,6 +52,8 @@ export interface CompactionOutcome {
   didRun: boolean;
   /** 是否真正替换了会话 surface（溢出恢复据此决定能否 retry；失败/跳过时为 false） */
   replaced: boolean;
+  /** 取消与正常空跑都没有 errorMessage，维护流需要区分两种终态。 */
+  cancelled?: boolean;
   /** 真实压缩失败的原始 message（手动维护流据此把状态判为 error，而非 completed） */
   errorMessage?: string;
 }
@@ -582,7 +584,7 @@ export class CompactionCoordinatorService {
         messages: null,
         didRun: true,
         replaced: false,
-        ...(cancelled ? {} : { errorMessage: message }),
+        ...(cancelled ? { cancelled: true } : { errorMessage: message }),
       };
     }
   }

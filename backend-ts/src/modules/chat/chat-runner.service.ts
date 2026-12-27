@@ -629,7 +629,8 @@ export class ChatRunnerService {
    */
   async drainUserQueue(sessionId: string): Promise<void> {
     const state = this.userInputQueue.getState(sessionId);
-    if (!state || state.isProcessing || state.paused) return;
+    // 「立即发送」在消费 promotion 时统一放行，避免提升过程中同步触发出队。
+    if (!state || state.isProcessing || state.paused || state.promotionId) return;
     if (this.streamManager.hasActiveStream(sessionId)) return;
 
     const head = this.userInputQueue.peekHead(sessionId);
@@ -710,8 +711,6 @@ export class ChatRunnerService {
     sessionId: string,
     itemId: string,
   ): Promise<UserQueueSnapshot> {
-    // 立即打断 = interrupt 投递：提升到队首 + 中止当前回合。
-    this.userInputQueue.setDelivery(sessionId, itemId, "interrupt");
     const snapshot = this.userInputQueue.requestSendNow(sessionId, itemId);
     if (this.streamManager.hasActiveStream(sessionId)) {
       this.streamManager.abortStream(sessionId);
@@ -719,7 +718,6 @@ export class ChatRunnerService {
     }
     // 空闲：没有需要抢断的回合，提升后直接消费；清掉 promotion 标记
     this.userInputQueue.consumePromotion(sessionId);
-    this.userInputQueue.resume(sessionId);
     void this.drainUserQueue(sessionId);
     return this.userInputQueue.getSnapshot(sessionId);
   }
@@ -732,19 +730,30 @@ export class ChatRunnerService {
     }
   }
 
+  /** 维护流不经过 runAgentEngine 的 finally；只在其真实终态、释放锁后结算。 */
+  @OnEvent("stream.status_changed")
+  handleMaintenanceStatus({ sessionId, payload }: StreamStatusChangedEvent): void {
+    if (payload.kind !== "maintenance" || payload.status === "running" || payload.replayed) return;
+    const completed = payload.status === "completed";
+    this.settleUserQueueAfterTurn(sessionId, payload.status, completed);
+    // 维护期间排队的后台通知也要唤醒；processQueue 内部仍优先用户队列。
+    if (completed) void this.processQueue(sessionId);
+  }
+
   private settleUserQueueAfterTurn(
     sessionId: string,
     finalReason: string | undefined,
     normalFinish: boolean,
   ): void {
     const promotedId = this.userInputQueue.consumePromotion(sessionId);
-    if (promotedId) {
-      this.userInputQueue.resume(sessionId);
-    } else if (!normalFinish && this.userInputQueue.hasPending(sessionId)) {
+    // requestSendNow 已解除旧暂停；若用户后来主动暂停，不能再覆盖。
+    if (this.userInputQueue.getState(sessionId)?.paused) return;
+    if (!promotedId && !normalFinish && this.userInputQueue.hasPending(sessionId)) {
       this.userInputQueue.pause(
         sessionId,
         finalReason === "user_cancel" ? "stopped" : "error",
       );
+      return;
     }
     void this.drainUserQueue(sessionId);
   }

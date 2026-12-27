@@ -21,8 +21,8 @@ import {
  * - 系统队列按 source.kind 合并批次、有会话级退避重试；
  * - 用户消息必须逐条成回合、在停止/失败后暂停等用户操作。
  *
- * 本服务只负责状态与事件，不启动回合；ChatRunner 监听 chat.user_queue_changed
- * 与 chat.turn_finished 来消费。
+ * 本服务只负责状态与事件，不启动回合；ChatRunner 在队列变化、
+ * 对话回合或维护流结束时尝试消费。
  *
  * 持久化：本阶段仅内存，进程重启即丢。
  */
@@ -309,6 +309,8 @@ export class UserInputQueueService {
       state.items[idx].error = undefined;
     }
     const [item] = state.items.splice(idx, 1);
+    // 投递方式和提升必须在同一份快照里发布：监听器会同步尝试启动队首。
+    item.delivery = "interrupt";
     let insertAt = 0;
     while (
       insertAt < state.items.length &&

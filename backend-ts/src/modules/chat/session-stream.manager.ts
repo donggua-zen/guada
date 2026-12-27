@@ -752,6 +752,7 @@ export class SessionStreamManager {
    * @param sessionId 会话 ID
    * @param reason 停止原因
    * @param expected 可选的流身份（kind / abortController）
+   * @returns 仅实际释放当前流时为 true，迟到的任务不得再广播终态或唤醒队列。
    */
   stopStream(
     sessionId: string,
@@ -760,17 +761,15 @@ export class SessionStreamManager {
       kind?: "chat" | "maintenance";
       abortController?: AbortController;
     },
-  ): void {
+  ): boolean {
     const stream = this.activeStreams.get(sessionId);
-    if (!stream) {
-      return;
-    }
+    if (!stream?.isRunning) return false;
 
     if (expected?.kind && stream.kind !== expected.kind) {
       this.logger.warn(
         `Refusing to stop ${stream.kind} stream for session ${sessionId} with expected kind ${expected.kind}`,
       );
-      return;
+      return false;
     }
     if (
       expected?.abortController &&
@@ -779,7 +778,7 @@ export class SessionStreamManager {
       this.logger.warn(
         `Refusing to stop stale stream for session ${sessionId} (abortController mismatch, kind: ${stream.kind})`,
       );
-      return;
+      return false;
     }
 
     // 先把窗口里的增量吐出去再关流：否则取消时最后 30ms 的文字用户看不到
@@ -804,10 +803,13 @@ export class SessionStreamManager {
       this.logger.warn(`Error aborting stream for ${sessionId}:`, error);
     }
 
+    // complete/abort 的同步回调可能已登记下一条流，不能按 sessionId 误删。
+    if (this.activeStreams.get(sessionId) !== stream) return false;
     this.activeStreams.delete(sessionId);
     this.logger.log(
       `Stream stopped for session ${sessionId}, kind: ${stream.kind}, sessionType: ${stream.sessionType}, reason: ${reason}, had ${stream.subscribers.size} subscribers, uptime: ${Date.now() - stream.startedAt.getTime()}ms`,
     );
+    return true;
   }
 
   /**

@@ -1839,46 +1839,45 @@ ${diffText}
           ? {}
           : { instructions: opts.instructions }),
       })
-      .then((outcome) => {
-        if (outcome?.errorMessage) {
-          this.streamManager.stopStream(sessionId, "error", {
-            kind: "maintenance",
-            abortController,
-          });
-          this.emitMaintenanceStatus(sessionId, "error", {
-            reason: "error",
-            error: outcome.errorMessage,
-          });
-          return;
-        }
-        this.streamManager.stopStream(sessionId, "completed", {
-          kind: "maintenance",
-          abortController,
-        });
-        this.emitMaintenanceStatus(sessionId, "completed");
-      })
+      .then((outcome) => this.finishMaintenance(sessionId, abortController, outcome))
       .catch((error: any) => {
         // coordinator 内部已捕获压缩错误并广播 compression_error；此处兜底流生命周期
         this.logger.error(
           `Manual compression failed for session ${sessionId}: ${error?.message ?? error}`,
         );
-        this.streamManager.stopStream(sessionId, "error", {
-          kind: "maintenance",
-          abortController,
-        });
-        this.emitMaintenanceStatus(sessionId, "error", {
-          reason: "error",
-          error: error?.message,
+        this.finishMaintenance(sessionId, abortController, {
+          errorMessage: error?.message ?? String(error),
         });
       });
 
     return { success: true, started: true };
   }
 
+  /** 先释放维护流，再广播终态供 ChatRunner 调度队列。 */
+  private finishMaintenance(
+    sessionId: string,
+    abortController: AbortController,
+    outcome: { cancelled?: boolean; errorMessage?: string } = {},
+  ): void {
+    // stopStream 清理时也会 abort，必须在它之前区分用户停止和正常完成。
+    const status = abortController.signal.aborted || outcome.cancelled
+      ? "user_cancel"
+      : outcome.errorMessage !== undefined ? "error" : "completed";
+    const stopped = this.streamManager.stopStream(sessionId, status, {
+      kind: "maintenance",
+      abortController,
+    });
+    if (!stopped) return; // 旧任务迟到，不能结算另一条流的队列
+    this.emitMaintenanceStatus(sessionId, status, {
+      reason: status,
+      ...(status === "error" ? { error: outcome.errorMessage } : {}),
+    });
+  }
+
   /** 维护伪流的运行状态广播（手动压缩 / 工具截图裁剪共用） */
   private emitMaintenanceStatus(
     sessionId: string,
-    status: "running" | "completed" | "error",
+    status: StreamStatusChangedEvent["payload"]["status"],
     extra?: Partial<StreamStatusChangedEvent["payload"]>,
   ): void {
     const statusEvent: StreamStatusChangedEvent = {
@@ -1941,14 +1940,10 @@ ${diffText}
       );
       throw error;
     } finally {
-      this.streamManager.stopStream(sessionId, ok ? "completed" : "error", {
-        kind: "maintenance",
-        abortController,
-      });
-      this.emitMaintenanceStatus(
+      this.finishMaintenance(
         sessionId,
-        ok ? "completed" : "error",
-        ok ? undefined : { reason: "error", error: "tool_image_prune_failed" },
+        abortController,
+        ok ? undefined : { errorMessage: "tool_image_prune_failed" },
       );
     }
   }
