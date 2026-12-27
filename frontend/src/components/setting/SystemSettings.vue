@@ -242,7 +242,9 @@ const pluginSidebarItems = computed(() =>
     .filter((item): item is ResolvedSlotItem & { meta: { label: string } } => !!item.meta?.label)
     .map((item) => ({
       label: item.meta.label,
-      path: `plugin:${item.pluginId}:${item.component}`,
+      // 用原始组件标识（slotKey）做页签 key：component 已被解析成异步组件对象，
+      // 拼进路径会变成 "[object Object]"，也没法被 host.openSettings 等导航 API 稳定构造
+      path: `plugin:${item.pluginId}:${item.slotKey}`,
       icon: PuzzleCube20Regular,
       _item: item,
     })),

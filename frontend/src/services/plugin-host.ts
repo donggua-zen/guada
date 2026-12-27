@@ -3,6 +3,7 @@ import { useRouter } from 'vue-router'
 import { apiService } from '@/services/ApiService'
 import { registerPluginTitlebarAction } from '@/services/plugin-titlebar-actions'
 import { usePluginPanels } from '@/stores/pluginPanels'
+import { usePluginSlots } from '@/stores/pluginSlots'
 
 /**
  * 插件宿主桥（v3）
@@ -24,6 +25,13 @@ export interface PluginHost {
   /** 跳到插件全页工作台 */
   openPage: (pluginId: string, slotKey?: string) => void
   /**
+   * 跳到设置页里该插件的设置 tab（插件注册的 `settings` slot）。
+   *
+   * tab 路径格式 `plugin:<pluginId>:<component>` 由设置页内部维护，插件不要自己拼：
+   * 这里按清单查到该插件的 settings 条目再导航；没有注册 settings slot 时只打开设置页首页。
+   */
+  openSettings: (pluginId: string) => void
+  /**
    * 注册标题栏图标点击动作（插件 overlay 挂载时调用）。
    *
    * 插件注册 `shell.titlebar` slot 后，宿主在标题栏渲染图标；点击时调用这里
@@ -42,6 +50,7 @@ export function pluginHttpUrl(pluginId: string, path: string): string {
 export function usePluginHost(): PluginHost {
   const router = useRouter()
   const panels = usePluginPanels()
+  const pluginSlots = usePluginSlots()
 
   return {
     call: <T = unknown>(pluginId: string, method: string, args?: unknown) =>
@@ -57,6 +66,12 @@ export function usePluginHost(): PluginHost {
         name: 'PluginPage',
         params: { pluginId, slotKey: slotKey || '' },
       })
+    },
+    openSettings: (pluginId) => {
+      // rawOf 返回的 component 仍是字符串标识；与 SystemSettings 的 `plugin:<id>:<slotKey>` 路径一致
+      const entry = pluginSlots.rawOf('settings').find((item) => item.pluginId === pluginId)
+      const tab = entry ? `plugin:${pluginId}:${entry.component}` : undefined
+      void router.push(tab ? { name: 'SystemSettings', params: { tab } } : { name: 'SystemSettings' })
     },
     registerTitlebarAction: (pluginId, handler) =>
       registerPluginTitlebarAction(pluginId, handler),

@@ -206,6 +206,9 @@ module.exports = MyPlugin;
 - Electron 下若浮层可能覆盖标题栏，根节点加 `-webkit-app-region: no-drag`。
 - 插件禁用/卸载时宿主卸载组件并移除其 `<Component>.css`；插件仍需自行停止音频、
   清定时器、移除自注入的 `<style>`。
+- 跳转到本插件在设置页的 tab 用注入的 `host.openSettings(pluginId)`：tab 路径
+  `plugin:<pluginId>:<component>` 由设置页内部维护，插件不要自己拼 `$router`。
+  插件需注册 `settings` slot（`meta.label` 必填，否则不进侧栏）；没有注册时只打开设置页首页。
 
 `shell.titlebar` 是 **v6 起接线的标题栏插件图标**：
 
