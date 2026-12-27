@@ -718,8 +718,7 @@ function discardPrefetch() {
   prefetchedPage?.release()
   prefetchedPage = null
 }
-let pendingResyncToken: number | null = null
-let pendingResyncMeta: SessionResyncDetail | null = null
+let pendingResync: { token: number; meta: SessionResyncDetail } | null = null
 /** 每次消息树被补拉/快照提交替换就递增，旧呈现不得再复用或揭盖。 */
 let presentationRevision = 0
 let activePresentation: {
@@ -2153,28 +2152,30 @@ async function handleSessionResync(event: Event) {
   if (sessionId) await resyncSessionHistory(sessionId, detail)
 }
 
+/** 本轮加载已覆盖的校验只需出队；只有仍然失效、确实要补跑时才移交首屏呈现。 */
+function startPendingResyncIfNeeded(sessionId: string, token: number): boolean {
+  if (pendingResync?.token !== token || !isCurrentSessionView(sessionId, token)) return false
+  const { meta } = pendingResync
+  pendingResync = null
+  if (!isSessionHistoryStale(sessionId) && sessionStore.getSessionState(sessionId).loaded === true) return false
+  void resyncSessionHistory(sessionId, meta)
+  return true
+}
+
 async function resyncSessionHistory(sessionId: string, meta?: SessionResyncDetail) {
-  if (!isCurrentSessionView(sessionId, sessionChangeToken)) return
-  if (activeHistoryLoad?.kind === 'open') {
-    // 首屏/open 在途时，自动校验只排队，不 abort open（提前 abort 会让首屏多一轮快照）；
-    // 只有会话清空这类结构性失效必须让旧 open 结果作废。
-    pendingResyncToken = sessionChangeToken
-    pendingResyncMeta = meta ?? { sessionId }
-    if (meta?.source === 'session-cleared') {
+  // A→B→A 后会话 ID 又相同，异步收尾仍须核对发起时的切换代际。
+  const token = sessionChangeToken
+  if (!isCurrentSessionView(sessionId, token)) return
+  if (activeHistoryLoad?.kind === 'open' || activeHistoryLoad?.kind === 'resync') {
+    // 自动校验只排队，不抢占在途加载；清空会话则必须作废旧首屏。
+    pendingResync = { token, meta: meta ?? pendingResync?.meta ?? { sessionId } }
+    if (activeHistoryLoad.kind === 'open' && meta?.source === 'session-cleared') {
       activeHistoryLoad.controller.abort()
     }
     return
   }
-  if (activeHistoryLoad?.kind === 'resync') {
-    // 已有重同步在途：不取消它；只在本轮结束后仍 dirty 时才补跑，成功则不空转第二轮。
-    pendingResyncToken = sessionChangeToken
-    pendingResyncMeta = meta ?? pendingResyncMeta ?? { sessionId }
-    return
-  }
   const state = sessionStore.getSessionState(sessionId)
   const sameSessionRefresh = displayedSessionId === sessionId || showSkeleton.value
-  // 后台补拉不在触发入口盖骨架：同会话已展示时先静默拉取，确认有数据要提交
-  // 才在 beforeApply/快照应用前遮罩；空补拉不再造成“已加载后又闪一下”。
   // 后台补拉不在触发入口盖骨架：同会话已展示时先静默拉取，确认有数据要提交
   // 才在 beforeApply/快照应用前遮罩；空补拉不再造成“已加载后又闪一下”。
   const syncToken = beginSyncState()
@@ -2189,7 +2190,6 @@ async function resyncSessionHistory(sessionId: string, meta?: SessionResyncDetai
   }
   const signal = context.controller.signal
   let outcome: 'applied' | 'failed' | 'noop' | 'cancelled' = 'failed'
-  let presentStartedAt: number | null = null
   let suppressSkeleton = false
   try {
     if (state.turns?.length) {
@@ -2257,37 +2257,18 @@ async function resyncSessionHistory(sessionId: string, meta?: SessionResyncDetai
         if (incremental.events?.length) {
           applyContextStatsFromEvents(sessionId, incremental.events)
         }
-        presentStartedAt = performance.now()
-        if (changed) {
-          presentationRevision += 1
-          await presentSessionMessages(sessionId, sessionChangeToken, {
+        // 空补拉不打扰已展示的会话；接手首屏时仍须走完整的位置恢复，不能直接撤掉骨架。
+        if (changed) presentationRevision += 1
+        if (changed || showSkeleton.value) {
+          const presentStartedAt = performance.now()
+          await presentSessionMessages(sessionId, token, {
             sameSessionRefresh,
             force: true,
             allowSkeleton: !suppressSkeleton,
           })
-          outcome = 'applied'
-        } else {
-          // 空补拉没有改树：没有占位就直接收尾；有占位的按最短展示时间收起。
-          if (showSkeleton.value) {
-            await waitSkeletonMinDisplay()
-            if (!isCurrentSessionView(sessionId, sessionChangeToken)) {
-              outcome = 'cancelled'
-              return
-            }
-            showSkeleton.value = false
-            displayedSessionId = sessionId
-            markSessionRevealed(sessionId)
-            if (!pendingScrollRestore) rememberContentAnchor()
-          }
-          context.diagnostics = {
-            ...context.diagnostics,
-            skeleton: context.diagnostics?.skeleton ?? 'none',
-          }
-          outcome = 'noop'
-        }
-        if (presentStartedAt != null) {
           context.diagnostics.presentMs = Math.round(performance.now() - presentStartedAt)
         }
+        outcome = changed ? 'applied' : 'noop'
         return
       }
       // 增量不能安全接续 → 回退带内快照（仍然只走 WS）。
@@ -2330,9 +2311,9 @@ async function resyncSessionHistory(sessionId: string, meta?: SessionResyncDetai
   } finally {
     finishHistoryLoad(context)
     // 失败后不能永远停在骨架：恢复显示旧缓存/空态；成功路径已由 present 揭开。
-    if (!panelDisposed && isCurrentSessionView(sessionId, sessionChangeToken) && showSkeleton.value) {
-      presentStartedAt = performance.now()
-      await presentSessionMessages(sessionId, sessionChangeToken, {
+    if (isCurrentSessionView(sessionId, token) && showSkeleton.value) {
+      const presentStartedAt = performance.now()
+      await presentSessionMessages(sessionId, token, {
         sameSessionRefresh,
         force: true,
       })
@@ -2341,22 +2322,10 @@ async function resyncSessionHistory(sessionId: string, meta?: SessionResyncDetai
         presentMs: Math.round(performance.now() - presentStartedAt),
       }
     }
-    if (!panelDisposed && isCurrentSessionView(sessionId, sessionChangeToken)) {
+    if (isCurrentSessionView(sessionId, token)) {
       logCatchupSummary(sessionId, context, outcome)
       emitSessionResyncSettled(sessionId, outcome)
-    }
-    // 本轮期间又收到失效通知：只有本轮失败/仍 dirty 才合并补跑，已成功则直接结束。
-    if (
-      !panelDisposed &&
-      pendingResyncToken === sessionChangeToken &&
-      isCurrentSessionView(sessionId, sessionChangeToken)
-    ) {
-      const pendingMeta = pendingResyncMeta
-      pendingResyncToken = null
-      pendingResyncMeta = null
-      if (isSessionHistoryStale(sessionId) || state.loaded !== true) {
-        void resyncSessionHistory(sessionId, pendingMeta ?? undefined)
-      }
+      startPendingResyncIfNeeded(sessionId, token)
     }
     endSyncState(syncToken)
   }
@@ -2385,8 +2354,7 @@ onBeforeUnmount(() => {
   activePresentation = null
   if (scrollRestoreRetryTimer !== null) clearTimeout(scrollRestoreRetryTimer)
   scrollRestoreRetryTimer = null
-  pendingResyncToken = null
-  pendingResyncMeta = null
+  pendingResync = null
   pendingScrollRestore = null
   applyingScrollRestore = false
   displayedSessionId = null
@@ -3276,8 +3244,7 @@ async function handleSessionChange(newSessionId: string | null, oldSessionId: st
   anchorRefreshTimer = visibleCheckTimer = turnWindowIdleTimer = null;
   if (scrollRestoreRetryTimer !== null) clearTimeout(scrollRestoreRetryTimer);
   scrollRestoreRetryTimer = null;
-  pendingResyncToken = null;
-  pendingResyncMeta = null;
+  pendingResync = null;
   displayedSessionId = null;
   pendingScrollRestore = null;
   applyingScrollRestore = false;
@@ -3337,8 +3304,9 @@ async function handleSessionChange(newSessionId: string | null, oldSessionId: st
     if (isCurrentSessionView(newSessionId, token)) {
       isLoading.value = false;
       traceSessionOpen(newSessionId, 'panel:loading-false');
-      // 冷打开被重同步接管时，由重同步负责收口；其余情况在这里等待/收口首次呈现。
-      if (pendingResyncToken !== token) {
+      // 缓存命中或零新增时 loadMessages 不负责首屏呈现。校验已被本轮覆盖时，
+      // 即使曾有重同步排队，也要在这里恢复位置并撤掉骨架。
+      if (!startPendingResyncIfNeeded(newSessionId, token)) {
         await presentSessionMessages(newSessionId, token);
         if (isCurrentSessionView(newSessionId, token) && context.diagnostics?.mode) {
           logCatchupSummary(
@@ -3346,15 +3314,6 @@ async function handleSessionChange(newSessionId: string | null, oldSessionId: st
             context,
             context.diagnostics.mode === 'noop' ? 'noop' : 'applied',
           );
-        }
-      }
-      if (isCurrentSessionView(newSessionId, token) && pendingResyncToken === token) {
-        const pendingMeta = pendingResyncMeta
-        pendingResyncToken = null;
-        pendingResyncMeta = null;
-        // open 已成功 → pending 只是自动校验，不再重开一轮快照；仍 dirty 才补跑。
-        if (isSessionHistoryStale(newSessionId) || state.loaded !== true) {
-          void resyncSessionHistory(newSessionId, pendingMeta ?? undefined);
         }
       }
     }

@@ -429,6 +429,59 @@ describe('ChatPanel 会话加载与滚动恢复', () => {
     expect(fixture.snapshot).not.toHaveBeenCalled()
   })
 
+  it('切回有缓存的会话：补拉期间撞上 watchdog，零新增也要恢复位置并撤掉骨架', async () => {
+    cache('A', 'cached-A', true)
+    cache('B', 'cached-B')
+    memory('B', 'cached-B')
+    const tail = deferred()
+    fixture.tail.mockReturnValueOnce(tail.promise)
+    const panel = open('A')
+    await settle()
+    await vi.advanceTimersByTimeAsync(200)
+
+    await switchTo('B')
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(true)
+    markSessionHistoryStale(fixture.store, 'B', { source: 'watchdog' })
+    expect(fixture.tail.mock.calls[0][1].signal.aborted).toBe(false)
+    tail.resolve({ events: [], endSeq: 3, tailSeq: 3, hasMoreAfter: false })
+    await settle()
+    expect(fixture.store.getSessionState('B').loaded).toBe(true)
+    expect(isSessionHistoryStale('B')).toBe(false)
+    // 仍遵守 200ms 最短展示时间，无需等 5s 超时或下一次切换。
+    await vi.advanceTimersByTimeAsync(199)
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(fixture.tail).toHaveBeenCalledTimes(1)
+    expect(fixture.snapshot).not.toHaveBeenCalled()
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+    expect(panel.find('.invisible').exists()).toBe(false)
+    expect(panel.get('[data-turn-id="cached-B"]').text()).toBe('cached-B')
+    expect(panel.vm.getScrollElement().scrollTop).toBe(90)
+  })
+
+  it('缓存命中后立刻失效：由排队的重同步接手，空补拉也须在骨架下恢复位置', async () => {
+    cache('A', 'cached-A', true)
+    memory('A', 'cached-A')
+    const tail = deferred()
+    fixture.tail.mockReturnValueOnce(tail.promise)
+    const panel = open('A')
+    // 缓存门禁已经通过、open 尚未收尾，此时的失效不能由缓存命中抵消。
+    markSessionHistoryStale(fixture.store, 'A', { source: 'visible' })
+    await settle()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(fixture.tail).toHaveBeenCalledTimes(1)
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(true)
+    expect(fixture.scrollWrites).toEqual([])
+
+    tail.resolve({ events: [], endSeq: 3, tailSeq: 3, hasMoreAfter: false })
+    await settle()
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+    expect(panel.vm.getScrollElement().scrollTop).toBe(90)
+    expect(fixture.scrollWrites.every(write => write.skeletonVisible)).toBe(true)
+    expect(fixture.tail).toHaveBeenCalledTimes(1)
+  })
+
   it('切换到已打开会话立即显示固定占位，恢复位置的写入发生在揭开之前', async () => {
     cache('A', 'cached-A', true)
     cache('B', 'cached-B', true)
@@ -603,6 +656,34 @@ describe('ChatPanel 会话加载与滚动恢复', () => {
     // 当前 A 完成首次呈现时允许写回记忆位置；旧 tail 的迟到不能制造额外写入
     expect(fixture.scrollWrites.length).toBeGreaterThan(writes)
     expect(fixture.snapshot).not.toHaveBeenCalled()
+  })
+
+  it('A→B→A：被取消的旧重同步迟到，不能提前揭开新一轮 A 的骨架', async () => {
+    cache('A', 'cached-A', true)
+    cache('B', 'cached-B', true)
+    const oldResync = deferred()
+    const currentOpen = deferred()
+    fixture.tail.mockReturnValueOnce(oldResync.promise).mockReturnValueOnce(currentOpen.promise)
+    const panel = open('A')
+    await settle()
+    await vi.advanceTimersByTimeAsync(200)
+
+    markSessionHistoryStale(fixture.store, 'A', { source: 'visible' })
+    await switchTo('B')
+    await switchTo('A')
+    expect(fixture.tail.mock.calls[0][1].signal.aborted).toBe(true)
+    expect(fixture.tail).toHaveBeenCalledTimes(2)
+    const writes = fixture.scrollWrites.length
+    oldResync.resolve({ events: [], endSeq: 3, tailSeq: 3, hasMoreAfter: false })
+    await settle()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(true)
+    expect(fixture.scrollWrites).toHaveLength(writes)
+
+    currentOpen.resolve({ events: [], endSeq: 3, tailSeq: 3, hasMoreAfter: false })
+    await settle()
+    expect(panel.find('[data-testid="skeleton"]').exists()).toBe(false)
+    expect(fixture.store.getSessionState('A').loaded).toBe(true)
   })
 
   it('在 B 的骨架期离开，不用空白容器的 0 覆写 B 原有的滚动记忆', async () => {
