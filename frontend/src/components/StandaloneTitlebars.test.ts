@@ -13,6 +13,8 @@ vi.mock('@/composables/useFullscreen', () => ({ useFullscreen: () => ({ isFullsc
 vi.mock('@/composables/useWindowControlsTheme', () => ({ useWindowControlsTheme: vi.fn() }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/utils/url', () => ({ fixFrontendAssetUrl: (url: string) => url }))
+// 独立标题栏默认不显示插件入口，避免其间接加载真实 API 和 i18n 实例。
+vi.mock('./plugins/TitlebarPluginIcons.vue', () => ({ default: {} }))
 vi.mock('./TitlebarLeftPanel.vue', () => ({
   default: { props: ['compact'], template: '<div data-left :data-compact="compact" />' },
 }))

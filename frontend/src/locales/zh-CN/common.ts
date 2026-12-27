@@ -234,6 +234,7 @@ export default {
   sidebar: {
     collapse: '收起侧边栏',
     expand: '展开侧边栏',
+    pin: '固定侧边栏',
   },
 
   // ── 认证 ──

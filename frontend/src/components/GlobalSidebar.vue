@@ -2,8 +2,14 @@
   <div class="global-sidebar flex flex-col h-full sidebar-transparent-bg overflow-hidden">
     <!-- Windows 与 Web 的品牌/工具入口放回侧栏；macOS 为系统红绿灯预留左侧空间。
          Linux 仍由独立标题栏承载这些入口。 -->
-    <div v-if="!isElectron || isMac || isWindowsTitlebar" :class="{ 'mac-sidebar-title-padding': isMac && !isFullscreen }">
-      <TitlebarLeftPanel />
+    <div v-if="showTitlebar || previewing" :class="{
+      'mac-sidebar-title-padding': isMac && !isFullscreen,
+      'sidebar-preview-header': previewing,
+      'windows-titlebar-row': previewing && isWindowsTitlebar,
+    }">
+      <SidebarToggleButton v-if="previewing" class="ml-3" :label="t('common.sidebar.pin')"
+        @click="layoutStore.setSidebarVisible(true)" />
+      <TitlebarLeftPanel v-if="showTitlebar" :hide-brand="previewing" />
     </div>
     <!-- 导航菜单 -->
     <div ref="navMenuRef" class="px-2 py-2 space-y-0.5" @contextmenu.prevent="handleNavContextMenu">
@@ -122,7 +128,7 @@
             <div
               class="flex items-center gap-1 opacity-0 pointer-events-none transition-opacity duration-200 group-hover:opacity-100 group-hover:pointer-events-auto">
               <!-- 分组操作（hover 显示省略号；置顶 / 未分组 / 虚拟「通用」桶无分组级操作） -->
-              <DropdownMenu v-if="hasGroupActions(group)"
+              <DropdownMenu v-if="hasGroupActions(group)" @visible-change="dropdownVisible = $event"
                 @command="(cmd: string) => handleGroupMenuSelect(cmd, group)">
                 <div class="session-action-trigger">
                   
@@ -224,7 +230,8 @@
                 >{{ formatLastActive(session) }}</span>
                 <!-- 操作菜单：与时间互斥的流内项；桌面 hover / 触屏选中行时显示 -->
                 <div class="session-actions shrink-0 items-center">
-                  <DropdownMenu @command="(cmd: string) => handleDropdownSelect(cmd, session)">
+                  <DropdownMenu @visible-change="dropdownVisible = $event"
+                    @command="(cmd: string) => handleDropdownSelect(cmd, session)">
                     <div class="session-action-trigger">
                       
                         <MoreHorizontal20Filled class="w-4 h-4"  />
@@ -285,7 +292,7 @@
     <!-- 底部：头像 + 设置 -->
     <div class="px-3 py-1.5 flex items-center justify-between gap-2">
       <!-- 用户头像+名字 下拉 -->
-      <DropdownMenu class="w-full min-w-0 flex-1" @command="handleUserMenuCommand">
+      <DropdownMenu class="w-full min-w-0 flex-1" @visible-change="dropdownVisible = $event" @command="handleUserMenuCommand">
         <div
           class="flex items-center gap-2 p-1.5 rounded-lg cursor-pointer min-w-0 w-full hover:bg-(--gd-color-sidebar-bg-hover) transition-all duration-200">
           <Avatar class="w-7 h-7 shrink-0" type="user" :round="true" :src="authStore.user?.avatarUrl"
@@ -440,6 +447,7 @@ import DropdownMenuItem from './ui/DropdownMenuItem.vue'
 import GroupEditDialog from './session/GroupEditDialog.vue'
 import GroupIcon from './session/GroupIcon.vue'
 import SidebarNavMorePanel from './sidebar/SidebarNavMorePanel.vue'
+import SidebarToggleButton from './sidebar/SidebarToggleButton.vue'
 // 侧栏图标为 src/assets/icons/sidebar/*.svg；?component 让 vite-svg-loader 输出 Vue 组件，
 // 保留 currentColor 继承与 class 透传（尺寸仍由使用处的 w-4.5 / w-4 决定）。
 import PhoneIcon from '@/assets/icons/sidebar/phone.svg?component'
@@ -479,8 +487,12 @@ import { MoreHorizontal20Filled, ArrowSync16Regular, GridDots20Regular } from '@
 import TitlebarLeftPanel from './TitlebarLeftPanel.vue'
 import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar'
 
+const props = defineProps<{ previewing?: boolean }>()
+const emit = defineEmits<{ navigate: [] }>()
+
 const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 const isMac = isElectron && window.electronAPI?.platform === 'darwin'
+const showTitlebar = !isElectron || isMac || isWindowsTitlebar
 
 // 全屏（macOS 隐藏红绿灯）时取消为其预留的左侧留白
 const { isFullscreen } = useFullscreen()
@@ -808,6 +820,7 @@ const handleGroupMenuSelect = (command: string, group: SidebarGroupItem): void =
 // 停在新会话页时再点同一分组的「+」不会触发任何导航钩子。store 每次赋新值 → 新建页
 // watch 到变化后重新套用（详见 CreateSessionChatPanel 的 lastChoice / lastGroupChoice watch）。
 const openNewSession = async (group: SidebarGroupItem) => {
+  emit('navigate')
   if (sessionGroupStore.groupingMode === 'workspace') {
     // 「通用」桶没有自身路径：先取公共目录（baseDir 未就绪时先拉一次）
     if (group.kind === 'general') await workspaceStore.ensureBaseDir()
@@ -876,6 +889,12 @@ let moreHoverCloseTimer: number | null = null
 
 // 导航区右键菜单：全部入口直接显示时「更多」已隐藏，仍可从这里进入自定义
 const navContextMenu = ref({ visible: false, x: 0, y: 0 })
+// 弹层挂在 body 下，不能靠侧栏 DOM 的 :hover 判断用户是否还在操作。
+const dropdownVisible = ref(false)
+const previewHeld = computed(() => dropdownVisible.value || morePanelVisible.value
+  || navContextMenu.value.visible || dragSourceGroupId.value !== null)
+defineExpose({ previewHeld })
+
 const closeNavContextMenu = () => {
   navContextMenu.value = { ...navContextMenu.value, visible: false }
 }
@@ -989,8 +1008,17 @@ watch(morePanelVisible, (visible) => {
 
 onBeforeUnmount(cancelMoreHoverTimers)
 
+watch(() => props.previewing, (previewing) => {
+  // 鼠标刚经过「更多」就按 Esc：不能让延时菜单在侧栏收回后才弹出。
+  if (!previewing && !layoutStore.sidebarEffectiveVisible) {
+    closeMorePanel()
+    closeNavContextMenu()
+  }
+})
+
 watch(() => route.fullPath, () => {
   closeMorePanel()
+  if (props.previewing) emit('navigate')
 })
 
 // 当前会话 ID
@@ -1635,6 +1663,8 @@ const selectSession = (session: Session) => {
   // 进入会话时标记为已读
   sessionStore.setSidebarFlag(session.id, 'unread', false)
   router.replace({ name: 'Chat', params: { sessionId: session.id } })
+  // 点击当前会话不触发路由变更，也应结束临时展开。
+  emit('navigate')
   // 移动端抽屉：选择会话后自动收起侧栏（桌面并排布局不受影响）
   if (isMobileDevice) layoutStore.setSidebarVisible(false)
 }
@@ -1642,6 +1672,7 @@ const selectSession = (session: Session) => {
 // 处理导航点击
 const handleNavClick = (tab: string) => {
   closeMorePanel()
+  emit('navigate')
   // 移动端抽屉：导航跳转后自动收起侧栏
   if (isMobileDevice) layoutStore.setSidebarVisible(false)
   if (tab === 'chat') {
@@ -2266,6 +2297,22 @@ watch(() => authStore.isAuthenticated, (isAuth) => {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+/* 与 PageHeader 的 h-10、ml-3 及 Windows 紧凑图标对齐，悬浮后可原地点击固定。 */
+.sidebar-preview-header {
+  display: flex;
+  align-items: center;
+  flex: 0 0 2.5rem;
+  position: relative;
+  z-index: 2;
+  -webkit-app-region: no-drag;
+}
+
+.sidebar-preview-header :deep(.drag-region) {
+  flex: 1;
+  min-width: 0;
+  -webkit-app-region: no-drag;
 }
 
 /* macOS：红绿灯按钮占左上角约 70px，标题行左侧留白避免遮挡 */

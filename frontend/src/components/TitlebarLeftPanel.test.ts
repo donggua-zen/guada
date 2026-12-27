@@ -77,6 +77,21 @@ afterEach(() => {
 })
 
 describe('TitlebarLeftPanel update entry', () => {
+  it('悬浮时移除整个品牌区且保留工具按钮，固定后恢复', async () => {
+    const panel = mount(TitlebarLeftPanel, {
+      props: { hideBrand: true },
+      global: { directives: { tooltip: {} } },
+    })
+    wrapper = panel
+    expect(panel.find('img').exists()).toBe(false)
+    expect(panel.text()).not.toContain('GuaDa AI')
+    const tool = panel.get('.titlebar-menu-btn').element
+    expect(tool.previousElementSibling).toBeNull()
+    await panel.setProps({ hideBrand: false })
+    expect(panel.get('img').attributes('src')).toContain('guada_logo_small.png')
+    expect(panel.text()).toContain('GuaDa AI')
+    expect(panel.get('.titlebar-menu-btn').element).toBe(tool)
+  })
   it('shows only the update badge when a new version is detected, and opens the dialog on click', async () => {
     const state = updateState.current!
     // 模拟检查结果在组件挂载前就已到达：不应自动弹窗。

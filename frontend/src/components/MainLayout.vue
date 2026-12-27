@@ -7,11 +7,12 @@
 
   <SidebarLayout :sidebarVisible="layoutStore.sidebarEffectiveVisible" @update:sidebarVisible="handleSidebarUpdate"
     :sidebarWidth="layoutStore.sidebarWidth" resizable @update:sidebarWidth="layoutStore.setSidebarWidth"
+    :hover-preview="!isSettingsRoute" :preview-held="globalSidebar?.previewHeld"
     :showToggleButton="false" sidebarPosition="left" :z-index="20" class="flex-1"
     :class="{ 'windows-integrated-titlebar': isWindowsTitlebar }">
-    <template #sidebar>
+    <template #sidebar="{ previewing, dismiss }">
       <div data-gd-slot="sidebar" class="h-full">
-        <GlobalSidebar v-if="!isSettingsRoute" />
+        <GlobalSidebar v-if="!isSettingsRoute" ref="globalSidebar" :previewing="previewing" @navigate="dismiss" />
         <div v-else id="settings-sidebar-portal" class="h-full"></div>
       </div>
     </template>
@@ -33,7 +34,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, computed, watch } from 'vue'
+import { onMounted, onUnmounted, computed, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NEW_SESSION_ID } from '@/constants'
 import { useLayoutStore } from '@/stores/layout'
@@ -68,6 +69,7 @@ useAssistantNotifications()
 useMobileShell()
 
 const isSettingsRoute = computed(() => route.name === 'SystemSettings')
+const globalSidebar = useTemplateRef<InstanceType<typeof GlobalSidebar>>('globalSidebar')
 
 const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 const isMac = isElectron && window.electronAPI?.platform === 'darwin'

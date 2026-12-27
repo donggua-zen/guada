@@ -9,9 +9,9 @@
     }">
     <!-- 左侧：侧边栏切换按钮 -->
     <div ref="leftRef" class="flex items-center justify-start no-drag ml-3">
-      <div v-if="!hideSidebarToggle" v-tooltip:bottom="layoutStore.sidebarEffectiveVisible ? t('common.sidebar.collapse') : t('common.sidebar.expand')" class="header-icon-btn" @click="layoutStore.toggleSidebar()">
-          <LeftBarIcon class="w-5 h-5" />
-      </div>
+      <SidebarToggleButton v-if="!hideSidebarToggle" :label="sidebarToggleLabel"
+        @pointerenter="sidebarPreview?.enter($event)" @pointerleave="sidebarPreview?.leave($event)"
+        @click="layoutStore.toggleSidebar()" />
     </div>
 
     <!-- 中间：标题区域 -->
@@ -43,15 +43,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { useElementSize } from '@vueuse/core'
+import { sidebarPreviewTriggerKey } from '@/composables/useSidebarPreview'
 import { isWindowsTitlebar } from '@/composables/useWindowsTitlebar'
 import WindowControls from './WindowControls.vue'
 import TitlebarPluginIcons from './plugins/TitlebarPluginIcons.vue'
 import { useLayoutStore } from '@/stores/layout'
 import { usePluginSlots } from '@/stores/pluginSlots'
 import { useI18n } from 'vue-i18n'
-import LeftBarIcon from '@/assets/icons/misc/left-bar.svg?component'
+import SidebarToggleButton from './sidebar/SidebarToggleButton.vue'
 import { useFullscreen } from '@/composables/useFullscreen'
 
 const { t } = useI18n()
@@ -68,6 +69,9 @@ const { isFullscreen } = useFullscreen()
  * Windows 自绘按钮直接占据右侧布局空间，无测量避让。
  */
 const layoutStore = useLayoutStore()
+const sidebarPreview = inject(sidebarPreviewTriggerKey, null)
+const sidebarToggleLabel = computed(() => layoutStore.sidebarEffectiveVisible
+  ? t('common.sidebar.collapse') : t('common.sidebar.expand'))
 const pluginSlots = usePluginSlots()
 
 const headerRef = ref<HTMLElement | null>(null)

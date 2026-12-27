@@ -5,8 +5,10 @@
            移动端省掉 logo/文案/更新胶囊的宽度，保证搜索等按钮不被挤出视口 -->
       <!-- 尺寸取整数盒：只写 h-6 时宽度由图片固有比例算出（实测 22.31px），
            会把后面的文案与搜索/调试按钮整体推到小数 x 上（实测 46.31 / 114.56） -->
-      <img v-if="!isMac && !isMobileDevice" :src="logoPath" class="h-6 w-6 object-contain ml-2 mr-2" />
-      <span v-if="!isMac && !isMobileDevice" class="text-xs font-normal text-(--gd-titlebar-text-color) opacity-80 mr-3">GuaDa AI</span>
+      <template v-if="!hideBrand && !isMac && !isMobileDevice">
+        <img :src="logoPath" class="h-6 w-6 object-contain ml-2 mr-2" />
+        <span class="text-xs font-normal text-(--gd-titlebar-text-color) opacity-80 mr-3">GuaDa AI</span>
+      </template>
 
       <!-- 搜索按钮 -->
       <button v-if="authStore.isAuthenticated" v-tooltip:bottom="t('ui.titlebar.searchSession')" class="titlebar-menu-btn" @click="showSearchDialog = true">
@@ -81,8 +83,12 @@ import { useUpdateStore } from '@/stores/update'
 const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined
 const isMac = isElectron && window.electronAPI?.platform === 'darwin'
 
-// 仅独立 Windows 标题栏启用；主侧栏和其他平台保留原来的密度。
-defineProps<{ compact?: boolean }>()
+defineProps<{
+  /** 独立 Windows 标题栏使用紧凑工具按钮。 */
+  compact?: boolean
+  /** 悬浮侧栏不渲染品牌区，给开关后的操作按钮让位。 */
+  hideBrand?: boolean
+}>()
 
 const authStore = useAuthStore()
 const updateStore = useUpdateStore()

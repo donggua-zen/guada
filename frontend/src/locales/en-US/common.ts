@@ -234,6 +234,7 @@
   sidebar: {
     collapse: 'Collapse sidebar',
     expand: 'Expand sidebar',
+    pin: 'Pin sidebar',
   },
 
   // ── Auth ──

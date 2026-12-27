@@ -24,6 +24,7 @@ import { ref, nextTick, onBeforeUnmount, provide, useAttrs, computed } from 'vue
 
 const emit = defineEmits<{
   command: [command: string];
+  'visible-change': [visible: boolean];
 }>();
 
 // 双根组件（div + Teleport）Vue 不透传 attrs：显式接住外部 class（如 w-full flex-1），
@@ -48,16 +49,26 @@ const toggleDropdown = async () => {
     return;
   }
   visible.value = true;
+  emit('visible-change', true);
   await nextTick();
+  if (!visible.value) return;
   updatePosition();
   document.addEventListener('click', handleClickOutside, true);
+  document.addEventListener('keydown', handleEscape);
   startScrollTracking();
 };
 
+const handleEscape = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && !event.isComposing) closeDropdown();
+};
+
 const closeDropdown = () => {
+  if (!visible.value) return;
   visible.value = false;
   document.removeEventListener('click', handleClickOutside, true);
+  document.removeEventListener('keydown', handleEscape);
   stopScrollTracking();
+  emit('visible-change', false);
 };
 
 const updatePosition = () => {
@@ -159,17 +170,12 @@ const handleClickOutside = (event: MouseEvent) => {
 // 提供注入给子组件
 provide(dropdownKey, {
   handleItemClick: (command: string) => {
-    visible.value = false;
-    document.removeEventListener('click', handleClickOutside, true);
-    stopScrollTracking();
+    closeDropdown();
     emit('command', command);
   }
 });
 
-onBeforeUnmount(() => {
-  document.removeEventListener('click', handleClickOutside, true);
-  stopScrollTracking();
-});
+onBeforeUnmount(closeDropdown);
 
 // 暴露方法给父组件
 defineExpose({

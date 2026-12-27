@@ -1,25 +1,28 @@
 <template>
-  <div class="flex relative overflow-hidden" :class="{ 'mobile-drawer-mode': isMobileDrawer }">
+  <div class="flex relative overflow-hidden" :class="{ 'mobile-drawer-mode': isMobileDrawer }"
+    @pointerdown.capture="onPointerDown" @pointerleave="leavePanel" @pointercancel="leavePanel">
     <!-- 遮罩层：仅移动端悬浮抽屉启用时显示（与抽屉容器同级 1500，低于 GdDialog 遮罩 2000） -->
     <div v-if="isMobileDrawer && sidebarVisible" class="absolute inset-0 bg-black opacity-40"
       style="z-index: 1500"
       @click="$emit('update:sidebarVisible', false)"></div>
     <!-- 侧边栏容器 -->
-    <!-- 并排布局（桌面与小窗统一）：容器不带 z-index——内容卡片的左侧外阴影要绘制在侧栏右缘之上；
-         只有悬浮抽屉（absolute 浮层覆盖内容区）才需要 absolute + z-index，见 isMobileDrawer -->
+    <!-- 并排时保持在内容卡片下方；临时展开只抬升零宽容器，移动端仍走原抽屉。 -->
     <div :class="[
       'h-full relative transform transition-all duration-300 ease-in-out justify-content-end shrink-0 isolate',
       isMobileDrawer ? 'max-lg:absolute' : '',
-      isResizing ? 'sidebar-resizing' : ''
+      { 'sidebar-resizing': isResizing, 'sidebar-previewable': canPreview,
+        'sidebar-previewing': previewing, 'sidebar-docking': dockingPreview }
     ]" :style="{
           width: sidebarContainerWidth,
           maxWidth: sidebarContainerWidth,
           minWidth: sidebarContainerWidth,
           zIndex: isMobileDrawer ? 1500 : undefined
         }">
-      <div class="absolute right-0 h-full"
-        :style="{ width: effectiveSidebarWidth < 0 ? '100vw' : `${effectiveSidebarWidth}px` }">
-        <slot name="sidebar" :sidebar-visible="sidebarVisible" />
+      <div ref="panel" class="sidebar-panel absolute right-0 h-full"
+        :inert="sidebarVisible === false && !previewing ? true : undefined"
+        @pointerenter="enterPanel" @pointerleave="leavePanel"
+        :style="{ width: panelWidth }">
+        <slot name="sidebar" :sidebar-visible="sidebarVisible" :previewing="previewing" :dismiss="dismiss" />
       </div>
 
       <!-- 折叠展开按钮：仅显式开启时渲染。移动端抽屉不显示——标题栏左上角按钮
@@ -50,6 +53,11 @@
       <slot name="content" />
     </div>
 
+    <!-- Electron 按 DOM 顺序合并拖窗区，不能靠 z-index 覆盖后面的 PageHeader。
+         在内容区之后按悬浮面板实际宽度扣除重叠的标题行；不拦截鼠标，不影响右侧拖窗。 -->
+    <div v-if="previewing" aria-hidden="true" class="sidebar-drag-exclusion absolute top-0 left-0 h-10 pointer-events-none"
+      :style="{ width: panelWidth }"></div>
+
     <!-- 拖拽时全屏遮罩：阻止下层 webview/iframe 截获 mousemove 中断拖拽。
          必须留在根 div 内部保持组件单根：Teleport 若作第二根节点会把组件变成
          fragment root，禁用 Vue 的 attribute 透传，外部传入的 class（如
@@ -62,13 +70,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onUnmounted } from "vue";
+import { computed, ref, useTemplateRef, watch, onUnmounted } from "vue";
 import { beginResizeActivity, markResizeMoved } from '@/composables/useResizeActivity';
 import {
   ChevronLeft16Regular as ArrowLeftTwotone,
   ChevronRight16Regular as ArrowRightTwotone
 } from "@vicons/fluent";
 import { isMobileDevice } from '@/composables/useDevice'
+import { useSidebarPreview } from '@/composables/useSidebarPreview'
 
 /** 移动设备（手机/平板浏览器）：侧栏改为覆盖内容区的悬浮抽屉。
  *  判定基准是设备类型而非窗口宽度——Electron 小窗（700-800px）绝不触发抽屉。
@@ -81,6 +90,10 @@ const props = withDefaults(defineProps<{
   sidebarWidth?: number;
   showToggleButton?: boolean;
   sidebarPosition?: 'left' | 'right';
+  /** 仅主会话侧栏使用；设置页和移动抽屉不启用。 */
+  hoverPreview?: boolean;
+  /** 子菜单或拖拽尚未结束，暂缓离开收起。 */
+  previewHeld?: boolean;
   /** @deprecated 抽屉态 z-index 已固定为 1500（低于 GdDialog 遮罩 2000），保留参数避免外部调用报错 */
   zIndex?: number;
   /** 是否启用桌面端拖拽调宽把手 */
@@ -114,6 +127,16 @@ const emit = defineEmits<{
   'update:sidebarWidth': [value: number]
 }>();
 
+// 悬浮不改 sidebarVisible 和容器宽度，所以不会触发下方聊天区的尺寸调整逻辑。
+const canPreview = computed(() => props.hoverPreview === true && !isMobileDrawer.value
+  && props.sidebarPosition !== 'right' && props.sidebarVisible === false);
+const panelWidth = computed(() => effectiveSidebarWidth.value < 0 ? '100vw' : `${effectiveSidebarWidth.value}px`);
+const panel = useTemplateRef<HTMLElement>('panel');
+const { previewing, dismiss, enterPanel, leavePanel, onPointerDown } =
+  useSidebarPreview(panel, canPreview, () => !!props.previewHeld);
+const dockingPreview = ref(false);
+watch(() => props.hoverPreview, dismiss);
+
 // ==================== 开合动画的调整态 ====================
 
 /**
@@ -132,7 +155,10 @@ let sidebarToggleTimer: ReturnType<typeof setTimeout> | null = null;
 
 watch(
   () => props.sidebarVisible,
-  () => {
+  (visible) => {
+    // 悬浮转固定时面板保持在原位，只让内容区向右让开。
+    dockingPreview.value = !!visible && previewing.value;
+    dismiss();
     // 移动端是覆盖式抽屉：内容区宽度不变，冻结/cv 没有收益
     if (isMobileDrawer.value) return;
 
@@ -146,6 +172,7 @@ watch(
     if (sidebarToggleTimer !== null) clearTimeout(sidebarToggleTimer);
     sidebarToggleTimer = setTimeout(() => {
       sidebarToggleTimer = null;
+      dockingPreview.value = false;
       sidebarToggleRelease?.();
       sidebarToggleRelease = null;
     }, SIDEBAR_TOGGLE_DEGRADE_MS);
@@ -273,6 +300,50 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* isolate 容器本身必须高于浏览器预览层（40），仍低于悬浮聊天（100）、插件和模态框。
+   收回时保持层级，避免退场第一帧就被内容卡片盖住。 */
+.sidebar-previewable,
+.sidebar-docking {
+  z-index: 60;
+}
+
+.sidebar-drag-exclusion {
+  -webkit-app-region: no-drag;
+}
+
+.sidebar-previewable > .sidebar-panel {
+  transition: transform 180ms var(--gd-motion-ease-out), box-shadow 180ms ease;
+  border-radius: 0 var(--gd-layout-card-radius) var(--gd-layout-card-radius) 0;
+  overflow: hidden;
+  --sidebar-opacity: 1;
+  background: var(--gd-color-surface);
+}
+
+.sidebar-previewing > .sidebar-panel {
+  /* 零宽容器的右缘就是窗口左缘。入场只展开裁剪区域，不让工具按钮横穿鼠标落点。 */
+  transform: translateX(100%);
+  transition-property: box-shadow;
+  animation: sidebar-preview-reveal 180ms var(--gd-motion-ease-out);
+  box-shadow: var(--gd-dialog-shadow);
+}
+
+@keyframes sidebar-preview-reveal {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0 -48px 0 0); }
+}
+
+.sidebar-docking > .sidebar-panel {
+  left: 0;
+  right: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-previewable > .sidebar-panel {
+    transition: none;
+    animation: none;
+  }
+}
+
 /* 拖拽调宽期间禁用折叠过渡：每次 1px 更新若被 300ms 动画拖住会明显滞后 */
 .sidebar-resizing {
   transition: none !important;
