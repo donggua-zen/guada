@@ -50,6 +50,19 @@ export interface RemoteConnection {
 /** 连接类型（由 config.kind 派生） */
 export type RemoteConnectionType = RemoteConnectionConfig["kind"];
 
+/** 会话绑定选择器只需要这五个字段，不复用含凭据的连接 DTO。 */
+export interface RemoteConnectionSummary {
+  id: string;
+  name: string;
+  kind: RemoteConnectionType;
+  path: string;
+  perm: "readonly" | "workspace" | "unrestricted";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 const SETTINGS_GROUP = "remote-workspace";
 const SETTINGS_KEY = "connections";
 /** agent 二进制下载地址模板(含 {os}/{arch}/{version} 占位符);未配置时走本地缓存/手动复制 */
@@ -86,6 +99,37 @@ export class RemoteWorkspaceService {
       }
       return { ...c, config };
     });
+  }
+
+  /** 从存储行按白名单投影。不能调用会解密密码的 getConnections，也不探测目标。 */
+  async getConnectionSummaries(): Promise<RemoteConnectionSummary[]> {
+    const rows: unknown = await this.settingsStorage.getSettingValue(
+      SETTINGS_GROUP,
+      SETTINGS_KEY,
+      [],
+    );
+    if (!Array.isArray(rows)) return [];
+
+    const items: RemoteConnectionSummary[] = [];
+    for (const row of rows) {
+      if (!isRecord(row)) continue;
+      const { id, name, config } = row;
+      if (
+        typeof id !== "string" || !id.trim() ||
+        typeof name !== "string" || !name.trim() ||
+        !isRecord(config)
+      ) continue;
+
+      const { kind = "ssh", perm = "workspace" } = config;
+      if (kind !== "ssh" && kind !== "docker" && kind !== "wsl") continue;
+      if (perm !== "readonly" && perm !== "workspace" && perm !== "unrestricted") continue;
+
+      // Docker / WSL 允许省略路径，实际默认目录要等连接时才知道。
+      const path = config.path === undefined && kind !== "ssh" ? "" : config.path;
+      if (typeof path !== "string") continue;
+      items.push({ id, name, kind, path, perm });
+    }
+    return items;
   }
 
   async createConnection(

@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Header,
   Post,
   Put,
   Delete,
@@ -17,6 +18,13 @@ export class RemoteWorkspaceController {
   @Get("connections")
   async getConnections() {
     return this.service.getConnections();
+  }
+
+  @Get("connections/summaries")
+  @Header("Cache-Control", "no-store")
+  @Header("Pragma", "no-cache")
+  async getConnectionSummaries() {
+    return { items: await this.service.getConnectionSummaries() };
   }
 
   @Post("connections")
