@@ -400,6 +400,10 @@ export type AskCardKind =
 
 export interface AskRequestedEvent {
   type: "ask_requested";
+  /** 订阅时重放的待答卡只还原状态，不重复发出声音。 */
+  replayed?: boolean;
+  /** 未打开的会话也会收到实时审批帧。 */
+  sessionType?: string;
   /** 临时凭证（uuid），应答回传匹配等待者 */
   requestId: string;
   kind: AskKind;

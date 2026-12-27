@@ -110,6 +110,7 @@ describe("SessionEventsService 连接与订阅", () => {
       "stream/turn_start",
       "stream/block_state",
     ]);
+    expect(payloads[1].payload).not.toHaveProperty("replayed");
     expect(payloads[2].payload).toMatchObject({
       messageId: "m1",
       index: 0,
@@ -195,6 +196,38 @@ describe("SessionEventsService 连接与订阅", () => {
     ).toBe(true);
   });
 
+  it.each(["web", "sub_agent", "bot", "side_chat"])(
+    "实时提问携带 %s，watch 和快照尾部只在传输副本标记 replayed",
+    async (sessionType) => {
+      const { connection, received } = connect();
+      streamManager.startStream("other", new AbortController());
+      streamManager.startStream("s1", new AbortController(), "chat", sessionType);
+      streamManager.publish("s1", {
+        type: "ask_requested",
+        requestId: "r1",
+        kind: "approval",
+        questions: [],
+      });
+
+      // 未 watch 时先收到全局实时帧，随后 open 隐含 watch，且快照尾部再次包含该提问。
+      await service.openSnapshot(connection, "s1", "req", async () => ({
+        events: [], endSeq: 0, nextBeforeSeq: null, hasMore: false,
+      }));
+      const asks = events(received)
+        .filter((e) => e.method === "stream/ask_requested")
+        .map((e) => e.payload);
+      expect(asks).toHaveLength(2);
+      expect(asks[0]).toMatchObject({ sessionId: "s1", requestId: "r1", sessionType });
+      expect(asks[0]).not.toHaveProperty("replayed");
+      expect(asks[1]).toMatchObject({ requestId: "r1", replayed: true });
+      const snapshot = received.find((m) => m.kind === "snapshot");
+      expect(snapshot.payload.tail[0]).toMatchObject({ requestId: "r1", replayed: true });
+      const stream = streamManager.getActiveStreams().find((s) => s.sessionId === "s1")!;
+      expect(stream.eventBuffer[0]).not.toHaveProperty("replayed");
+      expect(stream.eventBuffer[0]).not.toHaveProperty("sessionType");
+    },
+  );
+
   it("会话/宿主事件全量广播（不受 watch 影响）", () => {
     const a = connect("a");
     const b = connect("b");
@@ -222,8 +255,8 @@ describe("SessionEventsService 连接与订阅", () => {
       sessionId: "s1",
       timestamp: "2026-01-01T00:00:00.000Z",
       source: "c1",
-      payload: { status: "completed", sessionType: "web" },
-    } as any);
+      payload: { status: "completed", sessionType: "web", scheduled: true },
+    });
 
     const watching = connect("watching");
     service.watchSessions(watching.connection, ["s1"]);
@@ -233,7 +266,7 @@ describe("SessionEventsService 连接与订阅", () => {
     const replayed = events(watching.received).find(
       (e: any) => e.type === "stream_status_changed" && e.payload?.replayed,
     );
-    expect(replayed).toBeDefined();
+    expect(replayed.payload).toMatchObject({ scheduled: true, terminalId: expect.any(String) });
     expect(
       events(notWatching.received).some(
         (e: any) => e.type === "stream_status_changed" && e.payload?.replayed,

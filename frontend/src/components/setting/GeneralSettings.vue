@@ -20,6 +20,8 @@
         </div>
       </div>
 
+      <NotificationSoundSettings />
+
       <!-- 工作目录分组 -->
       <div>
         <h3 class="text-sm font-semibold text-gray-900 dark:text-[#e8e9ed] mb-3">{{ t('settings.general.workspace') }}</h3>
@@ -186,6 +188,7 @@ import { apiService } from '@/services/ApiService'
 import { useLanguage } from '@/composables/useLanguage'
 import { useCapabilitiesStore } from '@/stores/capabilities'
 import DirectoryBrowserDialog from '@/components/DirectoryBrowserDialog.vue'
+import NotificationSoundSettings from './NotificationSoundSettings.vue'
 
 const { t } = useI18n()
 const { locale: currentLocale, setLanguage } = useLanguage()

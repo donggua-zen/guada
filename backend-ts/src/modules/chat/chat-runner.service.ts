@@ -949,6 +949,10 @@ export class ChatRunnerService {
       queueItemIds: items.map((item) => item.id),
       queuedAt: firstItem.createdAt.toISOString(),
     };
+    // 同批可能既有试跑又有正式任务；只有全是试跑时才没有 scheduler_task_finished。
+    if (mergedSource.kind === "scheduler" && mergedSource.dryRun) {
+      mergedSource.dryRun = items.every((item) => item.source.dryRun === true);
+    }
     // P4b：队列来源 → 三层消息 source（sub_agent/scheduler/process_monitor 显式写入）
     const messageSource = toMessageSource(mergedSource);
 
@@ -1094,6 +1098,11 @@ export class ChatRunnerService {
     sidebarSession?: Record<string, any>,
   ): Promise<void> {
     const sessionId = sessionContext.sessionId;
+    // toMessageSource 只保留调度来源，dryRun 由 startStreamInner 合入 metadata。
+    const terminalSource =
+      userMessage?.source?.kind === "scheduler" && userMessage.metadata?.dryRun !== true
+        ? { scheduled: true }
+        : {};
     // 回合占位兜底：正常由 startStream 在准备阶段登记，这里再登记一次（幂等），
     // 覆盖直接调用 runAgentEngine 的路径与 startStream 提前释放的极端情况。
     this.streamManager.beginTurn(sessionId, abortController);
@@ -1144,6 +1153,7 @@ export class ChatRunnerService {
         payload: {
           status: reason,
           reason,
+          ...terminalSource,
           workspacePath: sessionContext.workspacePath,
           sessionType: sessionContext.sessionType,
         },
@@ -1165,6 +1175,7 @@ export class ChatRunnerService {
           payload: {
             status: "user_cancel",
             reason: "user_cancel",
+            ...terminalSource,
             workspacePath: sessionContext.workspacePath,
             sessionType: sessionContext.sessionType,
           },
@@ -1185,6 +1196,7 @@ export class ChatRunnerService {
             status: "error",
             reason: "error",
             error: error.message,
+            ...terminalSource,
             workspacePath: sessionContext.workspacePath,
             sessionType: sessionContext.sessionType,
           },

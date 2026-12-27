@@ -130,6 +130,7 @@ export class TaskExecutorService {
     log: ScheduledTaskLog,
     status: "completed" | "failed",
     error: string | null,
+    cancelled = false,
   ): Promise<void> {
     const finishedAt = new Date().toISOString();
 
@@ -145,6 +146,7 @@ export class TaskExecutorService {
       sessionId: log.sessionId ?? null,
       status,
       error,
+      ...(cancelled ? { cancelled: true } : {}),
       finishedAt,
       timestamp: finishedAt,
     });
@@ -205,6 +207,7 @@ export class TaskExecutorService {
           log,
           ok ? "completed" : "failed",
           ok ? null : `回合结束原因: ${reason}`,
+          reason === "user_cancel",
         );
       },
       onError: (err: any) => {

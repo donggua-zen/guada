@@ -209,6 +209,68 @@ describe("useSessionEvents 统一订阅器", () => {
     expect(registeredHandlers.has("assistant_proactive_message")).toBe(true);
   });
 
+  it("通知音：自身事件也触发，携带当前会话和失焦状态，过滤补发、维护、取消及旁支", () => {
+    const notify = vi.fn();
+    const events = useSessionEvents(notify);
+    events.init();
+    emitStreamStatus({ sessionId: "s1", status: "running" }, "client-self");
+    emitStreamStatus({ sessionId: "s1", status: "user_cancel" });
+    emitStreamStatus({ sessionId: "s2", status: "completed", replayed: true });
+    emitStreamStatus({ sessionId: "s2", status: "completed", kind: "maintenance" });
+    for (const sessionType of ["sub_agent", "bot", "side_chat", "assistant"]) {
+      emitStreamStatus({ sessionId: "s2", status: "completed", sessionType });
+    }
+    expect(notify).not.toHaveBeenCalled();
+    emitStreamStatus({ sessionId: "s1", status: "completed" }, "client-self");
+    emitStreamStatus({ sessionId: "s2", status: "error" }, "client-self");
+    window.dispatchEvent(new Event("blur"));
+    emitStreamStatus({ sessionId: "s1", status: "completed" });
+    expect(notify.mock.calls).toEqual([
+      ["completed", true, false], ["error", false, false], ["completed", true, true],
+    ]);
+    events.cleanup();
+  });
+
+  it("通知音：审批重放只还原待答卡，实时请求经 Hub 去重后才提醒", async () => {
+    const notify = vi.fn();
+    const events = useSessionEvents(notify);
+    events.init();
+    const ask = {
+      type: "ask_requested", sessionId: "sound-ask", requestId: "r1", kind: "approval",
+      questions: [], baseSeq: 0, chunkSeq: 1, streamBootId: "boot-sound",
+    } as const;
+    streamEventHub.route({ ...ask, questions: [], replayed: true });
+    expect(useSessionStore().peekSessionPendingAsk("sound-ask")?.requestId).toBe("r1");
+    streamEventHub.route({ ...ask, questions: [], chunkSeq: 2, sessionType: "sub_agent" });
+    for (const cb of connectHandlers) cb();
+    await Promise.resolve();
+    expect(notify).not.toHaveBeenCalled();
+    const live = { ...ask, questions: [], requestId: "r2", chunkSeq: 3 };
+    streamEventHub.route(live);
+    streamEventHub.route(live);
+    expect(notify.mock.calls).toEqual([["ask", false, false]]);
+    events.cleanup();
+  });
+
+  it("通知音：定时任务只响独立终态，取消不响；助理只响主动消息", () => {
+    const notify = vi.fn();
+    const events = useSessionEvents(notify);
+    events.init();
+    for (const status of ["completed", "error"]) {
+      emitStreamStatus({ sessionId: "s2", scheduled: true, status });
+    }
+    const task = { taskId: "task", sessionId: "s2", status: "failed" };
+    emitSessionEvent("scheduler_task_finished", { payload: { ...task, cancelled: true } });
+    expect(notify).not.toHaveBeenCalled();
+    emitSessionEvent("scheduler_task_finished", { payload: task });
+    emitSessionEvent("scheduler_task_finished", { payload: { ...task, status: "completed", sessionId: "s1" } });
+    emitSessionEvent("assistant_proactive_message", { payload: { messageId: "m", message: "hello" } });
+    expect(notify.mock.calls).toEqual([
+      ["scheduler", false, false], ["scheduler", true, false], ["assistant", false, false],
+    ]);
+    events.cleanup();
+  });
+
   it("assistant_proactive_message: 不在助理页时置未读，在助理页时标记已读", async () => {
     useSessionEvents().init();
     const store = useSessionStore();

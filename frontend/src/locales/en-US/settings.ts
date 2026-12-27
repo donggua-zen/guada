@@ -137,6 +137,44 @@ export default {
     shellBackendRestartHint: 'Changes take effect after restarting the app.',
   },
 
+  notificationSound: {
+    title: 'Notification Sounds',
+    enable: 'Enable notification sounds',
+    enableDesc: 'These settings apply only to this device. When off, notification sounds won’t play automatically.',
+    sound: 'General sound',
+    askSound: 'Confirmation sound',
+    preview: 'Preview',
+    previewLabel: 'Preview: {sound}',
+    previewFailed: 'Could not play the notification sound. Check your sound settings.',
+    sounds: {
+      drop: 'Soft droplet',
+      glass: 'Glass chime',
+      wood: 'Wood tap',
+      digital: 'Digital beep',
+      bubble: 'Bubble',
+      bell: 'Soft bell',
+    },
+    volume: 'Volume',
+    mode: 'When to play',
+    modes: {
+      smart: 'Smart',
+      background: 'Background only',
+      always: 'Always',
+    },
+    modeDescriptions: {
+      smart: 'When the app is in the background or you’re not viewing the conversation.',
+      background: 'Only when the window loses focus or the page is hidden.',
+      always: 'Even while you’re viewing the conversation.',
+    },
+    events: {
+      completed: 'Reply complete',
+      ask: 'Waiting for confirmation or approval',
+      error: 'Execution failed',
+      scheduler: 'Scheduled task ended (including failures)',
+      assistant: 'Proactive message from your personal assistant',
+    },
+  },
+
   mobileAccess: {
     desktopOnly: 'Mobile Access is only available in the GuaDa desktop app.',
     passwordRequired: 'Set an access password before enabling Mobile Access',

@@ -22,7 +22,7 @@ import {
   createUnifiedEvent,
   type EventMethod,
 } from "../../common/events/unified-event.types";
-import type { SessionStreamEvent } from "./types/event-chunk.types";
+import type { SessionStreamEvent, WireStreamEvent } from "./types/event-chunk.types";
 import { SessionStreamManager } from "./session-stream.manager";
 import { APP_BOOT_ID } from "../../common/utils/boot-id.util";
 import { SESSION_STORE_TOKEN } from './session-store.facade';
@@ -173,6 +173,11 @@ const ALWAYS_BROADCAST_STREAM_TYPES: ReadonlySet<string> = new Set([
   "workflow_event",
   "compression_error",
 ]);
+
+/** watch 补发和快照尾帧都可能再次下发同一提问；只标记传输副本，不修改 eventBuffer。 */
+function replayChunk(chunk: WireStreamEvent) {
+  return chunk.type === "ask_requested" ? { ...chunk, replayed: true } : chunk;
+}
 
 /**
  * 内部事件监听器
@@ -347,7 +352,7 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
       for (const chunk of stream.eventBuffer) {
         const unified = createUnifiedEvent(
           this.mapStreamMethod(chunk.type),
-          { sessionId: stream.sessionId, ...chunk } as Record<string, any>,
+          { sessionId: stream.sessionId, ...replayChunk(chunk) } as Record<string, any>,
         );
         events.push(this.wrapEvent(unified));
       }
@@ -805,7 +810,7 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
       }
       connection.pendingSnapshot = { requestId, sessionId, queue: [] };
       // T0：在 await 之前同步截取，publish 不可能插进这两行之间
-      const tail = this.streamManager.getInFlightTail(sessionId);
+      const tail = this.streamManager.getInFlightTail(sessionId).map(replayChunk);
 
       try {
         const page = await readPage();
@@ -936,6 +941,11 @@ export class SessionEventsService implements OnModuleInit, OnModuleDestroy {
 
     const method = this.mapStreamMethod(chunk.type);
     const payload = { sessionId, ...chunk } as Record<string, any>;
+    if (chunk.type === "ask_requested") {
+      // 提问全局广播，未 watch 的客户端也要能按会话类型过滤通知。
+      payload.sessionType = this.streamManager.getActiveStreams()
+        .find((stream) => stream.sessionId === sessionId)?.sessionType ?? "web";
+    }
     // 高频 delta 走紧凑信封（不带 id/timestamp）；低频帧保留完整信封。
     // 两者序列化结果形状兼容：前端只读 method + payload。
     const event = COMPACT_STREAM_TYPES.has(chunk.type)

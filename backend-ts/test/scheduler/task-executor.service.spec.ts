@@ -67,7 +67,11 @@ describe("TaskExecutorService (scheduler 不注册 work)", () => {
       .mockResolvedValue({ sessionId: "s1" });
   });
 
-  it("execute 投递消息；回合完成回调回填日志状态", async () => {
+  it.each([
+    { reason: "completed", status: "completed", error: null, cancelled: undefined },
+    { reason: "error", status: "failed", error: "回合结束原因: error", cancelled: undefined },
+    { reason: "user_cancel", status: "failed", error: "回合结束原因: user_cancel", cancelled: true },
+  ])("execute 回调 $reason：保留结算日志，只给用户停止事件加 cancelled", async ({ reason, status, error, cancelled }) => {
     const task = makeTask();
     await service.execute(task);
     await flushAsync();
@@ -76,10 +80,17 @@ describe("TaskExecutorService (scheduler 不注册 work)", () => {
     expect(logs[0]).toMatchObject({ status: "running" });
 
     const callbacks = chatRunner.enqueueMessage.mock.calls[0][0].callbacks;
-    callbacks.onComplete("completed");
+    callbacks.onComplete(reason);
     await flushAsync();
 
-    expect(logs[0].status).toBe("completed");
+    expect(logs[0]).toMatchObject({ status, error });
+    expect(logs[0]).not.toHaveProperty("cancelled");
+    expect(eventBus.emit).toHaveBeenCalledTimes(1);
+    expect(eventBus.emit).toHaveBeenCalledWith(
+      "scheduler.task_finished",
+      expect.objectContaining({ taskId: task.id, sessionId: "s1", status, error }),
+    );
+    expect(eventBus.emit.mock.calls[0][1].cancelled).toBe(cancelled);
   });
 
   it("enqueue 最终失败时日志结算 failed", async () => {

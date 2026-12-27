@@ -142,13 +142,53 @@ describe("ChatRunnerService.startStream 流生命周期", () => {
     // 状态事件：running → completed 成对广播
     const statuses = eventBus.emit.mock.calls
       .filter((c) => c[0] === "stream.status_changed")
-      .map((c) => c[1].payload.status);
-    expect(statuses).toEqual(["running", "completed"]);
-    const runningEvent = eventBus.emit.mock.calls.find(
-      (call) => call[0] === "stream.status_changed" && call[1].payload.status === "running",
-    )?.[1];
-    expect(runningEvent.payload.lastActiveAt).toBe("2026-08-24T00:00:00.000Z");
+      .map((c) => c[1].payload);
+    expect(statuses.map((p) => p.status)).toEqual(["running", "completed"]);
+    expect(statuses[1]).not.toHaveProperty("scheduled");
+    expect(statuses[0].lastActiveAt).toBe("2026-08-24T00:00:00.000Z");
   });
+
+  it.each([
+    { status: "completed", dryRuns: [false], scheduled: true },
+    { status: "error", dryRuns: [false], scheduled: true },
+    { status: "user_cancel", dryRuns: [false], scheduled: true },
+    { status: "completed", dryRuns: [true], scheduled: undefined },
+    { status: "completed", dryRuns: [true, false], scheduled: true },
+  ])(
+    "调度队列 $status（dryRun=$dryRuns）：只标记正式任务终态",
+    async ({ status, dryRuns, scheduled }) => {
+      sessionContextFactory.createFromSession.mockResolvedValue({ sessionId, sessionType: "web" });
+      if (status === "completed") {
+        agentEngine.run.mockResolvedValue({ finishReason: "stop" });
+      } else {
+        const error = new Error("boom");
+        if (status === "user_cancel") error.name = "AbortError";
+        agentEngine.run.mockRejectedValue(error);
+      }
+
+      // 占用会话再统一消费，让试跑与正式任务走实际的队列合并、来源映射路径。
+      const callbacks = { onEvent: jest.fn(), onComplete: jest.fn(), onError: jest.fn() };
+      streamManager.startStream(sessionId, new AbortController());
+      for (const dryRun of dryRuns) {
+        await runner.enqueueMessage({
+          sessionId,
+          blocks: [{ type: "text", text: "report" }],
+          source: { kind: "scheduler", schedulerId: "task", ...(dryRun ? { dryRun } : {}) },
+          callbacks: dryRun ? undefined : callbacks,
+        });
+      }
+      streamManager.stopStream(sessionId, "completed");
+      await runner.processQueue(sessionId);
+
+      const payloads = eventBus.emit.mock.calls
+        .filter(([name]) => name === "stream.status_changed")
+        .map(([, event]) => event.payload);
+      expect(payloads.map((p) => p.status)).toEqual(["running", status]);
+      expect(payloads[0]).not.toHaveProperty("scheduled");
+      expect(payloads[1].scheduled).toBe(scheduled);
+      if (scheduled) expect(callbacks.onComplete).toHaveBeenCalledWith(status);
+    },
+  );
 
   it("running 事件携带 web 会话的侧栏投影，供其它端本地缺会话时直接插入", async () => {
     sessionService.getSessionById.mockResolvedValue({

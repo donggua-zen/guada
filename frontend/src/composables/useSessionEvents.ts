@@ -32,8 +32,9 @@ import {
   type SessionResyncSettledDetail,
 } from "@/utils/sessionResync";
 import type { UserQueueSnapshot } from "@/types/session";
+import type { NotifySound } from "./useNotificationSound";
 
-export function useSessionEvents() {
+export function useSessionEvents(notifySound?: NotifySound) {
   const sessionStore = useSessionStore();
   const router = useRouter();
   const route = useRoute();
@@ -434,11 +435,15 @@ export function useSessionEvents() {
         // 桌面任务栏红点由 useTrayStats 轮询 unread 派生（与侧边栏蓝点/待答胶囊同源）；
         // 当前会话且窗口活跃时不置——用户直接看到交互卡，不打扰。
         // 同值幂等：SSE 补发/重放重复触发无副作用。
-        if (
-          chunk.type === "ask_requested" &&
-          (sid !== currentSessionId.value || windowInactive.value)
-        ) {
-          sessionStore.setSidebarFlag(sid, "unread", true);
+        if (chunk.type === "ask_requested") {
+          const current = sid === currentSessionId.value;
+          if (!current || windowInactive.value) {
+            sessionStore.setSidebarFlag(sid, "unread", true);
+          }
+          const type = chunk.sessionType ?? sessionStore.getSession(sid)?.sessionType;
+          if (!chunk.replayed && type !== "sub_agent" && type !== "bot" && type !== "side_chat") {
+            notifySound?.("ask", current, windowInactive.value);
+          }
         }
       }),
     );
@@ -634,8 +639,11 @@ export function useSessionEvents() {
         const payload = event.payload as
           | { triggerId?: string; message?: string; messageId?: string }
           | undefined;
-        const viewingAssistant =
-          route.name === "Assistant" && !windowInactive.value;
+        const current = route.name === "Assistant";
+        const viewingAssistant = current && !windowInactive.value;
+        if (payload?.message?.trim() && !event.payload?.replayed) {
+          notifySound?.("assistant", current, windowInactive.value);
+        }
         if (viewingAssistant) {
           sessionStore.setSidebarFlag(ASSISTANT_SESSION_ID, "unread", false);
           void apiService
@@ -644,6 +652,17 @@ export function useSessionEvents() {
         } else {
           sessionStore.setSidebarFlag(ASSISTANT_SESSION_ID, "unread", true);
         }
+      }),
+    );
+
+    // 定时任务可能投递到普通会话，声音只走任务自身终态，独立于系统通知权限。
+    unsubscribers.push(
+      apiService.onSessionEvent("scheduler_task_finished", ({ payload }) => {
+        if (!payload?.taskId || payload.cancelled || payload.replayed) return;
+        if (payload.status !== "completed" && payload.status !== "failed") return;
+        const current = route.name === "Scheduler" ||
+          (!!payload.sessionId && payload.sessionId === currentSessionId.value);
+        notifySound?.("scheduler", current, windowInactive.value);
       }),
     );
 
@@ -760,6 +779,10 @@ export function useSessionEvents() {
           sessionId !== currentSessionId.value || windowInactive.value;
         if (away && (!ownSource || terminalUnread)) {
           sessionStore.setSidebarFlag(sessionId, "unread", true);
+        }
+        // 只在实时回合结束时决定是否响铃；本窗口发起的回合也要在 source 过滤前处理。
+        if (terminalUnread && !replayedTerminal && payload?.kind !== "maintenance" && !payload?.scheduled) {
+          notifySound?.(status, sessionId === currentSessionId.value, windowInactive.value);
         }
 
         // 仅使用后端刚写入 SQLite 的活跃时间，不用事件时间推导排序状态。

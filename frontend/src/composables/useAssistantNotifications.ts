@@ -55,7 +55,8 @@ export function useAssistantNotifications() {
       document.hidden &&
       Notification.permission === 'granted'
     ) {
-      const notification = new Notification(title, { body })
+      // 与桌面端一致，提示音由本机通知音设置统一控制。
+      const notification = new Notification(title, { body, silent: true })
       notification.onclick = () => {
         window.focus()
         openAssistant()

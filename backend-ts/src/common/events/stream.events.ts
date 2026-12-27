@@ -22,6 +22,8 @@ export interface StreamStatusChangedEvent {
     session?: any;
     // 结束态时
     reason?: "completed" | "user_cancel" | "error";
+    /** 正式定时任务的回合终态，另有 scheduler_task_finished 通知；试跑不标记 */
+    scheduled?: boolean;
     workspacePath?: string;
     sessionType?: string;
     error?: string;
@@ -235,6 +237,8 @@ export interface SchedulerTaskFinishedEvent {
   /** 本次执行写入的会话；执行前失败时为 null */
   sessionId: string | null;
   status: "completed" | "failed";
+  /** 用户主动停止；保留原有 failed 状态和错误信息 */
+  cancelled?: boolean;
   error: string | null;
   finishedAt: string;
   timestamp: string;

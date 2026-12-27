@@ -43,6 +43,7 @@ import { usePluginSlots } from '@/stores/pluginSlots'
 import { apiService } from '@/services/ApiService'
 import { getLocale } from '@/locales'
 import { useSessionEvents } from '@/composables/useSessionEvents'
+import { useNotificationSound } from '@/composables/useNotificationSound'
 import { useSchedulerNotifications } from '@/composables/useSchedulerNotifications'
 import { useAssistantNotifications } from '@/composables/useAssistantNotifications'
 import { useMobileShell } from '@/composables/useMobileShell'
@@ -60,7 +61,8 @@ const sessionStore = useSessionStore()
 const route = useRoute()
 const router = useRouter()
 
-const { init: initSessionEvents, cleanup: cleanupSessionEvents } = useSessionEvents()
+const { notify: notifySound } = useNotificationSound()
+const { init: initSessionEvents, cleanup: cleanupSessionEvents } = useSessionEvents(notifySound)
 // 定时任务完成/失败通知（SSE 事件 + Electron 系统通知）
 useSchedulerNotifications()
 // 个人助理主动消息通知

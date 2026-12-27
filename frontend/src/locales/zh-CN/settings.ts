@@ -137,6 +137,44 @@ export default {
     shellBackendRestartHint: '更改将在重启应用后生效。',
   },
 
+  notificationSound: {
+    title: '通知音',
+    enable: '启用通知音',
+    enableDesc: '设置仅对本设备生效。关闭后不会自动播放通知音。',
+    sound: '通用通知音效',
+    askSound: '待确认音效',
+    preview: '试听',
+    previewLabel: '试听{sound}',
+    previewFailed: '无法播放通知音，请检查声音设置。',
+    sounds: {
+      drop: '轻柔水滴',
+      glass: '玻璃轻响',
+      wood: '木质敲击',
+      digital: '电子提示',
+      bubble: '气泡',
+      bell: '柔和钟声',
+    },
+    volume: '音量',
+    mode: '提醒时机',
+    modes: {
+      smart: '智能提醒',
+      background: '仅后台提醒',
+      always: '始终提醒',
+    },
+    modeDescriptions: {
+      smart: '应用在后台或未查看相关会话时提醒。',
+      background: '仅在窗口失去焦点或页面不可见时提醒。',
+      always: '即使正在查看相关会话也会提醒。',
+    },
+    events: {
+      completed: '回复完成',
+      ask: '等待确认或审批',
+      error: '执行失败',
+      scheduler: '定时任务结束（含失败）',
+      assistant: '个人助理主动消息',
+    },
+  },
+
   mobileAccess: {
     desktopOnly: '移动访问仅在 GuaDa 桌面端可用。',
     passwordRequired: '开启移动访问前需先设置访问密码',
