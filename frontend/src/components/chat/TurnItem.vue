@@ -1095,10 +1095,16 @@ html.gd-resizing-moved .turn-wrapper:not(.turn-wrapper--no-cv) {
    因此同一套规则在这里再声明一次（属性完全一致，避免两处视觉漂移）。 */
 .work-history {
   margin: 16px 0;
+  transition: margin-bottom 0.2s cubic-bezier(0.25, 0.8, 0.35, 1);
 }
 
 .work-history:first-child {
   margin-top: 0;
+}
+
+/* 展开后若末项是正文，延续正文之间的 8px；若后接计划卡，其上边距仍为 16px。 */
+.work-history:has(> .work-history__collapsible.is-expanded .work-history__inner > .message-item__text:last-child) {
+  margin-bottom: 8px;
 }
 
 .work-history .process-group__header {
@@ -1150,23 +1156,15 @@ html.gd-resizing-moved .turn-wrapper:not(.turn-wrapper--no-cv) {
   opacity: 1;
 }
 
-/* 折叠区内部的垂直节奏统一在这里决定。
-   组的 .process-group 自带 margin: 16px 0；如果照搬进折叠区，会与外层内边距
-   叠加成一大块空洞（实测「已思考 / 待办」两行之间凭空多出 24px）。
-   这里用 flex + gap 接管间距，并把组 margin 归零，保证折叠区内的行距与
-   折叠区外（正文之间的 8px）观感一致。 */
+/* 与平铺态共用块布局：过程组的 16px 与正文的 8px 外边距自然合并。
+   用 flex + gap 会阻止合并，让过程组前后的间距不一致。 */
 .work-history__inner {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  /* 与入口行之间留一口气；放在 inner 而不是 body 上，收起时 inner 不挂载，
-     不会给 0fr 的容器撑出高度。底部不再加内边距——与后文的分隔由
-     .work-history 的 margin-bottom 统一提供，避免又叠出一块 24px 空洞。 */
+  /* 入口行的间距随内容一起收起，不给 0fr 容器撑出高度。 */
   padding-top: 8px;
 }
 
-.work-history__inner :deep(.process-group) {
-  margin-top: 0;
+/* 到最终答复的间距已由 .work-history 提供，不再叠加末项的外边距。 */
+.work-history__inner > :deep(:last-child) {
   margin-bottom: 0;
 }
 
