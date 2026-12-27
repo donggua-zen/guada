@@ -19,6 +19,8 @@ RUN pnpm install --frozen-lockfile
 
 # Copy source code
 COPY frontend/ .
+# CommunityPanel 与仓库 README 共用同一份二维码卡片。
+COPY images/community/ /repo/images/community/
 
 # Build the application
 ARG VITE_API_BASE_URL=/api/v1
